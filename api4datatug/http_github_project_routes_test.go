@@ -150,6 +150,7 @@ type routeService struct {
 	aiEligibility                                 facade4datatug.ProjectAIEligibility
 	aiEligibilityErr                              error
 	aiEligibilityCalls                            int
+	activityScope                                 *facade4datatug.GitHubActivityScope
 }
 
 func (s *routeService) ResolveGitHubProject(_ context.Context, uid string, id int64, owner, name, folder string) (facade4datatug.GitHubProjectAccess, error) {
@@ -160,7 +161,7 @@ func (s *routeService) ResolveGitHubProject(_ context.Context, uid string, id in
 	if uid != "firebase-actor" || id != 91 || owner != "owner" || name != "repo" || folder != "datatug" {
 		return facade4datatug.GitHubProjectAccess{}, errors.New("wrong project")
 	}
-	return facade4datatug.GitHubProjectAccess{SpaceID: "space", SharedProjectID: "shared-project"}, nil
+	return facade4datatug.GitHubProjectAccess{SpaceID: "space", SharedProjectID: "shared-project", ActivityScope: s.activityScope}, nil
 }
 func (s *routeService) AuthorizeGitHubProjectWrite(_ context.Context, _ string, _ int64, _, _, _ string) (facade4datatug.GitHubProjectAccess, error) {
 	s.writeCalls++
@@ -317,6 +318,23 @@ func TestHostedGitHubCapabilitiesIncludeCurrentProjectAIEligibility(t *testing.T
 	httpGetGitHubProjectCapabilities(options)(w, httptest.NewRequest(http.MethodGet, "/v0/datatug/projects/capabilities?storage=github.com&project=repo@owner@datatug", nil))
 	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), `"plan_ended"`) {
 		t.Fatalf("unproved eligibility was reported as an expired plan: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHostedGitHubCapabilitiesReturnOnlyResolvedActivityScope(t *testing.T) {
+	stubRoutePrincipal(t)
+	options, _, service := routeOptions(t, githubauth4datatug.RepositoryRead)
+	service.activityScope = &facade4datatug.GitHubActivityScope{SpaceID: "business-space", ProjectID: "canonical-project"}
+	w := httptest.NewRecorder()
+	httpGetGitHubProjectCapabilities(options)(w, httptest.NewRequest(http.MethodGet, "/v0/datatug/projects/capabilities?storage=github.com&project=repo@owner@datatug", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"activityScope":{"spaceID":"business-space","projectID":"canonical-project"}`) {
+		t.Fatalf("resolved Business scope missing from capability response: %d %s", w.Code, w.Body.String())
+	}
+	service.activityScope = nil
+	w = httptest.NewRecorder()
+	httpGetGitHubProjectCapabilities(options)(w, httptest.NewRequest(http.MethodGet, "/v0/datatug/projects/capabilities?storage=github.com&project=repo@owner@datatug", nil))
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"activityScope"`) {
+		t.Fatalf("unscoped project fabricated activity scope: %d %s", w.Code, w.Body.String())
 	}
 }
 

@@ -18,9 +18,17 @@ type GitHubProjectAccess struct {
 	SpaceID         string
 	SharedProjectID string
 	Binding         models4datatug.GitHubProjectBinding
+	// ActivityScope is present only for a validated registered Business v2
+	// admission. It is a client-side selector, not an authorization grant.
+	ActivityScope *GitHubActivityScope `json:"-"`
 }
 
-// AuthorizeGitHubProjectWrite adds a current LIVE Pro or Business grant to registered
+type GitHubActivityScope struct {
+	SpaceID   string `json:"spaceID"`
+	ProjectID string `json:"projectID"`
+}
+
+// AuthorizeGitHubProjectWrite adds a current configured Pro or Business grant to registered
 // linked-contact membership. GitHub itself independently decides whether the
 // current actor can write; Space roles are not a second GitHub edit ACL.
 func (s *SharedProjectService) AuthorizeGitHubProjectWrite(ctx context.Context, actorID string, repositoryID int64, owner, name, folder string) (GitHubProjectAccess, error) {
@@ -38,7 +46,7 @@ func (s *SharedProjectService) AuthorizeGitHubProjectWrite(ctx context.Context, 
 			return ErrSharedProjectUnauthorized
 		}
 		projectRef := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(access.SpaceID), ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: access.SharedProjectID}}
-		admission, err := readLinkedProjectAdmission(txCtx, tx, projectRef, project)
+		admission, err := readLinkedProjectAdmissionForBusinessMode(txCtx, tx, projectRef, project, configuredBusinessMode(s))
 		if err != nil || admission == nil {
 			return ErrSharedProjectUnauthorized
 		}
@@ -83,11 +91,27 @@ func (s *SharedProjectService) ResolveGitHubProject(ctx context.Context, actorID
 			SpaceID: coretypes.SpaceID(locator.SpaceID),
 			ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: locator.ProjectID},
 		}
-		if _, err := readCurrentProjectMember(txCtx, tx, *s.ownerLinks, projectRef, project, actorID); err != nil {
+		admission, err := readCurrentGitHubProjectMember(txCtx, tx, *s.ownerLinks, projectRef, project, actorID, configuredBusinessMode(s))
+		if err != nil {
 			return ErrSharedProjectUnauthorized
 		}
-		result = GitHubProjectAccess{SpaceID: locator.SpaceID, SharedProjectID: locator.ProjectID, Binding: *b}
+		if err := verifyGitHubAdmissionSource(txCtx, tx, admission, project); err != nil {
+			return err
+		}
+		var activityScope *GitHubActivityScope
+		if admission.Version == 2 && admission.Product == BusinessProjectProductID && s.business != nil &&
+			admission.Mode == string(s.business.Mode()) && admission.PayerID == locator.SpaceID && admission.ServiceID == BusinessProjectServiceID {
+			activityScope = &GitHubActivityScope{SpaceID: locator.SpaceID, ProjectID: locator.ProjectID}
+		}
+		result = GitHubProjectAccess{SpaceID: locator.SpaceID, SharedProjectID: locator.ProjectID, Binding: *b, ActivityScope: activityScope}
 		return nil
 	})
 	return result, err
+}
+
+func configuredBusinessMode(s *SharedProjectService) string {
+	if s != nil && s.business != nil {
+		return string(s.business.Mode())
+	}
+	return ""
 }

@@ -335,7 +335,7 @@ func TestGitHubProjectReadRequiresReadyLocatorAndCurrentLinkedContact(t *testing
 		t.Fatal(err)
 	}
 	access, err := service.ResolveGitHubProject(context.Background(), "actor", 123, "owner", "repo", "datatug")
-	if err != nil || access.SharedProjectID != result.SharedProjectID || access.SpaceID != "space" {
+	if err != nil || access.SharedProjectID != result.SharedProjectID || access.SpaceID != "space" || access.ActivityScope != nil {
 		t.Fatalf("owner read %+v: %v", access, err)
 	}
 	ai, err := service.ReadGitHubProjectAIEligibility(context.Background(), "actor", 123, "owner", "repo", "datatug")

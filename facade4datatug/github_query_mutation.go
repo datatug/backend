@@ -242,7 +242,7 @@ func (s *SharedProjectService) verifyGitHubQueryCandidateGrant(ctx context.Conte
 		return ErrSharedProjectUnauthorized
 	}
 	ref := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(access.SpaceID), ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: access.SharedProjectID}}
-	admission, err := readCurrentProjectMember(ctx, tx, *s.ownerLinks, ref, project, actorID)
+	admission, err := readCurrentGitHubProjectMember(ctx, tx, *s.ownerLinks, ref, project, actorID, configuredBusinessMode(s))
 	if err != nil {
 		return err
 	}
