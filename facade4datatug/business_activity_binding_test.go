@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
@@ -46,7 +47,7 @@ func (tx malformedBusinessActivityGraphTx) Get(ctx context.Context, r record.Rec
 	return nil
 }
 
-func newBusinessActivityFixture(t *testing.T, actorID string) (dal.DB, contract4linkage.RelationshipEntityRef, contract4linkage.RelationshipEntityRef, *NativeBusinessActivityBindingReader, *businessCurrentServiceReader, *contract4paymentus.ServiceInitialServiceStart) {
+func newBusinessActivityFixture(t *testing.T, actorID string, githubProject ...bool) (dal.DB, contract4linkage.RelationshipEntityRef, contract4linkage.RelationshipEntityRef, *NativeBusinessActivityBindingReader, *businessCurrentServiceReader, *contract4paymentus.ServiceInitialServiceStart) {
 	t.Helper()
 	db := sneatcoretesting.NewMemoryDB()
 	seedPaidOwnerContact(t, db, "space")
@@ -66,22 +67,34 @@ func newBusinessActivityFixture(t *testing.T, actorID string) (dal.DB, contract4
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := sharedCommand()
-	command.BillingIntent = BillingIntentSpaceBusiness
-	created, err := service.Create(context.Background(), command)
-	if err != nil {
-		t.Fatal(err)
+	const spaceID = "space"
+	var projectRef contract4linkage.RelationshipEntityRef
+	if len(githubProject) > 0 && githubProject[0] {
+		command := githubCommand()
+		command.BillingIntent = BillingIntentSpaceBusiness
+		created, err := service.CreateGitHubProject(context.Background(), command, githubRepo())
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectRef = projectFixtureRef(created.SpaceID, created.SharedProjectID)
+	} else {
+		command := sharedCommand()
+		command.BillingIntent = BillingIntentSpaceBusiness
+		created, err := service.Create(context.Background(), command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectRef = projectFixtureRef(created.SpaceID, created.ProjectID)
 	}
-	projectRef := projectFixtureRef(created.SpaceID, created.ProjectID)
-	contactRef := contactFixtureRef(created.SpaceID, "external-contact")
+	contactRef := contactFixtureRef(spaceID, "external-contact")
 	seedProjectContact(t, db, contactRef, actorID, true)
 	linkActivityContact(t, db, projectRef, contactRef, string(models4datatug.ProjectRoleViewer))
 
 	scope := contract4paymentus.ServicePurchaseScope{
-		Mode: contract4paymentus.ModeLive, SpaceID: created.SpaceID, ServiceID: BusinessProjectServiceID,
+		Mode: contract4paymentus.ModeLive, SpaceID: spaceID, ServiceID: BusinessProjectServiceID,
 	}
 	anchor := &contract4paymentus.ServiceInitialServiceStart{
-		Version: 1, Scope: scope, PayerID: created.SpaceID, InitiatingActorID: "original-buyer",
+		Version: 1, Scope: scope, PayerID: spaceID, InitiatingActorID: "original-buyer",
 		LineageID: "initial-lineage", QuoteID: "initial-quote", QuoteFingerprint: "initial-fingerprint",
 		ProviderAccountID: "provider-account", CustomerID: "original-customer", SessionID: "original-session",
 		SubscriptionID: "original-subscription", InvoiceID: "initial-invoice", InvoiceLineID: "initial-line",
@@ -92,8 +105,8 @@ func newBusinessActivityFixture(t *testing.T, actorID string) (dal.DB, contract4
 		ObservedAtUTC:       time.Date(2026, 10, 1, 9, 31, 0, 0, time.UTC),
 	}
 	usageScope := contract4paymentus.UsageScope{
-		Mode: scope.Mode, SpaceID: created.SpaceID, ProductID: BusinessProjectProductID,
-		PayerID: created.SpaceID, ServiceID: BusinessProjectServiceID,
+		Mode: scope.Mode, SpaceID: spaceID, ProductID: BusinessProjectProductID,
+		PayerID: spaceID, ServiceID: BusinessProjectServiceID,
 	}
 	periods := &businessUsagePeriodStateReader{states: make(map[contract4paymentus.UsagePeriodRef]contract4paymentus.UsagePeriodState)}
 	period, err := contract4paymentus.UsagePeriodForAnchor(usageScope, contract4paymentus.DataTugBusinessUsagePricing(), anchor.AnchorUTC, sharedTestTime)
@@ -101,7 +114,7 @@ func newBusinessActivityFixture(t *testing.T, actorID string) (dal.DB, contract4
 		t.Fatal(err)
 	}
 	periods.states[period.Ref] = contract4paymentus.UsagePeriodState{Snapshot: period, PayerBinding: contract4paymentus.UsagePeriodPayerBinding{
-		Digest: strings.Repeat("a", 64), Scope: period.Ref.Scope, PayerSpaceID: created.SpaceID,
+		Digest: strings.Repeat("a", 64), Scope: period.Ref.Scope, PayerSpaceID: spaceID,
 		AccountKind: BusinessProjectAccountKind, OwnerFamily: BusinessProjectOwnerFamily, ProductID: BusinessProjectProductID,
 		ProviderAccountID: "provider-account", CustomerID: "original-customer", LineageID: "initial-lineage",
 	}}
@@ -133,6 +146,58 @@ func newBusinessActivityFixture(t *testing.T, actorID string) (dal.DB, contract4
 		t.Fatal(err)
 	}
 	return db, projectRef, contactRef, reader, currentReader, anchor
+}
+
+func TestBusinessGitHubMetadataSupportsNativeActivityIssueAndReport(t *testing.T) {
+	db, projectRef, _, binding, _, anchor := newBusinessActivityFixture(t, "external-uid", true)
+	usageScope := contract4paymentus.UsageScope{
+		Mode: contract4paymentus.ModeLive, SpaceID: string(projectRef.SpaceID), ProductID: BusinessProjectProductID,
+		PayerID: string(projectRef.SpaceID), ServiceID: BusinessProjectServiceID,
+	}
+	period, err := contract4paymentus.UsagePeriodForAnchor(usageScope, contract4paymentus.DataTugBusinessUsagePricing(), anchor.AnchorUTC, sharedTestTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(context.Background(), queryActivityAuthorityContextKey{}, true)
+	ledger, err := subscriptions.NewDalgoUsageLedger(db, queryActivityTestPeriodAuthority{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Open(ctx, period); err != nil {
+		t.Fatalf("open activity period: %v", err)
+	}
+	checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(period.Ref)
+	*checkpoint = models4datatug.QueryActivityPeriodCheckpoint{
+		Version: 1, Period: period.Ref, Snapshot: period, AnchorUTC: anchor.AnchorUTC,
+		AnchorProofDigest: strings.Repeat("b", 64), State: models4datatug.QueryActivityCheckpointReady,
+		UpdatedAtUTC: sharedTestTime,
+	}
+	if err := checkpoint.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatalf("seed ready activity checkpoint: %v", err)
+	}
+	inbox, err := subscriptions.NewDalgoUsageCorrectionInbox(db, queryActivityTestPeriodAuthority{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity, err := NewQueryActivityService(contract4paymentus.ModeLive, db, binding, ledger, inbox, func() time.Time { return sharedTestTime })
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := activity.IssueContext(ctx, "external-uid", string(projectRef.SpaceID), projectRef.ItemRef.ItemID)
+	if err != nil || issued.ContextID == "" {
+		t.Fatalf("registered GitHub Business activity context %+v: %v", issued, err)
+	}
+	reported, err := activity.Report(ctx, "external-uid", string(projectRef.SpaceID), QueryActivityReport{
+		ContextID: issued.ContextID, OperationID: "github-query-run-1", Kind: models4datatug.QueryActivityExecutionDispatched,
+	})
+	if err != nil || !reported.Accepted || reported.ReceiptID == "" {
+		t.Fatalf("registered GitHub Business activity report %+v: %v", reported, err)
+	}
 }
 
 func linkActivityContact(t *testing.T, db dal.DB, projectRef, contactRef contract4linkage.RelationshipEntityRef, role string) {

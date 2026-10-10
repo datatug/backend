@@ -150,6 +150,36 @@ func TestGitHubSharedReceiptBindsRepositoryBranchHeadAndTemplate(t *testing.T) {
 	}
 }
 
+func TestGitHubSharedReceiptAllowsTestOnlyForBusinessV2(t *testing.T) {
+	source := GitHubCreateSource{
+		Binding:      GitHubProjectBinding{RepositoryID: 123, Owner: "owner", Name: "repo", Folder: "datatug", Branch: "feature/work"},
+		ExpectedHead: "abc", TemplateID: "demo-project-1", TemplateCommit: "template-commit",
+	}
+	receipt := SharedProjectCreateReceipt{
+		Version: 2, ActorID: "actor", SpaceID: "space", CommandID: "op", Title: "Queries", ProjectID: "project",
+		PayerID: "space", Mode: "test", Product: "datatug-business-usage", GitHub: &source,
+		CreatedAt: time.Date(2026, 10, 7, 14, 0, 0, 0, time.UTC),
+	}
+	receipt.RequestDigest = GitHubSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product, source)
+	if err := receipt.Validate(); err != nil {
+		t.Fatalf("TEST Business GitHub receipt rejected: %v", err)
+	}
+
+	// TEST remains unavailable to the Pro v1 product even when all other
+	// receipt fields and the digest are internally consistent.
+	receipt.Product, receipt.PayerID = "datatug", "payer"
+	receipt.RequestDigest = GitHubSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product, source)
+	if err := receipt.Validate(); err == nil {
+		t.Fatal("TEST Pro GitHub receipt accepted")
+	}
+
+	receipt.Product, receipt.PayerID = "datatug-business-usage", "other-space"
+	receipt.RequestDigest = GitHubSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product, source)
+	if err := receipt.Validate(); err == nil {
+		t.Fatal("cross-Space Business TEST GitHub receipt accepted")
+	}
+}
+
 func TestNewGithubProjectIDMatchesClientReferenceContract(t *testing.T) {
 	if got, want := NewGithubProjectID("acme", "warehouse", "teams/analytics"), "warehouse@acme@teams/analytics"; got != want {
 		t.Fatalf("NewGithubProjectID() = %q, want %q", got, want)

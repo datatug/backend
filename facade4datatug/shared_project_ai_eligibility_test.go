@@ -136,7 +136,13 @@ func TestUnifiedBusinessAdmissionCannotInheritProAIWhenPayerIDsCoincide(t *testi
 			} else {
 				eligibility, err = service.ReadSharedProjectAIEligibility(context.Background(), "actor", "personal-1", projectID)
 			}
-			if !errors.Is(err, ErrProjectAIEligibilityUnavailable) || eligibility.AIAllowed || eligibility.Reason != "" || proof.personalCalls != 0 || proof.ownerReadCalls != 0 {
+			wantError := ErrProjectAIEligibilityUnavailable
+			if github {
+				// GitHub capabilities remain readable for Business, while the
+				// unsupported Business AI entitlement stays explicitly disabled.
+				wantError = nil
+			}
+			if (wantError == nil && err != nil) || (wantError != nil && !errors.Is(err, wantError)) || eligibility.AIAllowed || eligibility.Reason != "" || proof.personalCalls != 0 || proof.ownerReadCalls != 0 {
 				t.Fatalf("Business admission inherited Pro AI or reached sponsor authority: result=%+v proof=%d/%d err=%v", eligibility, proof.personalCalls, proof.ownerReadCalls, err)
 			}
 		})

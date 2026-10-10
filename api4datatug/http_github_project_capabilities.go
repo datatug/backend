@@ -36,7 +36,7 @@ func httpGetGitHubProjectCapabilities(options GitHubProjectRouteOptions) http.Ha
 			sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		selected, client, _, err := authorizeRegisteredGitHubProject(ctx, options, actorID, repo, owner, folder)
+		selected, client, access, err := authorizeRegisteredGitHubProject(ctx, options, actorID, repo, owner, folder)
 		if err != nil {
 			githubReadError(w, err)
 			return
@@ -48,8 +48,9 @@ func httpGetGitHubProjectCapabilities(options GitHubProjectRouteOptions) http.Ha
 		}
 		result := struct {
 			dto.ProjectCapabilities
-			ProjectAI facade4datatug.ProjectAIEligibility `json:"projectAI"`
-		}{ProjectCapabilities: dto.ProjectCapabilities{QueryRead: true, Branches: true}, ProjectAI: projectAI}
+			ProjectAI     facade4datatug.ProjectAIEligibility `json:"projectAI"`
+			ActivityScope *facade4datatug.GitHubActivityScope `json:"activityScope,omitempty"`
+		}{ProjectCapabilities: dto.ProjectCapabilities{QueryRead: true, Branches: true}, ProjectAI: projectAI, ActivityScope: access.ActivityScope}
 		if client.Scope().Permission == githubauth4datatug.RepositoryWrite {
 			_, err = options.service().AuthorizeGitHubProjectWrite(ctx, actorID, selected.ID, owner, repo, folder)
 			result.QuerySave = err == nil

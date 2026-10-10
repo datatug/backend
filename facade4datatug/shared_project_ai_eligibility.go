@@ -39,7 +39,7 @@ func (s *SharedProjectService) ReadSharedProjectAIEligibility(ctx context.Contex
 // immutable GitHub locator. The HTTP layer separately obtains fresh GitHub
 // read permission for the exact repository before calling this method.
 func (s *SharedProjectService) ReadGitHubProjectAIEligibility(ctx context.Context, actorID string, repositoryID int64, owner, name, folder string) (ProjectAIEligibility, error) {
-	if s == nil || s.paid == nil || s.ownerLinks == nil || sharedProjectPortAbsent(s.ownerLinks.contacts) || sharedProjectPortAbsent(s.db) || s.now == nil || sharedProjectPortAbsent(ctx) || actorID == "" || repositoryID < 1 || owner == "" || name == "" || folder == "" {
+	if s == nil || (s.paid == nil && s.business == nil) || s.ownerLinks == nil || sharedProjectPortAbsent(s.ownerLinks.contacts) || sharedProjectPortAbsent(s.db) || s.now == nil || sharedProjectPortAbsent(ctx) || actorID == "" || repositoryID < 1 || owner == "" || name == "" || folder == "" {
 		return ProjectAIEligibility{}, ErrProjectAIEligibilityUnavailable
 	}
 	at := s.now().UTC()
@@ -64,12 +64,26 @@ func (s *SharedProjectService) ReadGitHubProjectAIEligibility(ctx context.Contex
 			return ErrSharedProjectUnauthorized
 		}
 		ref := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(locator.SpaceID), ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: locator.ProjectID}}
-		admission, err := readCurrentProjectMember(txCtx, tx, *s.ownerLinks, ref, project, actorID)
+		admission, err := readCurrentGitHubProjectMember(txCtx, tx, *s.ownerLinks, ref, project, actorID, configuredBusinessMode(s))
 		if err != nil {
 			return err
 		}
 		if err := verifyGitHubAdmissionSource(txCtx, tx, admission, project); err != nil {
 			return err
+		}
+		if admission.Version == 2 && admission.Product == BusinessProjectProductID {
+			if s.business == nil || admission.Mode != string(s.business.Mode()) || admission.PayerID != admission.SpaceID || admission.ServiceID != BusinessProjectServiceID {
+				return ErrProjectAIEligibilityUnavailable
+			}
+			// Business project membership enables query use, but no Business AI
+			// entitlement has been configured. Keep capabilities readable and AI
+			// explicitly disabled instead of routing TEST admissions through Pro's
+			// LIVE-only sponsor reader.
+			result = ProjectAIEligibility{}
+			return nil
+		}
+		if s.paid == nil {
+			return ErrProjectAIEligibilityUnavailable
 		}
 		result, err = s.projectAIEligibilityForAdmission(txCtx, tx, *s.paid, admission, at)
 		return err
@@ -133,10 +147,18 @@ func (s *SharedProjectService) projectAIEligibilityForAdmission(ctx context.Cont
 }
 
 func readCurrentProjectMember(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID string) (*models4datatug.ProjectAdmission, error) {
+	return readCurrentProjectMemberForBusinessMode(ctx, tx, links, ref, project, actorID, "live")
+}
+
+func readCurrentGitHubProjectMember(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID, businessMode string) (*models4datatug.ProjectAdmission, error) {
+	return readCurrentProjectMemberForBusinessMode(ctx, tx, links, ref, project, actorID, businessMode)
+}
+
+func readCurrentProjectMemberForBusinessMode(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID, businessMode string) (*models4datatug.ProjectAdmission, error) {
 	if actorID == "" || project == nil || project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 || sharedProjectPortAbsent(links.contacts) {
 		return nil, ErrSharedProjectUnauthorized
 	}
-	admission, err := readLinkedProjectAdmission(ctx, tx, ref, project)
+	admission, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, ref, project, businessMode)
 	if err != nil || admission == nil {
 		return nil, ErrProjectAIEligibilityUnavailable
 	}

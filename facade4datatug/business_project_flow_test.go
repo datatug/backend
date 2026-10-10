@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
@@ -226,6 +227,100 @@ func TestBusinessGitHubCloneAndQueryWriteRecheckCurrentSpacePayer(t *testing.T) 
 	}
 	if _, err := service.AuthorizeGitHubProjectWrite(context.Background(), "actor", 123, "owner", "repo", "datatug"); !errors.Is(err, ErrBusinessServiceEnded) {
 		t.Fatalf("refunded base allowed hosted project access: %v", err)
+	}
+}
+
+func TestBusinessTestGitHubReadWriteAndActivityScopeUseConfiguredMode(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	seedPaidOwnerContact(t, db, "space")
+	access := validPaymentusBusinessAccess(sharedTestTime)
+	access.Scope.Mode = contract4paymentus.ModeTest
+	access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
+	reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+	clock := advancingBusinessClock()
+	service, err := NewBusinessSharedProjectService(db, &sharedCounterIDs{}, &sharedAuthority{}, clock, BusinessSharedProjectOptions{
+		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest},
+		ServiceReader: reader, ContactLinks: paidFixtureOwnerLinks(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.business.now = clock
+	command := githubCommand()
+	if err := command.Validate(); err != nil {
+		t.Fatalf("invalid TEST GitHub fixture: %v", err)
+	}
+	repo := githubRepo()
+	if service == nil || service.business == nil || service.ownerLinks == nil || sharedProjectPortAbsent(repo) {
+		t.Fatalf("invalid service fixture: service=%v business=%v ownerLinks=%v repoAbsent=%v", service != nil, service != nil && service.business != nil, service != nil && service.ownerLinks != nil, sharedProjectPortAbsent(repo))
+	}
+	created, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil {
+		t.Fatalf("TEST Business GitHub project create: %v", err)
+	}
+	resolved, err := service.ResolveGitHubProject(context.Background(), "actor", 123, "owner", "repo", "datatug")
+	if err != nil || resolved.SpaceID != "space" || resolved.SharedProjectID != created.SharedProjectID {
+		t.Fatalf("TEST Business project read %+v: %v", resolved, err)
+	}
+	if resolved.ActivityScope == nil || resolved.ActivityScope.SpaceID != "space" || resolved.ActivityScope.ProjectID != created.SharedProjectID {
+		t.Fatalf("registered Business v2 project did not expose canonical activity scope: %+v", resolved.ActivityScope)
+	}
+	if _, err := service.AuthorizeGitHubProjectWrite(context.Background(), "actor", 123, "owner", "repo", "datatug"); err != nil {
+		t.Fatalf("TEST Business write authorization: %v", err)
+	}
+	queryRepo := &fakeGitHubQueryRepo{scope: GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 123, Owner: "owner", Name: "repo", Permission: "write"}, head: createNewHead}
+	request := querySaveRequest()
+	request.OperationID = "test-save"
+	if _, err := service.SaveGitHubQuery(context.Background(), "actor", 123, "owner", "repo", "datatug", request, queryRepo); err != nil || queryRepo.commits != 1 {
+		t.Fatalf("TEST Business query save commits=%d err=%v", queryRepo.commits, err)
+	}
+	ai, err := service.ReadGitHubProjectAIEligibility(context.Background(), "actor", 123, "owner", "repo", "datatug")
+	if err != nil || ai.AIAllowed {
+		t.Fatalf("Business TEST capabilities should remain readable with AI disabled: %+v %v", ai, err)
+	}
+
+	// A fixed LIVE Business service cannot validate this TEST admission, even
+	// though a Pro v1 admission would continue to be read as LIVE.
+	live := &SharedProjectService{db: db, ownerLinks: service.ownerLinks, now: func() time.Time { return sharedTestTime }, business: &BusinessProjectAccessVerifier{
+		reader: &businessCurrentServiceReader{access: validPaymentusBusinessAccess(sharedTestTime), mode: contract4paymentus.ModeLive},
+		policy: BusinessProjectAccessPolicy{GrantVersion: "business-project-live-v1", Mode: contract4paymentus.ModeLive},
+		mode:   contract4paymentus.ModeLive, now: func() time.Time { return sharedTestTime },
+	}}
+	if _, err := live.ResolveGitHubProject(context.Background(), "actor", 123, "owner", "repo", "datatug"); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("LIVE Business service accepted TEST project admission: %v", err)
+	}
+	queryRepo = &fakeGitHubQueryRepo{scope: GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 123, Owner: "owner", Name: "repo", Permission: "write"}, head: createNewHead}
+	prepared := false
+	queryRepo.onPrepare = func() { prepared = true }
+	request = querySaveRequest()
+	request.OperationID = "cross-mode-save"
+	if _, err := live.SaveGitHubQuery(context.Background(), "actor", 123, "owner", "repo", "datatug", request, queryRepo); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("LIVE Business service accepted TEST query save: %v", err)
+	}
+	if prepared || queryRepo.commits != 0 {
+		t.Fatalf("cross-mode query save reached provider callbacks: prepared=%v commits=%d", prepared, queryRepo.commits)
+	}
+	withoutBusinessVerifier := &SharedProjectService{db: db, ownerLinks: service.ownerLinks}
+	if _, err := withoutBusinessVerifier.ResolveGitHubProject(context.Background(), "actor", 123, "owner", "repo", "datatug"); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("unconfigured GitHub service inferred TEST Business mode: %v", err)
+	}
+
+	// Corruption in the immutable create receipt must not silently remap a
+	// locator to another provider project, even when its current project record
+	// and contact links otherwise look valid.
+	receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord("space", command.OperationID)
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Get(ctx, receiptRecord); err != nil {
+			return err
+		}
+		source := *receipt.GitHub
+		source.Binding.Name = "other-repo"
+		return tx.Update(ctx, receiptRecord.Key(), []update.Update{update.ByFieldPath([]string{"github"}, source)})
+	}); err != nil {
+		t.Fatalf("simulate immutable receipt corruption: %v", err)
+	}
+	if _, err := service.ResolveGitHubProject(context.Background(), "actor", 123, "owner", "repo", "datatug"); err == nil {
+		t.Fatal("corrupt receipt/project binding was accepted")
 	}
 }
 
