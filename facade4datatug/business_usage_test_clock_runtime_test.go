@@ -38,11 +38,14 @@ func TestBusinessUsageTestClockScopedPortsRejectNilReceiver(t *testing.T) {
 	}{
 		{"issue context", func() error { _, err := runtime.IssueContext(ctx, "actor", "space", "project"); return err }},
 		{"report", func() error { _, err := runtime.Report(ctx, "actor", "space", QueryActivityReport{}); return err }},
+		{"drain", func() error { _, err := runtime.Drain(ctx, "space", QueryActivityDrainRequest{Limit: 1}); return err }},
 		{"open current", func() error { _, err := runtime.OpenCurrent(ctx, "space"); return err }},
 		{"close due", func() error { _, err := runtime.CloseDue(ctx, ref); return err }},
+		{"read period", func() error { _, err := runtime.ReadPeriod(ctx, ref); return err }},
 		{"prepare invoice", func() error { _, err := runtime.PrepareInvoice(ctx, ref); return err }},
 		{"process invoice", func() error { _, err := runtime.ProcessInvoice(ctx, ref); return err }},
 		{"read invoice", func() error { _, err := runtime.ReadInvoice(ctx, ref); return err }},
+		{"replay invoice event", func() error { return runtime.ReplayPendingInvoicePaid(ctx, "space", "evt_test", nil) }},
 	}
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {
@@ -72,11 +75,17 @@ func TestBusinessUsageTestClockScopedPortsRejectForeignSpaceBeforeRuntime(t *tes
 			_, err := runtime.Report(ctx, "actor", "foreign-space", QueryActivityReport{})
 			return err
 		}},
+		{"drain", func() error {
+			_, err := runtime.Drain(ctx, "foreign-space", QueryActivityDrainRequest{Limit: 1})
+			return err
+		}},
 		{"open current", func() error { _, err := runtime.OpenCurrent(ctx, "foreign-space"); return err }},
 		{"close due", func() error { _, err := runtime.CloseDue(ctx, ref); return err }},
+		{"read period", func() error { _, err := runtime.ReadPeriod(ctx, ref); return err }},
 		{"prepare invoice", func() error { _, err := runtime.PrepareInvoice(ctx, ref); return err }},
 		{"process invoice", func() error { _, err := runtime.ProcessInvoice(ctx, ref); return err }},
 		{"read invoice", func() error { _, err := runtime.ReadInvoice(ctx, ref); return err }},
+		{"replay invoice event", func() error { return runtime.ReplayPendingInvoicePaid(ctx, "foreign-space", "evt_test", nil) }},
 	}
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {
@@ -103,6 +112,10 @@ func TestBusinessUsageTestClockPeriodPortsRejectMalformedOrForeignRefs(t *testin
 		name string
 		call func(*BusinessUsageTestClockRuntime, contract4paymentus.UsagePeriodRef) error
 	}{
+		{"read period", func(runtime *BusinessUsageTestClockRuntime, ref contract4paymentus.UsagePeriodRef) error {
+			_, err := runtime.ReadPeriod(context.Background(), ref)
+			return err
+		}},
 		{"close due", func(runtime *BusinessUsageTestClockRuntime, ref contract4paymentus.UsagePeriodRef) error {
 			_, err := runtime.CloseDue(context.Background(), ref)
 			return err
@@ -154,6 +167,50 @@ func TestBusinessUsageTestClockRefreshRejectsMissingScopeAndCapability(t *testin
 		t.Run(check.name, func(t *testing.T) {
 			if err := check.runtime.refresh(check.ctx, check.spaceID); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
 				t.Fatalf("refresh error = %v, want unavailable", err)
+			}
+		})
+	}
+}
+
+func TestBusinessUsageTestClockDrainAndReplayRejectInvalidInputsBeforeRefresh(t *testing.T) {
+	runtime := &BusinessUsageTestClockRuntime{
+		runtime: &BusinessUsageRuntime{activity: &QueryActivityService{}},
+		clock:   &contract4paymentus.ServiceTestClockCapability{},
+		spaceID: "business-space",
+	}
+	var nilContext context.Context
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"nil drain context", func() error {
+			_, err := runtime.Drain(nilContext, "business-space", QueryActivityDrainRequest{Limit: 1})
+			return err
+		}},
+		{"zero drain limit", func() error {
+			_, err := runtime.Drain(context.Background(), "business-space", QueryActivityDrainRequest{})
+			return err
+		}},
+		{"oversized drain limit", func() error {
+			_, err := runtime.Drain(context.Background(), "business-space", QueryActivityDrainRequest{Limit: QueryActivityMaxDrainBatchSize + 1})
+			return err
+		}},
+		{"malformed drain cursor", func() error {
+			_, err := runtime.Drain(context.Background(), "business-space", QueryActivityDrainRequest{Limit: 1, AfterID: "not-a-cursor"})
+			return err
+		}},
+		{"nil replay context", func() error { return runtime.ReplayPendingInvoicePaid(nilContext, "business-space", "evt_test", nil) }},
+		{"empty replay event", func() error { return runtime.ReplayPendingInvoicePaid(context.Background(), "business-space", "", nil) }},
+		{"padded replay event", func() error {
+			return runtime.ReplayPendingInvoicePaid(context.Background(), "business-space", " evt_test ", nil)
+		}},
+		{"invalid replay event", func() error {
+			return runtime.ReplayPendingInvoicePaid(context.Background(), "business-space", "evt/test", nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+				t.Fatalf("invalid input error = %v, want unavailable before capability refresh", err)
 			}
 		})
 	}

@@ -48,6 +48,7 @@ type BusinessUsageRuntimeOptions struct {
 type BusinessUsageRuntime struct {
 	Access         *BusinessProjectAccessVerifier
 	Activity       *BusinessQueryActivityService
+	activity       *QueryActivityService
 	Periods        *BusinessUsagePeriodService
 	Invoices       contract4paymentus.UsageInvoiceService
 	Worker         *BusinessUsageLifecycleWorker
@@ -156,7 +157,7 @@ func newBusinessUsageRuntime(options BusinessUsageRuntimeOptions) (*BusinessUsag
 	}
 	return &BusinessUsageRuntime{
 		Access: access, Activity: activityRoutes, Periods: periods, Invoices: invoices,
-		Worker: worker, Ledger: ledger, PeriodReader: periodReader, PayerAuthority: payerAuthority,
+		Worker: worker, Ledger: ledger, PeriodReader: periodReader, PayerAuthority: payerAuthority, activity: activity,
 	}, nil
 }
 

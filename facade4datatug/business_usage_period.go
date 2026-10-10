@@ -408,6 +408,72 @@ func (s *BusinessUsagePeriodService) OpenCurrent(ctx context.Context, spaceID st
 	return s.openCurrent(ctx, spaceID, nil)
 }
 
+// readPeriod returns a validated native period whose DataTug checkpoint proves
+// the original Business start and confirms the accepted activity has drained.
+// It is intentionally historical: reading a closed period does not reacquire
+// current paid access.
+func (s *BusinessUsagePeriodService) readPeriod(ctx context.Context, ref contract4paymentus.UsagePeriodRef) (contract4paymentus.UsagePeriodState, error) {
+	var result contract4paymentus.UsagePeriodState
+	if s == nil || ctx == nil || sharedProjectPortAbsent(s.db) || sharedProjectPortAbsent(s.authority) ||
+		sharedProjectPortAbsent(s.periods) || !validBusinessUsageRef(ref) || ref.Scope.Mode != s.authority.mode {
+		return result, ErrBusinessUsagePeriodUnavailable
+	}
+	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		checkpoint, err := readBusinessUsageCheckpoint(txCtx, tx, ref)
+		if err != nil {
+			return err
+		}
+		if checkpoint.Validate() != nil || checkpoint.Period != ref ||
+			(checkpoint.State != models4datatug.QueryActivityCheckpointReady &&
+				checkpoint.State != models4datatug.QueryActivityCheckpointClosing &&
+				checkpoint.State != models4datatug.QueryActivityCheckpointClosed) ||
+			checkpoint.DeliveredThrough != checkpoint.AcceptedCount {
+			return ErrBusinessUsagePeriodUnavailable
+		}
+		initial, err := s.authority.readInitialStart(txCtx, tx, ref.Scope.SpaceID)
+		if err != nil || !validBusinessInitialServiceStart(initial, contract4paymentus.ServicePurchaseScope{
+			Mode: ref.Scope.Mode, SpaceID: ref.Scope.SpaceID, ServiceID: BusinessProjectServiceID,
+		}) || !usagePeriodMatchesOriginalStart(checkpoint.Snapshot, initial) ||
+			checkpoint.AnchorUTC != models4datatug.CanonicalQueryActivityTime(initial.AnchorUTC) ||
+			checkpoint.AnchorProofDigest != businessInitialStartDigest(initial) {
+			return ErrBusinessUsagePeriodUnavailable
+		}
+		state, err := s.periods.ReadPeriod(txCtx, tx, ref)
+		if err != nil {
+			return err
+		}
+		if state.Snapshot != checkpoint.Snapshot || state.DistinctMAU != checkpoint.AcceptedCount {
+			return ErrBusinessUsagePeriodUnavailable
+		}
+		switch checkpoint.State {
+		case models4datatug.QueryActivityCheckpointReady:
+			if state.Closed {
+				return ErrBusinessUsagePeriodUnavailable
+			}
+		case models4datatug.QueryActivityCheckpointClosing:
+			if state.Closed && !businessUsagePeriodClosureMatches(state, checkpoint) {
+				return ErrBusinessUsagePeriodUnavailable
+			}
+		case models4datatug.QueryActivityCheckpointClosed:
+			if !state.Closed || !businessUsagePeriodClosureMatches(state, checkpoint) ||
+				checkpoint.DeliveredThrough != checkpoint.AcceptedCount {
+				return ErrBusinessUsagePeriodUnavailable
+			}
+		}
+		result = state
+		return nil
+	})
+	if err != nil {
+		return contract4paymentus.UsagePeriodState{}, err
+	}
+	return result, nil
+}
+
+func businessUsagePeriodClosureMatches(state contract4paymentus.UsagePeriodState, checkpoint *models4datatug.QueryActivityPeriodCheckpoint) bool {
+	return checkpoint != nil && state.Closure.Period == checkpoint.Snapshot &&
+		state.Closure.Request == checkpoint.CloseRequest && state.Closure.DistinctMAU == checkpoint.AcceptedCount
+}
+
 // ResumeOpening recovers an Opening checkpoint without granting current access.
 // If the native Open never committed, it may retry only while the exact same
 // anchored period is still current and independently authorized.

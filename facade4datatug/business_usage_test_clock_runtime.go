@@ -2,6 +2,7 @@ package facade4datatug
 
 import (
 	"context"
+	"strings"
 
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
@@ -21,7 +22,8 @@ type BusinessUsageTestClockRuntime struct {
 func NewBusinessUsageTestClockRuntime(options BusinessUsageRuntimeOptions, clock *contract4paymentus.ServiceTestClockCapability, spaceID string) (*BusinessUsageTestClockRuntime, error) {
 	if options.Mode != contract4paymentus.ModeTest || clock == nil || clock.Mode() != contract4paymentus.ModeTest ||
 		!validBusinessUsageRuntimePolicyScope(clock.Scope()) || clock.Scope().SpaceID != spaceID ||
-		models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil || options.CurrentService == nil || options.CurrentService.Mode() != contract4paymentus.ModeTest {
+		models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil || options.CurrentService == nil || options.CurrentService.Mode() != contract4paymentus.ModeTest ||
+		!clock.MatchesDatabase(options.DB) {
 		return nil, ErrBusinessUsageRuntimeUnavailable
 	}
 	bound, ok := options.CurrentService.(interface {
@@ -53,6 +55,24 @@ func (r *BusinessUsageTestClockRuntime) Report(ctx context.Context, actorID, spa
 		return QueryActivityReportResult{}, err
 	}
 	return r.runtime.Activity.Report(ctx, actorID, spaceID, request)
+}
+
+// Drain delivers one bounded page from this Space's native activity outbox.
+// It never invokes the global lifecycle worker or scans another Space.
+func (r *BusinessUsageTestClockRuntime) Drain(ctx context.Context, spaceID string, request QueryActivityDrainRequest) (QueryActivityDrainResult, error) {
+	var result QueryActivityDrainResult
+	if r == nil || ctx == nil || r.runtime == nil || r.runtime.activity == nil || spaceID != r.spaceID ||
+		models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil || request.Limit < 1 || request.Limit > QueryActivityMaxDrainBatchSize ||
+		!validQueryActivityDrainCursor(request.AfterID) {
+		return result, ErrBusinessUsageRuntimeUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if err := r.refresh(ctx, spaceID); err != nil {
+		return result, err
+	}
+	return r.runtime.activity.Drain(ctx, spaceID, request)
 }
 
 func (r *BusinessUsageTestClockRuntime) OpenCurrent(ctx context.Context, spaceID string) (contract4paymentus.UsagePeriodSnapshot, error) {
@@ -90,6 +110,54 @@ func (r *BusinessUsageTestClockRuntime) ReadInvoice(ctx context.Context, ref con
 	return r.runtime.Invoices.Read(ctx, ref)
 }
 
+// ReadPeriod returns only the native verified ledger state for this exact
+// TEST Space. The period service validates its original anchor and checkpoint
+// in one read-only transaction; it does not reacquire current paid access.
+func (r *BusinessUsageTestClockRuntime) ReadPeriod(ctx context.Context, ref contract4paymentus.UsagePeriodRef) (contract4paymentus.UsagePeriodState, error) {
+	var result contract4paymentus.UsagePeriodState
+	if r == nil || r.runtime == nil || r.runtime.Periods == nil {
+		return result, ErrBusinessUsageRuntimeUnavailable
+	}
+	if err := r.refreshRef(ctx, ref); err != nil {
+		return result, err
+	}
+	return r.runtime.Periods.readPeriod(ctx, ref)
+}
+
+// ReplayPendingInvoicePaid retries one previously verified signed invoice
+// event through Paymentus' opaque capability-bound invoice replay. The signed
+// service constructs its native router internally; this wrapper never exposes
+// or mutates that router.
+func (r *BusinessUsageTestClockRuntime) ReplayPendingInvoicePaid(ctx context.Context, spaceID, eventID string, signed *contract4paymentus.ServiceSignedEventService) error {
+	if r == nil || ctx == nil || signed == nil || spaceID != r.spaceID ||
+		models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil || !validBusinessUsageEventID(eventID) {
+		return ErrBusinessUsageRuntimeUnavailable
+	}
+	if r.runtime == nil || r.runtime.Invoices == nil {
+		return ErrBusinessUsageRuntimeUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.refresh(ctx, spaceID); err != nil {
+		return err
+	}
+	return signed.ReplayPendingUsageInvoiceEventWithInvoices(ctx, r.clock, eventID, r.runtime.Invoices)
+}
+
+func validBusinessUsageEventID(id string) bool {
+	if id == "" || len(id) > 256 || id == "." || id == ".." || strings.TrimSpace(id) != id {
+		return false
+	}
+	for _, char := range id {
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9') || char == '-' || char == '_' || char == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (r *BusinessUsageTestClockRuntime) refreshRef(ctx context.Context, ref contract4paymentus.UsagePeriodRef) error {
 	if r == nil || ref.Scope.Mode != contract4paymentus.ModeTest || ref.Scope.SpaceID != r.spaceID || ref.Scope.ProductID != BusinessProjectProductID ||
 		ref.Scope.PayerID != r.spaceID || ref.Scope.ServiceID != BusinessProjectServiceID {
@@ -118,4 +186,7 @@ var _ interface {
 	PrepareInvoice(context.Context, contract4paymentus.UsagePeriodRef) (contract4paymentus.UsageInvoiceResult, error)
 	ProcessInvoice(context.Context, contract4paymentus.UsagePeriodRef) (contract4paymentus.UsageInvoiceResult, error)
 	ReadInvoice(context.Context, contract4paymentus.UsagePeriodRef) (contract4paymentus.UsageInvoiceResult, error)
+	Drain(context.Context, string, QueryActivityDrainRequest) (QueryActivityDrainResult, error)
+	ReadPeriod(context.Context, contract4paymentus.UsagePeriodRef) (contract4paymentus.UsagePeriodState, error)
+	ReplayPendingInvoicePaid(context.Context, string, string, *contract4paymentus.ServiceSignedEventService) error
 } = (*BusinessUsageTestClockRuntime)(nil)
