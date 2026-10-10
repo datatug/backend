@@ -446,6 +446,9 @@ func TestBusinessUsagePeriodReadValidatesFrozenCheckpointAndHistoricalNativeStat
 	authority := &NativeBusinessUsagePeriodAuthority{mode: contract4paymentus.ModeTest, initialStarts: initialReader, periods: periods}
 	service := &BusinessUsagePeriodService{db: db, authority: authority, periods: periods}
 	checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(snapshot.Ref)
+	if _, err := service.readPeriod(ctx, snapshot.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+		t.Fatalf("period without a durable activity checkpoint was readable: %v", err)
+	}
 	*checkpoint = models4datatug.QueryActivityPeriodCheckpoint{
 		Version: 1, Period: snapshot.Ref, Snapshot: snapshot, AnchorUTC: models4datatug.CanonicalQueryActivityTime(anchor),
 		AnchorProofDigest: businessInitialStartDigest(initial), State: models4datatug.QueryActivityCheckpointReady,
@@ -485,6 +488,16 @@ func TestBusinessUsagePeriodReadValidatesFrozenCheckpointAndHistoricalNativeStat
 	}); err != nil {
 		t.Fatal(err)
 	}
+	nativeReadErr := errors.New("native period storage unavailable")
+	periods.mu.Lock()
+	periods.err = nativeReadErr
+	periods.mu.Unlock()
+	if _, err := service.readPeriod(ctx, snapshot.Ref); !errors.Is(err, nativeReadErr) {
+		t.Fatalf("period read hid a native storage failure: %v", err)
+	}
+	periods.mu.Lock()
+	periods.err = nil
+	periods.mu.Unlock()
 
 	// A closed period remains readable after paid access ends. The period
 	// service deliberately has no current-access reader in this fixture.

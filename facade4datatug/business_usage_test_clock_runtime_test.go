@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
@@ -211,6 +212,31 @@ func TestBusinessUsageTestClockDrainAndReplayRejectInvalidInputsBeforeRefresh(t 
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.call(); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
 				t.Fatalf("invalid input error = %v, want unavailable before capability refresh", err)
+			}
+		})
+	}
+}
+
+func TestValidBusinessUsageEventID(t *testing.T) {
+	tests := []struct {
+		name string
+		id   string
+		want bool
+	}{
+		{name: "provider event alphabet", id: "evt_Abc-123.x", want: true},
+		{name: "maximum length", id: strings.Repeat("a", 256), want: true},
+		{name: "over maximum length", id: strings.Repeat("a", 257)},
+		{name: "dot path component", id: "."},
+		{name: "parent path component", id: ".."},
+		{name: "embedded whitespace", id: "evt test"},
+		{name: "unicode", id: "événement"},
+		{name: "path separator", id: "evt/test"},
+		{name: "other punctuation", id: "evt:test"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validBusinessUsageEventID(tc.id); got != tc.want {
+				t.Fatalf("validBusinessUsageEventID(%q) = %t, want %t", tc.id, got, tc.want)
 			}
 		})
 	}
