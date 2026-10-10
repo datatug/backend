@@ -47,6 +47,32 @@ type failingBusinessUsageReadTx struct {
 	err error
 }
 
+type businessUsageMutatingReadDB struct {
+	dal.DB
+	mutate func(record.Record)
+}
+
+func (db businessUsageMutatingReadDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		return worker(txCtx, businessUsageMutatingReadTx{ReadTransaction: tx, mutate: db.mutate})
+	}, options...)
+}
+
+type businessUsageMutatingReadTx struct {
+	dal.ReadTransaction
+	mutate func(record.Record)
+}
+
+func (tx businessUsageMutatingReadTx) Get(ctx context.Context, target record.Record) error {
+	if err := tx.ReadTransaction.Get(ctx, target); err != nil {
+		return err
+	}
+	if tx.mutate != nil {
+		tx.mutate(target)
+	}
+	return nil
+}
+
 type failingBusinessUsageCapacityQueryTx struct {
 	dal.ReadTransaction
 	err error
@@ -382,6 +408,158 @@ func TestBusinessUsageResumeOpeningRejectsForeignModeBeforeRecovery(t *testing.T
 	ref := testClockHarnessPeriodRef()
 	if _, err := service.ResumeOpening(context.Background(), ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
 		t.Fatalf("recovery accepted a TEST period under the LIVE authority: %v", err)
+	}
+}
+
+func TestBusinessUsagePeriodReadValidatesFrozenCheckpointAndHistoricalNativeState(t *testing.T) {
+	ctx := context.Background()
+	db := sneatcoretesting.NewMemoryDB()
+	spaceID := "business-space"
+	anchor := time.Date(2026, 10, 1, 9, 30, 0, 0, time.UTC)
+	scope := contract4paymentus.UsageScope{
+		Mode: contract4paymentus.ModeTest, SpaceID: spaceID, ProductID: BusinessProjectProductID,
+		PayerID: spaceID, ServiceID: BusinessProjectServiceID,
+	}
+	snapshot, err := contract4paymentus.UsagePeriodForAnchor(scope, contract4paymentus.DataTugBusinessUsagePricing(), anchor, anchor.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	purchaseScope := contract4paymentus.ServicePurchaseScope{Mode: contract4paymentus.ModeTest, SpaceID: spaceID, ServiceID: BusinessProjectServiceID}
+	initial := contract4paymentus.ServiceInitialServiceStart{
+		Version: 1, Scope: purchaseScope, PayerID: spaceID, InitiatingActorID: "buyer", LineageID: "lineage",
+		QuoteID: "quote", QuoteFingerprint: "quote-fingerprint", ProviderAccountID: "provider-account",
+		CustomerID: "customer", SessionID: "session", SubscriptionID: "subscription", InvoiceID: "invoice",
+		InvoiceLineID: "invoice-line", PaymentID: "payment", PriceID: "price", Currency: "eur",
+		PaymentType: "new_subscription", ExecutionGeneration: 1, CashMinor: 9900, CashConfirmed: true,
+		RefundsKnown: true, NoRefunds: true, DisputeResolved: true, AnchorUTC: anchor,
+		InitialPeriodEndUTC: anchor.AddDate(0, 1, 0), ObservedAtUTC: anchor.Add(time.Minute),
+	}
+	initialReader := initialServiceStartReaderFunc(func(_ context.Context, tx dal.ReadTransaction, got contract4paymentus.ServicePurchaseScope) (contract4paymentus.ServiceInitialServiceStart, error) {
+		if tx == nil || got != purchaseScope {
+			t.Fatalf("initial proof read used wrong transaction/scope: %T / %+v", tx, got)
+		}
+		return initial, nil
+	})
+	periods := &businessUsagePeriodStateReader{states: map[contract4paymentus.UsagePeriodRef]contract4paymentus.UsagePeriodState{
+		snapshot.Ref: {Snapshot: snapshot, DistinctMAU: 8},
+	}}
+	authority := &NativeBusinessUsagePeriodAuthority{mode: contract4paymentus.ModeTest, initialStarts: initialReader, periods: periods}
+	service := &BusinessUsagePeriodService{db: db, authority: authority, periods: periods}
+	checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(snapshot.Ref)
+	*checkpoint = models4datatug.QueryActivityPeriodCheckpoint{
+		Version: 1, Period: snapshot.Ref, Snapshot: snapshot, AnchorUTC: models4datatug.CanonicalQueryActivityTime(anchor),
+		AnchorProofDigest: businessInitialStartDigest(initial), State: models4datatug.QueryActivityCheckpointReady,
+		AcceptedCount: 8, DeliveredThrough: 8, UpdatedAtUTC: models4datatug.CanonicalQueryActivityTime(anchor.Add(time.Hour)),
+	}
+	if err := checkpoint.Validate(); err != nil {
+		t.Fatalf("invalid ready checkpoint fixture: %v", err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.readPeriod(ctx, snapshot.Ref)
+	if err != nil || got.Snapshot != snapshot || got.DistinctMAU != 8 || got.Closed {
+		t.Fatalf("read exact native historical period: state=%+v err=%v", got, err)
+	}
+	checkpoint.DeliveredThrough = checkpoint.AcceptedCount - 1
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pendingReadErr := errors.New("native state should not be read while delivery is pending")
+	periods.mu.Lock()
+	periods.err = pendingReadErr
+	periods.mu.Unlock()
+	if _, err := service.readPeriod(ctx, snapshot.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) || errors.Is(err, pendingReadErr) {
+		t.Fatalf("pending accepted activity should refuse before native-period read, got %v", err)
+	}
+	periods.mu.Lock()
+	periods.err = nil
+	periods.mu.Unlock()
+	checkpoint.DeliveredThrough = checkpoint.AcceptedCount
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A closed period remains readable after paid access ends. The period
+	// service deliberately has no current-access reader in this fixture.
+	basis := contract4paymentus.CapacityBasis{Owner: contract4paymentus.CapacityOwner{
+		Mode: contract4paymentus.ModeTest, SpaceID: spaceID, ProductID: BusinessProjectProductID, PayerID: spaceID,
+	}}
+	terms, err := businessUsageCloseTermsForBasis(contract4paymentus.ModeTest, snapshot, basis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeRequest := contract4paymentus.UsageCloseRequest{
+		Ref: snapshot.Ref, Capacity: terms.Capacity, BaseEvent: terms.BaseEvent,
+		BillMonthlyOverage: terms.BillMonthlyOverage, DiscountPercent: terms.DiscountPercent,
+	}
+	closeRequest.CloseID = businessUsageCloseID(checkpoint, closeRequest)
+	checkpoint.State = models4datatug.QueryActivityCheckpointClosed
+	checkpoint.CloseRequest = closeRequest
+	checkpoint.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(snapshot.EndUTC.Add(BusinessUsageCloseGrace))
+	if err := checkpoint.Validate(); err != nil {
+		t.Fatalf("invalid closed checkpoint fixture: %v", err)
+	}
+	closedAt := checkpoint.UpdatedAtUTC
+	periods.states[snapshot.Ref] = contract4paymentus.UsagePeriodState{
+		Snapshot: snapshot, DistinctMAU: 8, Closed: true,
+		Closure: contract4paymentus.UsagePeriodClose{Period: snapshot, Request: closeRequest, DistinctMAU: 8, ClosedAtUTC: closedAt},
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = service.readPeriod(ctx, snapshot.Ref)
+	if err != nil || !got.Closed || got.Closure.Request != closeRequest || got.DistinctMAU != 8 {
+		t.Fatalf("read exact closed historical period: state=%+v err=%v", got, err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		mutateDB bool
+		mutate   func(*models4datatug.QueryActivityPeriodCheckpoint, *contract4paymentus.UsagePeriodState)
+	}{
+		{name: "stored anchor digest", mutateDB: true, mutate: func(c *models4datatug.QueryActivityPeriodCheckpoint, _ *contract4paymentus.UsagePeriodState) {
+			c.AnchorProofDigest = strings.Repeat("0", 64)
+		}},
+		{name: "stored native MAU count", mutateDB: true, mutate: func(c *models4datatug.QueryActivityPeriodCheckpoint, _ *contract4paymentus.UsagePeriodState) {
+			c.AcceptedCount++
+			c.DeliveredThrough++
+		}},
+		{name: "native MAU count", mutate: func(_ *models4datatug.QueryActivityPeriodCheckpoint, s *contract4paymentus.UsagePeriodState) {
+			s.DistinctMAU--
+		}},
+		{name: "closed request identity", mutate: func(_ *models4datatug.QueryActivityPeriodCheckpoint, s *contract4paymentus.UsagePeriodState) {
+			s.Closure.Request.CloseID = "different-close"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			originalState := periods.states[snapshot.Ref]
+			if tc.mutateDB {
+				service.db = businessUsageMutatingReadDB{DB: db, mutate: func(rec record.Record) {
+					if stored, ok := rec.Data().(*models4datatug.QueryActivityPeriodCheckpoint); ok {
+						tc.mutate(stored, nil)
+					}
+				}}
+			} else {
+				service.db = db
+				mutated := originalState
+				tc.mutate(nil, &mutated)
+				periods.states[snapshot.Ref] = mutated
+			}
+			if _, err := service.readPeriod(ctx, snapshot.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+				t.Fatalf("corrupt period facts were accepted: %v", err)
+			}
+			service.db = db
+			periods.states[snapshot.Ref] = originalState
+		})
 	}
 }
 
