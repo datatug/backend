@@ -47,11 +47,32 @@ func TestBusinessUsageTestClockScopedPortsRejectNilReceiver(t *testing.T) {
 		{"process invoice", func() error { _, err := runtime.ProcessInvoice(ctx, ref); return err }},
 		{"read invoice", func() error { _, err := runtime.ReadInvoice(ctx, ref); return err }},
 		{"replay invoice event", func() error { return runtime.ReplayPendingInvoicePaid(ctx, "space", "evt_test", nil) }},
+		{"usage invoice buyer lookup", func() error { _, err := runtime.UsageInvoiceBuyerLookup(); return err }},
 	}
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {
 			if err := check.call(); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
 				t.Fatalf("operation error = %v, want unavailable", err)
+			}
+		})
+	}
+}
+
+func TestBusinessUsageTestClockBuyerLookupRefusesUnboundRuntime(t *testing.T) {
+	checks := []struct {
+		name    string
+		runtime *BusinessUsageTestClockRuntime
+	}{
+		{name: "missing composed runtime", runtime: &BusinessUsageTestClockRuntime{clock: &contract4paymentus.ServiceTestClockCapability{}, spaceID: "business-space"}},
+		{name: "missing invoice service", runtime: &BusinessUsageTestClockRuntime{runtime: &BusinessUsageRuntime{}, clock: &contract4paymentus.ServiceTestClockCapability{}, spaceID: "business-space"}},
+		{name: "missing capability", runtime: &BusinessUsageTestClockRuntime{runtime: &BusinessUsageRuntime{}, spaceID: "business-space"}},
+		{name: "zero capability", runtime: &BusinessUsageTestClockRuntime{runtime: &BusinessUsageRuntime{}, clock: &contract4paymentus.ServiceTestClockCapability{}, spaceID: "business-space"}},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			lookup, err := check.runtime.UsageInvoiceBuyerLookup()
+			if lookup != nil || !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+				t.Fatalf("lookup=%v, error=%v; want nil lookup and unavailable", lookup, err)
 			}
 		})
 	}

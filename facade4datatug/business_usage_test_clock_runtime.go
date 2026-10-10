@@ -145,6 +145,23 @@ func (r *BusinessUsageTestClockRuntime) ReplayPendingInvoicePaid(ctx context.Con
 	return signed.ReplayPendingUsageInvoiceEventWithInvoices(ctx, r.clock, eventID, r.runtime.Invoices)
 }
 
+// UsageInvoiceBuyerLookup exposes only the Paymentus read-only actor lookup
+// bound to this runtime's native invoice service and exact TEST capability.
+// It accepts no scope or buyer selectors from callers.
+func (r *BusinessUsageTestClockRuntime) UsageInvoiceBuyerLookup() (contract4paymentus.UsageInvoiceBuyerLookup, error) {
+	if r == nil || r.runtime == nil || r.runtime.Invoices == nil || r.clock == nil ||
+		r.clock.Mode() != contract4paymentus.ModeTest || r.clock.Scope().Mode != contract4paymentus.ModeTest ||
+		!validBusinessUsageRuntimePolicyScope(r.clock.Scope()) || r.clock.Scope().SpaceID != r.spaceID ||
+		r.clock.Scope().ServiceID != BusinessProjectServiceID {
+		return nil, ErrBusinessUsageRuntimeUnavailable
+	}
+	lookup, err := contract4paymentus.NewDalgoTestClockUsageInvoiceBuyerLookup(r.runtime.Invoices, r.clock)
+	if err != nil || lookup == nil || lookup.Mode() != contract4paymentus.ModeTest {
+		return nil, ErrBusinessUsageRuntimeUnavailable
+	}
+	return lookup, nil
+}
+
 func validBusinessUsageEventID(id string) bool {
 	if id == "" || len(id) > 256 || id == "." || id == ".." || strings.TrimSpace(id) != id {
 		return false
@@ -189,4 +206,5 @@ var _ interface {
 	Drain(context.Context, string, QueryActivityDrainRequest) (QueryActivityDrainResult, error)
 	ReadPeriod(context.Context, contract4paymentus.UsagePeriodRef) (contract4paymentus.UsagePeriodState, error)
 	ReplayPendingInvoicePaid(context.Context, string, string, *contract4paymentus.ServiceSignedEventService) error
+	UsageInvoiceBuyerLookup() (contract4paymentus.UsageInvoiceBuyerLookup, error)
 } = (*BusinessUsageTestClockRuntime)(nil)
