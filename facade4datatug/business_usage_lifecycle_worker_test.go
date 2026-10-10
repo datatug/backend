@@ -21,11 +21,17 @@ type retryableBusinessUsageInvoiceService struct {
 	prepareCalls int
 	processCalls int
 	readCalls    int
+	prepareErr   error
 	processErr   error
 }
 
 func (s *retryableBusinessUsageInvoiceService) Prepare(_ context.Context, ref contract4paymentus.UsagePeriodRef) (contract4paymentus.UsageInvoiceResult, error) {
 	s.prepareCalls++
+	if s.prepareErr != nil {
+		err := s.prepareErr
+		s.prepareErr = nil
+		return contract4paymentus.UsageInvoiceResult{IntentID: "intent-" + ref.PeriodID}, err
+	}
 	return contract4paymentus.UsageInvoiceResult{IntentID: "intent-" + ref.PeriodID}, nil
 }
 
@@ -83,6 +89,84 @@ func TestBusinessUsageWorkerRediscoversClosedPeriodAndRetriesInvoiceOutbox(t *te
 	}
 	if err := f.db.Get(context.Background(), checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointClosed {
 		t.Fatalf("invoice retry changed the already-closed usage checkpoint: %+v / %v", checkpoint, err)
+	}
+}
+
+func TestBusinessUsageLifecycleClosedInvoicePreparationFailureIsRetryable(t *testing.T) {
+	period := lifecycleTestPeriod(t, "invoice-prepare-space", time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC))
+	providerErr := errors.New("temporary draft lookup failure")
+	invoices := &retryableBusinessUsageInvoiceService{prepareErr: providerErr}
+	worker := &BusinessUsageLifecycleWorker{mode: period.Ref.Scope.Mode, invoices: invoices}
+	result := BusinessUsageLifecycleResult{}
+	if err := worker.processClosedInvoice(context.Background(), period.Ref, &result); !errors.Is(err, providerErr) {
+		t.Fatalf("closed invoice hid draft lookup failure: %v", err)
+	}
+	if invoices.prepareCalls != 1 || invoices.processCalls != 0 || result.InvoicesProcessed != 0 {
+		t.Fatalf("invoice processing continued past failed prepare: prepare=%d process=%d result=%+v", invoices.prepareCalls, invoices.processCalls, result)
+	}
+	if err := worker.processClosedInvoice(context.Background(), period.Ref, &result); err != nil {
+		t.Fatalf("retry after a transient preparation failure failed: %v", err)
+	}
+	if invoices.prepareCalls != 2 || invoices.processCalls != 1 || result.InvoicesProcessed != 1 {
+		t.Fatalf("closed invoice retry did not finish exactly once: prepare=%d process=%d result=%+v", invoices.prepareCalls, invoices.processCalls, result)
+	}
+	foreign := period.Ref
+	foreign.Scope.Mode = contract4paymentus.ModeTest
+	if err := worker.processClosedInvoice(context.Background(), foreign, &result); !errors.Is(err, ErrBusinessUsageLifecycleUnavailable) {
+		t.Fatalf("LIVE worker routed a TEST invoice: %v", err)
+	}
+	if invoices.prepareCalls != 2 || invoices.processCalls != 1 {
+		t.Fatalf("foreign-mode close reached invoice provider: prepare=%d process=%d", invoices.prepareCalls, invoices.processCalls)
+	}
+}
+
+func TestBusinessUsageLifecycleWorkerResetsEmptyGroupCursorsAndSurfacesPendingQueryFailure(t *testing.T) {
+	ctx := context.Background()
+	db := sneatcoretesting.NewMemoryDB()
+	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	stateRecord, state := models4datatug.NewBusinessUsageWorkerStateRecord(contract4paymentus.ModeLive)
+	*state = models4datatug.BusinessUsageWorkerState{
+		Version: 1, Mode: contract4paymentus.ModeLive,
+		CheckpointAfterPath: "spaces/space-a/ext/datatug/" + models4datatug.QueryActivityPeriodCheckpointsCollection + "/old",
+		PendingAfterPath:    "spaces/space-b/ext/datatug/" + models4datatug.QueryActivityPendingCollection + "/old",
+		UpdatedAtUTC:        now,
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(txCtx, stateRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	query := &lifecycleSequencedQueryExecutor{pages: [][]record.Record{{}, {}}}
+	worker, err := NewBusinessUsageLifecycleWorker(db, query, &BusinessUsagePeriodService{}, &QueryActivityService{mode: contract4paymentus.ModeLive}, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := worker.Run(ctx, 2)
+	if err != nil || result.CheckpointAfter != "" || result.PendingAfter != "" {
+		t.Fatalf("empty discovery pages did not wrap both persisted cursors: %+v / %v", result, err)
+	}
+	if err := db.Get(ctx, stateRecord); err != nil || state.Validate() != nil || state.CheckpointAfterPath != "" || state.PendingAfterPath != "" {
+		t.Fatalf("empty scans left stale cursors persisted: %+v / %v", state, err)
+	}
+
+	// A checkpoint scan can complete before a later pending query fails. The
+	// worker must return that failure instead of reporting a successful pass.
+	query = &lifecycleSequencedQueryExecutor{pages: [][]record.Record{{}}}
+	worker.query = query
+	if _, err := worker.Run(ctx, 2); err == nil || !strings.Contains(err.Error(), "unexpected collection-group query") {
+		t.Fatalf("pending collection query failure was hidden: %v", err)
+	}
+}
+
+func TestBusinessUsageLifecycleWorkerSurfacesCheckpointCursorCommitFailure(t *testing.T) {
+	fixture := newBusinessOpeningRecoveryFixture(t, false, true)
+	fixture.worker.db = failingBusinessUsageSetDB{DB: fixture.db, err: errors.New("worker cursor commit failed")}
+	if _, err := fixture.worker.Run(context.Background(), 2); err == nil || err.Error() != "worker cursor commit failed" {
+		t.Fatalf("worker hid its durable checkpoint cursor failure: %v", err)
+	}
+	stateRecord, state := models4datatug.NewBusinessUsageWorkerStateRecord(contract4paymentus.ModeLive)
+	if err := fixture.db.Get(context.Background(), stateRecord); err != nil || state.Validate() != nil || state.CheckpointAfterPath != "" {
+		t.Fatalf("failed cursor commit moved the persisted scan point: %+v / %v", state, err)
 	}
 }
 
@@ -710,6 +794,9 @@ func TestBusinessUsageLifecycleWorkerConstructorAndRunRejectInvalidInputs(t *tes
 	worker, err := NewBusinessUsageLifecycleWorker(db, db, periods, queryActivity, now)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := NewBusinessUsageLifecycleWorkerWithInvoices(contract4paymentus.ModeLive, db, db, periods, queryActivity, nil, now); !errors.Is(err, ErrBusinessUsageLifecycleUnavailable) {
+		t.Fatalf("invoice-enabled worker accepted a missing invoice service: %v", err)
 	}
 	for _, size := range []int{0, BusinessUsageLifecycleMaxPageSize + 1} {
 		if _, err := worker.Run(context.Background(), size); !errors.Is(err, ErrBusinessUsageLifecycleUnavailable) {

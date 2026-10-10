@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -83,6 +84,43 @@ func (tx failingBusinessUsageInsertTx) Insert(context.Context, record.Record, ..
 	return tx.err
 }
 
+type failingBusinessUsageSetDB struct {
+	dal.DB
+	err error
+}
+
+func (db failingBusinessUsageSetDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(txCtx, failingBusinessUsageSetTx{ReadwriteTransaction: tx, err: db.err})
+	}, options...)
+}
+
+type failingBusinessUsageSetTx struct {
+	dal.ReadwriteTransaction
+	err error
+}
+
+func (tx failingBusinessUsageSetTx) Set(context.Context, record.Record) error {
+	return tx.err
+}
+
+type failingNthBusinessUsageReadwriteGetDB struct {
+	dal.DB
+	failAt int
+	calls  int
+	err    error
+}
+
+func (db *failingNthBusinessUsageReadwriteGetDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	db.calls++
+	if db.calls == db.failAt {
+		return db.DB.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			return worker(txCtx, failingBusinessUsageReadwriteTx{ReadwriteTransaction: tx, err: db.err})
+		}, options...)
+	}
+	return db.DB.RunReadwriteTransaction(ctx, worker, options...)
+}
+
 func (r *businessUsagePeriodStateReader) ReadPeriod(_ context.Context, tx dal.ReadTransaction, ref contract4paymentus.UsagePeriodRef) (contract4paymentus.UsagePeriodState, error) {
 	if r == nil || tx == nil {
 		return contract4paymentus.UsagePeriodState{}, contract4paymentus.ErrUsageLedger
@@ -120,6 +158,8 @@ type businessUsageStagedLedger struct {
 	authority            *NativeBusinessUsagePeriodAuthority
 	periods              *businessUsagePeriodStateReader
 	operationAt          func() time.Time
+	afterOpen            func(contract4paymentus.UsagePeriodSnapshot)
+	mutateCloseResponse  func(*contract4paymentus.UsagePeriodClose)
 	failOpen             bool
 	failClose            bool
 	failCloseAfterCommit bool
@@ -144,6 +184,9 @@ func (l *businessUsageStagedLedger) Open(ctx context.Context, period contract4pa
 		l.periods.states[period.Ref] = contract4paymentus.UsagePeriodState{Snapshot: period}
 	}
 	l.periods.mu.Unlock()
+	if l.afterOpen != nil {
+		l.afterOpen(period)
+	}
 	if l.failOpen {
 		l.failOpen = false
 		return errors.New("simulated lost Open response")
@@ -188,6 +231,9 @@ func (l *businessUsageStagedLedger) Close(ctx context.Context, request contract4
 	if l.failCloseAfterCommit {
 		l.failCloseAfterCommit = false
 		return contract4paymentus.UsagePeriodClose{}, errors.New("simulated lost Close response")
+	}
+	if l.mutateCloseResponse != nil {
+		l.mutateCloseResponse(&closed)
 	}
 	return closed, nil
 }
@@ -1091,6 +1137,23 @@ func TestBusinessUsagePeriodOpenRecoversAfterLedgerCommitAndCloseUsesHistoricalP
 	}); err == nil {
 		t.Fatal("native close authority accepted a different request for the immutable closed period")
 	}
+	periods.mu.Lock()
+	state = periods.states[snapshot.Ref]
+	state.Closure.Request = changedClosedRequest
+	periods.states[snapshot.Ref] = state
+	periods.mu.Unlock()
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return authority.VerifyUsage(txCtx, tx, contract4paymentus.UsageOperation{
+			Action: contract4paymentus.UsageClose, Period: snapshot, Close: request, ObservedAtUTC: serverNow,
+		})
+	}); err == nil {
+		t.Fatal("native close authority accepted a persisted closure that disagrees with its request")
+	}
+	periods.mu.Lock()
+	state = periods.states[snapshot.Ref]
+	state.Closure.Request = request
+	periods.states[snapshot.Ref] = state
+	periods.mu.Unlock()
 	if accessReads != 20 {
 		t.Fatalf("historical Close re-read current paid ownership: current access calls=%d, want the 20 earlier Open and denied-Open reads", accessReads)
 	}
@@ -1113,5 +1176,427 @@ func TestBusinessUsagePeriodOpenRecoversAfterLedgerCommitAndCloseUsesHistoricalP
 	closedAgain, err := service.Close(ctx, request)
 	if err != nil || closedAgain != closed {
 		t.Fatalf("close replay did not preserve immutable closure: %+v / %+v / %v", closedAgain, closed, err)
+	}
+}
+
+func TestResumeOpeningRecreatesOnlyTheExactCurrentlyAuthorizedMissingPeriod(t *testing.T) {
+	ctx := context.Background()
+	db := sneatcoretesting.NewMemoryDB()
+	spaceID := "space-a"
+	anchor := time.Date(2026, 10, 1, 9, 30, 0, 0, time.UTC)
+	serverNow := anchor.Add(time.Hour)
+	scope := contract4paymentus.ServicePurchaseScope{Mode: contract4paymentus.ModeLive, SpaceID: spaceID, ServiceID: BusinessProjectServiceID}
+	initial := contract4paymentus.ServiceInitialServiceStart{
+		Version: 1, Scope: scope, PayerID: spaceID, InitiatingActorID: "buyer", LineageID: "lineage",
+		QuoteID: "quote", QuoteFingerprint: "quote-fingerprint", ProviderAccountID: "provider-account",
+		CustomerID: "customer", SessionID: "session", SubscriptionID: "subscription", InvoiceID: "invoice",
+		InvoiceLineID: "invoice-line", PaymentID: "payment", PriceID: "price", Currency: "eur",
+		PaymentType: "new_subscription", ExecutionGeneration: 1, CashMinor: 9900, CashConfirmed: true,
+		RefundsKnown: true, NoRefunds: true, DisputeResolved: true, AnchorUTC: anchor,
+		InitialPeriodEndUTC: anchor.AddDate(0, 1, 0), ObservedAtUTC: anchor.Add(time.Minute),
+	}
+	initialReader := initialServiceStartReaderFunc(func(_ context.Context, tx dal.ReadTransaction, got contract4paymentus.ServicePurchaseScope) (contract4paymentus.ServiceInitialServiceStart, error) {
+		if tx == nil || got != scope {
+			t.Fatalf("initial start read used wrong tx/scope: %T / %+v", tx, got)
+		}
+		return initial, nil
+	})
+	paidAccess := validPaymentusBusinessAccess(serverNow)
+	currentReader := businessServiceAccessReader(func(_ context.Context, tx dal.ReadTransaction, got contract4paymentus.ServicePurchaseScope) (contract4paymentus.CurrentSpaceServiceAccess, error) {
+		if tx == nil || got != scope {
+			t.Fatalf("current paid read used wrong tx/scope: %T / %+v", tx, got)
+		}
+		access := paidAccess
+		access.Scope.SpaceID, access.PayerSpaceID = spaceID, spaceID
+		return access, nil
+	})
+	access := newBusinessVerifier(t, currentReader, func() time.Time { return serverNow })
+	periods := &businessUsagePeriodStateReader{states: make(map[contract4paymentus.UsagePeriodRef]contract4paymentus.UsagePeriodState)}
+	closeTerms := businessUsageCloseTermsFunc(func(context.Context, dal.ReadTransaction, contract4paymentus.UsagePeriodSnapshot) (BusinessUsageCloseTerms, error) {
+		return BusinessUsageCloseTerms{}, nil
+	})
+	authority, err := NewNativeBusinessUsagePeriodAuthority(BusinessUsagePeriodAuthorityOptions{
+		Mode: contract4paymentus.ModeLive, Access: access, InitialStarts: initialReader, Periods: periods,
+		CloseTerms: closeTerms, Pricing: contract4paymentus.DataTugBusinessUsagePricing,
+		Now: func() time.Time { return serverNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := &businessUsageStagedLedger{db: db, authority: authority, periods: periods, operationAt: func() time.Time { return serverNow }}
+	service, err := NewBusinessUsagePeriodService(db, authority, ledger, func() time.Time { return serverNow })
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := validBusinessUsageTestSnapshot(t, contract4paymentus.DataTugBusinessUsagePricing(), anchor, serverNow)
+	checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(snapshot.Ref)
+	*checkpoint = models4datatug.QueryActivityPeriodCheckpoint{
+		Version: 1, Period: snapshot.Ref, Snapshot: snapshot, AnchorUTC: models4datatug.CanonicalQueryActivityTime(anchor),
+		AnchorProofDigest: businessInitialStartDigest(initial), State: models4datatug.QueryActivityCheckpointOpening,
+		UpdatedAtUTC: models4datatug.CanonicalQueryActivityTime(serverNow),
+	}
+	if err := checkpoint.Validate(); err != nil {
+		t.Fatalf("invalid opening checkpoint fixture: %v", err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The first native Open never committed. Recovery can retry it only while
+	// the identical original-anchor period is still current and paid.
+	recovered, err := service.ResumeOpening(ctx, snapshot.Ref)
+	if err != nil || recovered != snapshot {
+		t.Fatalf("same-period missing-native retry: snapshot=%+v err=%v", recovered, err)
+	}
+	periods.mu.Lock()
+	state, exists := periods.states[snapshot.Ref]
+	periods.mu.Unlock()
+	if !exists || state.Snapshot != snapshot || state.Closed {
+		t.Fatalf("recovery did not persist the exact native period: %+v exists=%t", state, exists)
+	}
+	if err := db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointReady {
+		t.Fatalf("recovery did not advance Opening to Ready: %+v / %v", checkpoint, err)
+	}
+
+	// Simulate an old Opening checkpoint whose native Open response was lost
+	// and whose period has since rolled over. Even with renewed current paid
+	// access, it cannot recreate the old period or silently open the next one.
+	periods.mu.Lock()
+	delete(periods.states, snapshot.Ref)
+	periods.mu.Unlock()
+	checkpoint.State = models4datatug.QueryActivityCheckpointOpening
+	checkpoint.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(snapshot.EndUTC)
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	serverNow = snapshot.EndUTC.Add(time.Minute)
+	paidAccess = validPaymentusBusinessAccess(serverNow)
+	if _, err := service.ResumeOpening(ctx, snapshot.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+		t.Fatalf("rolled-over Opening checkpoint was recreated: %v", err)
+	}
+	periods.mu.Lock()
+	_, oldCreated := periods.states[snapshot.Ref]
+	periodCount := len(periods.states)
+	periods.mu.Unlock()
+	if oldCreated || periodCount != 0 {
+		t.Fatalf("rollover recovery wrote an old or new native period: old=%t count=%d", oldCreated, periodCount)
+	}
+	if err := db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointOpening {
+		t.Fatalf("held old checkpoint changed state: %+v / %v", checkpoint, err)
+	}
+}
+
+func TestResumeOpeningRejectsCorruptOrAlreadyAdvancedCheckpoints(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		nativeCommitted bool
+		checkpoint      func(*models4datatug.QueryActivityPeriodCheckpoint)
+		nativeMAU       int64
+		wantState       string
+	}{
+		{
+			name:       "Opening checkpoint already accepted activity",
+			checkpoint: func(c *models4datatug.QueryActivityPeriodCheckpoint) { c.AcceptedCount = 1 },
+		},
+		{
+			name:       "anchor proof digest changed",
+			checkpoint: func(c *models4datatug.QueryActivityPeriodCheckpoint) { c.AnchorProofDigest = strings.Repeat("b", 64) },
+		},
+		{
+			name: "Ready checkpoint without native period",
+			checkpoint: func(c *models4datatug.QueryActivityPeriodCheckpoint) {
+				c.State = models4datatug.QueryActivityCheckpointReady
+			},
+			wantState: models4datatug.QueryActivityCheckpointReady,
+		},
+		{
+			name:            "Opening native period contains MAU",
+			nativeCommitted: true,
+			nativeMAU:       1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newBusinessOpeningRecoveryFixture(t, tc.nativeCommitted, true)
+			ctx := context.Background()
+			checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(fixture.period.Ref)
+			if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil {
+				t.Fatalf("read Opening checkpoint: %+v / %v", checkpoint, err)
+			}
+			if tc.checkpoint != nil {
+				tc.checkpoint(checkpoint)
+			}
+			if tc.nativeMAU != 0 {
+				periods, ok := fixture.worker.periods.authority.periods.(*businessUsagePeriodStateReader)
+				if !ok {
+					t.Fatalf("unexpected period reader %T", fixture.worker.periods.authority.periods)
+				}
+				periods.mu.Lock()
+				state := periods.states[fixture.period.Ref]
+				state.DistinctMAU = tc.nativeMAU
+				periods.states[fixture.period.Ref] = state
+				periods.mu.Unlock()
+			}
+			if err := fixture.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Set(txCtx, checkpointRecord)
+			}); err != nil {
+				t.Fatalf("persist corruption fixture: %v", err)
+			}
+			if err := checkpoint.Validate(); err != nil {
+				t.Fatalf("fixture must be structurally valid so recovery checks authority: %v", err)
+			}
+			if _, err := fixture.worker.periods.ResumeOpening(ctx, fixture.period.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+				t.Fatalf("recovery accepted corrupt or advanced Opening state: %v", err)
+			}
+			wantState := tc.wantState
+			if wantState == "" {
+				wantState = models4datatug.QueryActivityCheckpointOpening
+			}
+			if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != wantState {
+				t.Fatalf("rejected recovery changed checkpoint state: %+v / %v", checkpoint, err)
+			}
+		})
+	}
+}
+
+func TestResumeOpeningRefusesReadyCheckpointWhenNativeOpenIsMissing(t *testing.T) {
+	fixture := newBusinessOpeningRecoveryFixture(t, false, true)
+	ctx := context.Background()
+	checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(fixture.period.Ref)
+	if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil {
+		t.Fatalf("read Opening checkpoint: %+v / %v", checkpoint, err)
+	}
+	checkpoint.State = models4datatug.QueryActivityCheckpointReady
+	if err := checkpoint.Validate(); err != nil {
+		t.Fatalf("test checkpoint is invalid: %v", err)
+	}
+	if err := fixture.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.worker.periods.ResumeOpening(ctx, fixture.period.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+		t.Fatalf("recovery recreated a native period from a Ready checkpoint: %v", err)
+	}
+	periods, ok := fixture.worker.periods.authority.periods.(*businessUsagePeriodStateReader)
+	if !ok {
+		t.Fatalf("unexpected period reader %T", fixture.worker.periods.authority.periods)
+	}
+	periods.mu.Lock()
+	count := len(periods.states)
+	periods.mu.Unlock()
+	if count != 0 {
+		t.Fatalf("failed Ready recovery wrote a native period: count=%d", count)
+	}
+}
+
+func TestResumeOpeningPreservesOpeningCheckpointWhenRecoveryCannotCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setDB   bool
+		badTime bool
+	}{
+		{name: "checkpoint is absent"},
+		{name: "server timestamp invalid", badTime: true},
+		{name: "ready transition write fails", setDB: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newBusinessOpeningRecoveryFixture(t, true, true)
+			ctx := context.Background()
+			ref := fixture.period.Ref
+			if tc.name == "checkpoint is absent" {
+				ref.PeriodID = "missing-period"
+			} else if tc.badTime {
+				fixture.worker.periods.now = func() time.Time { return time.Time{} }
+			} else if tc.setDB {
+				fixture.worker.periods.db = failingBusinessUsageSetDB{DB: fixture.db, err: errors.New("checkpoint write failed")}
+			}
+			_, err := fixture.worker.periods.ResumeOpening(ctx, ref)
+			if tc.setDB {
+				if err == nil || err.Error() != "checkpoint write failed" {
+					t.Fatalf("recovery lost checkpoint write failure: %v", err)
+				}
+			} else if !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+				t.Fatalf("recovery with %s returned %v", tc.name, err)
+			}
+			if tc.name == "checkpoint is absent" {
+				return
+			}
+			checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(fixture.period.Ref)
+			if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointOpening {
+				t.Fatalf("failed recovery advanced the durable checkpoint: %+v / %v", checkpoint, err)
+			}
+		})
+	}
+}
+
+func TestCloseDueHoldsIncompleteOrUnverifiableNativePeriods(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		checkpoint func(*models4datatug.QueryActivityPeriodCheckpoint)
+		corruptMAU bool
+		termsErr   error
+	}{
+		{
+			name: "delivery checkpoint has a gap",
+			checkpoint: func(c *models4datatug.QueryActivityPeriodCheckpoint) {
+				c.AcceptedCount = 1
+				c.DeliveredThrough = 0
+			},
+		},
+		{name: "native MAU differs from accepted checkpoint", corruptMAU: true},
+		{name: "paid capacity terms unavailable", termsErr: errors.New("capacity proof unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newBusinessOpeningRecoveryFixture(t, true, false)
+			ctx := context.Background()
+			checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(fixture.period.Ref)
+			if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil {
+				t.Fatalf("read Opening checkpoint: %+v / %v", checkpoint, err)
+			}
+			checkpoint.State = models4datatug.QueryActivityCheckpointReady
+			if tc.checkpoint != nil {
+				tc.checkpoint(checkpoint)
+			}
+			if err := fixture.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Set(txCtx, checkpointRecord)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			periods, ok := fixture.worker.periods.authority.periods.(*businessUsagePeriodStateReader)
+			if !ok {
+				t.Fatalf("unexpected period reader %T", fixture.worker.periods.authority.periods)
+			}
+			if tc.corruptMAU {
+				periods.mu.Lock()
+				state := periods.states[fixture.period.Ref]
+				state.DistinctMAU = 1
+				periods.states[fixture.period.Ref] = state
+				periods.mu.Unlock()
+			}
+			if tc.termsErr != nil {
+				fixture.worker.periods.authority.closeTerms = businessUsageCloseTermsFunc(func(context.Context, dal.ReadTransaction, contract4paymentus.UsagePeriodSnapshot) (BusinessUsageCloseTerms, error) {
+					return BusinessUsageCloseTerms{}, tc.termsErr
+				})
+			}
+			if err := checkpoint.Validate(); err != nil {
+				t.Fatalf("test checkpoint is invalid: %v", err)
+			}
+			if _, err := fixture.worker.periods.CloseDue(ctx, fixture.period.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+				t.Fatalf("CloseDue accepted an incomplete or unverifiable period: %v", err)
+			}
+			if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointReady || checkpoint.CloseRequest != (contract4paymentus.UsageCloseRequest{}) {
+				t.Fatalf("failed close changed the durable fence: %+v / %v", checkpoint, err)
+			}
+		})
+	}
+}
+
+func TestOpenCurrentDoesNotMarkReadyAfterNativeMismatchOrCheckpointWriteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		corrupt   bool
+		failWrite bool
+	}{
+		{name: "native period became closed before confirmation", corrupt: true},
+		{name: "Ready checkpoint write failed", failWrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newBusinessOpeningRecoveryFixture(t, true, true)
+			service := fixture.worker.periods
+			ctx := context.Background()
+			if tc.corrupt {
+				ledger, ok := service.ledger.(*businessUsageStagedLedger)
+				if !ok {
+					t.Fatalf("unexpected usage ledger %T", service.ledger)
+				}
+				periods, ok := service.authority.periods.(*businessUsagePeriodStateReader)
+				if !ok {
+					t.Fatalf("unexpected period reader %T", service.authority.periods)
+				}
+				ledger.afterOpen = func(snapshot contract4paymentus.UsagePeriodSnapshot) {
+					periods.mu.Lock()
+					state := periods.states[snapshot.Ref]
+					state.Closed = true
+					periods.states[snapshot.Ref] = state
+					periods.mu.Unlock()
+				}
+			} else if tc.failWrite {
+				service.db = failingBusinessUsageSetDB{DB: fixture.db, err: errors.New("checkpoint write failed")}
+			}
+			if _, err := service.OpenCurrent(ctx, fixture.period.Ref.Scope.SpaceID); err == nil {
+				t.Fatal("OpenCurrent reported Ready without confirming the native period and durable checkpoint")
+			}
+			checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(fixture.currentRef)
+			if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointOpening {
+				t.Fatalf("uncertain Open did not remain fenced as Opening: %+v / %v", checkpoint, err)
+			}
+		})
+	}
+}
+
+func TestCloseDoesNotFinalizeCheckpointWhenNativeCloseResponseDisagrees(t *testing.T) {
+	fixture := newBusinessOpeningRecoveryFixture(t, true, false)
+	ctx := context.Background()
+	checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(fixture.period.Ref)
+	if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil {
+		t.Fatalf("read Opening checkpoint: %+v / %v", checkpoint, err)
+	}
+	checkpoint.State = models4datatug.QueryActivityCheckpointReady
+	if err := fixture.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ledger, ok := fixture.worker.periods.ledger.(*businessUsageStagedLedger)
+	if !ok {
+		t.Fatalf("unexpected usage ledger %T", fixture.worker.periods.ledger)
+	}
+	ledger.mutateCloseResponse = func(closed *contract4paymentus.UsagePeriodClose) {
+		closed.Request.CloseID = "different-close-response"
+	}
+	if _, err := fixture.worker.periods.CloseDue(ctx, fixture.period.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+		t.Fatalf("service accepted a native close response that disagreed with persisted closure: %v", err)
+	}
+	if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointClosing {
+		t.Fatalf("mismatched native response advanced the durable close fence: %+v / %v", checkpoint, err)
+	}
+}
+
+func TestCloseKeepsClosingFenceWhenFinalCheckpointReadFails(t *testing.T) {
+	fixture := newBusinessOpeningRecoveryFixture(t, true, false)
+	ctx := context.Background()
+	checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(fixture.period.Ref)
+	if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil {
+		t.Fatalf("read Opening checkpoint: %+v / %v", checkpoint, err)
+	}
+	checkpoint.State = models4datatug.QueryActivityCheckpointReady
+	if err := fixture.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, checkpointRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := fixture.worker.periods
+	service.db = &failingNthBusinessUsageReadwriteGetDB{
+		DB: fixture.db, failAt: 3, err: errors.New("final checkpoint read failed"),
+	}
+	if _, err := service.CloseDue(ctx, fixture.period.Ref); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
+		t.Fatalf("Close reported success after its final checkpoint read failed: %v", err)
+	}
+	if err := fixture.db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointClosing {
+		t.Fatalf("failed final checkpoint read removed the recoverable close fence: %+v / %v", checkpoint, err)
+	}
+	periods, ok := service.authority.periods.(*businessUsagePeriodStateReader)
+	if !ok {
+		t.Fatalf("unexpected period reader %T", service.authority.periods)
+	}
+	periods.mu.Lock()
+	nativeClosed := periods.states[fixture.period.Ref].Closed
+	periods.mu.Unlock()
+	if !nativeClosed {
+		t.Fatal("test did not reach a committed native close before the checkpoint read failed")
 	}
 }

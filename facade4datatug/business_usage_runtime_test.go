@@ -184,6 +184,28 @@ func TestBusinessUsageRuntimeComposesOneExplicitTestMode(t *testing.T) {
 	if _, err := NewBusinessUsageRuntime(BusinessUsageRuntimeOptions{}); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
 		t.Fatalf("public factory accepted an incomplete composition: %v", err)
 	}
+	for name, mutate := range map[string]func(*BusinessUsageRuntimeOptions){
+		"database":             func(o *BusinessUsageRuntimeOptions) { o.DB = nil },
+		"query executor":       func(o *BusinessUsageRuntimeOptions) { o.Query = nil },
+		"current service":      func(o *BusinessUsageRuntimeOptions) { o.CurrentService = nil },
+		"initial start reader": func(o *BusinessUsageRuntimeOptions) { o.InitialStarts = nil },
+		"contact authority":    func(o *BusinessUsageRuntimeOptions) { o.Contacts = nil },
+		"actor authority":      func(o *BusinessUsageRuntimeOptions) { o.Actors = nil },
+		"invoice provider":     func(o *BusinessUsageRuntimeOptions) { o.InvoiceProvider = nil },
+		"server clock":         func(o *BusinessUsageRuntimeOptions) { o.Now = nil },
+		"current mode": func(o *BusinessUsageRuntimeOptions) {
+			o.Mode = contract4paymentus.ModeLive
+			o.AccessPolicy.Mode = contract4paymentus.ModeLive
+		},
+	} {
+		t.Run("runtime requires "+name, func(t *testing.T) {
+			incomplete := options
+			mutate(&incomplete)
+			if got, err := newBusinessUsageRuntime(incomplete); got != nil || !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+				t.Fatalf("runtime = %v, error = %v; want unavailable before composition", got, err)
+			}
+		})
+	}
 	invalidAccess := options
 	invalidAccess.AccessPolicy.GrantVersion = ""
 	if _, err := NewBusinessUsageRuntime(invalidAccess); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
@@ -204,6 +226,16 @@ func TestBusinessUsageRuntimeComposesOneExplicitTestMode(t *testing.T) {
 	if _, err := NewBusinessUsageRuntime(options); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
 		t.Fatalf("public factory accepted a clock-bound current reader: %v", err)
 	}
+	options.CurrentService = current
+	// The internal composer is also a trust boundary: a package caller cannot
+	// smuggle an unverified zero-value capability into the clocked ledger.
+	invalidClock := new(contract4paymentus.ServiceTestClockCapability)
+	options.testClock = invalidClock
+	options.CurrentService = businessUsageRuntimeClockBoundCurrent{CurrentSpaceServiceReader: current, clock: invalidClock}
+	if _, err := newBusinessUsageRuntime(options); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+		t.Fatalf("internal runtime composer accepted an unverified TEST clock capability: %v", err)
+	}
+	options.testClock = nil
 	options.CurrentService = current
 	options.Mode = contract4paymentus.ModeLive // Request-like config cannot relabel TEST dependencies.
 	if _, err := NewBusinessUsageRuntime(options); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {

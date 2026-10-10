@@ -13,13 +13,15 @@ func TestBusinessUsageTestClockRuntimeConstructorRejectsUnboundClock(t *testing.
 		name    string
 		options BusinessUsageRuntimeOptions
 		spaceID string
+		clock   *contract4paymentus.ServiceTestClockCapability
 	}{
 		{name: "live mode", options: BusinessUsageRuntimeOptions{Mode: contract4paymentus.ModeLive}, spaceID: "business-space"},
 		{name: "empty space", options: BusinessUsageRuntimeOptions{Mode: contract4paymentus.ModeTest}},
 		{name: "invalid space", options: BusinessUsageRuntimeOptions{Mode: contract4paymentus.ModeTest}, spaceID: "bad space"},
+		{name: "zero-value capability", options: BusinessUsageRuntimeOptions{Mode: contract4paymentus.ModeTest}, spaceID: "business-space", clock: &contract4paymentus.ServiceTestClockCapability{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := NewBusinessUsageTestClockRuntime(tc.options, nil, tc.spaceID); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+			if _, err := NewBusinessUsageTestClockRuntime(tc.options, tc.clock, tc.spaceID); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
 				t.Fatalf("constructor error = %v, want unavailable", err)
 			}
 		})
