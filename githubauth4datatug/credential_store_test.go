@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -145,7 +146,7 @@ func TestProviderDeniesRepositoryOutsideDedicatedAppInstallation(t *testing.T) {
 func TestCredentialStoreSerializesRotatingRefreshAndFailsClosedAfterCrash(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
-	db := sneatcoretesting.NewMemoryDB()
+	db := &credentialReadObservedDB{DB: sneatcoretesting.NewMemoryDB(), reads: make(chan struct{}, 8)}
 	store, err := NewCredentialStore(db, bytesOf(0x51, 32), func() time.Time { return now }, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -161,11 +162,11 @@ func TestCredentialStoreSerializesRotatingRefreshAndFailsClosedAfterCrash(t *tes
 		rotated: testTokens(now.Add(time.Hour), now.Add(48*time.Hour)),
 	}
 	installation := &fakeInstallation{access: GitHubAppRepositoryAccess{InstallationID: 9, RepositoryID: 77, ContentsRead: true}}
-	provider := newProvider(store, app, installation, ProviderOptions{Now: func() time.Time { return now }, RefreshSkew: time.Second, RefreshLease: time.Minute, RefreshPollInterval: time.Millisecond, RefreshWaitLimit: time.Second})
+	provider := newProvider(store, app, installation, ProviderOptions{Now: func() time.Time { return now }, RefreshSkew: time.Second, RefreshLease: time.Minute, RefreshPollInterval: time.Millisecond, RefreshWaitLimit: 10 * time.Second})
 	ref := RepositoryRef{ID: 77, Owner: "acme", Name: "private"}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
-	for range 2 {
+	startAuthorization := func() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -173,7 +174,26 @@ func TestCredentialStoreSerializesRotatingRefreshAndFailsClosedAfterCrash(t *tes
 			errs <- authErr
 		}()
 	}
-	<-app.refreshEntered
+	startAuthorization()
+	select {
+	case <-app.refreshEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first caller did not enter the provider refresh")
+	}
+	// The first refresh is now blocked with its durable lease pending. Discard
+	// its initial credential read, then prove the second caller rereads that
+	// pending lease and polls it before allowing the provider response through.
+	for len(db.reads) > 0 {
+		<-db.reads
+	}
+	startAuthorization()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-db.reads:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("second caller performed only %d credential reads while the refresh lease remained pending", i)
+		}
+	}
 	close(app.refreshRelease)
 	wg.Wait()
 	close(errs)
@@ -199,6 +219,22 @@ func TestCredentialStoreSerializesRotatingRefreshAndFailsClosedAfterCrash(t *tes
 	if _, _, err = provider.accessTokens(ctx, "firebase-A"); !errors.Is(err, ErrReauthorizationRequired) {
 		t.Fatalf("stale refresh lease result = %v, want reauthorization required", err)
 	}
+}
+
+// credentialReadObservedDB exposes only a synchronization point for tests; it
+// delegates the credential read unchanged and does not alter transaction state.
+type credentialReadObservedDB struct {
+	dal.DB
+	reads chan struct{}
+}
+
+func (db *credentialReadObservedDB) Get(ctx context.Context, r record.Record) error {
+	err := db.DB.Get(ctx, r)
+	select {
+	case db.reads <- struct{}{}:
+	default:
+	}
+	return err
 }
 
 func TestScrubOAuthCallbackURLRemovesQueryBeforeReturningCode(t *testing.T) {
