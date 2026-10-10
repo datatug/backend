@@ -110,6 +110,15 @@ func (businessUsageRuntimeCurrentGateway) ServiceCurrentSubscriptionEvidence(con
 	return stripeplumbing.ServiceCurrentFinancialEvidence{}, errors.New("unexpected provider read in runtime construction test")
 }
 
+type businessUsageRuntimeClockBoundCurrent struct {
+	contract4paymentus.CurrentSpaceServiceReader
+	clock *contract4paymentus.ServiceTestClockCapability
+}
+
+func (r businessUsageRuntimeClockBoundCurrent) TestClockCapability() *contract4paymentus.ServiceTestClockCapability {
+	return r.clock
+}
+
 type businessUsageRuntimeInvoiceProvider struct{}
 
 func (businessUsageRuntimeInvoiceProvider) FindByIntent(context.Context, contract4paymentus.UsageInvoiceProviderRequest) (contract4paymentus.UsageInvoiceLookup, error) {
@@ -172,6 +181,62 @@ func TestBusinessUsageRuntimeComposesOneExplicitTestMode(t *testing.T) {
 		runtime.Worker.mode != contract4paymentus.ModeTest || runtime.Periods.authority.mode != contract4paymentus.ModeTest {
 		t.Fatalf("incomplete or cross-mode runtime composition: %#v", runtime)
 	}
+	if _, err := NewBusinessUsageRuntime(BusinessUsageRuntimeOptions{}); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+		t.Fatalf("public factory accepted an incomplete composition: %v", err)
+	}
+	for name, mutate := range map[string]func(*BusinessUsageRuntimeOptions){
+		"database":             func(o *BusinessUsageRuntimeOptions) { o.DB = nil },
+		"query executor":       func(o *BusinessUsageRuntimeOptions) { o.Query = nil },
+		"current service":      func(o *BusinessUsageRuntimeOptions) { o.CurrentService = nil },
+		"initial start reader": func(o *BusinessUsageRuntimeOptions) { o.InitialStarts = nil },
+		"contact authority":    func(o *BusinessUsageRuntimeOptions) { o.Contacts = nil },
+		"actor authority":      func(o *BusinessUsageRuntimeOptions) { o.Actors = nil },
+		"invoice provider":     func(o *BusinessUsageRuntimeOptions) { o.InvoiceProvider = nil },
+		"server clock":         func(o *BusinessUsageRuntimeOptions) { o.Now = nil },
+		"current mode": func(o *BusinessUsageRuntimeOptions) {
+			o.Mode = contract4paymentus.ModeLive
+			o.AccessPolicy.Mode = contract4paymentus.ModeLive
+		},
+	} {
+		t.Run("runtime requires "+name, func(t *testing.T) {
+			incomplete := options
+			mutate(&incomplete)
+			if got, err := newBusinessUsageRuntime(incomplete); got != nil || !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+				t.Fatalf("runtime = %v, error = %v; want unavailable before composition", got, err)
+			}
+		})
+	}
+	invalidAccess := options
+	invalidAccess.AccessPolicy.GrantVersion = ""
+	if _, err := NewBusinessUsageRuntime(invalidAccess); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+		t.Fatalf("runtime accepted an unversioned Business access grant: %v", err)
+	}
+	missingTaxPolicy := options
+	missingTaxPolicy.TaxPolicies = nil
+	if _, err := NewBusinessUsageRuntime(missingTaxPolicy); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+		t.Fatalf("runtime accepted a missing immutable tax policy: %v", err)
+	}
+	// The public factory must reject a clock-bound reader even when callers
+	// cannot set the private testClock option. This keeps a global Worker from
+	// escaping a one-Space TEST clock runtime.
+	options.CurrentService = businessUsageRuntimeClockBoundCurrent{
+		CurrentSpaceServiceReader: options.CurrentService,
+		clock:                     new(contract4paymentus.ServiceTestClockCapability),
+	}
+	if _, err := NewBusinessUsageRuntime(options); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+		t.Fatalf("public factory accepted a clock-bound current reader: %v", err)
+	}
+	options.CurrentService = current
+	// The internal composer is also a trust boundary: a package caller cannot
+	// smuggle an unverified zero-value capability into the clocked ledger.
+	invalidClock := new(contract4paymentus.ServiceTestClockCapability)
+	options.testClock = invalidClock
+	options.CurrentService = businessUsageRuntimeClockBoundCurrent{CurrentSpaceServiceReader: current, clock: invalidClock}
+	if _, err := newBusinessUsageRuntime(options); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
+		t.Fatalf("internal runtime composer accepted an unverified TEST clock capability: %v", err)
+	}
+	options.testClock = nil
+	options.CurrentService = current
 	options.Mode = contract4paymentus.ModeLive // Request-like config cannot relabel TEST dependencies.
 	if _, err := NewBusinessUsageRuntime(options); !errors.Is(err, ErrBusinessUsageRuntimeUnavailable) {
 		t.Fatalf("runtime accepted configured LIVE mode with TEST-native authorities: %v", err)
@@ -181,11 +246,12 @@ func TestBusinessUsageRuntimeComposesOneExplicitTestMode(t *testing.T) {
 func TestBusinessUsageTaxPolicyAuthorityRejectsAmbiguousOrUnapprovedConfig(t *testing.T) {
 	policy := runtimeTestTaxPolicy(contract4paymentus.ModeTest, "2026-10-10", "prod_business_test")
 	for name, entries := range map[string][]BusinessUsageTaxPolicyRegistration{
-		"no current":        {{Policy: policy}},
-		"multiple current":  {{Policy: policy, Current: true}, {Policy: runtimeTestTaxPolicy(contract4paymentus.ModeTest, "2026-10-11", "prod_business_test"), Current: true}},
-		"duplicate binding": {{Policy: policy, Current: true}, {Policy: policy}},
-		"wrong mode":        {{Policy: runtimeTestTaxPolicy(contract4paymentus.ModeLive, "2026-10-10", "prod_business_live"), Current: true}},
-		"wrong product":     {{Policy: contract4paymentus.UsageInvoiceStripeTaxPolicy{ProductID: "other", Mode: policy.Mode, Currency: policy.Currency, TaxCode: policy.TaxCode, TaxBehavior: policy.TaxBehavior, Binding: policy.Binding}, Current: true}},
+		"no current":                {{Policy: policy}},
+		"multiple current":          {{Policy: policy, Current: true}, {Policy: runtimeTestTaxPolicy(contract4paymentus.ModeTest, "2026-10-11", "prod_business_test"), Current: true}},
+		"duplicate binding":         {{Policy: policy, Current: true}, {Policy: policy}},
+		"wrong mode":                {{Policy: runtimeTestTaxPolicy(contract4paymentus.ModeLive, "2026-10-10", "prod_business_live"), Current: true}},
+		"wrong product":             {{Policy: contract4paymentus.UsageInvoiceStripeTaxPolicy{ProductID: "other", Mode: policy.Mode, Currency: policy.Currency, TaxCode: policy.TaxCode, TaxBehavior: policy.TaxBehavior, Binding: policy.Binding}, Current: true}},
+		"invalid canonical binding": {{Policy: contract4paymentus.UsageInvoiceStripeTaxPolicy{ProductID: policy.ProductID, Mode: policy.Mode, Currency: policy.Currency, TaxCode: policy.TaxCode, TaxBehavior: policy.TaxBehavior, Binding: contract4paymentus.UsageInvoiceTaxBinding{ID: "bad", Revision: "2026-10-10", ProviderProductID: "prod_business_test"}}, Current: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := newBusinessUsageTaxPolicyAuthority(contract4paymentus.ModeTest, entries); err == nil {
