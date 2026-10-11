@@ -19,6 +19,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -48,6 +49,76 @@ func paidFirestore(t *testing.T, extra ...option.ClientOption) (dal.DB, *firesto
 }
 
 func TestPaidSharedProjectFirestoreRoundtrip(t *testing.T) {
+	t.Run("shared-query-atomic-receipt-replays-after-client-restart", func(t *testing.T) {
+		db, client, ctx, project := paidFirestore(t)
+		_, _, options := paidCreateFixtureWithDB(t, db)
+		options.ContactLinks = sharedProjectQueryOwnerLinks()
+		service, err := NewPaidSharedProjectService(db, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := service.Create(ctx, sharedCommand())
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := sharedQuerySaveRequest(created.ProjectID, "firestore-save-query")
+		first, err := service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, request)
+		if err != nil || first == nil {
+			t.Fatalf("save result=%+v err=%v", first, err)
+		}
+		queryRecord, _ := models4datatug.NewSharedProjectQueryRecord(created.SpaceID, created.ProjectID, request.Query.FolderPath, request.Query.ID)
+		querySnapshot, err := client.Doc(queryRecord.Key().String()).Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queryWire := querySnapshot.Data()
+		if queryWire["spaceID"] != created.SpaceID || queryWire["projectID"] != created.ProjectID || queryWire["revision"] != first.Revision || queryWire["Query"] != nil || queryWire["query"] == nil {
+			t.Fatalf("query wire fields=%v", queryWire)
+		}
+		var stored models4datatug.SharedProjectQuery
+		if err := querySnapshot.DataTo(&stored); err != nil || stored.Validate() != nil || stored.Query.Text != request.Query.Text {
+			t.Fatalf("query SDK roundtrip=%+v err=%v", stored, err)
+		}
+		receiptRecord, receipt := models4datatug.NewSharedProjectQuerySaveReceiptRecord(created.SpaceID, created.ProjectID, "actor", request.OperationID)
+		receiptSnapshot, err := client.Doc(receiptRecord.Key().String()).Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := receiptSnapshot.DataTo(receipt); err != nil || receipt.Validate() != nil || receipt.RequestDigest == "" || receipt.Result.Revision != first.Revision {
+			t.Fatalf("receipt SDK roundtrip=%+v err=%v", receipt, err)
+		}
+		update := request
+		update.OperationID, update.IfNoneMatch, update.IfMatch = "firestore-update-query", false, first.Revision
+		update.Query.Text += " LIMIT 1"
+		updated, err := service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, update)
+		if err != nil || updated == nil || updated.Revision == first.Revision {
+			t.Fatalf("Firestore CAS update=%+v err=%v", updated, err)
+		}
+		stale := update
+		stale.OperationID, stale.IfMatch = "firestore-stale-query", first.Revision
+		if _, err := service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, stale); !errors.Is(err, dto.ErrQueryRevisionConflict) {
+			t.Fatalf("Firestore stale CAS error=%v", err)
+		}
+
+		client2, err := firestore.NewClient(ctx, project, option.WithoutAuthentication())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client2.Close() })
+		service2, err := NewPaidSharedProjectService(dalgo2firestore.NewDatabase("(default)", client2), fakeIDGenerator{err: errors.New("replay must not allocate")}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replayed, err := service2.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, request)
+		if err != nil || replayed == nil || replayed.Revision != first.Revision {
+			t.Fatalf("durable save replay=%+v err=%v", replayed, err)
+		}
+		currentQuery, err := service2.ReadSharedProjectQuery(ctx, "actor", created.SpaceID, created.ProjectID, update.Query.FolderPath, update.Query.ID)
+		if err != nil || currentQuery == nil || currentQuery.Revision != updated.Revision {
+			t.Fatalf("updated Firestore query after restart=%+v err=%v", currentQuery, err)
+		}
+	})
+
 	t.Run("wire-fields-and-durable-replay", func(t *testing.T) {
 		db, client, ctx, project := paidFirestore(t)
 		_, s, o := paidCreateFixtureWithDB(t, db)

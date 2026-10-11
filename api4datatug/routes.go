@@ -33,11 +33,12 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
-	Plan                PlanRouteOptions
-	SharedProjects      SharedProjectRouteOptions
-	QueryActivity       QueryActivityRouteOptions
-	GitHubAuthorization GitHubAuthorizationRouteOptions
-	GitHubProjects      GitHubProjectRouteOptions
+	Plan                 PlanRouteOptions
+	SharedProjects       SharedProjectRouteOptions
+	SharedProjectQueries SharedProjectQueryRouteOptions
+	QueryActivity        QueryActivityRouteOptions
+	GitHubAuthorization  GitHubAuthorizationRouteOptions
+	GitHubProjects       GitHubProjectRouteOptions
 }
 
 // RegisterHttpRoutesWithOptions mounts the shared command as well as legacy
@@ -50,12 +51,12 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodPost, "/v0/datatug/projects/create_shared_project", httpPostCreateSharedProject(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/ai_eligibility", httpGetSharedProjectAIEligibility(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/branches", httpGetGitHubProjectBranches(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/projects/capabilities", httpGetGitHubProjectCapabilities(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/projects/project_summary", httpGetGitHubProjectSummary(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/projects/connection_catalog", httpGetGitHubConnectionCatalog(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/queries/all_queries", httpGetGitHubAllQueries(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/queries/query_revision", httpGetGitHubQueryRevision(options.GitHubProjects))
-	handle(http.MethodPost, "/v0/datatug/queries/save_query", httpPostGitHubSaveQuery(options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/projects/capabilities", httpGetProjectCapabilities(options.GitHubProjects, options.SharedProjectQueries))
+	handle(http.MethodGet, "/v0/datatug/projects/project_summary", httpGetProjectSummary(options.GitHubProjects, options.SharedProjectQueries))
+	handle(http.MethodGet, "/v0/datatug/projects/connection_catalog", httpGetProjectConnectionCatalog(options.GitHubProjects, options.SharedProjectQueries))
+	handle(http.MethodGet, "/v0/datatug/queries/all_queries", httpGetProjectAllQueries(options.GitHubProjects, options.SharedProjectQueries))
+	handle(http.MethodGet, "/v0/datatug/queries/query_revision", httpGetProjectQueryRevision(options.GitHubProjects, options.SharedProjectQueries))
+	handle(http.MethodPost, "/v0/datatug/queries/save_query", httpPostSaveQuery(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodPost, "/v0/datatug/github/authorization/start", httpPostStartGitHubAuthorization(options.GitHubAuthorization))
 	handle(http.MethodPost, "/v0/datatug/github/authorization/complete", httpPostCompleteGitHubAuthorization(options.GitHubAuthorization))
 	handle(http.MethodGet, "/v0/datatug/github/repositories", httpGetGitHubRepositories(options.GitHubAuthorization))
