@@ -151,7 +151,7 @@ func TestSharedProjectQueryListOrdersByFolderAndQueryID(t *testing.T) {
 	} {
 		request := sharedQuerySaveRequest(created.ProjectID, "save-"+item.id)
 		request.Query.FolderPath = item.folder
-		request.Query.QueryDef.ID = item.id
+		request.Query.ID = item.id
 		if _, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, request); err != nil {
 			t.Fatalf("save %s/%s: %v", item.folder, item.id, err)
 		}
@@ -578,7 +578,7 @@ func TestSharedProjectQueryWriteFailuresLeaveNoPartialQueryOrReceipt(t *testing.
 	}
 
 	create := sharedQuerySaveRequest(created.ProjectID, "failed-create")
-	create.Query.QueryDef.ID = "second-query"
+	create.Query.ID = "second-query"
 	service.db = sharedQueryWriteFaultDB{DB: db, insertErrCollection: models4datatug.SharedProjectQueriesCollection}
 	if result, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, create); result != nil || err == nil || !strings.Contains(err.Error(), "injected query create failure") {
 		t.Fatalf("failed create result=%+v err=%v", result, err)
@@ -632,7 +632,7 @@ func TestSharedProjectQueryRejectsInvalidAndOversizedSaveBeforeWrites(t *testing
 		{"branch fields", func(r *dto.SaveQueryRequest) { r.Branch, r.ExpectedBranchHead = "main", strings.Repeat("a", 40) }},
 		{"unsafe operation identity", func(r *dto.SaveQueryRequest) { r.OperationID = "../escape" }},
 		{"unsafe query folder", func(r *dto.SaveQueryRequest) { r.Query.FolderPath = "../private" }},
-		{"unsupported query id", func(r *dto.SaveQueryRequest) { r.Query.ID = "customer@x"; r.Query.QueryDef.ID = "customer@x" }},
+		{"unsupported query id", func(r *dto.SaveQueryRequest) { r.Query.ID = "customer@x" }},
 		{"unsupported folder segment", func(r *dto.SaveQueryRequest) { r.Query.FolderPath = "reports/archive.v1" }},
 		{"oversized query body", func(r *dto.SaveQueryRequest) {
 			r.Query.Text = strings.Repeat("x", models4datatug.MaxSharedProjectQueryBytes+1)

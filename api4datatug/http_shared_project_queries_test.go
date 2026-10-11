@@ -133,7 +133,7 @@ func TestSaveQueryDispatchRejectsDuplicateMembersAndSelectsFirestore(t *testing.
 func TestSharedProjectSaveWrapperKeepsCoreDTOFlatAndBranchless(t *testing.T) {
 	valid := `{"spaceID":"space","storage":"firestore","project":"project","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"SQL","text":"SELECT CustomerId FROM chinook.Customer","connectionId":"chinook-sqlite"}}`
 	var request sharedProjectQuerySaveRequest
-	if err := json.Unmarshal([]byte(valid), &request); err != nil || request.SaveQueryRequest.Validate() != nil || request.SpaceID != "space" || request.Query.ID != "customers" {
+	if err := json.Unmarshal([]byte(valid), &request); err != nil || request.Validate() != nil || request.SpaceID != "space" || request.Query.ID != "customers" {
 		t.Fatalf("valid shared save wrapper = %+v, err=%v", request, err)
 	}
 	for _, body := range []string{
