@@ -71,7 +71,7 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	}
 	for key := range fields {
 		switch key {
-		case "folderPath", "id", "title", "type", "text", "draft", "federation":
+		case "folderPath", "id", "title", "type", "text", "draft", "federation", "connectionId":
 		default:
 			return result, nil
 		}
