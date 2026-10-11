@@ -2,12 +2,14 @@ package githubstore4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/backend/template4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
 type snapshotFake struct {
@@ -216,11 +218,51 @@ func TestPinnedProjectSnapshotReturnsCoreRevisionForNarrowSavedQuery(t *testing.
 	}
 }
 
+func TestPinnedProjectSnapshotReadsSavedSQLQueryConnection(t *testing.T) {
+	ctx := context.Background()
+	request := queryRequest()
+	request.Query.ID, request.Query.Title = "saved", "Saved SQL"
+	request.Query.Type = datatug.QueryTypeSQL
+	request.Query.Text = "SELECT CustomerId FROM Customer"
+	request.Query.ConnectionID = "chinook-sqlite"
+	request.Query.Federation = nil
+	saved, err := PreviewQueryMutation(ctx, request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newSnapshotFake(t)
+	for _, change := range saved.Changes {
+		oid := testGitBlobOID(change.Content)
+		fake.files[oid] = change.Content
+		fake.tree = append(fake.tree, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1/" + change.Path, Type: "blob", OID: oid, Mode: "100644", Size: int64(len(change.Content))})
+	}
+	snapshot, err := OpenProjectSnapshot(ctx, fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := snapshot.ReadQueryRevision(ctx, "~", request.Query.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !read.SaveSupported || read.UnsupportedSaveReason != "" || read.Revision != saved.Response.Revision || read.BranchHead != createCommittedHead {
+		t.Fatalf("saved SQL query is not editable with its canonical revision: %+v; saved revision=%q", read, saved.Response.Revision)
+	}
+	var query datatug.QueryDefWithFolderPath
+	if err := json.Unmarshal(read.Query, &query); err != nil {
+		t.Fatal(err)
+	}
+	if query.ConnectionID != request.Query.ConnectionID || query.ID != request.Query.ID || query.Title != request.Query.Title || query.Type != request.Query.Type || query.Text != request.Query.Text || query.FolderPath != "~" {
+		t.Fatalf("saved SQL query changed on read: %+v", query)
+	}
+}
+
 func TestPinnedProjectSnapshotKeepsUnsupportedQueryMetadataReadOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name, metadata string
 	}{
 		{"unknown top-level field", `{"id":"saved","title":"Saved","type":"DTQL","purpose":"legacy contract"}`},
+		{"unknown field alongside connection", `{"id":"saved","title":"Saved","type":"DTQL","connectionId":"chinook-sqlite","purpose":"legacy contract"}`},
+		{"invalid connection type", `{"id":"saved","title":"Saved","type":"DTQL","connectionId":123}`},
 		{"unknown nested federation field", `{"id":"saved","title":"Saved","type":"DTQL","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","expectedServerIdentity":"legacy"}}`},
 		{"identity differs from path", `{"id":"other","title":"Saved","type":"DTQL"}`},
 	} {
