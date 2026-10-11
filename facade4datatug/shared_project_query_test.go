@@ -29,13 +29,17 @@ func sharedQuerySaveRequest(projectID, operationID string) dto.SaveQueryRequest 
 	}
 }
 
-func sharedProjectQueryServiceFixture(t *testing.T) (dal.DB, *SharedProjectService) {
-	t.Helper()
-	db, _, options := paidCreateFixture(t)
-	options.ContactLinks = &PaidProjectOwnerLinksOptions{
+func sharedProjectQueryOwnerLinks() *PaidProjectOwnerLinksOptions {
+	return &PaidProjectOwnerLinksOptions{
 		Roles: ProjectRoleCatalog{Version: "query-roles-v1", Roles: []string{"viewer", "contributor", "owner"}, OwnerRole: "owner"},
 		Owner: projectContactFixturePort{}, Contacts: projectContactFixturePort{},
 	}
+}
+
+func sharedProjectQueryServiceFixture(t *testing.T) (dal.DB, *SharedProjectService) {
+	t.Helper()
+	db, _, options := paidCreateFixture(t)
+	options.ContactLinks = sharedProjectQueryOwnerLinks()
 	service, err := NewPaidSharedProjectService(db, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, options)
 	if err != nil {
 		t.Fatal(err)

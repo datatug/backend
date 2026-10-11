@@ -51,7 +51,12 @@ func paidFirestore(t *testing.T, extra ...option.ClientOption) (dal.DB, *firesto
 func TestPaidSharedProjectFirestoreRoundtrip(t *testing.T) {
 	t.Run("shared-query-atomic-receipt-replays-after-client-restart", func(t *testing.T) {
 		db, client, ctx, project := paidFirestore(t)
-		_, service, options := paidCreateFixtureWithDB(t, db)
+		_, _, options := paidCreateFixtureWithDB(t, db)
+		options.ContactLinks = sharedProjectQueryOwnerLinks()
+		service, err := NewPaidSharedProjectService(db, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, options)
+		if err != nil {
+			t.Fatal(err)
+		}
 		created, err := service.Create(ctx, sharedCommand())
 		if err != nil {
 			t.Fatal(err)
