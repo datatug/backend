@@ -233,6 +233,9 @@ func routeOptions(t *testing.T, permission githubauth4datatug.RepositoryOperatio
 	provider := &routeProvider{repo: repo}
 	service := &routeService{}
 	return GitHubProjectRouteOptions{providerOverride: provider, serviceOverride: service, queryRepositoryOverride: func(context.Context, string, int64, string, string) (facade4datatug.GitHubQueryRepository, error) {
+		if permission != githubauth4datatug.RepositoryWrite {
+			return nil, githubauth4datatug.ErrGitHubPermissionDenied
+		}
 		return &routeQueryRepository{}, nil
 	}}, provider, service
 }
@@ -318,6 +321,47 @@ func TestHostedGitHubCapabilitiesIncludeCurrentProjectAIEligibility(t *testing.T
 	httpGetGitHubProjectCapabilities(options)(w, httptest.NewRequest(http.MethodGet, "/v0/datatug/projects/capabilities?storage=github.com&project=repo@owner@datatug", nil))
 	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), `"plan_ended"`) {
 		t.Fatalf("unproved eligibility was reported as an expired plan: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHostedGitHubCapabilitiesAuthorizeSavingIndependentlyOfReadScope(t *testing.T) {
+	stubRoutePrincipal(t)
+	for _, test := range []struct {
+		name          string
+		repositoryErr error
+		projectErr    error
+		wantSave      bool
+		wantChecks    int
+	}{
+		{name: "writer with a read-scoped client", wantSave: true, wantChecks: 1},
+		{name: "GitHub write permission revoked", repositoryErr: githubauth4datatug.ErrGitHubPermissionDenied},
+		{name: "GitHub App unavailable", repositoryErr: githubauth4datatug.ErrGitHubAppNotConfigured},
+		{name: "paid project access ended", projectErr: facade4datatug.ErrSharedProjectUnauthorized, wantChecks: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options, _, service := routeOptions(t, githubauth4datatug.RepositoryRead)
+			service.writeErr = test.projectErr
+			writeProbes := 0
+			options.queryRepositoryOverride = func(_ context.Context, uid string, id int64, owner, repo string) (facade4datatug.GitHubQueryRepository, error) {
+				writeProbes++
+				if uid != "firebase-actor" || id != 91 || owner != "owner" || repo != "repo" {
+					t.Fatal("write authorization was not bound to the selected actor and repository")
+				}
+				if test.repositoryErr != nil {
+					return nil, test.repositoryErr
+				}
+				return &routeQueryRepository{}, nil
+			}
+			w := httptest.NewRecorder()
+			httpGetGitHubProjectCapabilities(options)(w, httptest.NewRequest(http.MethodGet, "/?storage=github.com&project=repo@owner@datatug", nil))
+			var result dto.ProjectCapabilities
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || !result.QueryRead || !result.Branches || result.QuerySave != test.wantSave || writeProbes != 1 || service.writeCalls != test.wantChecks || service.saveCalls != 0 {
+				t.Fatalf("status=%d capabilities=%+v write probes=%d project checks=%d saves=%d", w.Code, result, writeProbes, service.writeCalls, service.saveCalls)
+			}
+		})
 	}
 }
 
