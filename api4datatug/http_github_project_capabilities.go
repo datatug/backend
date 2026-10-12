@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/datatug/backend/facade4datatug"
-	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
@@ -36,7 +35,7 @@ func httpGetGitHubProjectCapabilities(options GitHubProjectRouteOptions) http.Ha
 			sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		selected, client, access, err := authorizeRegisteredGitHubProject(ctx, options, actorID, repo, owner, folder)
+		selected, _, access, err := authorizeRegisteredGitHubProject(ctx, options, actorID, repo, owner, folder)
 		if err != nil {
 			githubReadError(w, err)
 			return
@@ -51,7 +50,10 @@ func httpGetGitHubProjectCapabilities(options GitHubProjectRouteOptions) http.Ha
 			ProjectAI     facade4datatug.ProjectAIEligibility `json:"projectAI"`
 			ActivityScope *facade4datatug.GitHubActivityScope `json:"activityScope,omitempty"`
 		}{ProjectCapabilities: dto.ProjectCapabilities{QueryRead: true, Branches: true}, ProjectAI: projectAI, ActivityScope: access.ActivityScope}
-		if client.Scope().Permission == githubauth4datatug.RepositoryWrite {
+		// Read authorization intentionally returns a read-scoped client even for
+		// writers. Probe the same current GitHub authority used by query saving;
+		// obtaining the repository performs no query mutation.
+		if _, err = options.queryRepository(ctx, actorID, selected.ID, owner, repo); err == nil {
 			_, err = options.service().AuthorizeGitHubProjectWrite(ctx, actorID, selected.ID, owner, repo, folder)
 			result.QuerySave = err == nil
 		}
