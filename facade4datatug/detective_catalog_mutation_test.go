@@ -47,6 +47,13 @@ func TestHostedCatalogPromotesValidatorAndRejectsUnresolvedReferences(t *testing
 	if _, err := action("stale-promoted", "save-validator", first.Validator.Version, nil, &promoted, nil, nil); !errors.Is(err, ErrDetectiveConflict) {
 		t.Fatalf("stale promoted revision: %v", err)
 	}
+	cyclic := detective.PublishedValidator{
+		ID: promoted.ID, Title: "Customer Check", Version: second.Validator.Version,
+		Validator: detective.Validator{ID: "customer-cycle", Scope: "row", Kind: "check", Severity: "error", CheckID: check.ID},
+	}
+	if _, err := action("introduce-validator-cycle", "save-validator", second.Validator.Version, nil, &cyclic, nil, nil); err == nil {
+		t.Fatal("Validator update introduced a dependency cycle")
+	}
 	missing := check
 	missing.ID = "customer-missing-validator"
 	missing.Steps[0].Validators = []detective.Validator{{ID: "missing", ValidatorID: "absent-validator", Scope: "row", Severity: "error"}}
@@ -75,6 +82,11 @@ func TestHostedCatalogPromotesValidatorAndRejectsUnresolvedReferences(t *testing
 	for _, item := range state.Checks {
 		if item.ID == missing.ID {
 			t.Fatal("rejected Check was persisted")
+		}
+	}
+	for _, item := range state.Validators {
+		if item.ID == promoted.ID && (item.Version != second.Validator.Version || item.Validator.Kind != "non-null") {
+			t.Fatalf("rejected cyclic update changed the stored Validator: %+v", item)
 		}
 	}
 }

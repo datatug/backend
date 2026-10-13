@@ -136,7 +136,7 @@ func (s *DetectiveService) applyActionInTransaction(ctx context.Context, tx dal.
 			return result, audit, err
 		}
 		if candidate.Validator.Kind == "check" {
-			reader := detectiveCatalogReader{tx: tx, space: space, project: project}
+			reader := detectiveCatalogReader{tx: tx, space: space, project: project, validatorOverride: &candidate}
 			if _, err := detective.LoadCatalog(ctx, candidate.Validator.CheckID, "", reader); err != nil {
 				return result, audit, err
 			}
@@ -533,10 +533,11 @@ func queryDocumentID(id string) string {
 }
 
 type detectiveCatalogReader struct {
-	tx             dal.ReadTransaction
-	space, project string
-	checkOverride  *detective.Check
-	queryOverride  *detective.QueryValidators
+	tx                dal.ReadTransaction
+	space, project    string
+	checkOverride     *detective.Check
+	validatorOverride *detective.PublishedValidator
+	queryOverride     *detective.QueryValidators
 }
 
 func (r detectiveCatalogReader) GetCheck(ctx context.Context, id string) (detective.Check, error) {
@@ -548,6 +549,9 @@ func (r detectiveCatalogReader) GetCheck(ctx context.Context, id string) (detect
 	return value, err
 }
 func (r detectiveCatalogReader) GetPublishedValidator(ctx context.Context, id string) (detective.PublishedValidator, error) {
+	if r.validatorOverride != nil && r.validatorOverride.ID == id {
+		return *r.validatorOverride, nil
+	}
 	var value detective.PublishedValidator
 	err := readDetectiveTyped(ctx, r.tx, r.space, r.project, models4datatug.DetectiveValidatorsCollection, id, &value)
 	return value, err
