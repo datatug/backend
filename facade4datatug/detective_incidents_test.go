@@ -282,6 +282,12 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-invalid-scalar-field", Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "invalid-scalar-field-case", Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) && !errors.Is(err, ErrDetectiveUnauthorized) {
 		t.Fatalf("invalid scalar field silently erased Case cohort: %v", err)
 	}
+	forgedScalar.CanonicalContext.Facts[0].Field = "invoice_id"
+	forgedScalar.CanonicalContext.Facts[0].Entity = "other"
+	store.items[linked.Incident.Ref.IncidentID] = forgedScalar
+	if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-changed-scalar-entity", Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "changed-scalar-entity-case", Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) && !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("changed scalar entity silently erased Case cohort: %v", err)
+	}
 	for _, malformed := range []struct {
 		name string
 		edit func(*investigation.Fact)
