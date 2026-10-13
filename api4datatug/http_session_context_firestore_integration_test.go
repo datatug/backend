@@ -147,6 +147,28 @@ func TestHostedSessionContextOVDBFirestoreAdmissionRecovery(t *testing.T) {
 	request(http.MethodPost, "/commands", rename, http.StatusOK)
 	rename.OpID = "stale"
 	request(http.MethodPost, "/commands", rename, http.StatusConflict)
+	pin := sessioncontext.Command{OpID: "pin-interrupted", Action: "pinInput", Kind: "chat", SessionID: create.SessionID, ExpectedVersion: 2, DatabaseID: create.DatabaseID, ProjectID: create.ProjectID, Scope: &scope, InputSnapshotID: "interrupted-input", RunID: "interrupted-run", DefinitionID: "chat", DefinitionRevision: "chat-1", DefinitionDocument: json.RawMessage(`{"schemaVersion":1,"kind":"chat","queries":[]}`), Text: "private-question"}
+	pinned := request(http.MethodPost, "/commands", pin, http.StatusOK)
+	if strings.Contains(pinned.Body.String(), pin.Text) {
+		t.Fatal("pin receipt disclosed private question")
+	}
+	var accepted sessioncontext.CommandResult
+	if json.Unmarshal(pinned.Body.Bytes(), &accepted) != nil {
+		t.Fatal("invalid pin receipt")
+	}
+	resolve := sessioncontext.Command{OpID: "resolve-interrupted", Action: "reportClientRun", Kind: "chat", SessionID: create.SessionID, RunID: pin.RunID, ExpectedVersion: accepted.Receipt.SessionVersion, ExpectedRunVersion: 1, RunState: "outcome-unknown", ErrorCode: "CLIENT_OUTCOME_UNKNOWN", DatabaseID: create.DatabaseID, ProjectID: create.ProjectID}
+	resolved := request(http.MethodPost, "/commands", resolve, http.StatusOK)
+	if replay := request(http.MethodPost, "/commands", resolve, http.StatusOK); replay.Body.String() != resolved.Body.String() {
+		t.Fatal("explicit unknown resolution changed its receipt")
+	}
+	var run sessioncontext.Run
+	if json.Unmarshal(request(http.MethodGet, "/runs/"+pin.RunID, nil, http.StatusOK).Body.Bytes(), &run) != nil || run.State != "outcome-unknown" || run.OutcomeOrigin != "client-outcome-unknown" {
+		t.Fatal("unknown outcome not retained")
+	}
+	var snapshot sessioncontext.Snapshot
+	if json.Unmarshal(request(http.MethodGet, "/sessions/session", nil, http.StatusOK).Body.Bytes(), &snapshot) != nil || snapshot.Session.PendingRunCount != 0 {
+		t.Fatal("unknown resolution did not settle pending counter")
+	}
 	actor = "bob" // Bob is a real admitted viewer of the same project.
 	listed := request(http.MethodGet, "/sessions", nil, http.StatusOK)
 	var page sessioncontext.Page[sessioncontext.Session]
