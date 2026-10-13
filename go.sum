@@ -58,6 +58,8 @@ github.com/datatug/datatug-core v0.51.1 h1:sljb4Jio5LXszbY19LtTdL/Xu4fgRouUb4DU9
 github.com/datatug/datatug-core v0.51.1/go.mod h1:gn4oHcoeZ3A04Uu+Q7Hw4rLs30I7kUZVJ8BZO2lTNHA=
 github.com/datatug/datatug-core v0.52.0 h1:JkfUdVqy8mwKt4j0fA7twwqM7dWO27reWRK7XHjsClk=
 github.com/datatug/datatug-core v0.52.0/go.mod h1:gn4oHcoeZ3A04Uu+Q7Hw4rLs30I7kUZVJ8BZO2lTNHA=
+github.com/datatug/datatug-core v0.53.0 h1:jggril/qDxly0+YMbK0hC68NzUcMo+p+/YJwEkalXnU=
+github.com/datatug/datatug-core v0.53.0/go.mod h1:gn4oHcoeZ3A04Uu+Q7Hw4rLs30I7kUZVJ8BZO2lTNHA=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
 github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
