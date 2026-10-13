@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"strconv"
 	"testing"
@@ -20,6 +21,7 @@ type hostedAIProvider struct {
 	calls   int
 	request []ai.ChatRequest
 	draft   detectiveai.Draft
+	drafts  []detectiveai.Draft
 }
 
 func (*hostedAIProvider) Name() string { return "fixture" }
@@ -30,11 +32,17 @@ func (p *hostedAIProvider) Stream(_ context.Context, request ai.ChatRequest) ite
 	call := p.calls
 	return func(yield func(ai.Event, error) bool) {
 		if call == 1 {
-			body, _ := json.Marshal(struct {
-				Proposal detectiveai.Draft `json:"proposal"`
-			}{p.draft})
-			if !yield(ai.Event{Type: ai.EventToolCall, ToolCall: &ai.ToolCall{ID: "draft", Name: "submit_proposal", Arguments: body}}, nil) {
-				return
+			drafts := p.drafts
+			if len(drafts) == 0 {
+				drafts = []detectiveai.Draft{p.draft}
+			}
+			for i, draft := range drafts {
+				body, _ := json.Marshal(struct {
+					Proposal detectiveai.Draft `json:"proposal"`
+				}{draft})
+				if !yield(ai.Event{Type: ai.EventToolCall, ToolCall: &ai.ToolCall{ID: fmt.Sprintf("draft-%d", i), Name: "submit_proposal", Arguments: body}}, nil) {
+					return
+				}
 			}
 			yield(ai.Event{Type: ai.EventCompleted, StopReason: ai.StopReasonToolCalls}, nil)
 		} else {

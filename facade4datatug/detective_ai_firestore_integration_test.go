@@ -183,3 +183,26 @@ func TestDetectiveAIFirestoreRoundtrip(t *testing.T) {
 		t.Fatalf("revoked replay disclosed receipt: %v", err)
 	}
 }
+
+func TestDetectiveAIFirestorePersistsTwoProposalsAtomically(t *testing.T) {
+	_, client, _, ctx, service, ref := detectiveAIFirestoreFixture(t)
+	projectRef := HostedAIProjectRef{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID}
+	draft := func(id string) detectiveai.Draft {
+		return detectiveai.Draft{Kind: detectiveai.KindCheck, Title: "Review invoice", Check: &detective.Check{ID: id, Title: "Review invoice", Steps: []detective.Step{{ID: "nested", Kind: "check", CheckID: "validate-invoice-list"}}}, Sources: []detectiveai.Provenance{{SourceID: "paste-1", Start: 0, End: 9, Quote: "invoice 7", Confidence: .9}}}
+	}
+	provider := &hostedAIProvider{drafts: []detectiveai.Draft{draft("ai-firestore-first"), draft("ai-firestore-second")}}
+	request := HostedAIGenerate{HostedAIProjectRef: projectRef, OperationID: "firestore-two-ai-proposals", Text: "invoice 7"}
+	generated, err := service.AIGenerate(ctx, "actor", request, provider)
+	if err != nil || len(generated.Proposals) != 2 {
+		t.Fatalf("two reviewable proposals must commit together: count=%d err=%v", len(generated.Proposals), err)
+	}
+	for _, proposal := range generated.Proposals {
+		key := models4datatug.NewDetectiveDocumentKey(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveAIProposalsCollection, proposal.ID)
+		if _, err := client.Doc(key.String()).Get(ctx); err != nil {
+			t.Fatalf("proposal %s absent from Firestore: %v", proposal.ID, err)
+		}
+	}
+	if replay, err := service.AIGenerate(ctx, "actor", request, provider); err != nil || len(replay.Proposals) != 2 || provider.calls != 2 {
+		t.Fatalf("lost-ack replay re-ran model or lost proposals: count=%d err=%v calls=%d", len(replay.Proposals), err, provider.calls)
+	}
+}
