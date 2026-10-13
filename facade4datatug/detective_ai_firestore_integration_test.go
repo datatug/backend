@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/detectiveai"
+	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -204,5 +206,34 @@ func TestDetectiveAIFirestorePersistsTwoProposalsAtomically(t *testing.T) {
 	}
 	if replay, err := service.AIGenerate(ctx, "actor", request, provider); err != nil || len(replay.Proposals) != 2 || provider.calls != 2 {
 		t.Fatalf("lost-ack replay re-ran model or lost proposals: count=%d err=%v calls=%d", len(replay.Proposals), err, provider.calls)
+	}
+}
+
+func TestDetectiveIncidentFirestoreListCrossesFirstPage(t *testing.T) {
+	_, _, _, ctx, service, ref := detectiveAIFirestoreFixture(t)
+	store, err := NewHostedIncidentStore(service.project, "detective-incidents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureIncidents(store, "detective-incidents"); err != nil {
+		t.Fatal(err)
+	}
+	scope := withHostedIncidentScope(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo")
+	projectRef := hostedIncidentProject(ref.SpaceID, ref.ProjectID, "demo")
+	for i := 0; i < 201; i++ {
+		mutation := incidents.CreateMutation{
+			MutationID: fmt.Sprintf("firestore-list-%03d", i),
+			StoreID:    store.scopedStoreID(hostedIncidentScope{actor: "actor", space: ref.SpaceID, project: ref.ProjectID, environment: "demo"}),
+			UID:        fmt.Sprintf("incident-%03d", i), Title: "Review invoice", At: time.Now().UTC(),
+			Reporter:       incidents.Actor{Kind: incidents.ActorHuman, ID: "actor", Via: incidents.ActorViaWeb},
+			PrimaryProject: projectRef,
+		}
+		if _, err := store.Create(scope, mutation); err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+	}
+	listed, err := store.List(scope, incidents.CandidateListQuery{ProjectStoreID: projectRef.StoreID, ProjectID: projectRef.ProjectID, Environment: "demo"})
+	if err != nil || len(listed) != 201 {
+		t.Fatalf("Firestore list past first page: count=%d err=%v", len(listed), err)
 	}
 }

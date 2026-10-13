@@ -429,6 +429,12 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 }
 
 func listDetectiveDocuments(ctx context.Context, tx dal.ReadTransaction, space, project, collection, after string, limit int, decode func([]byte) error) error {
+	return listDetectiveDocumentsWithID(ctx, tx, space, project, collection, after, limit, func(_ string, raw []byte) error {
+		return decode(raw)
+	})
+}
+
+func listDetectiveDocumentsWithID(ctx context.Context, tx dal.ReadTransaction, space, project, collection, after string, limit int, decode func(string, []byte) error) error {
 	parent := models4datatug.NewDetectiveDocumentKey(space, project, collection, "anchor").Parent()
 	builder := dal.From(dal.NewCollectionRef(collection, "", parent)).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).Limit(limit)
 	if after != "" {
@@ -460,7 +466,7 @@ func listDetectiveDocuments(ctx context.Context, tx dal.ReadTransaction, space, 
 		if !ok || !idOK || doc.Validate(space, project, collection, id) != nil {
 			return ErrDetectiveUnavailable
 		}
-		if err := decode(doc.Payload); err != nil {
+		if err := decode(id, doc.Payload); err != nil {
 			return ErrDetectiveUnavailable
 		}
 	}

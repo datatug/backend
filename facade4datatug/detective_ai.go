@@ -516,7 +516,20 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 		if count+len(staged.proposals) > aiProposalLimit {
 			return ErrDetectiveCapacity
 		}
+		// Firestore transactions require every read to precede the first write.
+		// Check the complete batch before persisting any proposal.
+		type pendingProposal struct {
+			proposal detectiveai.Proposal
+			record   record.Record
+			doc      *models4datatug.DetectiveDocument
+		}
+		pending := make([]pendingProposal, 0, len(staged.proposals))
+		seen := make(map[string]bool, len(staged.proposals))
 		for _, proposal := range staged.proposals {
+			if seen[proposal.ID] {
+				return ErrDetectiveConflict
+			}
+			seen[proposal.ID] = true
 			if err := ports.authorizeProposalInTx(txCtx, tx, access, proposal); err != nil {
 				return err
 			}
@@ -527,7 +540,10 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 			if err != nil || pr.Exists() {
 				return ErrDetectiveConflict
 			}
-			if err := writeDetectiveDocument(txCtx, tx, pr, doc, request.SpaceID, request.Project, models4datatug.DetectiveAIProposalsCollection, proposal.ID, 1, proposal, s.now().UTC()); err != nil {
+			pending = append(pending, pendingProposal{proposal: proposal, record: pr, doc: doc})
+		}
+		for _, item := range pending {
+			if err := writeDetectiveDocument(txCtx, tx, item.record, item.doc, request.SpaceID, request.Project, models4datatug.DetectiveAIProposalsCollection, item.proposal.ID, 1, item.proposal, s.now().UTC()); err != nil {
 				return err
 			}
 		}

@@ -333,33 +333,49 @@ func (s *HostedIncidentStore) List(ctx context.Context, query incidents.Candidat
 		return nil, ErrDetectiveUnauthorized
 	}
 	var result []incidents.Incident
-	count := 0
 	err = s.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		count = 0
 		result = nil
 		if err := s.authorize(txCtx, tx, scope, false); err != nil {
 			return err
 		}
-		return listDetectiveDocuments(txCtx, tx, scope.space, scope.project, models4datatug.DetectiveIncidentRecordsCollection, "", 201, func(raw []byte) error {
-			count++
-			if count > 200 {
-				return ErrDetectiveCapacity
-			}
-			var item incidents.Incident
-			if json.Unmarshal(raw, &item) != nil || !incidentBelongsToProject(item, project) {
-				return ErrDetectiveUnavailable
-			}
-			for _, status := range query.Statuses {
-				if status == item.Status {
-					result = append(result, item)
+		const pageSize = 200
+		const maxIncidents = 5000 // Create's counter admits at most this many.
+		after := ""
+		for count := 0; count <= maxIncidents; {
+			pageCount := 0
+			err := listDetectiveDocumentsWithID(txCtx, tx, scope.space, scope.project, models4datatug.DetectiveIncidentRecordsCollection, after, pageSize, func(id string, raw []byte) error {
+				pageCount++
+				count++
+				if count > maxIncidents {
+					return ErrDetectiveCapacity
+				}
+				var item incidents.Incident
+				if json.Unmarshal(raw, &item) != nil || item.Validate() != nil || item.Ref.StoreID != s.scopedStoreID(scope) || item.Ref.IncidentID != id || len(item.Projects) != 1 || item.Projects[0].ValidateFactScope() != nil || item.Projects[0].StoreID != project.StoreID || item.Projects[0].ProjectID != project.ProjectID {
+					return ErrDetectiveUnavailable
+				}
+				after = id
+				if item.Projects[0].Environment != project.Environment {
 					return nil
 				}
+				for _, status := range query.Statuses {
+					if status == item.Status {
+						result = append(result, item)
+						return nil
+					}
+				}
+				if len(query.Statuses) == 0 {
+					result = append(result, item)
+				}
+				return nil
+			})
+			if err != nil {
+				return err
 			}
-			if len(query.Statuses) == 0 {
-				result = append(result, item)
+			if pageCount < pageSize {
+				return nil
 			}
-			return nil
-		})
+		}
+		return ErrDetectiveCapacity
 	})
 	return result, err
 }
