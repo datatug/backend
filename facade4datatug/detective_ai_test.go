@@ -298,6 +298,41 @@ func TestHostedAIQueryDraftUsesOnlyCurrentAdmittedTemplate(t *testing.T) {
 	if _, err := s.AIConfirm(ctx, "actor", HostedAIConfirm{HostedAIProjectRef: refBody, ConfirmRequest: detectiveai.ConfirmRequest{ProposalID: foreign.Proposals[0].ID, Digest: foreign.Proposals[0].Digest, OperationID: "confirm-foreign-query"}}); !errors.Is(err, detectiveai.ErrUnauthorized) {
 		t.Fatalf("foreign DTQL source was saved: %v", err)
 	}
+	for _, test := range []struct {
+		name  string
+		draft detectiveai.Draft
+		want  error
+	}{
+		{name: "unadmitted-template-alias", want: detectiveai.ErrUnauthorized, draft: func() detectiveai.Draft {
+			draft := newDraft("invoices-db")
+			draft.Query.ID = "detective/ai-ambiguous-source"
+			return draft
+		}()},
+		{name: "malformed-dtql", want: detectiveai.ErrInvalid, draft: func() detectiveai.Draft {
+			draft := newDraft("detective/invoice-list")
+			draft.Query.ID = "detective/ai-malformed-dtql"
+			draft.Query.Text = "from: ["
+			return draft
+		}()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			generated, err := s.AIGenerate(ctx, "actor", HostedAIGenerate{HostedAIProjectRef: refBody, OperationID: "generate-" + test.name, Text: "invoice 7"}, &hostedAIProvider{draft: test.draft})
+			if err != nil || len(generated.Proposals) != 1 {
+				t.Fatalf("reviewable draft: %+v %v", generated, err)
+			}
+			proposal := generated.Proposals[0]
+			if _, err := s.AIConfirm(ctx, "actor", HostedAIConfirm{HostedAIProjectRef: refBody, ConfirmRequest: detectiveai.ConfirmRequest{ProposalID: proposal.ID, Digest: proposal.Digest, OperationID: "confirm-" + test.name}}); !errors.Is(err, test.want) {
+				t.Fatalf("unsafe query draft accepted: %v", err)
+			}
+			_, queryID, err := splitDetectiveQueryID(test.draft.Query.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := project.ReadSharedProjectQuery(ctx, "actor", ref.SpaceID, ref.ProjectID, "detective", queryID); err == nil {
+				t.Fatal("rejected query draft persisted")
+			}
+		})
+	}
 }
 
 func TestHostedAIExistingQueryEditRequiresExactRevisionAndSource(t *testing.T) {
