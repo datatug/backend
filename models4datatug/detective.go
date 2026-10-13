@@ -160,17 +160,18 @@ type DetectiveDemoAdmission struct {
 // input values; exact retries re-send the digest-bound request. A stale worker
 // cannot finalize after another accepted generation takes over.
 type DetectiveRunAcceptance struct {
-	Version         int                               `json:"v" firestore:"v"`
-	SpaceID         string                            `json:"spaceID" firestore:"spaceID"`
-	ProjectID       string                            `json:"projectID" firestore:"projectID"`
-	ActorID         string                            `json:"actorID" firestore:"actorID"`
-	OperationID     string                            `json:"operationID" firestore:"operationID"`
-	RequestDigest   string                            `json:"requestDigest" firestore:"requestDigest"`
-	AcceptedQueries map[string]DetectiveAcceptedQuery `json:"acceptedQueries,omitempty" firestore:"acceptedQueries"`
-	RunID           string                            `json:"runID" firestore:"runID"`
-	Generation      int64                             `json:"generation" firestore:"generation"`
-	LeaseUntil      time.Time                         `json:"leaseUntil" firestore:"leaseUntil"`
-	Completed       bool                              `json:"completed" firestore:"completed"`
+	Version           int                               `json:"v" firestore:"v"`
+	SpaceID           string                            `json:"spaceID" firestore:"spaceID"`
+	ProjectID         string                            `json:"projectID" firestore:"projectID"`
+	ActorID           string                            `json:"actorID" firestore:"actorID"`
+	OperationID       string                            `json:"operationID" firestore:"operationID"`
+	RequestDigest     string                            `json:"requestDigest" firestore:"requestDigest"`
+	CaseContextDigest string                            `json:"caseContextDigest,omitempty" firestore:"caseContextDigest"`
+	AcceptedQueries   map[string]DetectiveAcceptedQuery `json:"acceptedQueries,omitempty" firestore:"acceptedQueries"`
+	RunID             string                            `json:"runID" firestore:"runID"`
+	Generation        int64                             `json:"generation" firestore:"generation"`
+	LeaseUntil        time.Time                         `json:"leaseUntil" firestore:"leaseUntil"`
+	Completed         bool                              `json:"completed" firestore:"completed"`
 }
 
 type DetectiveAcceptedQuery struct {

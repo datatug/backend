@@ -6,8 +6,65 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
+
+func TestHostedCaseEventsFailClosedForScopeCursorAndDamagedHistory(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "history-damage-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "history-damage-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "history-damage-case", Title: "Evidence history"}}})
+	if err != nil || created.Case == nil {
+		t.Fatalf("create Case: %+v %v", created, err)
+	}
+	if _, err := (*DetectiveService)(nil).CaseEvents(ctx, "actor", ref.SpaceID, ref.ProjectID, created.Case.ID, 0); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("nil service read: %v", err)
+	}
+	if _, err := service.CaseEvents(ctx, "actor", ref.SpaceID, ref.ProjectID, "bad/id", 0); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("invalid Case ID: %v", err)
+	}
+	if _, err := service.CaseEvents(ctx, "other", ref.SpaceID, ref.ProjectID, created.Case.ID, 0); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign Case history: %v", err)
+	}
+	if _, err := service.CaseEvents(ctx, "actor", ref.SpaceID, ref.ProjectID, "missing-case", 0); !errors.Is(err, detective.ErrNotFound) {
+		t.Fatalf("missing Case: %v", err)
+	}
+	if _, err := service.CaseEvents(ctx, "actor", ref.SpaceID, ref.ProjectID, created.Case.ID, 2); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("cursor beyond end: %v", err)
+	}
+	eventID := fmt.Sprintf("%s-%012d", created.Case.ID, 0)
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCaseEventsCollection, eventID)
+		return tx.Delete(txCtx, r.Key())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CaseEvents(ctx, "actor", ref.SpaceID, ref.ProjectID, created.Case.ID, 0); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("missing event silently omitted: %v", err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCaseEventsCollection, eventID)
+		*doc = models4datatug.DetectiveDocument{Version: 1, SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, Kind: models4datatug.DetectiveCaseEventsCollection, ID: eventID, Revision: 1, Payload: []byte(`{"id":123}`), UpdatedAt: sharedTestTime}
+		return tx.Insert(txCtx, r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CaseEvents(ctx, "actor", ref.SpaceID, ref.ProjectID, created.Case.ID, 0); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("malformed event silently trusted: %v", err)
+	}
+}
 
 func TestHostedCaseRetainsLinkedRunAndPagedEventsThroughLongLifecycle(t *testing.T) {
 	_, project := sharedProjectQueryServiceFixture(t)

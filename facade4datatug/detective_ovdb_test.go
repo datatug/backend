@@ -71,9 +71,13 @@ func TestHostedOVDBExecutorUsesPinnedSourceAndConvertsRealWireRows(t *testing.T)
 	if len(result.Recordset.Rows) != 1 || result.Recordset.Rows[0][0].Str != "7" || result.Recordset.Rows[0][1].Str != "Alice" || result.Execution == nil || result.Provenance.Mode != apicontract.ProvenanceModeLive {
 		t.Fatalf("invalid converted result %+v", result)
 	}
+	delegated, err := (&HostedDemoExecutor{Public: executor}).ExecuteSavedQuery(context.Background(), HostedSavedQueryExecution{ProjectID: "demo", QueryID: "hosted/chinook-customer-preview", Revision: "r1", QueryJSON: encoded, Inputs: map[string]apicontract.TypedValueOrSet{"customer": apicontract.ScalarValue(apicontract.NewIntegerValue("7"))}})
+	if err != nil || delegated.Fingerprint != receipt.Fingerprint || called != 2 {
+		t.Fatalf("pinned public dispatch: %+v calls=%d err=%v", delegated, called, err)
+	}
 	definition.Federation.Tables[0].Database = "private"
 	encoded, _ = json.Marshal(definition)
-	if _, err := executor.ExecuteSavedQuery(context.Background(), HostedSavedQueryExecution{ProjectID: "demo", QueryID: "hosted/chinook-customer-preview", Revision: "r1", QueryJSON: encoded}); err == nil || called != 1 {
+	if _, err := executor.ExecuteSavedQuery(context.Background(), HostedSavedQueryExecution{ProjectID: "demo", QueryID: "hosted/chinook-customer-preview", Revision: "r1", QueryJSON: encoded}); err == nil || called != 2 {
 		t.Fatal("unadmitted source reached transport")
 	}
 	definition.Federation.Tables[0].Database = "chinook"

@@ -105,7 +105,7 @@ func (*hostedIncidentFixture) Watch(context.Context, incidents.WatchQuery) (inci
 }
 
 func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
-	_, project := sharedProjectQueryServiceFixture(t)
+	db, project := sharedProjectQueryServiceFixture(t)
 	service, err := NewDetectiveService(project, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +129,7 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	}
 	request := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "create-incident", IfMatch: created.Case.Version, Type: "create", CaseID: created.Case.ID, Environment: "demo", Title: "Invoice mismatch"}
 	linked, err := service.IncidentAction(ctx, "actor", request)
-	if err != nil || linked.Case == nil || len(linked.Case.IncidentRefs) != 1 || linked.Incident.Ref.IncidentID != "INC-1" || store.calls != 1 {
+	if err != nil || linked.Case == nil || linked.CaseLinkStatus != "linked" || len(linked.Case.IncidentRefs) != 1 || linked.Incident.Ref.IncidentID != "INC-1" || store.calls != 1 {
 		t.Fatalf("created link %+v calls=%d: %v", linked, store.calls, err)
 	}
 	if len(store.mutations[request.OperationID].CanonicalContext.Facts) != 1 {
@@ -138,6 +138,27 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	replayed, err := service.IncidentAction(ctx, "actor", request)
 	if err != nil || replayed.Receipt != linked.Receipt || store.calls != 1 {
 		t.Fatalf("replay %+v calls=%d: %v", replayed, store.calls, err)
+	}
+	changedOperation := request
+	changedOperation.Title = "Different payload with same operation"
+	if _, err := service.IncidentAction(ctx, "actor", changedOperation); !errors.Is(err, ErrDetectiveConflict) || store.calls != 1 {
+		t.Fatalf("conflicting replay reached Incidentius: %v calls=%d", err, store.calls)
+	}
+	for _, invalid := range []HostedIncidentAction{
+		{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "bad-operation", Type: "unsupported", Environment: "demo"},
+		{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "bad-link", Type: "link", CaseID: created.Case.ID, Environment: "demo"},
+		{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "bad-environment", Type: "create", CaseID: created.Case.ID, Environment: " demo", Title: "Invalid"},
+	} {
+		if _, err := service.IncidentAction(ctx, "actor", invalid); !errors.Is(err, ErrDetectiveInvalid) || store.calls != 1 {
+			t.Fatalf("invalid Incident action reached provider: %+v err=%v calls=%d", invalid, err, store.calls)
+		}
+	}
+	if _, err := service.IncidentAction(ctx, "other", request); !errors.Is(err, ErrDetectiveUnauthorized) || store.calls != 1 {
+		t.Fatalf("unauthorized actor reached provider: %v calls=%d", err, store.calls)
+	}
+	duplicateLink := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "duplicate-link", IfMatch: linked.Case.Version, Type: "link", CaseID: created.Case.ID, IncidentRef: linked.Incident.Ref.String(), Environment: "demo"}
+	if _, err := service.IncidentAction(ctx, "actor", duplicateLink); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("duplicate link changed Case: %v", err)
 	}
 	read, err := service.LinkedIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, created.Case.ID)
 	if err != nil || len(read.Incidents) != 1 || len(read.Incidents[0].CanonicalContext.Facts) != 1 {
@@ -170,11 +191,121 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	}
 	changed := *second.Case
 	changed.Title = "Investigate with new note"
-	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "concurrent-case-update", IfMatch: second.Case.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "update-case", Case: &changed}}); err != nil {
+	updated, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "concurrent-case-update", IfMatch: second.Case.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "update-case", Case: &changed}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	recovered, err := service.IncidentAction(ctx, "actor", recoverRequest)
-	if err != nil || recovered.Case == nil || recovered.Case.Title != changed.Title || len(recovered.Case.IncidentRefs) != 1 {
-		t.Fatalf("accepted create recovery %+v: %v", recovered, err)
+	if err != nil || recovered.Case != nil || recovered.CaseLinkStatus != "link-pending" || recovered.LinkPendingReason != "case-changed" || recovered.Incident.Ref.IncidentID == "" || recovered.Receipt != recoverRequest.OperationID {
+		t.Fatalf("stale Case link did not retain incident receipt %+v: %v", recovered, err)
+	}
+	calls := store.calls
+	replayedPending, err := service.IncidentAction(ctx, "actor", recoverRequest)
+	if err != nil || recovered.Receipt != replayedPending.Receipt || recovered.Incident.Ref != replayedPending.Incident.Ref || recovered.CaseLinkStatus != replayedPending.CaseLinkStatus || recovered.LinkPendingReason != replayedPending.LinkPendingReason || store.calls != calls {
+		t.Fatalf("pending receipt replay %+v calls=%d: %v", replayedPending, store.calls, err)
+	}
+	beforeLink, err := service.LinkedIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, second.Case.ID)
+	if err != nil || len(beforeLink.Incidents) != 0 {
+		t.Fatalf("stale Incident was linked without current Case consent: %+v %v", beforeLink, err)
+	}
+	manuallyLinked, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "recover-link", IfMatch: updated.Case.Version, Type: "link", CaseID: second.Case.ID, IncidentRef: recovered.Incident.Ref.String(), Environment: "demo"})
+	if err != nil || manuallyLinked.Case == nil || manuallyLinked.CaseLinkStatus != "linked" || manuallyLinked.Case.Title != changed.Title || len(manuallyLinked.Case.IncidentRefs) != 1 || store.calls != calls {
+		t.Fatalf("explicit recovery link %+v calls=%d: %v", manuallyLinked, store.calls, err)
+	}
+	third, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "archive-before-incident-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "archive-before-incident", Title: "Later review"}}})
+	if err != nil || third.Case == nil {
+		t.Fatalf("create Case for archive race: %+v %v", third, err)
+	}
+	archiveRequest := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "archive-race-create", IfMatch: third.Case.Version, Type: "create", CaseID: third.Case.ID, Environment: "demo", Title: "Later review"}
+	archiveDigest, err := models4datatug.DetectiveRequestDigest(ref.SpaceID, ref.ProjectID, "actor", "incident:create", archiveRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.acceptIncidentCreate(ctx, "actor", archiveRequest, archiveDigest, hostedIncidentProject(ref.SpaceID, ref.ProjectID, "demo")); err != nil {
+		t.Fatal(err)
+	}
+	closed := *third.Case
+	closed.Status, closed.ClosureReason = "closed", "No active investigation"
+	closeResult, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "archive-before-incident-close", IfMatch: closed.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "update-case", Case: &closed}})
+	if err != nil || closeResult.Case == nil {
+		t.Fatalf("close Case: %+v %v", closeResult, err)
+	}
+	archived := *closeResult.Case
+	archived.Status = "archived"
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "archive-before-incident-archive", IfMatch: archived.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "update-case", Case: &archived}}); err != nil {
+		t.Fatalf("archive Case: %v", err)
+	}
+	archivePending, err := service.IncidentAction(ctx, "actor", archiveRequest)
+	if err != nil || archivePending.Case != nil || archivePending.CaseLinkStatus != "link-pending" || archivePending.LinkPendingReason != "case-archived" || archivePending.Incident.Ref.IncidentID == "" {
+		t.Fatalf("archive race lost created Incident: %+v %v", archivePending, err)
+	}
+	missing, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "missing-before-incident-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "missing-before-incident", Title: "Later review"}}})
+	if err != nil || missing.Case == nil {
+		t.Fatalf("create Case for removal race: %+v %v", missing, err)
+	}
+	missingRequest := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "missing-race-create", IfMatch: missing.Case.Version, Type: "create", CaseID: missing.Case.ID, Environment: "demo", Title: "Later review"}
+	missingDigest, err := models4datatug.DetectiveRequestDigest(ref.SpaceID, ref.ProjectID, "actor", "incident:create", missingRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.acceptIncidentCreate(ctx, "actor", missingRequest, missingDigest, hostedIncidentProject(ref.SpaceID, ref.ProjectID, "demo")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCasesCollection, missing.Case.ID)
+		return tx.Delete(txCtx, r.Key())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	missingPending, err := service.IncidentAction(ctx, "actor", missingRequest)
+	if err != nil || missingPending.Case != nil || missingPending.CaseLinkStatus != "link-pending" || missingPending.LinkPendingReason != "case-unavailable" || missingPending.Incident.Ref.IncidentID == "" {
+		t.Fatalf("removed Case lost created Incident: %+v %v", missingPending, err)
+	}
+}
+
+func TestHostedIncidentCreateRetriesAfterCaseLinkTransactionFailure(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	store := &hostedIncidentFixture{mutations: make(map[string]incidents.CreateMutation), items: make(map[string]incidents.Incident)}
+	if err := service.ConfigureIncidents(store, "detective-incidents"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "incident-finalize-retry-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "incident-finalize-retry-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "incident-finalize-retry-case", Title: "Invoice review"}}})
+	if err != nil || created.Case == nil {
+		t.Fatalf("Case: %+v %v", created, err)
+	}
+	request := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "incident-finalize-retry", IfMatch: created.Case.Version, Type: "create", CaseID: created.Case.ID, Environment: "demo", Title: "Invoice review"}
+	base := project.db
+	writeTransactions := 0
+	project.db = sharedFaultDB{DB: base, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		writeTransactions++
+		if writeTransactions == 2 {
+			return &sharedFaultTx{ReadwriteTransaction: tx, failInsert: 2}
+		}
+		return tx
+	}}
+	_, failed := service.IncidentAction(ctx, "actor", request)
+	project.db = base
+	if failed == nil || store.calls != 1 {
+		t.Fatalf("injected finalization failure did not reach Incidentius: %v calls=%d", failed, store.calls)
+	}
+	state, err := service.State(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || len(state.Cases) != 1 || len(state.Cases[0].IncidentRefs) != 0 {
+		t.Fatalf("failed transaction partially linked Case: %+v %v", state.Cases, err)
+	}
+	recovered, err := service.IncidentAction(ctx, "actor", request)
+	if err != nil || recovered.Case == nil || recovered.CaseLinkStatus != "linked" || len(recovered.Case.IncidentRefs) != 1 || store.calls != 2 || len(store.mutations) != 1 {
+		t.Fatalf("idempotent provider replay and Case link: %+v calls=%d mutations=%d err=%v", recovered, store.calls, len(store.mutations), err)
 	}
 }

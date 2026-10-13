@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/datatug/datatug-core/pkg/detective"
@@ -89,5 +90,63 @@ func TestHostedKnowledgeProposalReviewAndPrivateExport(t *testing.T) {
 	changed.ReviewNote = "changed"
 	if _, err := service.KnowledgeAction(ctx, "actor", changed); !errors.Is(err, ErrDetectiveConflict) {
 		t.Fatalf("reused operation with changed content: %v", err)
+	}
+}
+
+func TestHostedKnowledgeDraftRevisionRejectionAndPagination(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "knowledge-pages-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "knowledge-pages-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "knowledge-pages-case", Title: "Review", Evidence: []detective.EvidenceRef{{ID: "reviewed-note", Kind: "external", Ref: "ticket"}}}}})
+	if err != nil || created.Case == nil {
+		t.Fatalf("create evidence Case: %+v %v", created, err)
+	}
+	proposal := HostedKnowledgeProposal{ID: "knowledge-00", CaseID: created.Case.ID, Kind: "field-meaning", Title: "Customer meaning", Statement: "Customer identifies a buyer", EvidenceRefs: []string{"reviewed-note"}}
+	first, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "knowledge-first-save", Type: "save-draft", Proposal: &proposal})
+	if err != nil || first.Proposal == nil || first.Proposal.ClaimStatus != "hypothesis" || first.Proposal.Version != 1 {
+		t.Fatalf("hypothesis default: %+v %v", first, err)
+	}
+	proposal.Statement = "Customer identifies a buyer in the invoice system"
+	edited, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "knowledge-revision", Type: "save-draft", IfMatch: first.Proposal.Version, Proposal: &proposal})
+	if err != nil || edited.Proposal == nil || edited.Proposal.Version != 2 || edited.Proposal.Statement != proposal.Statement || edited.Proposal.CreatedAt != first.Proposal.CreatedAt {
+		t.Fatalf("draft revision: %+v %v", edited, err)
+	}
+	if _, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "knowledge-stale-revision", Type: "save-draft", IfMatch: 1, Proposal: &proposal}); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("stale draft edit: %v", err)
+	}
+	rejected, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "knowledge-reject", Type: "reject", ProposalID: proposal.ID, IfMatch: edited.Proposal.Version, ReviewNote: "Evidence does not establish the proposed meaning"})
+	if err != nil || rejected.Proposal == nil || rejected.Proposal.Status != "rejected" || rejected.Proposal.ReviewNote == "" {
+		t.Fatalf("rejection: %+v %v", rejected, err)
+	}
+	if _, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "knowledge-rejected-edit", Type: "save-draft", IfMatch: rejected.Proposal.Version, Proposal: &proposal}); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("rejected proposal was editable: %v", err)
+	}
+	for i := 1; i <= 50; i++ {
+		item := proposal
+		item.ID = fmt.Sprintf("knowledge-%02d", i)
+		if _, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: fmt.Sprintf("knowledge-page-save-%02d", i), Type: "save-draft", Proposal: &item}); err != nil {
+			t.Fatalf("save page item %d: %v", i, err)
+		}
+	}
+	firstPage, err := service.KnowledgeProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || len(firstPage.Proposals) != 50 || !firstPage.HasMore || firstPage.NextCursor != "knowledge-49" {
+		t.Fatalf("bounded first page: %+v %v", firstPage, err)
+	}
+	secondPage, err := service.KnowledgeProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, firstPage.NextCursor)
+	if err != nil || len(secondPage.Proposals) != 1 || secondPage.Proposals[0].ID != "knowledge-50" || secondPage.HasMore {
+		t.Fatalf("continued page: %+v %v", secondPage, err)
+	}
+	if _, err := service.KnowledgeProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, "bad/cursor"); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("invalid cursor was read: %v", err)
 	}
 }

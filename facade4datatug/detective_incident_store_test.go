@@ -109,6 +109,29 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 	if _, err := reopened.Append(scoped, changed); !errors.Is(err, incidents.ErrMutationConflict) {
 		t.Fatalf("changed replay: %v", err)
 	}
+	stale := mutation
+	stale.MutationID = "note-stale-sequence"
+	if _, err := reopened.Append(scoped, stale); !errors.Is(err, incidents.ErrSequenceConflict) {
+		t.Fatalf("stale append sequence: %v", err)
+	}
+	wrongActor := mutation
+	wrongActor.MutationID = "note-wrong-actor"
+	wrongActor.Event.Actor.ID = "other"
+	if _, err := reopened.Append(scoped, wrongActor); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign actor append: %v", err)
+	}
+	wrongStore := mutation
+	wrongStore.MutationID = "note-wrong-store"
+	wrongStore.Incident.StoreID = "other-store"
+	if _, err := reopened.Append(scoped, wrongStore); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign Incident store append: %v", err)
+	}
+	if _, err := reopened.Append(ctx, mutation); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("unscoped append: %v", err)
+	}
+	if _, err := reopened.Merge(scoped, incidents.MergeMutation{}); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("cross-Incident merge implied support: %v", err)
+	}
 	events, err := reopened.Events(scoped, incidentRef, 0)
 	if err != nil || len(events) != 2 || events[1].Type != incidents.EventNoteAdded {
 		t.Fatalf("events %+v: %v", events, err)

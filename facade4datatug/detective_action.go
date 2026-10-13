@@ -299,6 +299,14 @@ func (s *DetectiveService) caseActionInTransaction(ctx context.Context, tx dal.R
 			if err != nil {
 				return result, audit, err
 			}
+			// A completed Case-bound run is linked during finalization only
+			// while its accepted Case cohort still matches. CheckRun history
+			// intentionally omits input values, so a later client link cannot
+			// reconstruct that proof. Standalone evidence can be attached only
+			// to a Case without an asserted cohort.
+			if run.ExecutionStatus != "completed" || run.CaseID != "" || len(old.Context) != 0 {
+				return result, audit, ErrDetectiveInvalid
+			}
 		}
 		next, audit, err = detective.AppendCaseEvent(old, *request.Event, request.OperationID, run, actor, at)
 	case "apply-scenario":

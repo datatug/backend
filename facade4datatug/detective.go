@@ -48,8 +48,9 @@ type HostedDetectiveAction struct {
 
 type HostedDetectiveResponse struct {
 	detective.ActionResponse
-	Revision int64  `json:"revision,omitempty"`
-	Receipt  string `json:"receipt,omitempty"`
+	Revision       int64  `json:"revision,omitempty"`
+	Receipt        string `json:"receipt,omitempty"`
+	CaseLinkStatus string `json:"caseLinkStatus,omitempty"`
 }
 
 type DetectiveService struct {

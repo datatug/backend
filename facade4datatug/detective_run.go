@@ -59,14 +59,32 @@ func caseBoundCheckInputs(schema []detective.Input, supplied, context map[string
 
 func caseCohortMatchesInputs(context, inputs map[string]detective.InputValue) error {
 	for name, value := range context {
-		if value.Set == nil && value.Range == nil {
+		bound, ok := inputs[name]
+		if !ok {
+			// A Check or query can use only a relevant subset of Case facts, but
+			// sets and ranges describe a cohort and cannot be omitted.
+			if value.Set != nil || value.Range != nil {
+				return ErrDetectiveInvalid
+			}
 			continue
 		}
-		if bound, ok := inputs[name]; !ok || !reflect.DeepEqual(bound, value) {
+		if !reflect.DeepEqual(bound, value) {
 			return ErrDetectiveInvalid
 		}
 	}
 	return nil
+}
+
+func caseContextDigest(context map[string]detective.InputValue) (string, error) {
+	if len(context) == 0 {
+		context = map[string]detective.InputValue{}
+	}
+	encoded, err := json.Marshal(context)
+	if err != nil {
+		return "", ErrDetectiveInvalid
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 func detectiveRunID(actor, operation string) string {
@@ -98,6 +116,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 	var generation int64
 	var accepted bool
 	var caseContext map[string]detective.InputValue
+	var acceptedCaseContextDigest string
 	var effectiveInputs map[string]detective.InputValue
 	var runAccess sharedProjectQueryAccess
 	var acceptedQueries map[string]models4datatug.DetectiveAcceptedQuery
@@ -159,6 +178,10 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 				return ErrDetectiveInvalid
 			}
 			caseContext = current.Context
+			acceptedCaseContextDigest, err = caseContextDigest(caseContext)
+			if err != nil {
+				return err
+			}
 		}
 		reader := detectiveCatalogReader{tx: tx, space: request.SpaceID, project: request.Project}
 		if request.Type == "run-check" {
@@ -231,7 +254,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			}
 		}
 		if !acceptRecord.Exists() {
-			*acceptance = models4datatug.DetectiveRunAcceptance{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, RequestDigest: digest, AcceptedQueries: acceptedQueries, RunID: runID, Generation: 1, LeaseUntil: at.Add(detectiveRunLease)}
+			*acceptance = models4datatug.DetectiveRunAcceptance{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, RequestDigest: digest, CaseContextDigest: acceptedCaseContextDigest, AcceptedQueries: acceptedQueries, RunID: runID, Generation: 1, LeaseUntil: at.Add(detectiveRunLease)}
 			if err := tx.Insert(txCtx, acceptRecord); err != nil {
 				return err
 			}
@@ -368,16 +391,18 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			run.Kind = "query-validators"
 		}
 	}
-	finalError := s.finalizeRun(ctx, actor, request, digest, generation, run, nodeSnapshots)
+	caseLinkStatus, finalError := s.finalizeRun(ctx, actor, request, digest, generation, run, nodeSnapshots)
 	if finalError != nil {
 		return HostedDetectiveResponse{}, finalError
 	}
-	response = HostedDetectiveResponse{ActionResponse: detective.ActionResponse{Run: &run}, Revision: 2, Receipt: request.OperationID}
+	response = HostedDetectiveResponse{ActionResponse: detective.ActionResponse{Run: &run}, Revision: 2, Receipt: request.OperationID, CaseLinkStatus: caseLinkStatus}
 	return response, nil
 }
 
-func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, request HostedDetectiveAction, digest string, generation int64, run detective.CheckRun, snapshots []hostedRunNodeSnapshot) error {
-	return s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, request HostedDetectiveAction, digest string, generation int64, run detective.CheckRun, snapshots []hostedRunNodeSnapshot) (string, error) {
+	var caseLinkStatus string
+	err := s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		caseLinkStatus = ""
 		access, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true)
 		if err != nil {
 			return err
@@ -424,23 +449,35 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		var linkRecord record.Record
 		var linkDoc *models4datatug.DetectiveDocument
 		if request.CaseID != "" {
+			caseLinkStatus = "linked"
 			caseRecord, caseDoc, err = readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, request.CaseID)
-			if err != nil || !caseRecord.Exists() {
-				return ErrDetectiveConflict
-			}
-			if json.Unmarshal(caseDoc.Payload, &old) != nil {
-				return ErrDetectiveUnavailable
-			}
-			next, _, err = detective.AttachRun(old, run, run.ID, actor, at)
-			if err != nil {
-				return detectorError(err)
-			}
-			linkRecord, linkDoc, err = readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCaseRunLinksCollection, detectiveCaseRunLinkID(old.ID, run.ID))
 			if err != nil {
 				return err
 			}
-			if linkRecord.Exists() {
-				return ErrDetectiveConflict
+			if !caseRecord.Exists() {
+				caseLinkStatus = "case-unavailable"
+			} else if json.Unmarshal(caseDoc.Payload, &old) != nil {
+				return ErrDetectiveUnavailable
+			} else if old.Status == "archived" {
+				// A Case may be archived after the source run was accepted. Its
+				// lifecycle remains immutable, while the completed evidence and
+				// replay receipt must still survive.
+				caseLinkStatus = "case-archived"
+			} else {
+				currentDigest, digestErr := caseContextDigest(old.Context)
+				if digestErr != nil || currentDigest != acceptance.CaseContextDigest {
+					caseLinkStatus = "case-changed"
+				} else if next, _, err = detective.AttachRun(old, run, run.ID, actor, at); err != nil {
+					caseLinkStatus = "link-unavailable"
+				} else {
+					linkRecord, linkDoc, err = readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCaseRunLinksCollection, detectiveCaseRunLinkID(old.ID, run.ID))
+					if err != nil {
+						return err
+					}
+					if linkRecord.Exists() {
+						caseLinkStatus = "already-linked"
+					}
+				}
 			}
 		}
 		for _, pending := range pendingSnapshots {
@@ -451,7 +488,7 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		if err := writeDetectiveDocument(txCtx, tx, r, doc, request.SpaceID, request.Project, models4datatug.DetectiveRunsCollection, run.ID, 2, run, at); err != nil {
 			return err
 		}
-		if request.CaseID != "" {
+		if caseLinkStatus == "linked" {
 			linkID := detectiveCaseRunLinkID(old.ID, run.ID)
 			link := detective.CaseRunLink{CaseID: old.ID, RunID: run.ID, At: at, Actor: actor}
 			if err := writeDetectiveDocument(txCtx, tx, linkRecord, linkDoc, request.SpaceID, request.Project, models4datatug.DetectiveCaseRunLinksCollection, linkID, 1, link, at); err != nil {
@@ -470,7 +507,7 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-final", audit); err != nil {
 			return err
 		}
-		response := HostedDetectiveResponse{ActionResponse: detective.ActionResponse{Run: &run}, Revision: 2, Receipt: request.OperationID}
+		response := HostedDetectiveResponse{ActionResponse: detective.ActionResponse{Run: &run}, Revision: 2, Receipt: request.OperationID, CaseLinkStatus: caseLinkStatus}
 		encoded, err := detectiveJSON(response)
 		if err != nil {
 			return err
@@ -483,4 +520,5 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		acceptance.Completed = true
 		return tx.Set(txCtx, acceptRecord)
 	})
+	return caseLinkStatus, err
 }

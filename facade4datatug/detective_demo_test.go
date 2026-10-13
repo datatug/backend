@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
@@ -27,6 +28,42 @@ func (e *detectiveFixtureExecutor) ExecuteSavedQuery(_ context.Context, request 
 
 func (d detectiveDemoSpace) EnsurePersonalSpace(_ context.Context, _ string) (PersonalAccount, error) {
 	return PersonalAccount{ID: d.id, Title: "Personal"}, nil
+}
+
+func TestHostedDemoExecutorRejectsUnadmittedOrUnconfiguredOrigin(t *testing.T) {
+	queries, err := embeddedDemoQueries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := queries[0]
+	request := HostedSavedQueryExecution{QueryID: "detective/" + query.ID}
+	if _, err := (*HostedDemoExecutor)(nil).ExecuteSavedQuery(context.Background(), request); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("missing saved definition: %v", err)
+	}
+	encode := func() {
+		t.Helper()
+		request.QueryJSON, err = json.Marshal(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	encode()
+	if _, err := (*HostedDemoExecutor)(nil).ExecuteSavedQuery(context.Background(), request); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("unconfigured embedded source: %v", err)
+	}
+	query.Federation.OVDBBaseURL = "https://demodb.dev/ovdb"
+	encode()
+	if _, err := (&HostedDemoExecutor{}).ExecuteSavedQuery(context.Background(), request); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("unconfigured public source: %v", err)
+	}
+	if _, err := (&HostedDemoExecutor{Public: &HostedOVDBExecutor{Origin: "https://other.example/ovdb"}}).ExecuteSavedQuery(context.Background(), request); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("mismatched public source: %v", err)
+	}
+	query.Federation.OVDBBaseURL = "https://unadmitted.example/ovdb"
+	encode()
+	if _, err := (&HostedDemoExecutor{}).ExecuteSavedQuery(context.Background(), request); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("unknown source origin: %v", err)
+	}
 }
 
 func TestPinnedDemoQueriesHaveOnlyAdmittedPublicSources(t *testing.T) {
@@ -93,6 +130,9 @@ func TestHostedDemoNestedChecksRespectCaseInvoiceSet(t *testing.T) {
 	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "wrong-all-ten", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: "validate-invoice-list", CaseID: created.Case.ID, Environment: "demo"}}); !errors.Is(err, ErrDetectiveInvalid) {
 		t.Fatalf("unbound standalone Check: %v", err)
 	}
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "wrong-all-ten-attach", IfMatch: created.Case.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "append-event", CaseID: created.Case.ID, Event: &detective.CaseEvent{Type: "link-evidence", Ref: standalone.Run.ID}}}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("unbound standalone run attached to seven-invoice Case: %v", err)
+	}
 	seven, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "run-case-seven", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: "validate-invoice-case-set", CaseID: created.Case.ID, Environment: "demo"}})
 	if err != nil || seven.Run == nil {
 		t.Fatalf("Case Check: %v", err)
@@ -135,6 +175,10 @@ func TestHostedDemoCasePersistsAndIsIsolated(t *testing.T) {
 	other, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "demo-1", SpaceID: "space"})
 	if err != nil || other != ref {
 		t.Fatalf("demo replay %+v, %v", other, err)
+	}
+	resumed, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "demo-new-receipt", SpaceID: "space"})
+	if err != nil || resumed != ref {
+		t.Fatalf("existing admitted project could not issue a fresh operation receipt: %+v %v", resumed, err)
 	}
 	if _, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "demo-2", SpaceID: "foreign"}); !errors.Is(err, ErrDetectiveUnauthorized) {
 		t.Fatalf("foreign hint: %v", err)
@@ -187,6 +231,32 @@ func TestHostedDemoCasePersistsAndIsIsolated(t *testing.T) {
 	}
 	if _, err := service.State(ctx, "second-actor", ref.SpaceID, ref.ProjectID, ""); !errors.Is(err, ErrDetectiveUnauthorized) {
 		t.Fatalf("other actor read demo: %v", err)
+	}
+}
+
+func TestHostedDemoReplayRejectsMissingAdmission(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	request := DetectiveDemoProjectRequest{OperationID: "demo-admission-proof"}
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewDetectiveDemoAdmissionRecord(ref.SpaceID, ref.ProjectID)
+		return tx.Delete(txCtx, r.Key())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateOrResumeDemo(ctx, "actor", request); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("receipt replay accepted project without admission: %v", err)
 	}
 }
 

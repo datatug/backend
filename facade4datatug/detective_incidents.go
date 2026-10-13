@@ -31,9 +31,11 @@ type HostedIncidentAction struct {
 }
 
 type HostedIncidentResponse struct {
-	Incident incidents.IncidentView `json:"incident"`
-	Case     *detective.Case        `json:"case,omitempty"`
-	Receipt  string                 `json:"receipt"`
+	Incident          incidents.IncidentView `json:"incident"`
+	Case              *detective.Case        `json:"case,omitempty"`
+	Receipt           string                 `json:"receipt"`
+	CaseLinkStatus    string                 `json:"caseLinkStatus,omitempty"` // linked | already-linked | link-pending
+	LinkPendingReason string                 `json:"linkPendingReason,omitempty"`
 }
 
 type HostedIncidentLinks struct {
@@ -198,6 +200,10 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 	}
 	result.Incident = hostedIncidentView(item, scope)
 	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		// Transaction implementations may replay this callback after a
+		// concurrent write. A previous attempt's Case projection must never
+		// turn a later link-pending receipt into an apparent successful link.
+		result.Case, result.Receipt, result.CaseLinkStatus, result.LinkPendingReason = nil, "", "", ""
 		if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
 			return err
 		}
@@ -222,6 +228,7 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 		at := s.now().UTC()
 		var next detective.Case
 		var audit detective.AuditEvent
+		writeCase := true
 		if request.Type == "start-case" {
 			if caseRecord.Exists() || request.IfMatch != 0 {
 				return ErrDetectiveConflict
@@ -233,27 +240,45 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 			candidate.Context = incidentCaseContext(item, scope)
 			candidate.IncidentRefs = []string{item.Ref.String()}
 			next, audit, err = detective.CreateCase(candidate, actor, at)
-		} else {
-			if !caseRecord.Exists() || request.Type == "link" && caseDoc.Revision != request.IfMatch || request.Type == "create" && caseDoc.Revision < request.IfMatch {
+		} else if !caseRecord.Exists() {
+			if request.Type == "link" {
 				return ErrDetectiveConflict
 			}
+			writeCase, result.CaseLinkStatus, result.LinkPendingReason = false, "link-pending", "case-unavailable"
+		} else {
 			var old detective.Case
 			if json.Unmarshal(caseDoc.Payload, &old) != nil {
 				return ErrDetectiveUnavailable
 			}
+			if request.Type == "link" && caseDoc.Revision != request.IfMatch {
+				return ErrDetectiveConflict
+			}
 			for _, ref := range old.IncidentRefs {
 				if ref == item.Ref.String() {
-					return ErrDetectiveConflict
+					if request.Type == "link" {
+						return ErrDetectiveConflict
+					}
+					writeCase, result.CaseLinkStatus = false, "already-linked"
+					result.Case = &old
+					break
 				}
 			}
-			if len(old.IncidentRefs) >= 20 {
+			if request.Type == "create" && writeCase && old.Status == "archived" {
+				writeCase, result.CaseLinkStatus, result.LinkPendingReason = false, "link-pending", "case-archived"
+			}
+			if request.Type == "create" && writeCase && caseDoc.Revision != request.IfMatch {
+				writeCase, result.CaseLinkStatus, result.LinkPendingReason = false, "link-pending", "case-changed"
+			}
+			if writeCase && len(old.IncidentRefs) >= 20 {
 				return ErrDetectiveCapacity
 			}
-			candidate := old
-			candidate.IncidentRefs = append(append([]string(nil), old.IncidentRefs...), item.Ref.String())
-			next, audit, err = detective.UpdateCase(old, candidate, actor, at)
-			if err == nil {
-				err = writeNewCaseEvents(txCtx, tx, request.SpaceID, request.Project, old, &next)
+			if writeCase {
+				candidate := old
+				candidate.IncidentRefs = append(append([]string(nil), old.IncidentRefs...), item.Ref.String())
+				next, audit, err = detective.UpdateCase(old, candidate, actor, at)
+				if err == nil {
+					err = writeNewCaseEvents(txCtx, tx, request.SpaceID, request.Project, old, &next)
+				}
 			}
 		}
 		if err != nil {
@@ -264,11 +289,15 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 				return err
 			}
 		}
-		if err := writeDetectiveDocument(txCtx, tx, caseRecord, caseDoc, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, caseID, next.Version, next, at); err != nil {
-			return err
+		if writeCase {
+			if err := writeDetectiveDocument(txCtx, tx, caseRecord, caseDoc, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, caseID, next.Version, next, at); err != nil {
+				return err
+			}
+			result.Case, result.CaseLinkStatus = &next, "linked"
 		}
-		result.Case, result.Receipt = &next, request.OperationID
-		audit.Action, audit.Project, audit.CaseID = "incident:"+request.Type, request.Project, caseID
+		result.Receipt = request.OperationID
+		audit.ID, audit.At, audit.Actor = request.OperationID, at, actor
+		audit.Action, audit.Project, audit.CaseID, audit.ErrorCode = "incident:"+request.Type, request.Project, caseID, result.LinkPendingReason
 		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, audit); err != nil {
 			return err
 		}
