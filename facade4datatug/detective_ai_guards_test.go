@@ -6,6 +6,8 @@ import (
 	"iter"
 	"testing"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/detectiveai"
 	"github.com/strongo/aichat/ai"
@@ -116,6 +118,53 @@ func TestHostedAIGenerationRejectsForgedSourcesAndChangedReplay(t *testing.T) {
 	changed.Text = "invoice 8"
 	if _, err := service.AIGenerate(ctx, "actor", changed, provider); !errors.Is(err, ErrDetectiveConflict) || provider.calls != 2 {
 		t.Fatalf("changed generation replay: %v, calls=%d", err, provider.calls)
+	}
+}
+
+func TestHostedAIProposalAndGenerationReplayHideRevokedCaseSource(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "revoked-ai-case-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "revoked-ai-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "revoked-ai-case", Title: "Review invoice"}}})
+	if err != nil || created.Case == nil {
+		t.Fatalf("Case source: %+v %v", created, err)
+	}
+	projectRef := HostedAIProjectRef{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID}
+	request := HostedAIGenerate{HostedAIProjectRef: projectRef, OperationID: "revoked-ai-generate", Text: "invoice 7", CaseID: created.Case.ID}
+	provider := &hostedAIProvider{draft: detectiveai.Draft{Kind: detectiveai.KindCheck, Title: "Review invoice", Check: &detective.Check{ID: "revoked-ai-check", Title: "Review invoice", Steps: []detective.Step{{ID: "nested", Kind: "check", CheckID: "validate-invoice-list"}}}, Sources: []detectiveai.Provenance{{SourceID: "paste-1", Start: 0, End: 9, Quote: "invoice 7", Confidence: .9}}}}
+	generated, err := service.AIGenerate(ctx, "actor", request, provider)
+	if err != nil || len(generated.Proposals) != 1 {
+		t.Fatalf("proposal: %+v %v", generated, err)
+	}
+	before, err := service.AIProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || len(before.Proposals) != 1 {
+		t.Fatalf("Case-backed proposal not listed: %+v %v", before, err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCasesCollection, created.Case.ID)
+		return tx.Delete(txCtx, r.Key())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := service.AIProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || len(after.Proposals) != 0 {
+		t.Fatalf("revoked Case source remained listable: %+v %v", after, err)
+	}
+	if _, err := service.AIGenerate(ctx, "actor", request, provider); !errors.Is(err, detectiveai.ErrUnauthorized) {
+		t.Fatalf("generation replay exposed revoked Case source: %v", err)
+	}
+	if _, err := service.AIReview(ctx, "actor", HostedAIReview{HostedAIProjectRef: projectRef, Type: "draft", Draft: &detectiveai.ReviewedDraftRequest{ProposalID: generated.Proposals[0].ID, Digest: generated.Proposals[0].Digest, Draft: generated.Proposals[0].Draft}}); !errors.Is(err, detectiveai.ErrUnauthorized) {
+		t.Fatalf("review used revoked Case source: %v", err)
 	}
 }
 

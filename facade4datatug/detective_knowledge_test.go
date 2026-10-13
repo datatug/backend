@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
@@ -244,5 +245,58 @@ func TestHostedKnowledgeOlderRunEvidenceRequiresDurableCaseLink(t *testing.T) {
 	request.OperationID, request.Proposal = "knowledge-unlinked-anchor-save", &proposal
 	if _, err := service.KnowledgeAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveInvalid) {
 		t.Fatalf("unlinked old run became knowledge evidence: %v", err)
+	}
+	request.OperationID, proposal.ID = "knowledge-missing-case-save", "knowledge-missing-case"
+	proposal.CaseID = "deleted-case"
+	if _, err := service.KnowledgeAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("missing Case became knowledge evidence: %v", err)
+	}
+	proposal.CaseID, proposal.ID = caseID, "knowledge-non-run-anchor"
+	proposal.EvidenceRefs = []string{"missing-note"}
+	request.OperationID = "knowledge-non-run-anchor-save"
+	if _, err := service.KnowledgeAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("unrecorded note became knowledge evidence: %v", err)
+	}
+	proposal.ID, proposal.EvidenceRefs = "knowledge-missing-run", []string{"evidence-missing-run"}
+	request.OperationID = "knowledge-missing-run-save"
+	if _, err := service.KnowledgeAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("missing run became knowledge evidence: %v", err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		linkRecord, link := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCaseRunLinksCollection, detectiveCaseRunLinkID(caseID, run.Run.ID))
+		if err := tx.Get(txCtx, linkRecord); err != nil && !record.IsNotFound(err) {
+			return err
+		}
+		link.Payload, err = json.Marshal(detective.CaseRunLink{CaseID: caseID, RunID: run.Run.ID, Actor: "actor", At: run.Run.StartedAt})
+		if err != nil {
+			return err
+		}
+		return tx.Insert(txCtx, linkRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	proposal.ID, proposal.EvidenceRefs = "knowledge-nonterminal-run", []string{"evidence-" + run.Run.ID}
+	request.OperationID = "knowledge-nonterminal-run-save"
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveRunsCollection, run.Run.ID)
+		if err := tx.Get(txCtx, r); err != nil {
+			return err
+		}
+		var stored detective.CheckRun
+		if err := json.Unmarshal(doc.Payload, &stored); err != nil {
+			return err
+		}
+		stored.ExecutionStatus = "running"
+		encoded, err := json.Marshal(stored)
+		if err != nil {
+			return err
+		}
+		doc.Payload = encoded
+		return tx.Set(txCtx, r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.KnowledgeAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("nonterminal run became knowledge evidence: %v", err)
 	}
 }

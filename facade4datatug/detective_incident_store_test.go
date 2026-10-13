@@ -225,14 +225,64 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 			t.Fatal("corrupt create receipt replayed")
 		}
 	})
+	appendReceiptID := hostedIncidentReceiptID(mutation.MutationID)
+	var originalAppendReceipt []byte
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveIncidentReceiptsCollection, appendReceiptID)
+		if err := tx.Get(txCtx, r); err != nil {
+			return err
+		}
+		originalAppendReceipt = append([]byte(nil), doc.Payload...)
+		var receipt hostedIncidentMutationReceipt
+		if err := json.Unmarshal(doc.Payload, &receipt); err != nil {
+			return err
+		}
+		receipt.IncidentID = "another-incident"
+		encoded, err := json.Marshal(receipt)
+		if err != nil {
+			return err
+		}
+		doc.Payload = encoded
+		return tx.Set(txCtx, r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.Append(scoped, mutation); !errors.Is(err, incidents.ErrMutationConflict) {
+		t.Fatalf("append replay accepted a receipt for another Incident: %v", err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveIncidentReceiptsCollection, appendReceiptID)
+		if err := tx.Get(txCtx, r); err != nil {
+			return err
+		}
+		doc.Payload = originalAppendReceipt
+		return tx.Set(txCtx, r)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	corruptThenRestore(models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(incidentRef.IncidentID, 1), func() {
 		if _, err := reopened.Events(scoped, incidentRef, 0); err == nil {
 			t.Fatal("corrupt Incident event entered evidence history")
+		}
+		if _, err := reopened.Append(scoped, mutation); err == nil {
+			t.Fatal("append replay trusted a corrupt event")
+		}
+		newMutation := mutation
+		newMutation.MutationID = "note-after-corrupt-event"
+		newMutation.ExpectedSeq = nil
+		if _, err := reopened.Append(scoped, newMutation); err == nil {
+			t.Fatal("new append trusted a corrupt event history")
 		}
 	})
 	corruptThenRestore(models4datatug.DetectiveIncidentRecordsCollection, incidentRef.IncidentID, func() {
 		if _, err := reopened.Projection(scoped, incidentRef, nil); err == nil {
 			t.Fatal("corrupt Incident projection returned as current truth")
+		}
+		newMutation := mutation
+		newMutation.MutationID = "note-after-corrupt-projection"
+		newMutation.ExpectedSeq = nil
+		if _, err := reopened.Append(scoped, newMutation); err == nil {
+			t.Fatal("new append trusted a corrupt Incident projection")
 		}
 	})
 	if stable, err := reopened.Projection(scoped, incidentRef, nil); err != nil || stable.LastSeq != 2 {

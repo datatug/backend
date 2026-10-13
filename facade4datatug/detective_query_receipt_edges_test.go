@@ -2,9 +2,12 @@ package facade4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
@@ -27,7 +30,7 @@ func (e *adverseQueryExecutor) ExecuteSavedQuery(_ context.Context, request Host
 }
 
 func TestHostedParameterizedQueryReceiptAndFreshValidatorsKeepBoundInput(t *testing.T) {
-	_, project := sharedProjectQueryServiceFixture(t)
+	db, project := sharedProjectQueryServiceFixture(t)
 	embedded, err := NewHostedEmbeddedDemoExecutor(project.now)
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +88,61 @@ func TestHostedParameterizedQueryReceiptAndFreshValidatorsKeepBoundInput(t *test
 	}
 	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "right-case-scalar", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-query-validators", QueryID: request.QueryID, CaseID: caseValue.ID, Environment: "demo", Inputs: map[string]detective.InputValue{"invoice_id": input}}}); err != nil {
 		t.Fatalf("matching Case scalar rejected: %v", err)
+	}
+	var original models4datatug.DetectiveQuerySnapshot
+	if err := db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveQuerySnapshotsCollection, result.Result.Execution.ExecutionID)
+		if err := tx.Get(txCtx, r); err != nil {
+			return err
+		}
+		return json.Unmarshal(doc.Payload, &original)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name         string
+		mutate       func(*models4datatug.DetectiveQuerySnapshot)
+		corruptInput bool
+	}{
+		{name: "forged-fingerprint", mutate: func(snapshot *models4datatug.DetectiveQuerySnapshot) { snapshot.Fingerprint = "forged" }},
+		{name: "invalid-retained-input", corruptInput: true},
+		{name: "foreign-actor", mutate: func(snapshot *models4datatug.DetectiveQuerySnapshot) { snapshot.ActorID = "other" }},
+		{name: "expired", mutate: func(snapshot *models4datatug.DetectiveQuerySnapshot) { snapshot.ExpiresAt = snapshot.CreatedAt }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			altered := original
+			if test.mutate != nil {
+				test.mutate(&altered)
+			}
+			if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+				r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveQuerySnapshotsCollection, result.Result.Execution.ExecutionID)
+				if err := tx.Get(txCtx, r); err != nil {
+					return err
+				}
+				encoded, err := json.Marshal(altered)
+				if err != nil {
+					return err
+				}
+				if test.corruptInput {
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(encoded, &fields); err != nil {
+						return err
+					}
+					fields["inputs"] = json.RawMessage(`{"invoice_id":{"scalar":{"type":"invalid"}}}`)
+					encoded, err = json.Marshal(fields)
+					if err != nil {
+						return err
+					}
+				}
+				doc.Payload = encoded
+				return tx.Set(txCtx, r)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, _, err := service.readAuthorizedSnapshot(ctx, "actor", ref.SpaceID, ref.ProjectID, request.QueryID, request.Environment, *result.Result.Execution); !errors.Is(err, ErrDetectiveSnapshot) {
+				t.Fatalf("tampered exact receipt accepted: %v", err)
+			}
+		})
 	}
 }
 
