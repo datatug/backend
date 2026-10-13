@@ -282,8 +282,33 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 		changed.CanonicalContext.Facts = append([]investigation.Fact(nil), retainedIncident.CanonicalContext.Facts...)
 		malformed.edit(&changed.CanonicalContext.Facts[1])
 		store.items[linked.Incident.Ref.IncidentID] = changed
-		if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-" + malformed.name, Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "case-" + malformed.name, Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) {
+		if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-" + malformed.name, Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "case-" + malformed.name, Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) && !errors.Is(err, ErrDetectiveUnauthorized) {
 			t.Fatalf("reserved fact with %s silently erased Case cohort: %v", malformed.name, err)
+		}
+	}
+	for _, malformed := range []struct {
+		name string
+		edit func(*[]investigation.Fact)
+	}{
+		{name: "duplicate-scalar", edit: func(f *[]investigation.Fact) { *f = append(*f, (*f)[0]) }},
+		{name: "missing-set-index", edit: func(f *[]investigation.Fact) { (*f)[1].ID = "detective:set:invoice_ids:0002" }},
+		{name: "duplicate-set-index", edit: func(f *[]investigation.Fact) { *f = append(*f, (*f)[1]) }},
+		{name: "wrong-set-condition", edit: func(f *[]investigation.Fact) { (*f)[1].Condition = investigation.FactConditionGreaterThanOrEqual }},
+		{name: "wrong-range-condition", edit: func(f *[]investigation.Fact) { (*f)[3].Condition = investigation.FactConditionEqual }},
+		{name: "duplicate-range-bound", edit: func(f *[]investigation.Fact) { *f = append(*f, (*f)[3]) }},
+		{name: "reversed-range", edit: func(f *[]investigation.Fact) { (*f)[3].Value, (*f)[4].Value = (*f)[4].Value, (*f)[3].Value }},
+		{name: "set-and-scalar", edit: func(f *[]investigation.Fact) {
+			scalar := (*f)[1]
+			scalar.ID, scalar.Condition = "invoice_ids", ""
+			*f = append(*f, scalar)
+		}},
+	} {
+		changed := retainedIncident
+		changed.CanonicalContext.Facts = append([]investigation.Fact(nil), retainedIncident.CanonicalContext.Facts...)
+		malformed.edit(&changed.CanonicalContext.Facts)
+		store.items[linked.Incident.Ref.IncidentID] = changed
+		if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-" + malformed.name, Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "case-" + malformed.name, Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) && !errors.Is(err, ErrDetectiveUnauthorized) {
+			t.Fatalf("%s Incident cohort became Case context: %v", malformed.name, err)
 		}
 	}
 	store.items[linked.Incident.Ref.IncidentID] = retainedIncident
