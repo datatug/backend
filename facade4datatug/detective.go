@@ -336,7 +336,14 @@ func (s *SharedProjectService) readDemoProjectAccess(ctx context.Context, tx dal
 }
 
 func (s *DetectiveService) State(ctx context.Context, actor, space, project, runsBefore string) (detective.State, error) {
-	var state detective.State
+	state := detective.State{
+		Checks:          []detective.Check{},
+		Validators:      []detective.PublishedValidator{},
+		QueryValidators: []detective.QueryValidators{},
+		Cases:           []detective.Case{},
+		Runs:            []detective.CheckRun{},
+		Scenarios:       []detective.Scenario{},
+	}
 	if s == nil || detectiveScope(actor, space, project) != nil || runsBefore != "" && models4datatug.ValidateSharedProjectIdentifier(runsBefore) != nil {
 		return state, ErrDetectiveInvalid
 	}
@@ -359,6 +366,12 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 				var x detective.Check
 				if err := json.Unmarshal(b, &x); err != nil {
 					return err
+				}
+				if x.Inputs == nil {
+					x.Inputs = []detective.Input{}
+				}
+				if x.Steps == nil {
+					x.Steps = []detective.Step{}
 				}
 				state.Checks = append(state.Checks, x)
 				return nil
@@ -391,6 +404,12 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 				var x detective.Scenario
 				if err := json.Unmarshal(b, &x); err != nil {
 					return err
+				}
+				if x.Inputs == nil {
+					x.Inputs = []detective.Input{}
+				}
+				if x.Steps == nil {
+					x.Steps = []detective.ScenarioStep{}
 				}
 				state.Scenarios = append(state.Scenarios, x)
 				return nil

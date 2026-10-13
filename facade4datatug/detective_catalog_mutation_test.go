@@ -2,6 +2,7 @@ package facade4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -78,6 +79,41 @@ func TestHostedCatalogPromotesValidatorAndRejectsUnresolvedReferences(t *testing
 	state, err := service.State(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &wire); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"checks", "validators", "queryValidators", "cases", "runs", "scenarios"} {
+		got := string(wire[key])
+		if len(got) == 0 || got[0] != '[' {
+			t.Errorf("State.%s encoded as %s, want a JSON array", key, got)
+		}
+	}
+	if got := string(wire["cases"]); got != "[]" {
+		t.Errorf("empty State.cases encoded as %s, want []", got)
+	}
+	var checks []map[string]json.RawMessage
+	if err := json.Unmarshal(wire["checks"], &checks); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range checks {
+		if got := string(item["inputs"]); got == "null" || got == "" {
+			t.Errorf("Check inputs encoded as %s, want a JSON array", got)
+		}
+	}
+	var scenarios []map[string]json.RawMessage
+	if err := json.Unmarshal(wire["scenarios"], &scenarios); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range scenarios {
+		if got := string(item["inputs"]); got == "null" || got == "" {
+			t.Errorf("Scenario inputs encoded as %s, want a JSON array", got)
+		}
 	}
 	for _, item := range state.Checks {
 		if item.ID == missing.ID {
