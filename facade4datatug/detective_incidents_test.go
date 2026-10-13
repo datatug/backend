@@ -23,6 +23,42 @@ type hostedIncidentFixture struct {
 	items     map[string]incidents.Incident
 }
 
+func TestIncidentCaseContextKeepsCanonicalScalarIdentityAndIgnoresUnrelatedFacts(t *testing.T) {
+	scope := incidents.ProjectRef{StoreID: "firestore", ProjectID: "invoices", Environment: "demo"}
+	value := apicontract.NewIntegerValue("7")
+	context := map[string]detective.InputValue{"invoice_id": {Scalar: &value}}
+	facts, err := caseIncidentFacts(detective.Case{Context: context}, scope)
+	if err != nil || len(facts) != 1 || facts[0].ID != "detective:scalar:invoice_id" || facts[0].Entity != "case" || facts[0].Field != "invoice_id" {
+		t.Fatalf("server-generated scalar identity: %+v %v", facts, err)
+	}
+	foreign := facts[0]
+	otherScope := scope
+	otherScope.ProjectID = "another-project"
+	foreign.Scope = &otherScope
+	foreign.ID, foreign.Field = "detective:scalar:foreign_id", "foreign_id"
+	unrelated := investigation.Fact{ID: "ticket-status", Entity: "ticket", Field: "status", Value: investigation.NewStringValue("open"), Origin: investigation.FactOriginContext, Scope: &scope}
+	item := incidents.Incident{CanonicalContext: investigation.Context{Facts: []investigation.Fact{facts[0], unrelated, foreign}}}
+	decoded, err := incidentCaseContext(item, scope)
+	if err != nil || !reflect.DeepEqual(decoded, context) {
+		t.Fatalf("unrelated or foreign Incident fact changed Case context: %+v %v", decoded, err)
+	}
+	for _, change := range []struct {
+		name string
+		edit func(*investigation.Fact)
+	}{
+		{name: "id", edit: func(f *investigation.Fact) { f.ID = "detective:scalar:other_id" }},
+		{name: "entity", edit: func(f *investigation.Fact) { f.Entity = "ticket" }},
+		{name: "field", edit: func(f *investigation.Fact) { f.Field = "other_id" }},
+	} {
+		broken := facts[0]
+		change.edit(&broken)
+		item.CanonicalContext.Facts = []investigation.Fact{broken}
+		if _, err := incidentCaseContext(item, scope); !errors.Is(err, ErrDetectiveInvalid) {
+			t.Fatalf("changed scalar %s narrowed cohort: %v", change.name, err)
+		}
+	}
+}
+
 func TestIncidentStartCaseRespectsCaseCatalogCapacity(t *testing.T) {
 	db, project := sharedProjectQueryServiceFixture(t)
 	service, err := NewDetectiveService(project, nil)
