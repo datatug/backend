@@ -2,10 +2,13 @@ package facade4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
 
@@ -148,5 +151,70 @@ func TestHostedKnowledgeDraftRevisionRejectionAndPagination(t *testing.T) {
 	}
 	if _, err := service.KnowledgeProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, "bad/cursor"); !errors.Is(err, ErrDetectiveInvalid) {
 		t.Fatalf("invalid cursor was read: %v", err)
+	}
+}
+
+func TestHostedKnowledgeOlderRunEvidenceRequiresDurableCaseLink(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, &detectiveFixtureExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "knowledge-old-run-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := detective.Check{ID: "knowledge-old-run-check", Title: "Verify customer", Steps: []detective.Step{{ID: "customer", Kind: "query", QueryID: "hosted/chinook-customer-preview", Validators: []detective.Validator{{ID: "present", Scope: "row", Kind: "non-null", Severity: "error", Field: "CustomerId"}}}}}
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "knowledge-old-check-save", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "save-check", Check: &check}}); err != nil {
+		t.Fatal(err)
+	}
+	caseID := "knowledge-old-run-case"
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "knowledge-old-case-create", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: caseID, Title: "Review customer"}}}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "knowledge-old-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, CaseID: caseID, Environment: "demo"}})
+	if err != nil || run.Run == nil || run.CaseLinkStatus != "linked" {
+		t.Fatalf("linked run evidence: %+v %v", run, err)
+	}
+	// The bounded recent Case projection may drop old evidence anchors. The
+	// completed Run and durable Case-run link must still prove this reference.
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCasesCollection, caseID)
+		if err := tx.Get(txCtx, r); err != nil {
+			return err
+		}
+		var current detective.Case
+		if err := json.Unmarshal(doc.Payload, &current); err != nil {
+			return err
+		}
+		current.Evidence = nil
+		encoded, err := json.Marshal(current)
+		if err != nil {
+			return err
+		}
+		doc.Payload = encoded
+		return tx.Set(txCtx, r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	proposal := HostedKnowledgeProposal{ID: "knowledge-old-anchor", CaseID: caseID, Kind: "invariant", Title: "Customer should exist", Statement: "The customer is present in CRM", EvidenceRefs: []string{"evidence-" + run.Run.ID}}
+	request := HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "knowledge-old-anchor-save", Type: "save-draft", Proposal: &proposal}
+	if result, err := service.KnowledgeAction(ctx, "actor", request); err != nil || result.Proposal == nil {
+		t.Fatalf("durable old evidence refused: %+v %v", result, err)
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCaseRunLinksCollection, detectiveCaseRunLinkID(caseID, run.Run.ID))
+		return tx.Delete(txCtx, r.Key())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	proposal.ID = "knowledge-unlinked-anchor"
+	request.OperationID, request.Proposal = "knowledge-unlinked-anchor-save", &proposal
+	if _, err := service.KnowledgeAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("unlinked old run became knowledge evidence: %v", err)
 	}
 }
