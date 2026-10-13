@@ -14,6 +14,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
+	"github.com/datatug/datatug-core/pkg/investigation"
 )
 
 type hostedIncidentFixture struct {
@@ -254,6 +255,22 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	if err != nil || start.Case == nil || !reflect.DeepEqual(start.Case.Context, contextValues) || len(start.Case.IncidentRefs) != 1 {
 		t.Fatalf("start independent Case %+v: %v", start, err)
 	}
+	retainedIncident := store.items[linked.Incident.Ref.IncidentID]
+	missingBound := retainedIncident
+	missingBound.CanonicalContext.Facts = append([]investigation.Fact(nil), retainedIncident.CanonicalContext.Facts[:len(retainedIncident.CanonicalContext.Facts)-1]...)
+	store.items[linked.Incident.Ref.IncidentID] = missingBound
+	if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-missing-range-end", Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "missing-range-case", Title: "Incomplete cohort"}}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("incomplete range became Case context: %v", err)
+	}
+	forgedField := retainedIncident
+	forgedField.CanonicalContext.Facts = append([]investigation.Fact(nil), retainedIncident.CanonicalContext.Facts...)
+	forgedField.CanonicalContext.Facts[1].Field = "other_ids"
+	forgedField.CanonicalContext.Facts[2].Field = "other_ids"
+	store.items[linked.Incident.Ref.IncidentID] = forgedField
+	if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-mismatched-set", Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "mismatched-set-case", Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("mismatched set fact ID silently erased Case cohort: %v", err)
+	}
+	store.items[linked.Incident.Ref.IncidentID] = retainedIncident
 	forged := *linked.Case
 	forged.IncidentRefs = []string{linked.Incident.Ref.String()}
 	forged.IncidentRefs = nil
