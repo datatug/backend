@@ -376,7 +376,9 @@ func TestHostedAIContextRequiresReviewedCaseEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := s.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "context-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "case-a", Title: "Investigate invoices"}}})
+	order := apicontract.NewIntegerValue("1")
+	previousInvoice := apicontract.NewIntegerValue("6")
+	created, err := s.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "context-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "case-a", Title: "Investigate invoices", Context: map[string]detective.InputValue{"order_id": {Scalar: &order}, "invoice_id": {Scalar: &previousInvoice}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +402,7 @@ func TestHostedAIContextRequiresReviewedCaseEdit(t *testing.T) {
 		t.Fatalf("reviewed context confirm: %v", err)
 	}
 	state, err := s.State(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
-	if err != nil || len(state.Cases) != 1 || state.Cases[0].Context["invoice_id"].Scalar == nil || state.Cases[0].Context["invoice_id"].Scalar.Str != "7" {
+	if err != nil || len(state.Cases) != 1 || state.Cases[0].Context["invoice_id"].Scalar == nil || state.Cases[0].Context["invoice_id"].Scalar.Str != "7" || state.Cases[0].Context["order_id"].Scalar == nil || state.Cases[0].Context["order_id"].Scalar.Str != "1" {
 		t.Fatalf("Case context: %+v %v", state.Cases, err)
 	}
 }
