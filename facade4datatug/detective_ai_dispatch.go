@@ -150,7 +150,13 @@ func (p hostedAIPorts) applyConfirmedInTx(ctx context.Context, tx dal.ReadwriteT
 			candidate.Title = edit.Title
 		}
 		if edit.Context != nil {
-			candidate.Context = edit.Context
+			candidate.Context = make(map[string]detective.InputValue, len(current.Context)+len(edit.Context))
+			for name, value := range current.Context {
+				candidate.Context[name] = value
+			}
+			for name, value := range edit.Context {
+				candidate.Context[name] = value
+			}
 		}
 		if edit.Findings != nil {
 			candidate.Findings = edit.Findings

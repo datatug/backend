@@ -141,15 +141,23 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		if err := tx.Get(txCtx, receiptRecord); err != nil && !record.IsNotFound(err) {
 			return err
 		}
-		if receiptRecord.Exists() {
-			if !receipt.MatchesReplay(request.SpaceID, request.Project, actor, request.OperationID, request.Type, digest) || json.Unmarshal(receipt.Response, &response) != nil {
-				return ErrDetectiveConflict
-			}
-			return nil
-		}
 		acceptRecord, acceptance := models4datatug.NewDetectiveRunAcceptanceRecord(request.SpaceID, request.Project, actor, request.OperationID)
 		if err := tx.Get(txCtx, acceptRecord); err != nil && !record.IsNotFound(err) {
 			return err
+		}
+		if receiptRecord.Exists() {
+			if !receipt.MatchesReplay(request.SpaceID, request.Project, actor, request.OperationID, request.Type, digest) || !acceptRecord.Exists() || acceptance.Version != 1 || acceptance.SpaceID != request.SpaceID || acceptance.ProjectID != request.Project || acceptance.ActorID != actor || acceptance.OperationID != request.OperationID || acceptance.RequestDigest != digest || acceptance.RunID != runID || !acceptance.Completed {
+				return ErrDetectiveConflict
+			}
+			for _, query := range acceptance.AcceptedQueries {
+				if err := admittedHostedQuerySource(access, request.Environment, query.JSON); err != nil {
+					return err
+				}
+			}
+			if json.Unmarshal(receipt.Response, &response) != nil {
+				return ErrDetectiveConflict
+			}
+			return nil
 		}
 		at := s.now().UTC()
 		if at.IsZero() {
