@@ -444,11 +444,14 @@ func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) (m
 		if *fact.Scope != scope {
 			continue
 		}
-		if fact.Entity != "case" || !detective.ValidParameterName(fact.Field) {
+		if fact.Entity != "case" {
 			if reserved {
 				return nil, ErrDetectiveInvalid
 			}
 			continue
+		}
+		if !detective.ValidParameterName(fact.Field) {
+			return nil, ErrDetectiveInvalid
 		}
 		if fact.Value.Validate() != nil {
 			return nil, ErrDetectiveInvalid
@@ -490,11 +493,10 @@ func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) (m
 			}
 			rangeFacts[name][part] = fact.Value
 		default:
-			// Scoped Detective markers belong to the named field. Ignoring a
-			// mismatched marker would silently remove part of the Case cohort.
-			if strings.HasPrefix(fact.ID, "detective:") {
-				return nil, ErrDetectiveInvalid
-			}
+			// Every scoped Case fact must have a canonical scalar, set, or range
+			// identity. Ignoring an unrecognized fact would silently narrow the
+			// cohort reconstructed from this Incident.
+			return nil, ErrDetectiveInvalid
 		}
 	}
 	for name, indexed := range setFacts {
