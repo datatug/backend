@@ -2,7 +2,10 @@ package githubstore4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -164,5 +167,42 @@ func TestPreviewQueryMutationRefusesLossyLegacyDefinitionUpdate(t *testing.T) {
 	}
 	if _, err := PreviewQueryMutation(context.Background(), request, snapshot); !errors.Is(err, ErrUnsupportedExistingQuery) {
 		t.Fatalf("lossy legacy definition update was accepted: %v", err)
+	}
+}
+
+func TestSemanticModelMutationPreservesPortableDocuments(t *testing.T) {
+	data, err := os.ReadFile("testdata/query_semantic_model.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model datatug.QuerySemanticModel
+	if err = json.Unmarshal(data, &model); err != nil {
+		t.Fatal(err)
+	}
+	request := queryRequest()
+	request.Query.ID = "customers"
+	request.Query.Title = "Customers"
+	request.Query.SemanticModel = &model
+	created, err := PreviewQueryMutation(context.Background(), request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := map[string][]byte{}
+	for _, c := range created.Changes {
+		snapshot[c.Path] = c.Content
+	}
+	request.IfNoneMatch = false
+	request.IfMatch = created.Response.Revision
+	request.Query.Title = "Renamed query"
+	updated, err := PreviewQueryMutation(context.Background(), request, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(updated.Response.Query.SemanticModel, &model) {
+		t.Fatal("semantic documents lost during mutation")
+	}
+	snapshot["queries/customers.query.json"] = []byte(strings.Replace(string(snapshot["queries/customers.query.json"]), `"version": 1`, `"version": 1, "samples": []`, 1))
+	if _, err = PreviewQueryMutation(context.Background(), request, snapshot); !errors.Is(err, ErrUnsupportedExistingQuery) {
+		t.Fatalf("unsupported nested data accepted: %v", err)
 	}
 }
