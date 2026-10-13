@@ -5,10 +5,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/dto"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 )
 
 type failingDetectiveExecutor struct {
@@ -65,16 +69,100 @@ func TestHostedAssignedViewerCanRunButCannotSaveCheck(t *testing.T) {
 	}
 	caseRequest := HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "viewer-case-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, CaseID: created.Case.ID, Environment: "prod"}}
 	caseRun, err := service.Action(ctx, "viewer-user", caseRequest)
-	if err != nil || caseRun.Run == nil || caseRun.Run.ExecutionStatus != "completed" || caseRun.CaseLinkStatus != "link-unavailable" {
-		t.Fatalf("viewer Run should complete without Case mutation: %+v %v", caseRun, err)
+	if !errors.Is(err, ErrDetectiveUnauthorized) || caseRun.Run != nil {
+		t.Fatalf("viewer accepted an owner Case-linked Run: %+v %v", caseRun, err)
 	}
 	caseState, err := service.State(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
-	if err != nil || len(caseState.Cases) != 1 || caseState.Cases[0].Version != created.Case.Version || len(caseState.Cases[0].RunRefs) != 0 {
+	if err != nil || len(caseState.Cases) != 1 || caseState.Cases[0].Version != created.Case.Version || len(caseState.Cases[0].RunRefs) != 0 || len(caseState.Runs) != 1 {
 		t.Fatalf("viewer Run changed owner Case: %+v %v", caseState.Cases, err)
 	}
 	replay, err := service.Action(ctx, "viewer-user", caseRequest)
-	if err != nil || replay.Run == nil || replay.Run.ID != caseRun.Run.ID || replay.CaseLinkStatus != "link-unavailable" {
-		t.Fatalf("viewer Run replay changed linkage: %+v %v", replay, err)
+	if !errors.Is(err, ErrDetectiveUnauthorized) || replay.Run != nil {
+		t.Fatalf("viewer retry bypassed Case authority: %+v %v", replay, err)
+	}
+}
+
+func TestHostedRunKeepsEvidenceWhenCaseSaveRoleIsRevokedDuringExecution(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	ctx := context.Background()
+	ref, err := project.Create(ctx, sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, err := embeddedDemoQueries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := sharedQuerySaveRequest(ref.ProjectID, "role-change-query")
+	save.Query = queries[0]
+	save.ProjectRef = dto.ProjectRef{StoreID: "firestore", ProjectID: ref.ProjectID}
+	if _, err := project.SaveSharedProjectQuery(ctx, "actor", ref.SpaceID, save); err != nil {
+		t.Fatal(err)
+	}
+	executor := &caseMutationDuringQueryExecutor{delegate: &detectiveFixtureExecutor{}}
+	service, err := NewDetectiveService(project, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := HostedProjectEnvironmentBinding{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, Name: "prod", Sources: []HostedProjectSourceBinding{{Origin: HostedEmbeddedDemoOrigin, Database: "invoices-db", Collection: "Invoice"}}}
+	if err := service.ConfigurePaidEnvironments(paidEnvironmentFixture{[]HostedProjectEnvironmentBinding{binding}}); err != nil {
+		t.Fatal(err)
+	}
+	check := detective.Check{ID: "role-change-check", Title: "Invoice customer", Steps: []detective.Step{{ID: "invoices", Kind: "query", QueryID: "detective/invoice-list", Validators: []detective.Validator{{ID: "present", Scope: "row", Kind: "non-null", Severity: "error", Field: "CustomerId"}}}}}
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "role-change-check-save", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "save-check", Check: &check}}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "role-change-case-create", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "role-change-case", Title: "Invoice review"}}})
+	if err != nil || created.Case == nil {
+		t.Fatalf("create Case: %+v %v", created, err)
+	}
+	analyst := contactFixtureRef(ref.SpaceID, "analyst-contact")
+	seedProjectContact(t, db, analyst, "analyst-user", true)
+	linkActivityContact(t, db, projectFixtureRef(ref.SpaceID, ref.ProjectID), analyst, string(models4datatug.ProjectRoleContributor))
+	before, err := service.State(ctx, "analyst-user", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || !before.Capabilities.CanRun || !before.Capabilities.CanWrite {
+		t.Fatalf("assigned contributor access: %+v %v", before.Capabilities, err)
+	}
+	executor.onFirst = func() {
+		projectRef := projectFixtureRef(ref.SpaceID, ref.ProjectID)
+		contactRef := analyst
+		if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			projectRecord, projectGraph := fixtureGraphRecord(projectRef)
+			contactRecord, contactGraph := fixtureGraphRecord(contactRef)
+			if err := tx.Get(txCtx, projectRecord); err != nil {
+				return err
+			}
+			if err := tx.Get(txCtx, contactRecord); err != nil {
+				return err
+			}
+			projectCommand := contract4linkage.RelationshipItemRolesCommand{ItemRef: contactRef.ItemRef, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{string(models4datatug.ProjectRoleViewer)}}, Remove: &contract4linkage.RolesCommand{RolesOfItem: []string{string(models4datatug.ProjectRoleContributor)}}}
+			contactCommand := contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Add: &contract4linkage.RolesCommand{RolesToItem: []string{string(models4datatug.ProjectRoleViewer)}}, Remove: &contract4linkage.RolesCommand{RolesToItem: []string{string(models4datatug.ProjectRoleContributor)}}}
+			if _, err := projectGraph.ApplyDirectedRelationshipAndID(sharedTestTime.Add(time.Second), "role-change", projectRef.SpaceID, projectCommand); err != nil {
+				return err
+			}
+			if _, err := contactGraph.ApplyDirectedRelationshipAndID(sharedTestTime.Add(time.Second), "role-change", contactRef.SpaceID, contactCommand); err != nil {
+				return err
+			}
+			if err := tx.Update(txCtx, projectRecord.Key(), []update.Update{update.ByFieldPath([]string{"related"}, projectGraph.Related), update.ByFieldPath([]string{"relatedIDs"}, projectGraph.RelatedIDs)}); err != nil {
+				return err
+			}
+			return tx.Update(txCtx, contactRecord.Key(), []update.Update{update.ByFieldPath([]string{"related"}, contactGraph.Related), update.ByFieldPath([]string{"relatedIDs"}, contactGraph.RelatedIDs)})
+		}); err != nil {
+			t.Fatalf("downgrade Case writer during execution: %v", err)
+		}
+	}
+	request := HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "role-change-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, CaseID: created.Case.ID, Environment: "prod"}}
+	completed, err := service.Action(ctx, "analyst-user", request)
+	if err != nil || completed.Run == nil || completed.Run.ExecutionStatus != "completed" || completed.CaseLinkStatus != "link-unavailable" || executor.calls != 1 {
+		t.Fatalf("completed Run after role downgrade: %+v %v calls=%d", completed, err, executor.calls)
+	}
+	state, err := service.State(ctx, "analyst-user", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || state.Capabilities.CanWrite || len(state.Cases) != 1 || state.Cases[0].Version != created.Case.Version || len(state.Cases[0].RunRefs) != 0 || len(state.Runs) != 1 {
+		t.Fatalf("downgraded actor mutated Case or lost Run: %+v %v", state, err)
+	}
+	replay, err := service.Action(ctx, "analyst-user", request)
+	if err != nil || replay.Run == nil || replay.Run.ID != completed.Run.ID || replay.CaseLinkStatus != "link-unavailable" || executor.calls != 1 {
+		t.Fatalf("role downgrade replay: %+v %v calls=%d", replay, err, executor.calls)
 	}
 }
 

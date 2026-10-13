@@ -270,6 +270,22 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-mismatched-set", Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "mismatched-set-case", Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) {
 		t.Fatalf("mismatched set fact ID silently erased Case cohort: %v", err)
 	}
+	for _, malformed := range []struct {
+		name string
+		edit func(*investigation.Fact)
+	}{
+		{name: "invalid-field", edit: func(f *investigation.Fact) { f.Field = "bad-field" }},
+		{name: "changed-entity", edit: func(f *investigation.Fact) { f.Entity = "other" }},
+		{name: "missing-scope", edit: func(f *investigation.Fact) { f.Scope = nil }},
+	} {
+		changed := retainedIncident
+		changed.CanonicalContext.Facts = append([]investigation.Fact(nil), retainedIncident.CanonicalContext.Facts...)
+		malformed.edit(&changed.CanonicalContext.Facts[1])
+		store.items[linked.Incident.Ref.IncidentID] = changed
+		if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-" + malformed.name, Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "case-" + malformed.name, Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) {
+			t.Fatalf("reserved fact with %s silently erased Case cohort: %v", malformed.name, err)
+		}
+	}
 	store.items[linked.Incident.Ref.IncidentID] = retainedIncident
 	forged := *linked.Case
 	forged.IncidentRefs = []string{linked.Incident.Ref.String()}
