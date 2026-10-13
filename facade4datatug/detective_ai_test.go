@@ -421,9 +421,11 @@ func TestHostedAIConfirmsNestedCheckAndScenarioThroughCatalogMutations(t *testin
 	}
 	projectRef := HostedAIProjectRef{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID}
 	projection := []detectiveai.Provenance{{SourceID: "paste-1", Start: 0, End: 9, Quote: "invoice 7", Confidence: .9}}
+	validator := detective.PublishedValidator{ID: "ai-customer-present", Title: "Customer identifier present", Validator: detective.Validator{ID: "customer-present", Scope: "row", Kind: "non-null", Severity: "error", Field: "CustomerId"}}
 	check := detective.Check{ID: "ai-invoice-check", Title: "AI reviewed invoice count", Steps: []detective.Step{{ID: "nested", Kind: "check", CheckID: "validate-invoice-list"}}}
 	scenario := detective.Scenario{ID: "ai-invoice-scenario", Title: "AI reviewed investigation", Steps: []detective.ScenarioStep{{ID: "check", Kind: "check", Ref: check.ID}}}
 	for i, draft := range []detectiveai.Draft{
+		{Kind: detectiveai.KindValidator, Title: validator.Title, Validator: &validator, Sources: projection},
 		{Kind: detectiveai.KindCheck, Title: check.Title, Check: &check, Sources: projection},
 		{Kind: detectiveai.KindScenario, Title: scenario.Title, Scenario: &scenario, Sources: projection},
 	} {
@@ -454,7 +456,12 @@ func TestHostedAIConfirmsNestedCheckAndScenarioThroughCatalogMutations(t *testin
 			found++
 		}
 	}
-	if found != 2 {
+	for _, item := range state.Validators {
+		if item.ID == validator.ID && item.Version == 1 && item.Validator.Field == "CustomerId" {
+			found++
+		}
+	}
+	if found != 3 {
 		t.Fatalf("confirmed catalog resources missing: checks=%v validators=%v scenarios=%v", state.Checks, state.Validators, state.Scenarios)
 	}
 }

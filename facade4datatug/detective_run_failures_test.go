@@ -7,11 +7,56 @@ import (
 	"testing"
 
 	"github.com/datatug/datatug-core/pkg/detective"
+	"github.com/datatug/datatug-core/pkg/dto"
 )
 
 type failingDetectiveExecutor struct {
 	mode  string
 	calls int
+}
+
+func TestHostedCompletedRunReplayRequiresCurrentSourceAdmission(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	ctx := context.Background()
+	ref, err := project.Create(ctx, sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, err := embeddedDemoQueries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := sharedQuerySaveRequest(ref.ProjectID, "run-replay-source")
+	save.Query = queries[0]
+	save.ProjectRef = dto.ProjectRef{StoreID: "firestore", ProjectID: ref.ProjectID}
+	if _, err := project.SaveSharedProjectQuery(ctx, "actor", ref.SpaceID, save); err != nil {
+		t.Fatal(err)
+	}
+	executor := &detectiveFixtureExecutor{}
+	service, err := NewDetectiveService(project, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := HostedProjectEnvironmentBinding{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, Name: "prod", Sources: []HostedProjectSourceBinding{{Origin: HostedEmbeddedDemoOrigin, Database: "invoices-db", Collection: "Invoice"}}}
+	if err := service.ConfigurePaidEnvironments(paidEnvironmentFixture{[]HostedProjectEnvironmentBinding{binding}}); err != nil {
+		t.Fatal(err)
+	}
+	check := detective.Check{ID: "replay-admission-check", Title: "Invoice customers", Steps: []detective.Step{{ID: "invoices", Kind: "query", QueryID: "detective/invoice-list", Validators: []detective.Validator{{ID: "present", Scope: "row", Kind: "non-null", Severity: "error", Field: "CustomerId"}}}}}
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "replay-admission-save-check", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "save-check", Check: &check}}); err != nil {
+		t.Fatal(err)
+	}
+	request := HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "replay-admission-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, Environment: "prod"}}
+	first, err := service.Action(ctx, "actor", request)
+	if err != nil || first.Run == nil || executor.calls != 1 {
+		t.Fatalf("admitted source run: %+v %v calls=%d", first, err, executor.calls)
+	}
+	binding.Sources = []HostedProjectSourceBinding{{Origin: HostedEmbeddedDemoOrigin, Database: "crm", Collection: "Customer"}}
+	if err := service.ConfigurePaidEnvironments(paidEnvironmentFixture{[]HostedProjectEnvironmentBinding{binding}}); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := service.Action(ctx, "actor", request); !errors.Is(err, ErrDetectiveUnauthorized) || replay.Run != nil || executor.calls != 1 {
+		t.Fatalf("revoked source replay exposed retained evidence: %+v %v calls=%d", replay, err, executor.calls)
+	}
 }
 
 func (e *failingDetectiveExecutor) ExecuteSavedQuery(_ context.Context, request HostedSavedQueryExecution) (HostedSavedQueryResult, error) {

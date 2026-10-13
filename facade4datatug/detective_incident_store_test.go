@@ -238,4 +238,23 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 	if stable, err := reopened.Projection(scoped, incidentRef, nil); err != nil || stable.LastSeq != 2 {
 		t.Fatalf("repaired Incident could not be resumed: %+v %v", stable, err)
 	}
+	// A stopped or skewed host clock must not create a backward visible
+	// timeline or admit a mutation without a usable receipt timestamp.
+	reopened.now = func() time.Time { return time.Time{} }
+	nextSeq := uint64(2)
+	clockMutation := mutation
+	clockMutation.MutationID = "note-with-bad-clock"
+	clockMutation.ExpectedSeq = &nextSeq
+	if _, err := reopened.Append(scoped, clockMutation); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("zero clock admitted a mutation: %v", err)
+	}
+	if unchanged, err := reopened.Projection(scoped, incidentRef, nil); err != nil || unchanged.LastSeq != 2 {
+		t.Fatalf("zero-clock append changed projection: %+v %v", unchanged, err)
+	}
+	reopened.now = func() time.Time { return events[0].VisibleAt.Add(-time.Hour) }
+	clockMutation.MutationID = "note-with-skewed-clock"
+	appendedAfterSkew, err := reopened.Append(scoped, clockMutation)
+	if err != nil || appendedAfterSkew.Event.VisibleAt.Before(events[1].VisibleAt) || appendedAfterSkew.Projection.LastSeq != 3 {
+		t.Fatalf("skewed clock broke visible ordering: %+v %v", appendedAfterSkew, err)
+	}
 }
