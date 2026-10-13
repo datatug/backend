@@ -49,6 +49,8 @@ func TestIncidentCaseContextKeepsCanonicalScalarIdentityAndIgnoresUnrelatedFacts
 		{name: "id", edit: func(f *investigation.Fact) { f.ID = "detective:scalar:other_id" }},
 		{name: "entity", edit: func(f *investigation.Fact) { f.Entity = "ticket" }},
 		{name: "field", edit: func(f *investigation.Fact) { f.Field = "other_id" }},
+		{name: "condition", edit: func(f *investigation.Fact) { f.Condition = investigation.FactConditionEqual }},
+		{name: "untagged-case-scalar", edit: func(f *investigation.Fact) { f.ID = "invoice_id" }},
 	} {
 		broken := facts[0]
 		change.edit(&broken)
