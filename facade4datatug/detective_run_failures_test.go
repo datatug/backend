@@ -45,6 +45,10 @@ func TestHostedAssignedViewerCanRunButCannotSaveCheck(t *testing.T) {
 	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "viewer-check-save", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "save-check", Check: &check}}); err != nil {
 		t.Fatal(err)
 	}
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "viewer-case-create", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "viewer-owned-case", Title: "Owner investigation"}}})
+	if err != nil || created.Case == nil {
+		t.Fatalf("owner creates Case: %+v %v", created, err)
+	}
 	viewer := contactFixtureRef(ref.SpaceID, "detective-viewer")
 	seedProjectContact(t, db, viewer, "viewer-user", true)
 	linkActivityContact(t, db, projectFixtureRef(ref.SpaceID, ref.ProjectID), viewer, string(models4datatug.ProjectRoleViewer))
@@ -58,6 +62,19 @@ func TestHostedAssignedViewerCanRunButCannotSaveCheck(t *testing.T) {
 	run, err := service.Action(ctx, "viewer-user", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "viewer-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, Environment: "prod"}})
 	if err != nil || run.Run == nil || run.Run.ExecutionStatus != "completed" {
 		t.Fatalf("assigned viewer could not run advertised Check: %+v %v", run, err)
+	}
+	caseRequest := HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "viewer-case-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, CaseID: created.Case.ID, Environment: "prod"}}
+	caseRun, err := service.Action(ctx, "viewer-user", caseRequest)
+	if err != nil || caseRun.Run == nil || caseRun.Run.ExecutionStatus != "completed" || caseRun.CaseLinkStatus != "link-unavailable" {
+		t.Fatalf("viewer Run should complete without Case mutation: %+v %v", caseRun, err)
+	}
+	caseState, err := service.State(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || len(caseState.Cases) != 1 || caseState.Cases[0].Version != created.Case.Version || len(caseState.Cases[0].RunRefs) != 0 {
+		t.Fatalf("viewer Run changed owner Case: %+v %v", caseState.Cases, err)
+	}
+	replay, err := service.Action(ctx, "viewer-user", caseRequest)
+	if err != nil || replay.Run == nil || replay.Run.ID != caseRun.Run.ID || replay.CaseLinkStatus != "link-unavailable" {
+		t.Fatalf("viewer Run replay changed linkage: %+v %v", replay, err)
 	}
 }
 
