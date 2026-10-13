@@ -197,3 +197,49 @@ func TestHostedAISnapshotRejectsOverCapacitySavedQueryCatalog(t *testing.T) {
 		t.Fatalf("model read unbounded catalog: %v, calls=%d", err, provider.calls)
 	}
 }
+
+func TestHostedAIProposalPagesRemainScopedAndBounded(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "ai-proposal-pages-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectRef := HostedAIProjectRef{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID}
+	draft := detectiveai.Draft{Kind: detectiveai.KindCheck, Title: "Review invoice", Check: &detective.Check{ID: "ai-page-review", Title: "Review invoice", Steps: []detective.Step{{ID: "nested", Kind: "check", CheckID: "validate-invoice-list"}}}, Sources: []detectiveai.Provenance{{SourceID: "paste-1", Start: 0, End: 9, Quote: "invoice 7", Confidence: .9}}}
+	for i := range aiProposalPageSize + 1 {
+		operation := fmt.Sprintf("ai-proposal-page-%03d", i)
+		response, err := service.AIGenerate(ctx, "actor", HostedAIGenerate{HostedAIProjectRef: projectRef, OperationID: operation, Text: "invoice 7"}, &hostedAIProvider{draft: draft})
+		if err != nil || len(response.Proposals) != 1 {
+			t.Fatalf("proposal %d: %+v %v", i, response, err)
+		}
+	}
+	first, err := service.AIProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || len(first.Proposals) != aiProposalPageSize || !first.HasMore || first.NextCursor == "" {
+		t.Fatalf("first bounded page: %+v %v", first, err)
+	}
+	second, err := service.AIProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, first.NextCursor)
+	if err != nil || len(second.Proposals) != 1 || second.HasMore || second.NextCursor != "" {
+		t.Fatalf("second bounded page: %+v %v", second, err)
+	}
+	seen := map[string]bool{}
+	for _, proposal := range append(first.Proposals, second.Proposals...) {
+		if seen[proposal.ID] {
+			t.Fatalf("duplicate proposal across pages: %s", proposal.ID)
+		}
+		seen[proposal.ID] = true
+	}
+	if _, err := service.AIProposals(ctx, "actor", ref.SpaceID, ref.ProjectID, "../escape"); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("invalid private cursor accepted: %v", err)
+	}
+	if foreign, err := service.AIProposals(ctx, "other-actor", ref.SpaceID, ref.ProjectID, ""); err == nil && len(foreign.Proposals) != 0 {
+		t.Fatalf("foreign actor observed private proposals: %+v", foreign)
+	}
+}
