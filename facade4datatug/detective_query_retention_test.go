@@ -9,6 +9,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/apicontract"
 )
 
 func TestHostedOrdinaryQueryReplayCannotResurrectDeletedSnapshotRows(t *testing.T) {
@@ -67,6 +68,60 @@ func TestHostedOrdinaryQueryReplayCannotResurrectDeletedSnapshotRows(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
+	for _, test := range []struct {
+		name      string
+		mutate    func(*models4datatug.DetectiveReceipt)
+		wantError error
+	}{
+		{"malformed response", func(receipt *models4datatug.DetectiveReceipt) { receipt.Response = []byte(`{invalid`) }, ErrDetectiveConflict},
+		{"swapped execution", func(receipt *models4datatug.DetectiveReceipt) {
+			var saved HostedQueryRunResponse
+			if err := json.Unmarshal(receipt.Response, &saved); err != nil {
+				t.Fatal(err)
+			}
+			saved.Result.Execution = &apicontract.ExecutionRef{StoreID: "firestore", ProjectID: ref.ProjectID, ExecutionID: "query-forged"}
+			receipt.Response, _ = json.Marshal(saved)
+		}, ErrDetectiveConflict},
+		{"forged fingerprint", func(receipt *models4datatug.DetectiveReceipt) {
+			var saved HostedQueryRunResponse
+			if err := json.Unmarshal(receipt.Response, &saved); err != nil {
+				t.Fatal(err)
+			}
+			saved.ResultFingerprint = "forged"
+			receipt.Response, _ = json.Marshal(saved)
+		}, ErrDetectiveSnapshot},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var original []byte
+			setResponse := func(mutate func(*models4datatug.DetectiveReceipt)) {
+				t.Helper()
+				if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+					r, receipt := models4datatug.NewDetectiveReceiptRecord(ref.SpaceID, ref.ProjectID, "actor", request.OperationID)
+					if err := tx.Get(txCtx, r); err != nil {
+						return err
+					}
+					if original == nil {
+						original = append([]byte(nil), receipt.Response...)
+					}
+					mutate(receipt)
+					return tx.Set(txCtx, r)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setResponse(test.mutate)
+			if replay, err := service.RunSavedQuery(ctx, "actor", request); err != test.wantError || len(replay.Result.Recordset.Rows) != 0 || executor.calls != 1 {
+				t.Fatalf("forged durable receipt replayed: %+v %v calls=%d", replay, err, executor.calls)
+			}
+			setResponse(func(receipt *models4datatug.DetectiveReceipt) { receipt.Response = original })
+		})
+	}
+	originalNow := service.now
+	service.now = func() time.Time { return originalNow().Add(hostedSnapshotTTL + time.Second) }
+	if replay, err := service.RunSavedQuery(ctx, "actor", request); err == nil || len(replay.Result.Recordset.Rows) != 0 || executor.calls != 1 {
+		t.Fatalf("expired operation replay resurrected or re-executed rows: %+v %v calls=%d", replay, err, executor.calls)
+	}
+	service.now = originalNow
 	// Firestore's managed TTL sweep is asynchronous and absent from the emulator.
 	// Deleting its exact snapshot document models physical expiry without removing
 	// the permanent operation identity or acceptance record.
