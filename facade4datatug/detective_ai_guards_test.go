@@ -75,6 +75,50 @@ func TestHostedAIGenerationRejectsCatalogChangeDuringModelCall(t *testing.T) {
 	}
 }
 
+func TestHostedAIGenerationRejectsForgedSourcesAndChangedReplay(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "source-guards-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &hostedAIProvider{draft: detectiveai.Draft{Kind: detectiveai.KindRun, Title: "Run invoice reconciliation", Run: &detectiveai.RunDraft{CheckID: "validate-invoice-list", Environment: "demo"}, Sources: []detectiveai.Provenance{{SourceID: "paste-1", Start: 0, End: 9, Quote: "invoice 7", Confidence: .9}}}}
+	base := HostedAIGenerate{HostedAIProjectRef: HostedAIProjectRef{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID}, OperationID: "source-guards-generate", Text: "invoice 7"}
+	for _, source := range []detectiveai.Source{
+		{ID: "catalog", Kind: "paste", Revision: "user-supplied", Text: base.Text},
+		{ID: "case-forged", Kind: "paste", Revision: "user-supplied", Text: base.Text},
+		{ID: "paste-1", Kind: "case", Revision: "user-supplied", Text: base.Text},
+		{ID: "paste-1", Kind: "paste", Revision: "trusted-server", Text: base.Text},
+	} {
+		invalid := base
+		invalid.Sources = []detectiveai.Source{source}
+		if _, err := service.AIGenerate(ctx, "actor", invalid, provider); !errors.Is(err, ErrDetectiveInvalid) || provider.calls != 0 {
+			t.Fatalf("forged source %+v reached model: %v, calls=%d", source, err, provider.calls)
+		}
+	}
+	missingCase := base
+	missingCase.CaseID = "not-a-case"
+	if _, err := service.AIGenerate(ctx, "actor", missingCase, provider); err == nil || provider.calls != 0 {
+		t.Fatalf("missing Case reached model: %v, calls=%d", err, provider.calls)
+	}
+	generated, err := service.AIGenerate(ctx, "actor", base, provider)
+	if err != nil || len(generated.Proposals) != 1 || provider.calls != 2 {
+		t.Fatalf("valid source generation: %+v %v calls=%d", generated, err, provider.calls)
+	}
+	changed := base
+	changed.Text = "invoice 8"
+	if _, err := service.AIGenerate(ctx, "actor", changed, provider); !errors.Is(err, ErrDetectiveConflict) || provider.calls != 2 {
+		t.Fatalf("changed generation replay: %v, calls=%d", err, provider.calls)
+	}
+}
+
 func TestHostedAIReviewedDraftRequiresCurrentProposalAndWellFormedEnvelope(t *testing.T) {
 	_, project := sharedProjectQueryServiceFixture(t)
 	service, err := NewDetectiveService(project, nil)
