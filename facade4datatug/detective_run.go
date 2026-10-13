@@ -122,7 +122,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 	var acceptedQueries map[string]models4datatug.DetectiveAcceptedQuery
 	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		accepted = false
-		access, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true)
+		access, err := s.detectiveExecutionAccess(txCtx, tx, actor, request.SpaceID, request.Project)
 		if err != nil {
 			return err
 		}
@@ -411,7 +411,7 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 	var caseLinkStatus string
 	err := s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		caseLinkStatus = ""
-		access, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true)
+		access, err := s.detectiveExecutionAccess(txCtx, tx, actor, request.SpaceID, request.Project)
 		if err != nil {
 			return err
 		}

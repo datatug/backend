@@ -3,6 +3,9 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -237,7 +240,10 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 				return err
 			}
 			candidate := *request.Case
-			candidate.Context = incidentCaseContext(item, scope)
+			candidate.Context, err = incidentCaseContext(item, scope)
+			if err != nil {
+				return err
+			}
 			candidate.IncidentRefs = []string{item.Ref.String()}
 			next, audit, err = detective.CreateCase(candidate, actor, at)
 		} else if !caseRecord.Exists() {
@@ -266,11 +272,14 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 			if request.Type == "create" && writeCase && old.Status == "archived" {
 				writeCase, result.CaseLinkStatus, result.LinkPendingReason = false, "link-pending", "case-archived"
 			}
+			if writeCase && len(old.IncidentRefs) >= 20 {
+				if request.Type != "create" {
+					return ErrDetectiveCapacity
+				}
+				writeCase, result.CaseLinkStatus, result.LinkPendingReason = false, "link-pending", "case-capacity"
+			}
 			if request.Type == "create" && writeCase && caseDoc.Revision != request.IfMatch {
 				writeCase, result.CaseLinkStatus, result.LinkPendingReason = false, "link-pending", "case-changed"
-			}
-			if writeCase && len(old.IncidentRefs) >= 20 {
-				return ErrDetectiveCapacity
 			}
 			if writeCase {
 				candidate := old
@@ -337,8 +346,15 @@ func (s *DetectiveService) acceptIncidentCreate(ctx context.Context, actor strin
 		if c.Version != request.IfMatch {
 			return ErrDetectiveConflict
 		}
+		if len(c.IncidentRefs) >= 20 {
+			return ErrDetectiveCapacity
+		}
+		facts, err := caseIncidentFacts(c, scope)
+		if err != nil {
+			return err
+		}
 		at := s.now().UTC()
-		mutation = incidents.CreateMutation{MutationID: request.OperationID, StoreID: hostedIncidentStoreID(s.incidentStoreID, request.SpaceID, request.Project), UID: "Detective-" + request.OperationID, Title: request.Title, Description: request.Description, At: at, Reporter: incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}, PrimaryProject: scope, CanonicalContext: investigation.Context{Facts: caseScalarIncidentFacts(c, scope)}}
+		mutation = incidents.CreateMutation{MutationID: request.OperationID, StoreID: hostedIncidentStoreID(s.incidentStoreID, request.SpaceID, request.Project), UID: "Detective-" + request.OperationID, Title: request.Title, Description: request.Description, At: at, Reporter: incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}, PrimaryProject: scope, CanonicalContext: investigation.Context{Facts: facts}}
 		if mutation.Validate() != nil {
 			return ErrDetectiveInvalid
 		}
@@ -367,43 +383,131 @@ func incidentActionShape(r HostedIncidentAction) bool {
 	}
 }
 
-func caseScalarIncidentFacts(c detective.Case, scope incidents.ProjectRef) []investigation.Fact {
+const maxHostedIncidentContextFacts = 500
+
+const (
+	caseSetFactPrefix   = "detective:set:"
+	caseRangeFactPrefix = "detective:range:"
+)
+
+// Incidentius stores scalar Facts. Explicit IDs and range predicates retain
+// the shape of a Detective set or range without flattening values into text.
+func caseIncidentFacts(c detective.Case, scope incidents.ProjectRef) ([]investigation.Fact, error) {
 	facts := make([]investigation.Fact, 0, len(c.Context))
-	if len(c.Context) > 20 {
-		return facts
+	names := make([]string, 0, len(c.Context))
+	for name := range c.Context {
+		names = append(names, name)
 	}
-	for name, input := range c.Context {
-		if input.Scalar == nil || !detectiveID(name) {
-			continue
+	sort.Strings(names)
+	for _, name := range names {
+		input := c.Context[name]
+		if !detective.ValidParameterName(name) || input.Validate() != nil {
+			return nil, ErrDetectiveInvalid
 		}
-		data, err := json.Marshal(input.Scalar)
-		if err != nil {
-			continue
+		fact := func(id, condition string, value investigation.TypedValue) investigation.Fact {
+			return investigation.Fact{ID: id, Entity: "case", Field: name, Value: value, Condition: condition, Origin: investigation.FactOriginContext, Scope: &scope}
 		}
-		var value investigation.TypedValue
-		if json.Unmarshal(data, &value) != nil || value.Validate() != nil {
-			continue
+		switch {
+		case input.Scalar != nil:
+			facts = append(facts, fact(name, "", *input.Scalar))
+		case input.Set != nil:
+			for i, value := range input.Set.Values {
+				facts = append(facts, fact(fmt.Sprintf("%s%s:%04d", caseSetFactPrefix, name, i), investigation.FactConditionEqual, value))
+			}
+		case input.Range != nil:
+			facts = append(facts,
+				fact(caseRangeFactPrefix+name+":start", investigation.FactConditionGreaterThanOrEqual, input.Range.Start),
+				fact(caseRangeFactPrefix+name+":end", investigation.FactConditionLessThanOrEqual, input.Range.End))
 		}
-		facts = append(facts, investigation.Fact{ID: name, Entity: "case", Field: name, Value: value, Origin: investigation.FactOriginContext, Scope: &scope})
+		if len(facts) > maxHostedIncidentContextFacts {
+			return nil, ErrDetectiveCapacity
+		}
 	}
-	return facts
+	if (investigation.Context{Facts: facts}).ValidateScoped() != nil {
+		return nil, ErrDetectiveInvalid
+	}
+	return facts, nil
 }
 
-func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) map[string]detective.InputValue {
+func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) (map[string]detective.InputValue, error) {
 	context := make(map[string]detective.InputValue)
+	setFacts := make(map[string]map[int]investigation.TypedValue)
+	rangeFacts := make(map[string]map[string]investigation.TypedValue)
 	for _, fact := range item.CanonicalContext.Facts {
-		if fact.Scope == nil || *fact.Scope != scope || fact.Entity != "case" || !detectiveID(fact.Field) || len(context) >= 20 {
+		if fact.Scope == nil || *fact.Scope != scope || fact.Entity != "case" || !detective.ValidParameterName(fact.Field) {
 			continue
 		}
-		data, err := json.Marshal(fact.Value)
-		if err != nil {
-			continue
+		if fact.Value.Validate() != nil {
+			return nil, ErrDetectiveInvalid
 		}
-		var value apicontract.TypedValue
-		if json.Unmarshal(data, &value) != nil || value.Validate() != nil {
-			continue
+		name := fact.Field
+		switch {
+		case fact.ID == name && fact.Condition == "":
+			if _, exists := context[name]; exists {
+				return nil, ErrDetectiveInvalid
+			}
+			value := fact.Value
+			context[name] = detective.InputValue{Scalar: &value}
+		case strings.HasPrefix(fact.ID, caseSetFactPrefix+name+":"):
+			if fact.Condition != investigation.FactConditionEqual {
+				return nil, ErrDetectiveInvalid
+			}
+			indexText := strings.TrimPrefix(fact.ID, caseSetFactPrefix+name+":")
+			index, err := strconv.Atoi(indexText)
+			if err != nil || index < 0 || index >= maxHostedIncidentContextFacts || fmt.Sprintf("%04d", index) != indexText {
+				return nil, ErrDetectiveInvalid
+			}
+			if setFacts[name] == nil {
+				setFacts[name] = make(map[int]investigation.TypedValue)
+			}
+			if _, exists := setFacts[name][index]; exists {
+				return nil, ErrDetectiveInvalid
+			}
+			setFacts[name][index] = fact.Value
+		case strings.HasPrefix(fact.ID, caseRangeFactPrefix+name+":"):
+			part := strings.TrimPrefix(fact.ID, caseRangeFactPrefix+name+":")
+			if part != "start" && part != "end" || part == "start" && fact.Condition != investigation.FactConditionGreaterThanOrEqual || part == "end" && fact.Condition != investigation.FactConditionLessThanOrEqual {
+				return nil, ErrDetectiveInvalid
+			}
+			if rangeFacts[name] == nil {
+				rangeFacts[name] = make(map[string]investigation.TypedValue)
+			}
+			if _, exists := rangeFacts[name][part]; exists {
+				return nil, ErrDetectiveInvalid
+			}
+			rangeFacts[name][part] = fact.Value
 		}
-		context[fact.Field] = detective.InputValue{Scalar: &value}
 	}
-	return context
+	for name, indexed := range setFacts {
+		if _, exists := context[name]; exists || rangeFacts[name] != nil {
+			return nil, ErrDetectiveInvalid
+		}
+		values := make([]apicontract.TypedValue, len(indexed))
+		for index, value := range indexed {
+			if index >= len(values) {
+				return nil, ErrDetectiveInvalid
+			}
+			values[index] = value
+		}
+		set := apicontract.TypedValueSet{Values: values}
+		if set.Validate() != nil {
+			return nil, ErrDetectiveInvalid
+		}
+		context[name] = detective.InputValue{Set: &set}
+	}
+	for name, bounds := range rangeFacts {
+		if _, exists := context[name]; exists || len(bounds) != 2 {
+			return nil, ErrDetectiveInvalid
+		}
+		value := detective.ValueRange{Type: "range", Start: bounds["start"], End: bounds["end"]}
+		input := detective.InputValue{Range: &value}
+		if input.Validate() != nil {
+			return nil, ErrDetectiveInvalid
+		}
+		context[name] = input
+	}
+	if len(context) > maxHostedIncidentContextFacts {
+		return nil, ErrDetectiveCapacity
+	}
+	return context, nil
 }

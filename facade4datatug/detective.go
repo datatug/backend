@@ -102,6 +102,12 @@ func (s *DetectiveService) ConfigureIncidents(store incidents.APIStore, storeID 
 	if s == nil || sharedProjectPortAbsent(store) || !detectiveID(storeID) {
 		return ErrDetectiveUnavailable
 	}
+	if hosted, ok := store.(*HostedIncidentStore); ok {
+		if hosted.project != s.project || hosted.storeID != storeID {
+			return ErrDetectiveInvalid
+		}
+		hosted.service = s
+	}
 	s.incidentStore, s.incidentStoreID = store, storeID
 	return nil
 }

@@ -39,6 +39,7 @@ type HostedIncidentStore struct {
 	project *SharedProjectService
 	storeID string
 	now     func() time.Time
+	service *DetectiveService
 }
 
 var _ incidents.APIStore = (*HostedIncidentStore)(nil)
@@ -59,7 +60,12 @@ func (s *HostedIncidentStore) scope(ctx context.Context) (hostedIncidentScope, e
 }
 
 func (s *HostedIncidentStore) authorize(ctx context.Context, tx dal.ReadTransaction, scope hostedIncidentScope, write bool) error {
-	service := &DetectiveService{project: s.project}
+	service := s.service
+	if service == nil {
+		// A standalone store can read a separately proved demo project. Paid
+		// environments remain unavailable until the owning facade binds them.
+		service = &DetectiveService{project: s.project, now: s.now}
+	}
 	access, err := service.detectiveAccess(ctx, tx, scope.actor, scope.space, scope.project, write)
 	if err != nil {
 		if record.IsNotFound(err) {
