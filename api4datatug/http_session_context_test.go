@@ -82,3 +82,22 @@ func TestHostedSessionContextMissingBindingAndAuthenticationFailClosed(t *testin
 		t.Fatalf("unauthenticated admission status=%d called=%v", w.Code, called)
 	}
 }
+
+func TestHostedSessionContextRejectsMalformedPaginationLimits(t *testing.T) {
+	verifySharedQueryActor(t)
+	const prefix = "/v0/datatug/session-context"
+	options := SessionContextRouteOptions{Resolve: func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error) {
+		t.Fatal("malformed limit reached source admission")
+		return nil, sessioncontext.Principal{}, SessionContextCapabilities{}, nil
+	}}
+	handler := sessionContextHandler(options, prefix)
+	for _, path := range []string{"/sessions", "/sessions/s/runs", "/sessions/s/messages", "/sessions/s/entries/e/revisions"} {
+		for _, limit := range []string{"bad", "0", "101"} {
+			w := httptest.NewRecorder()
+			handler(w, httptest.NewRequest(http.MethodGet, prefix+path+"?storage=firestore&spaceID=space&project=project&limit="+limit, nil))
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("%s limit=%s status=%d body=%s", path, limit, w.Code, w.Body.String())
+			}
+		}
+	}
+}

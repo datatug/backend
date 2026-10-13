@@ -47,7 +47,7 @@ jobs:
       goprivate_github_app_repositories: sneat-core-modules,paymentus
 
   paid_shared_project_firestore:
-    name: Paid shared project Firestore roundtrip
+    name: Paid project and private session Firestore roundtrips
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -120,14 +120,15 @@ jobs:
         run: |
           rm -f -- "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
             "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
-      - name: Commit, replay and quota-fence against owned Firestore emulator
+      - name: Verify project quota and private session recovery against owned Firestore emulator
         env:
+          GOWORK: 'off'
           GCLOUD_PROJECT: demo-datatug-paid-create
           GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus
         run: |
           firebase emulators:exec --only firestore --project demo-datatug-paid-create \
             --config facade4datatug/testdata/firestore-emulator.json \
-            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs)$' ./facade4datatug"
+            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery)$' ./facade4datatug ./api4datatug"
 
       - name: Remove ephemeral module credential configuration
         if: always()

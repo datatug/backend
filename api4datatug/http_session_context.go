@@ -203,6 +203,10 @@ func sessionContextHandler(options SessionContextRouteOptions, prefix string) ht
 				return
 			}
 		}
+		if _, limitErr := sessionContextPageLimit(q); limitErr != nil {
+			sessionContextError(w, sessioncontext.ErrInvalid)
+			return
+		}
 		service, principal, caps, err := options.Resolve(ctx, actor, SessionContextProject{Storage: q.Get("storage"), Project: q.Get("project"), Branch: q.Get("branch"), SpaceID: q.Get("spaceID")})
 		if err != nil {
 			sessionContextError(w, err)
@@ -366,5 +370,9 @@ func sessionContextPageLimit(q url.Values) (int, error) {
 	if q.Get("limit") == "" {
 		return 100, nil
 	}
-	return strconv.Atoi(q.Get("limit"))
+	limit, err := strconv.Atoi(q.Get("limit"))
+	if err != nil || limit < 1 || limit > 100 {
+		return 0, sessioncontext.ErrInvalid
+	}
+	return limit, nil
 }
