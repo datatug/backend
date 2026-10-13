@@ -105,6 +105,23 @@ func TestHostedKnowledgeProposalReviewAndPrivateExport(t *testing.T) {
 	if _, err := service.KnowledgeAction(ctx, "actor", changed); !errors.Is(err, ErrDetectiveConflict) {
 		t.Fatalf("reused operation with changed content: %v", err)
 	}
+	var lastExport HostedKnowledgeAction
+	for i := 2; i <= 20; i++ {
+		lastExport = exportRequest
+		lastExport.OperationID = fmt.Sprintf("knowledge-export-%02d", i)
+		lastExport.IfMatch = int64(i + 1)
+		if result, err := service.KnowledgeAction(ctx, "actor", lastExport); err != nil || result.Proposal == nil || len(result.Proposal.Handoffs) != i {
+			t.Fatalf("bounded handoff %d: %+v %v", i, result, err)
+		}
+	}
+	full := lastExport
+	full.OperationID, full.IfMatch = "knowledge-export-over-capacity", 22
+	if _, err := service.KnowledgeAction(ctx, "actor", full); !errors.Is(err, ErrDetectiveCapacity) {
+		t.Fatalf("twenty-first handoff was accepted: %v", err)
+	}
+	if retry, err := service.KnowledgeAction(ctx, "actor", lastExport); err != nil || retry.Export == nil || retry.Proposal == nil || len(retry.Proposal.Handoffs) != 20 {
+		t.Fatalf("completed twentieth handoff lost replay after capacity: %+v %v", retry, err)
+	}
 }
 
 func TestHostedKnowledgeDraftRevisionRejectionAndPagination(t *testing.T) {
