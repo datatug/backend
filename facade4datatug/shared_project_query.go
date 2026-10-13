@@ -287,6 +287,7 @@ func (s *SharedProjectService) SharedProjectQueryCapabilities(ctx context.Contex
 			return err
 		}
 		result.QueryRead = access.CanRun
+		result.SemanticModel = true
 		if !access.CanRun || !access.CanSave {
 			return nil
 		}

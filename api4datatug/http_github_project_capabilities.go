@@ -49,7 +49,7 @@ func httpGetGitHubProjectCapabilities(options GitHubProjectRouteOptions) http.Ha
 			dto.ProjectCapabilities
 			ProjectAI     facade4datatug.ProjectAIEligibility `json:"projectAI"`
 			ActivityScope *facade4datatug.GitHubActivityScope `json:"activityScope,omitempty"`
-		}{ProjectCapabilities: dto.ProjectCapabilities{QueryRead: true, Branches: true}, ProjectAI: projectAI, ActivityScope: access.ActivityScope}
+		}{ProjectCapabilities: dto.ProjectCapabilities{QueryRead: true, Branches: true, SemanticModel: true}, ProjectAI: projectAI, ActivityScope: access.ActivityScope}
 		// Read authorization intentionally returns a read-scoped client even for
 		// writers. Probe the same current GitHub authority used by query saving;
 		// obtaining the repository performs no query mutation.

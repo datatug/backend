@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -58,6 +59,15 @@ func TestSharedProjectQuerySaveReadAndReplayUseSameAtomicRevision(t *testing.T) 
 		t.Fatalf("empty project query list = %+v, %v", empty, err)
 	}
 	request := sharedQuerySaveRequest(created.ProjectID, "save-customer-query")
+	data, err := os.ReadFile("testdata/query_semantic_model.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model datatug.QuerySemanticModel
+	if err = json.Unmarshal(data, &model); err != nil {
+		t.Fatal(err)
+	}
+	request.Query.SemanticModel = &model
 	first, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, request)
 	if err != nil {
 		t.Fatalf("save query: %v", err)
@@ -93,7 +103,7 @@ func TestSharedProjectQuerySaveReadAndReplayUseSameAtomicRevision(t *testing.T) 
 		t.Fatalf("original operation receipt changed after later update: %+v, %v", oldReplay, err)
 	}
 	capabilities, err := service.SharedProjectQueryCapabilities(context.Background(), "actor", created.SpaceID, created.ProjectID)
-	if err != nil || !capabilities.QueryRead || !capabilities.QuerySave || capabilities.Branches || capabilities.BranchMerge || capabilities.PullCurrent || capabilities.PushCurrent {
+	if err != nil || !capabilities.QueryRead || !capabilities.QuerySave || !capabilities.SemanticModel || capabilities.Branches || capabilities.BranchMerge || capabilities.PullCurrent || capabilities.PushCurrent {
 		t.Fatalf("Cloud capabilities = %+v, %v", capabilities, err)
 	}
 	changed := request
