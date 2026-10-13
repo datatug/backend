@@ -330,7 +330,11 @@ func (s *DetectiveService) caseActionInTransaction(ctx context.Context, tx dal.R
 			if snapshotErr != nil {
 				return result, audit, snapshotErr
 			}
-			if err := caseCohortMatchesInputs(old.Context, snapshotInputs); err != nil {
+			step, err := appliedScenarioQueryStep(old, request.ApplicationID, request.StepID, request.QueryID)
+			if err != nil {
+				return result, audit, err
+			}
+			if err := detective.MatchScenarioQueryCohort(step, old.Context, snapshotInputs); err != nil {
 				return result, audit, err
 			}
 			proof := detective.ScenarioQueryProof{Execution: *request.Execution, QueryID: request.QueryID, Environment: request.Environment, ExecutionStatus: "completed"}
@@ -368,6 +372,31 @@ func (s *DetectiveService) caseActionInTransaction(ctx context.Context, tx dal.R
 	}
 	result.Case, result.Revision = &next, next.Version
 	return result, audit, nil
+}
+
+// Use the applied snapshot, never a subsequently edited Scenario definition.
+// Match the receipt position too, because Core records progress at that index.
+func appliedScenarioQueryStep(c detective.Case, applicationID, stepID, queryID string) (detective.ScenarioStep, error) {
+	for _, application := range c.ScenarioApplications {
+		if application.ID != applicationID {
+			continue
+		}
+		if len(application.Steps) != len(application.Snapshot.Steps) {
+			return detective.ScenarioStep{}, ErrDetectiveInvalid
+		}
+		for i, receipt := range application.Steps {
+			if receipt.StepID != stepID {
+				continue
+			}
+			step := application.Snapshot.Steps[i]
+			if step.ID != stepID || step.Kind != "query" || step.Ref != queryID {
+				return detective.ScenarioStep{}, ErrDetectiveInvalid
+			}
+			return step, nil
+		}
+		break
+	}
+	return detective.ScenarioStep{}, ErrDetectiveInvalid
 }
 
 func readDetectiveTyped(ctx context.Context, tx dal.ReadTransaction, space, project, collection, id string, out any) error {

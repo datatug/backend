@@ -8,7 +8,7 @@ require (
 	github.com/dal-go/dalgo v0.94.1
 	github.com/dal-go/dalgo2firestore v0.10.37
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-core v0.50.1
+	github.com/datatug/datatug-core v0.52.0
 	github.com/openvaultdb/openvaultdb-go v0.25.0
 	github.com/sneat-co/paymentus/backend v0.49.0
 	github.com/sneat-co/sneat-core-modules v0.98.0
@@ -21,6 +21,7 @@ require (
 	google.golang.org/api v0.301.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -97,7 +98,6 @@ require (
 	google.golang.org/genproto v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 	modernc.org/libc v1.77.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect

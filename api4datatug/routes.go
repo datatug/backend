@@ -40,12 +40,14 @@ type RouteOptions struct {
 	QueryActivity        QueryActivityRouteOptions
 	GitHubAuthorization  GitHubAuthorizationRouteOptions
 	GitHubProjects       GitHubProjectRouteOptions
+	SessionContext       SessionContextRouteOptions
 }
 
 // RegisterHttpRoutesWithOptions mounts the shared command as well as legacy
 // routes. An unbound shared service returns 503 without authentication/storage
 // effects. Binding this route requires independently reviewed host composition.
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
+	registerSessionContextRoutes(handle, options.SessionContext)
 	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects)
 	handle(http.MethodGet, "/v0/datatug/projects/query_activity_context", httpGetQueryActivityContext(options.QueryActivity))
 	handle(http.MethodPost, "/v0/datatug/projects/query_activity_report", httpPostQueryActivityReport(options.QueryActivity))
