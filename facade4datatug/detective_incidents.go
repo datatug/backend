@@ -476,6 +476,12 @@ func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) (m
 				return nil, ErrDetectiveInvalid
 			}
 			rangeFacts[name][part] = fact.Value
+		default:
+			// Scoped Detective markers belong to the named field. Ignoring a
+			// mismatched marker would silently remove part of the Case cohort.
+			if strings.HasPrefix(fact.ID, "detective:") {
+				return nil, ErrDetectiveInvalid
+			}
 		}
 	}
 	for name, indexed := range setFacts {
