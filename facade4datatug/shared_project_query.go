@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -63,9 +64,12 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 }
 
 type sharedProjectQueryAccess struct {
-	Admission *models4datatug.ProjectAdmission
-	CanRun    bool
-	CanSave   bool
+	Admission          *models4datatug.ProjectAdmission
+	Demo               bool
+	Environments       []string
+	EnvironmentSources map[string][]HostedProjectSourceBinding
+	CanRun             bool
+	CanSave            bool
 }
 
 // ReadSharedProjectQuery authorizes the current assigned project contact in
@@ -104,7 +108,7 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 			if at.IsZero() {
 				return ErrSharedProjectQueryUnavailable
 			}
-			if err := s.verifyCurrentProjectService(txCtx, tx, access.Admission, at); err == nil {
+			if err := s.verifyQueryProjectWriteService(txCtx, tx, access, at); err == nil {
 				result.SaveSupported = true
 				result.UnsupportedSaveReason = ""
 			} else if !errors.Is(err, ErrBusinessServiceEnded) && !errors.Is(err, ErrBusinessServiceUnproved) && !errors.Is(err, ErrPlanEffectUnproved) && !errors.Is(err, ErrSharedProjectUnauthorized) {
@@ -206,7 +210,7 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		if observedAt.IsZero() {
 			return ErrSharedProjectQueryUnavailable
 		}
-		if err := s.verifyCurrentProjectService(txCtx, tx, access.Admission, observedAt); err != nil {
+		if err := s.verifyQueryProjectWriteService(txCtx, tx, access, observedAt); err != nil {
 			return err
 		}
 		receiptRecord, receipt := models4datatug.NewSharedProjectQuerySaveReceiptRecord(spaceID, request.ProjectID, actorID, request.OperationID)
@@ -241,7 +245,7 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		}
 		// Paid write authority is re-read after the remaining receipt/query reads
 		// and immediately before the atomic mutation.
-		if err := s.verifyCurrentProjectService(txCtx, tx, access.Admission, acceptedAt); err != nil {
+		if err := s.verifyQueryProjectWriteService(txCtx, tx, access, acceptedAt); err != nil {
 			return err
 		}
 		*query = models4datatug.SharedProjectQuery{
@@ -294,7 +298,7 @@ func (s *SharedProjectService) SharedProjectQueryCapabilities(ctx context.Contex
 		if at.IsZero() {
 			return ErrSharedProjectQueryUnavailable
 		}
-		if err := s.verifyCurrentProjectService(txCtx, tx, access.Admission, at); err == nil {
+		if err := s.verifyQueryProjectWriteService(txCtx, tx, access, at); err == nil {
 			result.QuerySave = true
 		} else if !errors.Is(err, ErrBusinessServiceEnded) && !errors.Is(err, ErrBusinessServiceUnproved) && !errors.Is(err, ErrPlanEffectUnproved) && !errors.Is(err, ErrSharedProjectUnauthorized) {
 			return err
@@ -308,6 +312,9 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 	var zero sharedProjectQueryAccess
 	if s == nil || s.ownerLinks == nil || sharedProjectPortAbsent(s.ownerLinks.contacts) || sharedProjectPortAbsent(tx) || s.now == nil {
 		return zero, ErrSharedProjectQueryUnavailable
+	}
+	if demo, found, err := s.readDemoProjectAccess(ctx, tx, actorID, spaceID, projectID, requireSave); found || err != nil {
+		return demo, err
 	}
 	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
 	if err := tx.Get(ctx, projectRecord); err != nil {
@@ -367,6 +374,13 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 		return zero, ErrSharedProjectUnauthorized
 	}
 	return *access, nil
+}
+
+func (s *SharedProjectService) verifyQueryProjectWriteService(ctx context.Context, tx dal.ReadTransaction, access sharedProjectQueryAccess, at time.Time) error {
+	if access.Demo {
+		return nil // Current owner/contact authority was checked in this transaction.
+	}
+	return s.verifyCurrentProjectService(ctx, tx, access.Admission, at)
 }
 
 func validSharedProjectQueryRequest(ctx context.Context, actorID, spaceID, projectID string) bool {

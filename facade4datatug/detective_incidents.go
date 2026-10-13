@@ -1,0 +1,380 @@
+package facade4datatug
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/detective"
+	"github.com/datatug/datatug-core/pkg/incidents"
+	"github.com/datatug/datatug-core/pkg/investigation"
+)
+
+type HostedIncidentAction struct {
+	Storage     string          `json:"storage"`
+	SpaceID     string          `json:"spaceID"`
+	Project     string          `json:"project"`
+	OperationID string          `json:"operationId"`
+	IfMatch     int64           `json:"ifMatch,omitempty"`
+	Type        string          `json:"type"` // create | link | start-case
+	CaseID      string          `json:"caseId,omitempty"`
+	IncidentRef string          `json:"incidentRef,omitempty"`
+	Environment string          `json:"environment"`
+	Title       string          `json:"title,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Case        *detective.Case `json:"case,omitempty"`
+}
+
+type HostedIncidentResponse struct {
+	Incident incidents.IncidentView `json:"incident"`
+	Case     *detective.Case        `json:"case,omitempty"`
+	Receipt  string                 `json:"receipt"`
+}
+
+type HostedIncidentLinks struct {
+	CaseID    string                   `json:"caseId"`
+	Incidents []incidents.IncidentView `json:"incidents"`
+}
+
+type hostedIncidentIntent struct {
+	Version       int                      `json:"v"`
+	ActorID       string                   `json:"actorId"`
+	RequestDigest string                   `json:"requestDigest"`
+	Mutation      incidents.CreateMutation `json:"mutation"`
+	AcceptedAt    time.Time                `json:"acceptedAt"`
+}
+
+func hostedIncidentProject(space, project, environment string) incidents.ProjectRef {
+	return incidents.ProjectRef{StoreID: models4datatug.FirestoreStoreID, ProjectID: hostedIncidentProjectScope(space, project), Environment: environment}
+}
+
+func hostedIncidentProjectScope(space, project string) string {
+	components, _ := json.Marshal([2]string{space, project})
+	return models4datatug.DetectiveProjectScopeKey(models4datatug.FirestoreStoreID, string(components), "")
+}
+
+// Incidentius's storeID is part of globally unambiguous IncidentRef identity.
+// A counter may restart at INC-1 in another private project only when the
+// project has a distinct server-derived storeID.
+func hostedIncidentStoreID(base, space, project string) string {
+	return base + "-" + hostedIncidentProjectScope(space, project)[:16]
+}
+
+func incidentBelongsToProject(item incidents.Incident, project incidents.ProjectRef) bool {
+	if item.Validate() != nil || len(item.Projects) != 1 || item.Projects[0] != project {
+		return false
+	}
+	return true
+}
+
+func hostedIncidentView(item incidents.Incident, project incidents.ProjectRef) incidents.IncidentView {
+	policy := incidents.ViewPolicy{Facts: make(map[investigation.FactKey]incidents.FactVisibility)}
+	for _, fact := range item.CanonicalContext.Facts {
+		if fact.Scope != nil && *fact.Scope == project {
+			policy.Facts[fact.Key()] = incidents.FactVisible
+		}
+	}
+	return incidents.ApplyIncidentView(item, policy)
+}
+
+// LinkedIncidents independently checks current project authorization, Case
+// ownership, and each Incidentius projection before exposing a policy view.
+func (s *DetectiveService) LinkedIncidents(ctx context.Context, actor, space, project, caseID string) (HostedIncidentLinks, error) {
+	result := HostedIncidentLinks{CaseID: caseID, Incidents: []incidents.IncidentView{}}
+	if s == nil || s.incidentStore == nil || detectiveScope(actor, space, project) != nil || !detectiveID(caseID) {
+		return result, ErrDetectiveUnavailable
+	}
+	var c detective.Case
+	var environments []string
+	err := s.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		access, err := s.detectiveAccess(txCtx, tx, actor, space, project, false)
+		if err != nil {
+			return err
+		}
+		environments = access.Environments
+		return readDetectiveTyped(txCtx, tx, space, project, models4datatug.DetectiveCasesCollection, caseID, &c)
+	})
+	if err != nil {
+		return result, err
+	}
+	if len(c.IncidentRefs) > 20 {
+		return result, ErrDetectiveCapacity
+	}
+	for _, value := range c.IncidentRefs {
+		ref, err := incidents.ParseIncidentRef(value)
+		if err != nil || ref.StoreID != hostedIncidentStoreID(s.incidentStoreID, space, project) {
+			return HostedIncidentLinks{}, ErrDetectiveUnauthorized
+		}
+		matched := false
+		for _, environment := range environments {
+			item, err := s.incidentStore.Projection(withHostedIncidentScope(ctx, actor, space, project, environment), ref, nil)
+			if err == nil && incidentBelongsToProject(item, hostedIncidentProject(space, project, environment)) {
+				result.Incidents = append(result.Incidents, hostedIncidentView(item, hostedIncidentProject(space, project, environment)))
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return HostedIncidentLinks{}, ErrDetectiveUnauthorized
+		}
+	}
+	return result, nil
+}
+
+// IncidentAction uses Incidentius's durable mutation ID for a cross-store
+// create; a retry after a crash replays Create, then safely retries the Case
+// linkage. A private Detective operation receipt is committed with the Case.
+func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, request HostedIncidentAction) (HostedIncidentResponse, error) {
+	var result HostedIncidentResponse
+	if s == nil || s.incidentStore == nil {
+		return result, ErrDetectiveUnavailable
+	}
+	if request.Storage != models4datatug.FirestoreStoreID || detectiveScope(actor, request.SpaceID, request.Project) != nil || !detectiveID(request.OperationID) || request.Environment == "" || request.IfMatch < 0 || !incidentActionShape(request) {
+		return result, ErrDetectiveInvalid
+	}
+	digest, err := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "incident:"+request.Type, request)
+	if err != nil {
+		return result, ErrDetectiveInvalid
+	}
+	var existing bool
+	err = s.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		access, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true)
+		if err != nil {
+			return err
+		}
+		allowed := false
+		for _, env := range access.Environments {
+			allowed = allowed || env == request.Environment
+		}
+		if !allowed {
+			return ErrDetectiveUnauthorized
+		}
+		r, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.Project, actor, request.OperationID)
+		if err := tx.Get(txCtx, r); err != nil && !record.IsNotFound(err) {
+			return err
+		}
+		if r.Exists() {
+			if !receipt.MatchesReplay(request.SpaceID, request.Project, actor, request.OperationID, "incident:"+request.Type, digest) || json.Unmarshal(receipt.Response, &result) != nil {
+				return ErrDetectiveConflict
+			}
+			existing = true
+		}
+		return nil
+	})
+	if err != nil || existing {
+		return result, err
+	}
+	scope := hostedIncidentProject(request.SpaceID, request.Project, request.Environment)
+	storeID := hostedIncidentStoreID(s.incidentStoreID, request.SpaceID, request.Project)
+	incidentContext := withHostedIncidentScope(ctx, actor, request.SpaceID, request.Project, request.Environment)
+	var item incidents.Incident
+	if request.Type == "create" {
+		mutation, err := s.acceptIncidentCreate(ctx, actor, request, digest, scope)
+		if err != nil {
+			return result, err
+		}
+		created, err := s.incidentStore.Create(incidentContext, mutation)
+		if err != nil {
+			return result, ErrDetectiveUnavailable
+		}
+		item = created.Projection
+	} else {
+		ref, err := incidents.ParseIncidentRef(request.IncidentRef)
+		if err != nil || ref.StoreID != storeID {
+			return result, ErrDetectiveUnauthorized
+		}
+		item, err = s.incidentStore.Projection(incidentContext, ref, nil)
+		if err != nil {
+			return result, ErrDetectiveUnavailable
+		}
+	}
+	if !incidentBelongsToProject(item, scope) {
+		return result, ErrDetectiveUnauthorized
+	}
+	result.Incident = hostedIncidentView(item, scope)
+	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
+			return err
+		}
+		rr, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.Project, actor, request.OperationID)
+		if err := tx.Get(txCtx, rr); err != nil && !record.IsNotFound(err) {
+			return err
+		}
+		if rr.Exists() {
+			if !receipt.MatchesReplay(request.SpaceID, request.Project, actor, request.OperationID, "incident:"+request.Type, digest) || json.Unmarshal(receipt.Response, &result) != nil {
+				return ErrDetectiveConflict
+			}
+			return nil
+		}
+		caseID := request.CaseID
+		if request.Type == "start-case" {
+			caseID = request.Case.ID
+		}
+		caseRecord, caseDoc, err := readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, caseID)
+		if err != nil {
+			return err
+		}
+		at := s.now().UTC()
+		var next detective.Case
+		var audit detective.AuditEvent
+		if request.Type == "start-case" {
+			if caseRecord.Exists() || request.IfMatch != 0 {
+				return ErrDetectiveConflict
+			}
+			if err := ensureDetectiveCatalogCapacity(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, false); err != nil {
+				return err
+			}
+			candidate := *request.Case
+			candidate.Context = incidentCaseContext(item, scope)
+			candidate.IncidentRefs = []string{item.Ref.String()}
+			next, audit, err = detective.CreateCase(candidate, actor, at)
+		} else {
+			if !caseRecord.Exists() || request.Type == "link" && caseDoc.Revision != request.IfMatch || request.Type == "create" && caseDoc.Revision < request.IfMatch {
+				return ErrDetectiveConflict
+			}
+			var old detective.Case
+			if json.Unmarshal(caseDoc.Payload, &old) != nil {
+				return ErrDetectiveUnavailable
+			}
+			for _, ref := range old.IncidentRefs {
+				if ref == item.Ref.String() {
+					return ErrDetectiveConflict
+				}
+			}
+			if len(old.IncidentRefs) >= 20 {
+				return ErrDetectiveCapacity
+			}
+			candidate := old
+			candidate.IncidentRefs = append(append([]string(nil), old.IncidentRefs...), item.Ref.String())
+			next, audit, err = detective.UpdateCase(old, candidate, actor, at)
+			if err == nil {
+				err = writeNewCaseEvents(txCtx, tx, request.SpaceID, request.Project, old, &next)
+			}
+		}
+		if err != nil {
+			return detectorError(err)
+		}
+		if request.Type == "start-case" {
+			if err := writeNewCaseEvents(txCtx, tx, request.SpaceID, request.Project, detective.Case{}, &next); err != nil {
+				return err
+			}
+		}
+		if err := writeDetectiveDocument(txCtx, tx, caseRecord, caseDoc, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, caseID, next.Version, next, at); err != nil {
+			return err
+		}
+		result.Case, result.Receipt = &next, request.OperationID
+		audit.Action, audit.Project, audit.CaseID = "incident:"+request.Type, request.Project, caseID
+		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, audit); err != nil {
+			return err
+		}
+		encoded, err := detectiveJSON(result)
+		if err != nil {
+			return err
+		}
+		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "incident:" + request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}
+		return tx.Insert(txCtx, rr)
+	})
+	return result, err
+}
+
+func (s *DetectiveService) acceptIncidentCreate(ctx context.Context, actor string, request HostedIncidentAction, digest string, scope incidents.ProjectRef) (incidents.CreateMutation, error) {
+	var mutation incidents.CreateMutation
+	err := s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
+			return err
+		}
+		id := models4datatug.DetectiveProjectScopeKey("incident-intent", actor, request.OperationID)
+		r, doc, err := readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveIncidentIntentsCollection, id)
+		if err != nil {
+			return err
+		}
+		if r.Exists() {
+			var intent hostedIncidentIntent
+			if json.Unmarshal(doc.Payload, &intent) != nil || intent.Version != 1 || intent.ActorID != actor || intent.RequestDigest != digest || intent.Mutation.MutationID != request.OperationID || intent.Mutation.PrimaryProject != scope {
+				return ErrDetectiveConflict
+			}
+			mutation = intent.Mutation
+			return nil
+		}
+		var c detective.Case
+		if err := readDetectiveTyped(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, request.CaseID, &c); err != nil {
+			return err
+		}
+		if c.Version != request.IfMatch {
+			return ErrDetectiveConflict
+		}
+		at := s.now().UTC()
+		mutation = incidents.CreateMutation{MutationID: request.OperationID, StoreID: hostedIncidentStoreID(s.incidentStoreID, request.SpaceID, request.Project), UID: "Detective-" + request.OperationID, Title: request.Title, Description: request.Description, At: at, Reporter: incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}, PrimaryProject: scope, CanonicalContext: investigation.Context{Facts: caseScalarIncidentFacts(c, scope)}}
+		if mutation.Validate() != nil {
+			return ErrDetectiveInvalid
+		}
+		intent := hostedIncidentIntent{Version: 1, ActorID: actor, RequestDigest: digest, Mutation: mutation, AcceptedAt: at}
+		if err := writeDetectiveDocument(txCtx, tx, r, doc, request.SpaceID, request.Project, models4datatug.DetectiveIncidentIntentsCollection, id, 1, intent, at); err != nil {
+			return err
+		}
+		return writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-accepted", detective.AuditEvent{ID: request.OperationID + "-accepted", At: at, Actor: actor, Project: request.Project, Action: "incident:create-accepted", CaseID: request.CaseID})
+	})
+	return mutation, err
+}
+
+func incidentActionShape(r HostedIncidentAction) bool {
+	if len(r.Description) > 4000 || len(r.Title) > 200 || strings.TrimSpace(r.Environment) != r.Environment {
+		return false
+	}
+	switch r.Type {
+	case "create":
+		return detectiveID(r.CaseID) && r.IncidentRef == "" && r.Case == nil && strings.TrimSpace(r.Title) != ""
+	case "link":
+		return detectiveID(r.CaseID) && r.IncidentRef != "" && r.Case == nil && r.Title == "" && r.Description == ""
+	case "start-case":
+		return r.CaseID == "" && r.IncidentRef != "" && r.Case != nil && detectiveID(r.Case.ID) && len(r.Case.IncidentRefs) == 0 && r.Title == "" && r.Description == ""
+	default:
+		return false
+	}
+}
+
+func caseScalarIncidentFacts(c detective.Case, scope incidents.ProjectRef) []investigation.Fact {
+	facts := make([]investigation.Fact, 0, len(c.Context))
+	if len(c.Context) > 20 {
+		return facts
+	}
+	for name, input := range c.Context {
+		if input.Scalar == nil || !detectiveID(name) {
+			continue
+		}
+		data, err := json.Marshal(input.Scalar)
+		if err != nil {
+			continue
+		}
+		var value investigation.TypedValue
+		if json.Unmarshal(data, &value) != nil || value.Validate() != nil {
+			continue
+		}
+		facts = append(facts, investigation.Fact{ID: name, Entity: "case", Field: name, Value: value, Origin: investigation.FactOriginContext, Scope: &scope})
+	}
+	return facts
+}
+
+func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) map[string]detective.InputValue {
+	context := make(map[string]detective.InputValue)
+	for _, fact := range item.CanonicalContext.Facts {
+		if fact.Scope == nil || *fact.Scope != scope || fact.Entity != "case" || !detectiveID(fact.Field) || len(context) >= 20 {
+			continue
+		}
+		data, err := json.Marshal(fact.Value)
+		if err != nil {
+			continue
+		}
+		var value apicontract.TypedValue
+		if json.Unmarshal(data, &value) != nil || value.Validate() != nil {
+			continue
+		}
+		context[fact.Field] = detective.InputValue{Scalar: &value}
+	}
+	return context
+}

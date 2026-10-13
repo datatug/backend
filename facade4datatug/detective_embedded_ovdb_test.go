@@ -1,0 +1,80 @@
+package facade4datatug
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/datatug/datatug-core/pkg/apicontract"
+)
+
+func TestHostedEmbeddedDemoExecutorReadsTwoActualSQLiteSnapshots(t *testing.T) {
+	executor, err := NewHostedEmbeddedDemoExecutor(func() time.Time { return time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := executor.dir
+	t.Cleanup(func() { _ = executor.Close() })
+	definitions, err := embeddedDemoQueries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]apicontract.Result)
+	for _, query := range definitions {
+		encoded, err := json.Marshal(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := HostedSavedQueryExecution{ProjectID: "demo", QueryID: query.ID, Revision: "r1", QueryJSON: encoded}
+		if len(query.Parameters) != 0 {
+			if query.ID == "invoice-list-set" {
+				values := make([]apicontract.TypedValue, 0, 7)
+				for i := 1; i <= 7; i++ {
+					values = append(values, apicontract.NewIntegerValue(fmt.Sprint(i)))
+				}
+				set, err := apicontract.NewTypedValueSet(values...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Inputs = map[string]apicontract.TypedValueOrSet{"invoice_ids": apicontract.SetValue(set)}
+			} else {
+				input := "7"
+				if query.ID == "crm-customer" {
+					input = "9"
+				}
+				request.Inputs = map[string]apicontract.TypedValueOrSet{query.Parameters[0].ID: apicontract.ScalarValue(apicontract.NewIntegerValue(input))}
+			}
+		}
+		receipt, err := executor.ExecuteSavedQuery(context.Background(), request)
+		if err != nil {
+			t.Fatalf("%s: %v", query.ID, err)
+		}
+		var result apicontract.Result
+		if err := json.Unmarshal(receipt.ResultJSON, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Execution == nil || result.Execution.ProjectID != "demo" || result.Truncated || receipt.Fingerprint == "" {
+			t.Fatalf("%s: invalid receipt %+v", query.ID, result)
+		}
+		byID[query.ID] = result
+	}
+	list := byID["invoice-list"].Recordset.Rows
+	if len(list) != 10 || list[6][0].Str != "7" || list[6][2].Str != "12" || list[9][2].Type != apicontract.ValueTypeNull {
+		t.Fatalf("invoice data changed: %+v", list)
+	}
+	if selected := byID["invoice-list-set"].Recordset.Rows; len(selected) != 7 || selected[6][0].Str != "7" {
+		t.Fatalf("Case set did not select exactly seven invoices: %+v", selected)
+	}
+	if len(byID["invoice-lines"].Recordset.Rows) != 2 || len(byID["crm-customer"].Recordset.Rows) != 0 {
+		t.Fatalf("expected two lines and missing CRM customer: %+v", byID)
+	}
+	if err := executor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("private extracted source was not removed: %v", err)
+	}
+}

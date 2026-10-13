@@ -12,7 +12,7 @@ import (
 
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 17})
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 30})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -28,6 +28,15 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	}{
 		{method: http.MethodGet, path: "/v0/datatug/projects/query_activity_context"},
 		{method: http.MethodPost, path: "/v0/datatug/projects/query_activity_report"},
+		{method: http.MethodGet, path: "/v0/datatug/detective/state"},
+		{method: http.MethodPost, path: "/v0/datatug/detective/action"},
+		{method: http.MethodGet, path: "/v0/datatug/detective/case_events"},
+		{method: http.MethodPost, path: "/v0/datatug/detective/demo_project"},
+		{method: http.MethodPost, path: "/v0/datatug/queries/run_query"},
+		{method: http.MethodGet, path: "/v0/datatug/detective/incidents"},
+		{method: http.MethodPost, path: "/v0/datatug/detective/incident_action"},
+		{method: http.MethodGet, path: "/v0/datatug/detective/knowledge_proposals"},
+		{method: http.MethodPost, path: "/v0/datatug/detective/knowledge_proposal_action"},
 	} {
 		key := route.method + " " + route.path
 		handler := routes[key]

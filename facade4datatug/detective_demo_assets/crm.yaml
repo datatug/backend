@@ -1,0 +1,13 @@
+database: {id: crm, schema_mode: strict}
+storage:
+  engine: sqlite
+  path: crm.sqlite
+  sqlite:
+    busy_timeout: 0s
+    record_keys: {Customer: id}
+schemas:
+  collections:
+    Customer:
+      fields:
+        id: {type: string}
+        customer_id: {type: integer}

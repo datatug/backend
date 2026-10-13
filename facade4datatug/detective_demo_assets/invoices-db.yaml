@@ -1,0 +1,28 @@
+database: {id: invoices-db, schema_mode: strict}
+storage:
+  engine: sqlite
+  path: invoices-db.sqlite
+  sqlite:
+    busy_timeout: 0s
+    record_keys: {Invoice: id, InvoiceLine: id, InvoiceDetail: id}
+schemas:
+  collections:
+    Invoice:
+      fields:
+        id: {type: string}
+        invoice_id: {type: integer}
+        customer_id: {type: integer}
+        total: {type: integer}
+    InvoiceLine:
+      fields:
+        id: {type: string}
+        line_id: {type: integer}
+        invoice_id: {type: integer}
+        amount: {type: integer}
+    InvoiceDetail:
+      fields:
+        id: {type: string}
+        invoice_id: {type: integer}
+        customer_id: {type: integer}
+        invoice_total: {type: integer}
+        line_total: {type: integer}
