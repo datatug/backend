@@ -386,8 +386,9 @@ func incidentActionShape(r HostedIncidentAction) bool {
 const maxHostedIncidentContextFacts = 500
 
 const (
-	caseSetFactPrefix   = "detective:set:"
-	caseRangeFactPrefix = "detective:range:"
+	caseScalarFactPrefix = "detective:scalar:"
+	caseSetFactPrefix    = "detective:set:"
+	caseRangeFactPrefix  = "detective:range:"
 )
 
 // Incidentius stores scalar Facts. Explicit IDs and range predicates retain
@@ -409,7 +410,7 @@ func caseIncidentFacts(c detective.Case, scope incidents.ProjectRef) ([]investig
 		}
 		switch {
 		case input.Scalar != nil:
-			facts = append(facts, fact(name, "", *input.Scalar))
+			facts = append(facts, fact(caseScalarFactPrefix+name, "", *input.Scalar))
 		case input.Set != nil:
 			for i, value := range input.Set.Values {
 				facts = append(facts, fact(fmt.Sprintf("%s%s:%04d", caseSetFactPrefix, name, i), investigation.FactConditionEqual, value))
@@ -434,7 +435,7 @@ func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) (m
 	setFacts := make(map[string]map[int]investigation.TypedValue)
 	rangeFacts := make(map[string]map[string]investigation.TypedValue)
 	for _, fact := range item.CanonicalContext.Facts {
-		reserved := strings.HasPrefix(fact.ID, caseSetFactPrefix) || strings.HasPrefix(fact.ID, caseRangeFactPrefix)
+		reserved := strings.HasPrefix(fact.ID, caseScalarFactPrefix) || strings.HasPrefix(fact.ID, caseSetFactPrefix) || strings.HasPrefix(fact.ID, caseRangeFactPrefix)
 		if fact.Scope == nil {
 			if reserved {
 				return nil, ErrDetectiveInvalid
@@ -458,7 +459,7 @@ func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) (m
 		}
 		name := fact.Field
 		switch {
-		case fact.ID == name && fact.Condition == "":
+		case fact.ID == caseScalarFactPrefix+name && fact.Condition == "":
 			if _, exists := context[name]; exists {
 				return nil, ErrDetectiveInvalid
 			}
