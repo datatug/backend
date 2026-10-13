@@ -3,7 +3,9 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -77,4 +79,58 @@ func TestHostedEmbeddedDemoExecutorReadsTwoActualSQLiteSnapshots(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("private extracted source was not removed: %v", err)
 	}
+}
+
+func TestHostedEmbeddedDemoTransportCannotEscapeOrRunAfterClose(t *testing.T) {
+	if _, err := NewHostedEmbeddedDemoExecutor(nil); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("demo without trusted clock: %v", err)
+	}
+	if err := (*HostedEmbeddedDemoExecutor)(nil).Close(); err != nil {
+		t.Fatalf("nil executor close: %v", err)
+	}
+	owner, err := NewHostedEmbeddedDemoExecutor(time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = owner.Close() })
+	valid, err := http.NewRequest(http.MethodPost, HostedEmbeddedDemoOrigin+"/v1/databases/crm/dtql", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []struct {
+		name      string
+		transport *hostedDemoTransport
+		request   *http.Request
+	}{
+		{"nil-transport", nil, valid},
+		{"nil-owner", &hostedDemoTransport{}, valid},
+		{"nil-request", &hostedDemoTransport{owner: owner}, nil},
+		{"no-url", &hostedDemoTransport{owner: owner}, &http.Request{Method: http.MethodPost}},
+		{"foreign-host", &hostedDemoTransport{owner: owner}, mustDemoRequest(t, http.MethodPost, "https://elsewhere.invalid/query")},
+		{"non-post", &hostedDemoTransport{owner: owner}, mustDemoRequest(t, http.MethodGet, valid.URL.String())},
+	} {
+		t.Run(invalid.name, func(t *testing.T) {
+			if _, err := invalid.transport.RoundTrip(invalid.request); !errors.Is(err, ErrDetectiveUnavailable) {
+				t.Fatalf("transport accepted %s: %v", invalid.name, err)
+			}
+		})
+	}
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Close(); err != nil {
+		t.Fatalf("idempotent close: %v", err)
+	}
+	if _, err := (&hostedDemoTransport{owner: owner}).RoundTrip(valid); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("closed transport still dispatched: %v", err)
+	}
+}
+
+func mustDemoRequest(t *testing.T, method, url string) *http.Request {
+	t.Helper()
+	r, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
