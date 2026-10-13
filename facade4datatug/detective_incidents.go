@@ -434,7 +434,20 @@ func incidentCaseContext(item incidents.Incident, scope incidents.ProjectRef) (m
 	setFacts := make(map[string]map[int]investigation.TypedValue)
 	rangeFacts := make(map[string]map[string]investigation.TypedValue)
 	for _, fact := range item.CanonicalContext.Facts {
-		if fact.Scope == nil || *fact.Scope != scope || fact.Entity != "case" || !detective.ValidParameterName(fact.Field) {
+		reserved := strings.HasPrefix(fact.ID, caseSetFactPrefix) || strings.HasPrefix(fact.ID, caseRangeFactPrefix)
+		if fact.Scope == nil {
+			if reserved {
+				return nil, ErrDetectiveInvalid
+			}
+			continue
+		}
+		if *fact.Scope != scope {
+			continue
+		}
+		if fact.Entity != "case" || !detective.ValidParameterName(fact.Field) {
+			if reserved {
+				return nil, ErrDetectiveInvalid
+			}
 			continue
 		}
 		if fact.Value.Validate() != nil {

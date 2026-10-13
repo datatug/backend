@@ -178,6 +178,9 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			return ErrDetectiveInterrupted
 		}
 		if request.CaseID != "" {
+			if !access.CanSave {
+				return ErrDetectiveUnauthorized
+			}
 			var current detective.Case
 			if err := readDetectiveTyped(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, request.CaseID, &current); err != nil {
 				return err
@@ -456,7 +459,12 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		var old, next detective.Case
 		var linkRecord record.Record
 		var linkDoc *models4datatug.DetectiveDocument
-		if request.CaseID != "" {
+		if request.CaseID != "" && !access.CanSave {
+			// A viewer may execute an admitted Check, but linking its evidence
+			// changes the Case. Check current save authority at finalization so a
+			// role downgrade during execution cannot mutate it either.
+			caseLinkStatus = "link-unavailable"
+		} else if request.CaseID != "" {
 			caseLinkStatus = "linked"
 			caseRecord, caseDoc, err = readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, request.CaseID)
 			if err != nil {
