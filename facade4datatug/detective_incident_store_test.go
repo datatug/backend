@@ -2,19 +2,21 @@ package facade4datatug
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 )
 
 func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) {
-	_, project := sharedProjectQueryServiceFixture(t)
+	db, project := sharedProjectQueryServiceFixture(t)
 	store, err := NewHostedIncidentStore(project, "detective-incidents")
 	if err != nil {
 		t.Fatal(err)
@@ -161,5 +163,79 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 	}
 	if _, err := resumed.Next(ctx); !errors.Is(err, io.EOF) {
 		t.Fatalf("bounded watch end: %v", err)
+	}
+	if _, err := reopened.Events(scoped, incidentRef, 3); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("future Incident cursor accepted: %v", err)
+	}
+	closed, err := reopened.List(scoped, incidents.CandidateListQuery{ProjectStoreID: projection.Projects[0].StoreID, ProjectID: projection.Projects[0].ProjectID, Environment: "demo", Statuses: []incidents.Status{incidents.StatusClosed}})
+	if err != nil || len(closed) != 0 {
+		t.Fatalf("open Incident appeared under closed status filter: %+v %v", closed, err)
+	}
+	open, err := reopened.List(scoped, incidents.CandidateListQuery{ProjectStoreID: projection.Projects[0].StoreID, ProjectID: projection.Projects[0].ProjectID, Environment: "demo", Statuses: []incidents.Status{incidents.StatusOpen}})
+	if err != nil || len(open) != 1 {
+		t.Fatalf("open Incident missing from status filter: %+v %v", open, err)
+	}
+	forged, err := json.Marshal(hostedIncidentCursor{Scope: "other-project", IncidentID: incidentRef.IncidentID, Seq: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.Watch(scoped, incidents.WatchQuery{Incident: &incidentRef, Since: incidents.EventCursor(base64.RawURLEncoding.EncodeToString(forged))}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("foreign stream cursor accepted: %v", err)
+	}
+	stream, err = reopened.Watch(scoped, incidents.WatchQuery{Incident: &incidentRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := stream.Next(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled stream produced event: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Next(ctx); !errors.Is(err, io.EOF) {
+		t.Fatalf("closed stream produced event: %v", err)
+	}
+	corruptThenRestore := func(collection, id string, assertRejected func()) {
+		t.Helper()
+		var original []byte
+		write := func(payload []byte) {
+			t.Helper()
+			if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+				r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, collection, id)
+				if err := tx.Get(txCtx, r); err != nil {
+					return err
+				}
+				if original == nil {
+					original = append([]byte(nil), doc.Payload...)
+				}
+				doc.Payload = payload
+				return tx.Set(txCtx, r)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write([]byte(`{"id":123}`))
+		assertRejected()
+		write(original)
+	}
+	corruptThenRestore(models4datatug.DetectiveIncidentReceiptsCollection, hostedIncidentReceiptID(mut.MutationID), func() {
+		if _, err := reopened.Create(scoped, mut); err == nil {
+			t.Fatal("corrupt create receipt replayed")
+		}
+	})
+	corruptThenRestore(models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(incidentRef.IncidentID, 1), func() {
+		if _, err := reopened.Events(scoped, incidentRef, 0); err == nil {
+			t.Fatal("corrupt Incident event entered evidence history")
+		}
+	})
+	corruptThenRestore(models4datatug.DetectiveIncidentRecordsCollection, incidentRef.IncidentID, func() {
+		if _, err := reopened.Projection(scoped, incidentRef, nil); err == nil {
+			t.Fatal("corrupt Incident projection returned as current truth")
+		}
+	})
+	if stable, err := reopened.Projection(scoped, incidentRef, nil); err != nil || stable.LastSeq != 2 {
+		t.Fatalf("repaired Incident could not be resumed: %+v %v", stable, err)
 	}
 }
