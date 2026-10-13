@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/dto"
 )
@@ -13,6 +14,51 @@ import (
 type failingDetectiveExecutor struct {
 	mode  string
 	calls int
+}
+
+func TestHostedAssignedViewerCanRunButCannotSaveCheck(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	ctx := context.Background()
+	ref, err := project.Create(ctx, sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, err := embeddedDemoQueries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := sharedQuerySaveRequest(ref.ProjectID, "viewer-run-query")
+	save.Query = queries[0]
+	save.ProjectRef = dto.ProjectRef{StoreID: "firestore", ProjectID: ref.ProjectID}
+	if _, err := project.SaveSharedProjectQuery(ctx, "actor", ref.SpaceID, save); err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewDetectiveService(project, &detectiveFixtureExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := HostedProjectEnvironmentBinding{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, Name: "prod", Sources: []HostedProjectSourceBinding{{Origin: HostedEmbeddedDemoOrigin, Database: "invoices-db", Collection: "Invoice"}}}
+	if err := service.ConfigurePaidEnvironments(paidEnvironmentFixture{[]HostedProjectEnvironmentBinding{binding}}); err != nil {
+		t.Fatal(err)
+	}
+	check := detective.Check{ID: "viewer-check", Title: "Invoice customer", Steps: []detective.Step{{ID: "invoices", Kind: "query", QueryID: "detective/invoice-list", Validators: []detective.Validator{{ID: "present", Scope: "row", Kind: "non-null", Severity: "error", Field: "CustomerId"}}}}}
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "viewer-check-save", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "save-check", Check: &check}}); err != nil {
+		t.Fatal(err)
+	}
+	viewer := contactFixtureRef(ref.SpaceID, "detective-viewer")
+	seedProjectContact(t, db, viewer, "viewer-user", true)
+	linkActivityContact(t, db, projectFixtureRef(ref.SpaceID, ref.ProjectID), viewer, string(models4datatug.ProjectRoleViewer))
+	state, err := service.State(ctx, "viewer-user", ref.SpaceID, ref.ProjectID, "")
+	if err != nil || !state.Capabilities.CanRun || state.Capabilities.CanWrite {
+		t.Fatalf("viewer capability disagrees with assigned role: %+v %v", state.Capabilities, err)
+	}
+	if _, err := service.Action(ctx, "viewer-user", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "viewer-forbidden-save", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "save-check", Check: &check}}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("viewer edited catalog: %v", err)
+	}
+	run, err := service.Action(ctx, "viewer-user", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "viewer-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, Environment: "prod"}})
+	if err != nil || run.Run == nil || run.Run.ExecutionStatus != "completed" {
+		t.Fatalf("assigned viewer could not run advertised Check: %+v %v", run, err)
+	}
 }
 
 func TestHostedCompletedRunReplayRequiresCurrentSourceAdmission(t *testing.T) {

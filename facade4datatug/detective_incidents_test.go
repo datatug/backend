@@ -2,6 +2,7 @@ package facade4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -65,6 +66,79 @@ func TestIncidentStartCaseRespectsCaseCatalogCapacity(t *testing.T) {
 	}
 }
 
+func TestIncidentCreateRejectsFullCaseBeforeProviderAndReceiptsLaterCapacity(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	store := &hostedIncidentFixture{mutations: make(map[string]incidents.CreateMutation), items: make(map[string]incidents.Incident)}
+	if err := service.ConfigureIncidents(store, "detective-incidents"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "incident-ref-capacity-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "incident-full-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "incident-full-case", Title: "Already linked"}}})
+	if err != nil || full.Case == nil {
+		t.Fatalf("full Case fixture: %+v %v", full, err)
+	}
+	late, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "incident-later-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "incident-later-case", Title: "Capacity may change"}}})
+	if err != nil || late.Case == nil {
+		t.Fatalf("later Case fixture: %+v %v", late, err)
+	}
+	fillCase := func(caseID string) int64 {
+		t.Helper()
+		var version int64
+		if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			r, doc, err := readDetectiveDocument(txCtx, tx, ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCasesCollection, caseID)
+			if err != nil {
+				return err
+			}
+			var c detective.Case
+			if err := json.Unmarshal(doc.Payload, &c); err != nil {
+				return err
+			}
+			for i := 0; i < 20; i++ {
+				c.IncidentRefs = append(c.IncidentRefs, fmt.Sprintf("historic-incident-%02d", i))
+			}
+			c.Version++
+			version = c.Version
+			return writeDetectiveDocument(txCtx, tx, r, doc, ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCasesCollection, caseID, c.Version, c, sharedTestTime)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	fullVersion := fillCase(full.Case.ID)
+	preflight := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "incident-full-reject", IfMatch: fullVersion, Type: "create", CaseID: full.Case.ID, Environment: "demo", Title: "Should not create"}
+	if _, err := service.IncidentAction(ctx, "actor", preflight); !errors.Is(err, ErrDetectiveCapacity) || store.calls != 0 {
+		t.Fatalf("full Case created orphan Incident: %v calls=%d", err, store.calls)
+	}
+	lateRequest := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "incident-capacity-after-accept", IfMatch: late.Case.Version, Type: "create", CaseID: late.Case.ID, Environment: "demo", Title: "Keep created identity"}
+	digest, err := models4datatug.DetectiveRequestDigest(ref.SpaceID, ref.ProjectID, "actor", "incident:create", lateRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.acceptIncidentCreate(ctx, "actor", lateRequest, digest, hostedIncidentProject(ref.SpaceID, ref.ProjectID, "demo")); err != nil {
+		t.Fatalf("accept before concurrent capacity change: %v", err)
+	}
+	fillCase(late.Case.ID)
+	pending, err := service.IncidentAction(ctx, "actor", lateRequest)
+	if err != nil || pending.Incident.Ref.IncidentID == "" || pending.Case != nil || pending.CaseLinkStatus != "link-pending" || pending.LinkPendingReason != "case-capacity" || pending.Receipt != lateRequest.OperationID || store.calls != 1 {
+		t.Fatalf("post-accept capacity lost Incident receipt: %+v %v calls=%d", pending, err, store.calls)
+	}
+	replayed, err := service.IncidentAction(ctx, "actor", lateRequest)
+	if err != nil || replayed.Receipt != pending.Receipt || replayed.Incident.Ref != pending.Incident.Ref || store.calls != 1 {
+		t.Fatalf("post-accept capacity retry created duplicate: %+v %v calls=%d", replayed, err, store.calls)
+	}
+}
+
 func (f *hostedIncidentFixture) Create(_ context.Context, mutation incidents.CreateMutation) (incidents.CreateResult, error) {
 	if err := mutation.Validate(); err != nil {
 		return incidents.CreateResult{}, err
@@ -123,7 +197,16 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := apicontract.NewIntegerValue("7")
-	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "incident-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "incident-case", Title: "Invoice mismatch", Context: map[string]detective.InputValue{"invoice_id": {Scalar: &v}}}}})
+	set, err := apicontract.NewTypedValueSet(apicontract.NewIntegerValue("7"), apicontract.NewIntegerValue("8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contextValues := map[string]detective.InputValue{
+		"invoice_id":     {Scalar: &v},
+		"invoice_ids":    {Set: &set},
+		"invoice_window": {Range: &detective.ValueRange{Type: "range", Start: apicontract.NewDateValue("2026-10-01"), End: apicontract.NewDateValue("2026-10-13")}},
+	}
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "incident-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "incident-case", Title: "Invoice mismatch", Context: contextValues}}})
 	if err != nil || created.Case == nil {
 		t.Fatal(err)
 	}
@@ -132,8 +215,8 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	if err != nil || linked.Case == nil || linked.CaseLinkStatus != "linked" || len(linked.Case.IncidentRefs) != 1 || linked.Incident.Ref.IncidentID != "INC-1" || store.calls != 1 {
 		t.Fatalf("created link %+v calls=%d: %v", linked, store.calls, err)
 	}
-	if len(store.mutations[request.OperationID].CanonicalContext.Facts) != 1 {
-		t.Fatal("scalar Case context did not prefill Incidentius")
+	if len(store.mutations[request.OperationID].CanonicalContext.Facts) != 5 {
+		t.Fatalf("typed Case cohort did not prefill Incidentius: %+v", store.mutations[request.OperationID].CanonicalContext.Facts)
 	}
 	replayed, err := service.IncidentAction(ctx, "actor", request)
 	if err != nil || replayed.Receipt != linked.Receipt || store.calls != 1 {
@@ -161,14 +244,14 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 		t.Fatalf("duplicate link changed Case: %v", err)
 	}
 	read, err := service.LinkedIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, created.Case.ID)
-	if err != nil || len(read.Incidents) != 1 || len(read.Incidents[0].CanonicalContext.Facts) != 1 {
+	if err != nil || len(read.Incidents) != 1 || len(read.Incidents[0].CanonicalContext.Facts) != 5 {
 		t.Fatalf("read %+v: %v", read, err)
 	}
 	if _, err := service.LinkedIncidents(ctx, "other", ref.SpaceID, ref.ProjectID, created.Case.ID); !errors.Is(err, ErrDetectiveUnauthorized) {
 		t.Fatalf("foreign reader: %v", err)
 	}
 	start, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-from-incident", Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "second-case", Title: "Independent angle"}})
-	if err != nil || start.Case == nil || start.Case.Context["invoice_id"].Scalar == nil || len(start.Case.IncidentRefs) != 1 {
+	if err != nil || start.Case == nil || !reflect.DeepEqual(start.Case.Context, contextValues) || len(start.Case.IncidentRefs) != 1 {
 		t.Fatalf("start independent Case %+v: %v", start, err)
 	}
 	forged := *linked.Case

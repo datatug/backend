@@ -258,3 +258,43 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 		t.Fatalf("skewed clock broke visible ordering: %+v %v", appendedAfterSkew, err)
 	}
 }
+
+func TestHostedIncidentStoreUsesCurrentPaidProjectAuthority(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	ctx := context.Background()
+	ref, err := project.Create(ctx, sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := HostedProjectEnvironmentBinding{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, Name: "prod", Sources: []HostedProjectSourceBinding{{Origin: HostedEmbeddedDemoOrigin, Database: "invoices-db", Collection: "Invoice"}}}
+	if err := service.ConfigurePaidEnvironments(paidEnvironmentFixture{[]HostedProjectEnvironmentBinding{binding}}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewHostedIncidentStore(project, "detective-incidents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureIncidents(store, "detective-incidents"); err != nil {
+		t.Fatal(err)
+	}
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "paid-incident-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "paid-incident-case", Title: "Invoice review"}}})
+	if err != nil || created.Case == nil {
+		t.Fatalf("paid Case: %+v %v", created, err)
+	}
+	request := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "paid-incident-create", IfMatch: created.Case.Version, Type: "create", CaseID: created.Case.ID, Environment: "prod", Title: "Invoice mismatch"}
+	linked, err := service.IncidentAction(ctx, "actor", request)
+	if err != nil || linked.Case == nil || linked.CaseLinkStatus != "linked" || linked.Incident.Ref.IncidentID == "" {
+		t.Fatalf("paid Incident creation: %+v %v", linked, err)
+	}
+	binding.Sources = []HostedProjectSourceBinding{{Origin: HostedEmbeddedDemoOrigin, Database: "crm", Collection: "Customer"}}
+	if err := service.ConfigurePaidEnvironments(paidEnvironmentFixture{[]HostedProjectEnvironmentBinding{binding}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Projection(withHostedIncidentScope(ctx, "actor", ref.SpaceID, ref.ProjectID, "other"), linked.Incident.Ref, nil); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("Incident read escaped current paid environment: %v", err)
+	}
+}
