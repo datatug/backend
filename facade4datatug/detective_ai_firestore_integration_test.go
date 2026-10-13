@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -235,5 +236,56 @@ func TestDetectiveIncidentFirestoreListCrossesFirstPage(t *testing.T) {
 	listed, err := store.List(scope, incidents.CandidateListQuery{ProjectStoreID: projectRef.StoreID, ProjectID: projectRef.ProjectID, Environment: "demo"})
 	if err != nil || len(listed) != 201 {
 		t.Fatalf("Firestore list past first page: count=%d err=%v", len(listed), err)
+	}
+}
+
+type countingHostedExecutor struct {
+	delegate HostedDetectiveQueryExecutor
+	calls    int
+}
+
+func (e *countingHostedExecutor) ExecuteSavedQuery(ctx context.Context, request HostedSavedQueryExecution) (HostedSavedQueryResult, error) {
+	e.calls++
+	return e.delegate.ExecuteSavedQuery(ctx, request)
+}
+
+func TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity(t *testing.T) {
+	_, client, _, ctx, service, ref := detectiveAIFirestoreFixture(t)
+	executor := &countingHostedExecutor{delegate: service.execute}
+	service.execute = executor
+	request := HostedQueryRunRequest{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "firestore-query-retention", QueryID: "detective/invoice-list", Environment: "demo"}
+	first, err := service.RunSavedQuery(ctx, "actor", request)
+	if err != nil || first.Result.Execution == nil || len(first.Result.Recordset.Rows) == 0 || executor.calls != 1 {
+		t.Fatalf("ordinary query: %+v %v calls=%d", first, err, executor.calls)
+	}
+	snapshotPath := models4datatug.NewDetectiveDocumentKey(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveQuerySnapshotsCollection, first.Result.Execution.ExecutionID).String()
+	snapshotDoc, err := client.Doc(snapshotPath).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expiry, ok := snapshotDoc.Data()["expiresAt"].(time.Time); !ok || expiry.IsZero() {
+		t.Fatalf("Firestore snapshot has no physical TTL timestamp: %+v", snapshotDoc.Data()["expiresAt"])
+	}
+	receiptRecord, _ := models4datatug.NewDetectiveReceiptRecord(ref.SpaceID, ref.ProjectID, "actor", request.OperationID)
+	receiptDoc, err := client.Doc(receiptRecord.Key().String()).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptBytes, ok := receiptDoc.Data()["response"].([]byte)
+	if !ok {
+		t.Fatalf("permanent receipt response type %T", receiptDoc.Data()["response"])
+	}
+	var durable HostedQueryRunResponse
+	if err := json.Unmarshal(receiptBytes, &durable); err != nil || len(durable.Result.Recordset.Rows) != 0 {
+		t.Fatalf("permanent receipt retained rows: %+v %v", durable.Result.Recordset, err)
+	}
+	if _, err := client.Doc(snapshotPath).Delete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Doc(snapshotPath).Get(ctx); err == nil {
+		t.Fatal("snapshot still physically readable after deletion")
+	}
+	if replay, err := service.RunSavedQuery(ctx, "actor", request); !errors.Is(err, ErrDetectiveSnapshot) || len(replay.Result.Recordset.Rows) != 0 || executor.calls != 1 {
+		t.Fatalf("deleted snapshot replay resurrected or re-executed rows: %+v %v calls=%d", replay, err, executor.calls)
 	}
 }

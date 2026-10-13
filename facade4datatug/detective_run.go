@@ -497,7 +497,7 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 			}
 		}
 		for _, pending := range pendingSnapshots {
-			if err := writeDetectiveDocument(txCtx, tx, pending.record, pending.doc, request.SpaceID, request.Project, models4datatug.DetectiveQuerySnapshotsCollection, pending.value.id, 1, pending.value.data, at); err != nil {
+			if err := writeDetectiveDocumentWithExpiry(txCtx, tx, pending.record, pending.doc, request.SpaceID, request.Project, models4datatug.DetectiveQuerySnapshotsCollection, pending.value.id, 1, pending.value.data, at, pending.value.data.ExpiresAt); err != nil {
 				return err
 			}
 		}

@@ -52,13 +52,16 @@ type DetectiveDocument struct {
 	Revision  int64     `json:"revision" firestore:"revision"`
 	Payload   []byte    `json:"payload" firestore:"payload"`
 	UpdatedAt time.Time `json:"updatedAt" firestore:"updatedAt"`
+	ExpiresAt time.Time `json:"expiresAt,omitempty" firestore:"expiresAt,omitempty"`
 }
 
 func (d DetectiveDocument) Validate(spaceID, projectID, kind, id string) error {
 	if d.Version != 1 || d.SpaceID != spaceID || d.ProjectID != projectID || d.Kind != kind || d.ID != id ||
 		ValidateSharedProjectIdentifier(spaceID) != nil || ValidateSharedProjectIdentifier(projectID) != nil ||
 		ValidateSharedProjectIdentifier(id) != nil || d.Revision < 1 || len(d.Payload) == 0 ||
-		len(d.Payload) > MaxDetectiveRecordBytes || !json.Valid(d.Payload) || d.UpdatedAt.IsZero() || d.UpdatedAt.Location() != time.UTC {
+		len(d.Payload) > MaxDetectiveRecordBytes || !json.Valid(d.Payload) || d.UpdatedAt.IsZero() || d.UpdatedAt.Location() != time.UTC ||
+		(d.Kind == DetectiveQuerySnapshotsCollection && (d.ExpiresAt.IsZero() || d.ExpiresAt.Location() != time.UTC || !d.ExpiresAt.After(d.UpdatedAt))) ||
+		(d.Kind != DetectiveQuerySnapshotsCollection && !d.ExpiresAt.IsZero()) {
 		return fmt.Errorf("invalid detective record")
 	}
 	return nil

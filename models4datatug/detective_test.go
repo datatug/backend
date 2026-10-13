@@ -105,3 +105,25 @@ func TestDetectiveDocumentRejectsCorruptOrForeignRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectiveSnapshotDocumentRequiresPhysicalExpiryOnlyForSnapshotCollection(t *testing.T) {
+	now := time.Now().UTC()
+	snapshot := DetectiveDocument{Version: 1, SpaceID: "space-a", ProjectID: "project-a", Kind: DetectiveQuerySnapshotsCollection, ID: "query-1", Revision: 1, Payload: json.RawMessage(`{"queryID":"example"}`), UpdatedAt: now, ExpiresAt: now.Add(30 * time.Minute)}
+	if err := snapshot.Validate("space-a", "project-a", DetectiveQuerySnapshotsCollection, "query-1"); err != nil {
+		t.Fatalf("bounded snapshot rejected: %v", err)
+	}
+	for name, changed := range map[string]DetectiveDocument{
+		"missing expiry":   func() DetectiveDocument { v := snapshot; v.ExpiresAt = time.Time{}; return v }(),
+		"expired at write": func() DetectiveDocument { v := snapshot; v.ExpiresAt = now; return v }(),
+		"non UTC expiry": func() DetectiveDocument {
+			v := snapshot
+			v.ExpiresAt = v.ExpiresAt.In(time.FixedZone("other", 60))
+			return v
+		}(),
+		"permanent Case with expiry": func() DetectiveDocument { v := snapshot; v.Kind = DetectiveCasesCollection; return v }(),
+	} {
+		if err := changed.Validate("space-a", "project-a", changed.Kind, changed.ID); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+}

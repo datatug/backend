@@ -499,11 +499,15 @@ func readDetectiveDocument(ctx context.Context, tx dal.ReadTransaction, space, p
 }
 
 func writeDetectiveDocument(ctx context.Context, tx dal.ReadwriteTransaction, r record.Record, doc *models4datatug.DetectiveDocument, space, project, collection, id string, revision int64, payload any, at time.Time) error {
+	return writeDetectiveDocumentWithExpiry(ctx, tx, r, doc, space, project, collection, id, revision, payload, at, time.Time{})
+}
+
+func writeDetectiveDocumentWithExpiry(ctx context.Context, tx dal.ReadwriteTransaction, r record.Record, doc *models4datatug.DetectiveDocument, space, project, collection, id string, revision int64, payload any, at, expiresAt time.Time) error {
 	b, err := detectiveJSON(payload)
 	if err != nil {
 		return err
 	}
-	*doc = models4datatug.DetectiveDocument{Version: 1, SpaceID: space, ProjectID: project, Kind: collection, ID: id, Revision: revision, Payload: b, UpdatedAt: at}
+	*doc = models4datatug.DetectiveDocument{Version: 1, SpaceID: space, ProjectID: project, Kind: collection, ID: id, Revision: revision, Payload: b, UpdatedAt: at, ExpiresAt: expiresAt}
 	if doc.Validate(space, project, collection, id) != nil {
 		return ErrDetectiveInvalid
 	}
