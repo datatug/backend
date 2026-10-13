@@ -26,7 +26,7 @@ func TestHostedKnowledgeProposalReviewAndPrivateExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "knowledge-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "knowledge-case", Title: "Customer absence", Evidence: []detective.EvidenceRef{{ID: "source-note", Kind: "external", Ref: "reviewed-ticket"}}, Findings: []detective.Finding{{ID: "customer-absent", Text: "Customer missing", Status: "confirmed", EvidenceRefs: []string{"source-note"}}}}}})
+	created, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "knowledge-case", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &detective.Case{ID: "knowledge-case", Title: "Customer absence", Evidence: []detective.EvidenceRef{{ID: "source-note", Kind: "external", Ref: "reviewed-ticket"}, {ID: "unrelated-note", Kind: "external", Ref: "another-ticket"}}, Findings: []detective.Finding{{ID: "customer-absent", Text: "Customer missing", Status: "confirmed", EvidenceRefs: []string{"source-note"}}}}}})
 	if err != nil || created.Case == nil {
 		t.Fatal(err)
 	}
@@ -39,6 +39,14 @@ func TestHostedKnowledgeProposalReviewAndPrivateExport(t *testing.T) {
 	unsupported.FindingRefs = []string{"missing-finding"}
 	if _, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "foreign-finding", Type: "save-draft", Proposal: &unsupported}); !errors.Is(err, ErrDetectiveInvalid) {
 		t.Fatalf("missing confirmed finding: %v", err)
+	}
+	unsupported.FindingRefs, unsupported.EvidenceRefs = []string{"customer-absent"}, []string{"unrelated-note"}
+	if _, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "unsupported-evidence-claim", Type: "save-draft", Proposal: &unsupported}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("confirmed finding claimed unrelated evidence: %v", err)
+	}
+	unsupported.EvidenceRefs = []string{"source-note", "source-note"}
+	if _, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "duplicate-evidence-claim", Type: "save-draft", Proposal: &unsupported}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("duplicate evidence claim: %v", err)
 	}
 	request := HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "knowledge-draft", Type: "save-draft", Proposal: &proposal}
 	draft, err := service.KnowledgeAction(ctx, "actor", request)
@@ -67,6 +75,9 @@ func TestHostedKnowledgeProposalReviewAndPrivateExport(t *testing.T) {
 	target := &HostedKnowledgeTarget{System: "meaninggraph", Repository: "datatug/meaninggraph", ResourceID: "invoice.customer", ExpectedRevision: "mg-r17"}
 	if _, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "no-target-export", Type: "export", ProposalID: proposal.ID, IfMatch: 2}); !errors.Is(err, ErrDetectiveInvalid) {
 		t.Fatalf("targetless export: %v", err)
+	}
+	if _, err := service.KnowledgeAction(ctx, "actor", HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "unversioned-target-export", Type: "export", ProposalID: proposal.ID, IfMatch: 2, Target: &HostedKnowledgeTarget{System: "meaninggraph", Repository: "datatug/meaninggraph", ResourceID: "invoice.customer"}}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("handoff without target revision: %v", err)
 	}
 	exportRequest := HostedKnowledgeAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "knowledge-export", Type: "export", ProposalID: proposal.ID, IfMatch: 2, Target: target}
 	export, err := service.KnowledgeAction(ctx, "actor", exportRequest)
