@@ -270,6 +270,13 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-mismatched-set", Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "mismatched-set-case", Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) {
 		t.Fatalf("mismatched set fact ID silently erased Case cohort: %v", err)
 	}
+	forgedScalar := retainedIncident
+	forgedScalar.CanonicalContext.Facts = append([]investigation.Fact(nil), retainedIncident.CanonicalContext.Facts...)
+	forgedScalar.CanonicalContext.Facts[0].Field = "other_id"
+	store.items[linked.Incident.Ref.IncidentID] = forgedScalar
+	if _, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "start-case-mismatched-scalar", Type: "start-case", IncidentRef: linked.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "mismatched-scalar-case", Title: "Forged cohort"}}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("mismatched scalar fact ID silently erased Case cohort: %v", err)
+	}
 	for _, malformed := range []struct {
 		name string
 		edit func(*investigation.Fact)
