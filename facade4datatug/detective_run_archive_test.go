@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
@@ -135,5 +137,53 @@ func TestHostedCompletedRunSurvivesCaseArchivalDuringSourceExecution(t *testing.
 	state, err := service.State(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
 	if err != nil || len(state.Runs) != 1 || state.Runs[0].ID != completed.Run.ID || state.Cases[0].Status != "archived" || len(state.Cases[0].RunRefs) != 0 {
 		t.Fatalf("completed evidence not retained in state: %+v %v", state, err)
+	}
+}
+
+func TestHostedCompletedRunRetainsEvidenceWhenCaseDisappearsDuringExecution(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	executor := &caseMutationDuringQueryExecutor{delegate: &detectiveFixtureExecutor{}}
+	service, err := NewDetectiveService(project, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "case-gone-during-run-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := detective.Check{ID: "case-gone-check", Title: "Verify customer", Steps: []detective.Step{{ID: "customer", Kind: "query", QueryID: "hosted/chinook-customer-preview", Validators: []detective.Validator{{ID: "present", Scope: "row", Kind: "non-null", Severity: "error", Field: "CustomerId"}}}}}
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "case-gone-check-save", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "save-check", Check: &check}}); err != nil {
+		t.Fatal(err)
+	}
+	caseValue := detective.Case{ID: "case-gone", Title: "Customer review"}
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "case-gone-create", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "create-case", Case: &caseValue}}); err != nil {
+		t.Fatal(err)
+	}
+	executor.onFirst = func() {
+		if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			r, _ := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCasesCollection, caseValue.ID)
+			return tx.Delete(txCtx, r.Key())
+		}); err != nil {
+			t.Fatalf("remove Case during source execution: %v", err)
+		}
+	}
+	request := HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "case-gone-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, CaseID: caseValue.ID, Environment: "demo"}}
+	completed, err := service.Action(ctx, "actor", request)
+	if err != nil || completed.Run == nil || completed.Run.ExecutionStatus != "completed" || completed.CaseLinkStatus != "case-unavailable" || executor.calls != 1 {
+		t.Fatalf("disappearing Case discarded source evidence: %+v %v calls=%d", completed, err, executor.calls)
+	}
+	if len(completed.Run.Steps) != 1 || completed.Run.Steps[0].Execution == nil {
+		t.Fatalf("query receipt missing from completed Run: %+v", completed.Run.Steps)
+	}
+	if _, _, _, _, err := service.readAuthorizedSnapshot(ctx, "actor", ref.SpaceID, ref.ProjectID, "hosted/chinook-customer-preview", "demo", *completed.Run.Steps[0].Execution); err != nil {
+		t.Fatalf("completed query receipt lost with Case: %v", err)
+	}
+	replay, err := service.Action(ctx, "actor", request)
+	if err != nil || replay.CaseLinkStatus != "case-unavailable" || replay.Run == nil || replay.Run.ID != completed.Run.ID || executor.calls != 1 {
+		t.Fatalf("lost-ack retry reexecuted source: %+v %v calls=%d", replay, err, executor.calls)
 	}
 }

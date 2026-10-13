@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -133,4 +134,27 @@ func mustDemoRequest(t *testing.T, method, url string) *http.Request {
 		t.Fatal(err)
 	}
 	return r
+}
+
+func TestHostedEmbeddedDemoRejectsAssetCorruptionAndCleansPrivateExtraction(t *testing.T) {
+	t.Run("temporary-storage-unavailable", func(t *testing.T) {
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+		if _, err := NewHostedEmbeddedDemoExecutor(time.Now); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("private extraction accepted unavailable directory: %v", err)
+		}
+	})
+	t.Run("immutable-asset-digest", func(t *testing.T) {
+		privateDir := t.TempDir()
+		t.Setenv("TMPDIR", privateDir)
+		original := hostedDemoAssetHashes["crm.sqlite"]
+		hostedDemoAssetHashes["crm.sqlite"] = "tampered-asset-digest"
+		t.Cleanup(func() { hostedDemoAssetHashes["crm.sqlite"] = original })
+		if _, err := NewHostedEmbeddedDemoExecutor(time.Now); err == nil {
+			t.Fatal("synthetic demo source with corrupted integrity proof was admitted")
+		}
+		entries, err := os.ReadDir(privateDir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("failed extraction left private source material behind: %+v %v", entries, err)
+		}
+	})
 }

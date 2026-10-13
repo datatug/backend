@@ -87,3 +87,32 @@ func TestHostedRunRejectsUnadmittedEnvironmentAndMissingCaseBeforeSource(t *test
 		}
 	}
 }
+
+func TestHostedRunRequiresConfiguredExecutorAndUnambiguousEntry(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	ctx := context.Background()
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: "space", OperationID: "no-executor", ActionRequest: detective.ActionRequest{Project: "project", Type: "run-check", CheckID: "check", Environment: "demo"}}); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("run accepted without protected executor: %v", err)
+	}
+	executor := &detectiveFixtureExecutor{}
+	service.execute = executor
+	for _, request := range []detective.ActionRequest{
+		{Type: "run-check", CheckID: "check", Environment: ""},
+		{Type: "run-check", CheckID: "", Environment: "demo"},
+		{Type: "run-check", CheckID: "bad/id", Environment: "demo"},
+		{Type: "run-check", CheckID: "check", QueryID: "folder/query", Environment: "demo"},
+		{Type: "run-query-validators", QueryID: "bad//query", Environment: "demo"},
+		{Type: "run-query-validators", CheckID: "check", QueryID: "folder/query", Environment: "demo"},
+		{Type: "run-check", CheckID: "check", CaseID: "bad/id", Environment: "demo"},
+	} {
+		request.Project = "project"
+		_, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: "space", OperationID: "bad-entry", ActionRequest: request})
+		if !errors.Is(err, ErrDetectiveInvalid) || executor.calls != 0 {
+			t.Fatalf("ambiguous run entry reached a source: %+v err=%v calls=%d", request, err, executor.calls)
+		}
+	}
+}
