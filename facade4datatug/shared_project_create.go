@@ -101,6 +101,20 @@ func NewSharedProjectService(db dal.DB, ids IDGenerator, authority SharedProject
 	return &SharedProjectService{db: db, ids: ids, authority: authority, now: now}, nil
 }
 
+// NewDetectiveSharedProjectService supplies current owner/contact proof for
+// private demo projects without granting paid project creation or admission.
+// The demo capability must be configured separately on DetectiveService.
+func NewDetectiveSharedProjectService(db dal.DB, ids IDGenerator, now func() time.Time, links *PaidProjectOwnerLinksOptions) (*SharedProjectService, error) {
+	if sharedProjectPortAbsent(db) || sharedProjectPortAbsent(ids) || now == nil {
+		return nil, ErrSharedProjectUnavailable
+	}
+	ownerLinks, err := snapshotProjectOwnerLinks(links)
+	if err != nil {
+		return nil, err
+	}
+	return &SharedProjectService{db: db, ids: ids, now: now, ownerLinks: ownerLinks}, nil
+}
+
 func (s *SharedProjectService) Create(ctx context.Context, command SharedProjectCreateCommand) (models4datatug.SharedProjectRef, error) {
 	var result models4datatug.SharedProjectRef
 	if s == nil || sharedProjectPortAbsent(s.db) || sharedProjectPortAbsent(s.ids) || (s.activation == nil && sharedProjectPortAbsent(s.authority)) || s.now == nil {

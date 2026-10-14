@@ -36,6 +36,7 @@ type RouteOptions struct {
 	Plan                 PlanRouteOptions
 	SharedProjects       SharedProjectRouteOptions
 	SharedProjectQueries SharedProjectQueryRouteOptions
+	Detective            DetectiveRouteOptions
 	QueryActivity        QueryActivityRouteOptions
 	GitHubAuthorization  GitHubAuthorizationRouteOptions
 	GitHubProjects       GitHubProjectRouteOptions
@@ -59,6 +60,19 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/queries/all_queries", httpGetProjectAllQueries(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/queries/query_revision", httpGetProjectQueryRevision(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodPost, "/v0/datatug/queries/save_query", httpPostSaveQuery(options.GitHubProjects, options.SharedProjectQueries))
+	handle(http.MethodPost, "/v0/datatug/queries/run_query", httpPostHostedQueryRun(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/state", httpGetDetectiveState(options.Detective))
+	handle(http.MethodPost, "/v0/datatug/detective/action", httpPostDetectiveAction(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/ai_proposals", httpGetDetectiveAIProposals(options.Detective))
+	handle(http.MethodPost, "/v0/datatug/detective/ai_proposals", httpPostDetectiveAIGenerate(options.Detective))
+	handle(http.MethodPost, "/v0/datatug/detective/ai_review", httpPostDetectiveAIReview(options.Detective))
+	handle(http.MethodPost, "/v0/datatug/detective/ai_confirm", httpPostDetectiveAIConfirm(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/case_events", httpGetDetectiveCaseEvents(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/knowledge_proposals", httpGetDetectiveKnowledgeProposals(options.Detective))
+	handle(http.MethodPost, "/v0/datatug/detective/knowledge_proposal_action", httpPostDetectiveKnowledgeAction(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/incidents", httpGetDetectiveIncidents(options.Detective))
+	handle(http.MethodPost, "/v0/datatug/detective/incident_action", httpPostDetectiveIncidentAction(options.Detective))
+	handle(http.MethodPost, "/v0/datatug/detective/demo_project", httpPostDetectiveDemoProject(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/github/authorization/start", httpPostStartGitHubAuthorization(options.GitHubAuthorization))
 	handle(http.MethodPost, "/v0/datatug/github/authorization/complete", httpPostCompleteGitHubAuthorization(options.GitHubAuthorization))
 	handle(http.MethodGet, "/v0/datatug/github/repositories", httpGetGitHubRepositories(options.GitHubAuthorization))
