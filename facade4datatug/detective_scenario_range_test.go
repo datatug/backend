@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 
 func TestHostedScenarioQueryRangeUsesAuthorizedRecordedBounds(t *testing.T) {
 	for _, name := range []string{
-		"matching", "changed-start", "changed-end", "missing-parameter",
+		"matching", "already-completed", "closed-case", "changed-start", "changed-end", "missing-parameter",
 		"changed-catalog", "missing-application", "missing-step", "missing-snapshot-step",
 		"wrong-snapshot-step", "missing-binding", "foreign-principal", "foreign-snapshot-actor",
 		"foreign-project", "wrong-environment", "wrong-query", "expired-proof", "missing-proof", "client-inputs",
@@ -149,6 +150,16 @@ func TestHostedScenarioQueryRangeUsesAuthorizedRecordedBounds(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if name == "already-completed" {
+				applied = action("complete-range-step-once", request.ActionRequest, applied.Case.Version)
+				request.IfMatch = applied.Case.Version
+			}
+			if name == "closed-case" {
+				closed := *applied.Case
+				closed.Status, closed.ClosureReason = "closed", "investigation complete"
+				applied = action("close-range-case", detective.ActionRequest{Type: "update-case", Case: &closed}, applied.Case.Version)
+				request.IfMatch = applied.Case.Version
+			}
 			completed, err := service.Action(ctx, actor, request)
 			if name == "matching" || name == "changed-catalog" {
 				if err != nil || completed.Case == nil || completed.Case.ScenarioApplications[0].Steps[0].Status != "completed" || completed.Case.ScenarioApplications[0].Steps[0].EvidenceOutcome != "unknown" {
@@ -158,12 +169,22 @@ func TestHostedScenarioQueryRangeUsesAuthorizedRecordedBounds(t *testing.T) {
 				if err == nil {
 					t.Fatal("unproved or unauthorized range completed Scenario step")
 				}
+				if name == "already-completed" && !errors.Is(err, ErrDetectiveConflict) {
+					t.Fatalf("repeated completion must preserve the lifecycle conflict: %v", err)
+				}
+				if name == "closed-case" && !errors.Is(err, ErrDetectiveInvalid) {
+					t.Fatalf("closed Case must preserve the invalid-transition error: %v", err)
+				}
 				if err := db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 					var stored detective.Case
 					if err := readDetectiveTyped(txCtx, tx, ref.SpaceID, ref.ProjectID, models4datatug.DetectiveCasesCollection, caseValue.ID, &stored); err != nil {
 						return err
 					}
-					if stored.Version != applied.Case.Version || stored.ScenarioApplications[0].Steps[0].Status != "pending" {
+					expectedStatus := "pending"
+					if name == "already-completed" {
+						expectedStatus = "completed"
+					}
+					if stored.Version != applied.Case.Version || stored.Status != applied.Case.Status || stored.ScenarioApplications[0].Steps[0].Status != expectedStatus {
 						t.Fatal("rejected proof changed Case progress")
 					}
 					return nil

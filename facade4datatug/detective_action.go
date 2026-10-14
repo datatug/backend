@@ -330,9 +330,9 @@ func (s *DetectiveService) caseActionInTransaction(ctx context.Context, tx dal.R
 			if snapshotErr != nil {
 				return result, audit, snapshotErr
 			}
-			step, err := appliedScenarioQueryStep(old, request.ApplicationID, request.StepID, request.QueryID)
-			if err != nil {
-				return result, audit, err
+			step, stepErr := appliedScenarioQueryStep(old, request.ApplicationID, request.StepID, request.QueryID)
+			if stepErr != nil {
+				return result, audit, stepErr
 			}
 			if err := detective.MatchScenarioQueryCohort(step, old.Context, snapshotInputs); err != nil {
 				return result, audit, err
