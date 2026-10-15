@@ -16,6 +16,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/backend/template4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
@@ -129,10 +130,7 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 		}
 		var err error
 		if selected.Storage == models4datatug.FirestoreStoreID {
-			if catalog == nil {
-				return nil, sessioncontext.Principal{}, caps, sessioncontext.ErrUnavailable
-			}
-			environments, err = catalog(ctx, selected)
+			environments, err = sharedSessionEnvironments(ctx, shared, actor, selected, catalog)
 		}
 		if err != nil || len(environments) == 0 {
 			return nil, sessioncontext.Principal{}, caps, sessioncontext.ErrUnavailable
@@ -315,7 +313,14 @@ func sessionContextQueryKey(key string) bool {
 
 func admittedChinookSample(ctx context.Context, snapshot *githubstore4datatug.ProjectSnapshot) bool {
 	body, err := snapshot.ReadFile(ctx, "connections/demo-db.json")
-	if err != nil || len(body) > 256<<10 {
+	if err != nil {
+		return false
+	}
+	return admittedChinookCatalog(body)
+}
+
+func admittedChinookCatalog(body []byte) bool {
+	if len(body) > 256<<10 {
 		return false
 	}
 	var catalog struct {
@@ -375,4 +380,41 @@ func sessionContextPageLimit(q url.Values) (int, error) {
 		return 0, sessioncontext.ErrInvalid
 	}
 	return limit, nil
+}
+
+// An operator catalog always takes precedence. The fallback has no arbitrary
+// environment or project-name defaults: private demo admission owns both.
+func privateDemoSessionEnvironments(ctx context.Context, shared *facade4datatug.SharedProjectService, actor string, selected SessionContextProject) ([]SessionContextEnvironment, error) {
+	admitted, err := shared.SessionContextDemoEnvironments(ctx, actor, selected.SpaceID, selected.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if len(admitted) == 0 {
+		return nil, nil
+	}
+	catalog, err := sharedPublicConnectionCatalog()
+	if err != nil || !admittedChinookCatalog(catalog) {
+		return nil, sessioncontext.ErrUnavailable
+	}
+	return admittedDemoSessionEnvironments(selected, admitted), nil
+}
+
+func sharedSessionEnvironments(ctx context.Context, shared *facade4datatug.SharedProjectService, actor string, selected SessionContextProject, catalog SessionContextCatalog) ([]SessionContextEnvironment, error) {
+	if catalog != nil {
+		configured, err := catalog(ctx, selected)
+		if err != nil || len(configured) > 0 {
+			return configured, err
+		}
+	}
+	return privateDemoSessionEnvironments(ctx, shared, actor, selected)
+}
+
+func admittedDemoSessionEnvironments(selected SessionContextProject, admitted []string) []SessionContextEnvironment {
+	environments := make([]SessionContextEnvironment, 0, len(admitted))
+	for _, id := range admitted {
+		digest := sha256.Sum256([]byte(selected.Storage + "\x00" + selected.SpaceID + "\x00" + selected.ProjectID + "\x00" + id + "\x00" + template4datatug.DemoProjectCommit))
+		scope := sessioncontext.Scope{EnvironmentID: id, IdentityDomain: "source-" + hex.EncodeToString(digest[:16])}
+		environments = append(environments, SessionContextEnvironment{EnvironmentID: id, IdentityDomain: scope.IdentityDomain, Title: id, Subjects: []SessionContextSubject{chinookInvoiceSubject(scope)}})
+	}
+	return environments
 }

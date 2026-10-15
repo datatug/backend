@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -99,5 +100,69 @@ func TestHostedSessionContextRejectsMalformedPaginationLimits(t *testing.T) {
 				t.Fatalf("%s limit=%s status=%d body=%s", path, limit, w.Code, w.Body.String())
 			}
 		}
+	}
+}
+
+func TestHostedSessionContextSharedCatalogPrecedesVerifiedDemoFallback(t *testing.T) {
+	ctx := context.Background()
+	selected := SessionContextProject{Storage: "firestore", SpaceID: "space", ProjectID: "project"}
+	configured := []SessionContextEnvironment{{EnvironmentID: "operator-env", IdentityDomain: "operator-identity"}}
+	// A nil demo service would fail. Returning configured scope proves there is
+	// no demo lookup that could override operator-owned admission.
+	got, err := sharedSessionEnvironments(ctx, nil, "actor", selected, func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error) {
+		return configured, nil
+	})
+	if err != nil || !reflect.DeepEqual(got, configured) {
+		t.Fatalf("configured=%v err=%v", got, err)
+	}
+	refused := errors.New("operator refused catalog")
+	if _, err := sharedSessionEnvironments(ctx, nil, "actor", selected, func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error) { return nil, refused }); !errors.Is(err, refused) {
+		t.Fatalf("catalog failure=%v", err)
+	}
+	for _, catalog := range []SessionContextCatalog{nil, func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error) { return nil, nil }} {
+		if got, err := sharedSessionEnvironments(ctx, nil, "actor", selected, catalog); err == nil || len(got) > 0 {
+			t.Fatalf("missing admission environments=%v err=%v", got, err)
+		}
+	}
+}
+
+func TestHostedSessionContextPrivateDemoUsesOnlyPinnedChinookAndDeclaredScopes(t *testing.T) {
+	body, err := sharedPublicConnectionCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !admittedChinookCatalog(body) {
+		t.Fatal("pinned private demo catalog is not admitted")
+	}
+	var changed map[string]any
+	if err := json.Unmarshal(body, &changed); err != nil {
+		t.Fatal(err)
+	}
+	connections := changed["connections"].([]any)
+	for _, item := range connections {
+		connection := item.(map[string]any)
+		if connection["id"] == "chinook-sqlite" {
+			connection["fixtureSha256"] = "changed"
+		}
+	}
+	unreviewed, _ := json.Marshal(changed)
+	if admittedChinookCatalog(unreviewed) {
+		t.Fatal("changed fixture admitted")
+	}
+	selected := SessionContextProject{Storage: "firestore", SpaceID: "space", ProjectID: "private-demo"}
+	environments := admittedDemoSessionEnvironments(selected, []string{"demo"})
+	if len(environments) != 1 || environments[0].EnvironmentID != "demo" || len(environments[0].Subjects) != 1 {
+		t.Fatalf("scopes=%+v", environments)
+	}
+	subject := environments[0].Subjects[0]
+	if subject.Subject.FieldID != "InvoiceId" || subject.Scope.EnvironmentID != "demo" || subject.Scope.IdentityDomain != environments[0].IdentityDomain {
+		t.Fatalf("subject=%+v", subject)
+	}
+	if again := admittedDemoSessionEnvironments(selected, []string{"demo"}); !reflect.DeepEqual(again, environments) {
+		t.Fatal("identity is not deterministic")
+	}
+	selected.SpaceID = "other-space"
+	if other := admittedDemoSessionEnvironments(selected, []string{"demo"}); other[0].IdentityDomain == environments[0].IdentityDomain {
+		t.Fatal("cross-space identity alias")
 	}
 }
