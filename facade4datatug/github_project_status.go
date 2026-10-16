@@ -60,9 +60,11 @@ func (s *SharedProjectService) ListPendingGitHubProjectSetups(ctx context.Contex
 	if s == nil || sharedProjectPortAbsent(s.db) || actorID == "" {
 		return result, ErrGitHubProjectInvalid
 	}
+	// A raw []string becomes DAL Array and maps to Firestore array-contains-any;
+	// keep the operand a Constant so In uses Firestore's scalar "in" operator.
 	query := dal.From(dal.NewRootCollectionRef(models4datatug.GitHubProjectCreateOperationsCollection, "")).NewQuery().
 		WhereField("actorID", dal.Equal, actorID).
-		WhereField("status", dal.In, []string{models4datatug.GitHubProjectInitializing, models4datatug.GitHubProjectPendingMerge, models4datatug.GitHubProjectNeedsReview}).
+		WhereField("status", dal.In, dal.Constant{Value: []string{models4datatug.GitHubProjectInitializing, models4datatug.GitHubProjectPendingMerge, models4datatug.GitHubProjectNeedsReview}}).
 		OrderBy(dal.Ascending(dal.DocumentID())).Limit(maxPendingGitHubProjectSetups + 1).
 		SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithIncompleteKey(models4datatug.GitHubProjectCreateOperationsCollection, reflect.String, new(models4datatug.GitHubProjectCreateOperation))
