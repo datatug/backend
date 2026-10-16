@@ -27,16 +27,12 @@ type blobReadClient interface {
 var _ facade4datatug.GitHubSetupPullRequestRepository = (*createRepository)(nil)
 var _ facade4datatug.GitHubSetupRepairRepository = (*createRepository)(nil)
 
-func (r *createRepository) RequiresWorkflowMutation(ctx context.Context, base, folder string) (bool, error) {
-	if template4datatug.ValidateFolder(folder) != nil || strings.Contains(base, "${{") {
+func (r *createRepository) RequiresWorkflowMutation(ctx context.Context, base, expectedHead, folder string) (bool, error) {
+	if template4datatug.ValidateFolder(folder) != nil || strings.Contains(base, "${{") || !validProjectOID(expectedHead) {
 		return false, facade4datatug.ErrGitHubProjectInvalid
 	}
-	head, err := r.CurrentHead(ctx, base)
-	if err != nil {
-		return false, err
-	}
 	path := setupWorkflowPath(folder)
-	actual, err := r.readFileAtHead(ctx, head, path)
+	actual, err := r.readFileAtHead(ctx, expectedHead, path)
 	if err != nil {
 		return false, err
 	}

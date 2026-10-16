@@ -42,7 +42,7 @@ type GitHubCreateRepository interface {
 // GitHubSetupPullRequestRepository is the production setup flow. It creates
 // an operation-bound branch and PR without modifying the selected base branch.
 type GitHubSetupPullRequestRepository interface {
-	RequiresWorkflowMutation(context.Context, string, string) (bool, error)
+	RequiresWorkflowMutation(context.Context, string, string, string) (bool, error)
 	CreateSetupPullRequest(context.Context, GitHubCreateRepositoryScope, string, string, string, string, bool, map[string][]byte) (models4datatug.GitHubProjectSetupPR, map[string][]byte, error)
 	ReadSetupPullRequest(context.Context, models4datatug.GitHubProjectSetupPR) (string, bool, string, error)
 	VerifySetupFiles(context.Context, string, map[string][]byte) error

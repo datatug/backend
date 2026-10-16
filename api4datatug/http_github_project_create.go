@@ -241,9 +241,9 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 		}
 		if ciEnabled && options.AuthorizeRepositoryWithScopes != nil {
 			if preflight, ok := repo.(interface {
-				RequiresWorkflowMutation(context.Context, string, string) (bool, error)
+				RequiresWorkflowMutation(context.Context, string, string, string) (bool, error)
 			}); ok {
-				required, preflightErr := preflight.RequiresWorkflowMutation(ctx, request.GitHub.Branch, request.GitHub.Folder)
+				required, preflightErr := preflight.RequiresWorkflowMutation(ctx, request.GitHub.Branch, request.GitHub.ExpectedBranchHead, request.GitHub.Folder)
 				if preflightErr != nil {
 					if errors.Is(preflightErr, facade4datatug.ErrGitHubProjectConflict) {
 						sharedProjectError(w, http.StatusConflict, "workflow_conflict")

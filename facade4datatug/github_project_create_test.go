@@ -41,6 +41,25 @@ type githubSetupUpdateFaultDB struct {
 	failAt int
 }
 
+type githubSetupCorruptReceiptDB struct {
+	dal.DB
+	key string
+}
+
+func (db githubSetupCorruptReceiptDB) Get(ctx context.Context, value record.Record) error {
+	if err := db.DB.Get(ctx, value); err != nil {
+		return err
+	}
+	if value.Key().String() == db.key {
+		receipt, ok := value.Data().(*models4datatug.SharedProjectCreateReceipt)
+		if !ok {
+			return errors.New("unexpected receipt record type")
+		}
+		receipt.RequestDigest = "corrupted"
+	}
+	return nil
+}
+
 func (db githubSetupUpdateFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
 	failAt := db.failAt
 	if failAt <= 0 {
@@ -296,8 +315,8 @@ func (r fakeGitHubStatusOnlyRepo) CreateFilesCommit(ctx context.Context, branch,
 func (r fakeGitHubStatusOnlyRepo) FindCommitByMarker(ctx context.Context, branch, head, marker string, files map[string][]byte) (string, error) {
 	return r.base.FindCommitByMarker(ctx, branch, head, marker, files)
 }
-func (r fakeGitHubStatusOnlyRepo) RequiresWorkflowMutation(ctx context.Context, branch, folder string) (bool, error) {
-	return r.base.RequiresWorkflowMutation(ctx, branch, folder)
+func (r fakeGitHubStatusOnlyRepo) RequiresWorkflowMutation(ctx context.Context, branch, head, folder string) (bool, error) {
+	return r.base.RequiresWorkflowMutation(ctx, branch, head, folder)
 }
 func (r fakeGitHubStatusOnlyRepo) CreateSetupPullRequest(ctx context.Context, scope GitHubCreateRepositoryScope, branch, head, operationID, marker string, ci bool, files map[string][]byte) (models4datatug.GitHubProjectSetupPR, map[string][]byte, error) {
 	return r.base.CreateSetupPullRequest(ctx, scope, branch, head, operationID, marker, ci, files)
@@ -309,7 +328,7 @@ func (r fakeGitHubStatusOnlyRepo) VerifySetupFiles(ctx context.Context, head str
 	return r.base.VerifySetupFiles(ctx, head, files)
 }
 
-func (f *fakeGitHubSetupPRRepo) RequiresWorkflowMutation(context.Context, string, string) (bool, error) {
+func (f *fakeGitHubSetupPRRepo) RequiresWorkflowMutation(context.Context, string, string, string) (bool, error) {
 	return false, nil
 }
 func (f *fakeGitHubSetupPRRepo) CreateSetupPullRequest(_ context.Context, scope GitHubCreateRepositoryScope, base, expected, operationID, marker string, ci bool, files map[string][]byte) (models4datatug.GitHubProjectSetupPR, map[string][]byte, error) {
@@ -448,6 +467,27 @@ func TestTransientMergedSetupVerificationCanRetry(t *testing.T) {
 	}
 }
 
+func TestMergedStatusFailsClosedWhenAdmissionReceiptIsCorrupt(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	if _, err := service.CreateGitHubProject(context.Background(), command, repo); err != nil {
+		t.Fatal(err)
+	}
+	receiptRecord, _ := models4datatug.NewSharedProjectCreateReceiptRecord("space", "op")
+	service.db = githubSetupCorruptReceiptDB{DB: db, key: receiptRecord.Key().String()}
+	repo.merged, repo.mergeSHA = true, createNewHead
+	if _, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo); !errors.Is(err, ErrGitHubOutcomeUncertain) {
+		t.Fatalf("corrupt receipt error=%v", err)
+	}
+	service.db = db
+	opRecord, operation := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := db.Get(context.Background(), opRecord); err != nil || operation.Status != models4datatug.GitHubProjectPendingMerge || paidQuota(t, db).Allocated != 1 {
+		t.Fatalf("corrupt receipt altered pending admission: op=%+v err=%v quota=%+v", operation, err, paidQuota(t, db))
+	}
+}
+
 func TestNeedsReviewCanRecoverAfterOwnedFilesAreRepairedOnBase(t *testing.T) {
 	_, service, _ := paidCreateFixture(t)
 	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "closed", repairErr: ErrGitHubSetupFilesMismatch}
@@ -485,6 +525,10 @@ func TestGitHubSetupPRWaitsForVerifiedMergeBeforeReady(t *testing.T) {
 	result, err := service.CreateGitHubProject(context.Background(), command, repo)
 	if err != nil || result.Status != models4datatug.GitHubProjectPendingMerge || result.SetupPR == nil {
 		t.Fatalf("create result %+v: %v", result, err)
+	}
+	pendingStatus, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || pendingStatus.Status != models4datatug.GitHubProjectPendingMerge || pendingStatus.ProjectID != "" || pendingStatus.SetupPR == nil || pendingStatus.SetupPR.Number != result.SetupPR.Number {
+		t.Fatalf("open setup PR status=%+v err=%v", pendingStatus, err)
 	}
 	opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
 	if err := db.Get(context.Background(), opRecord); err != nil || op.Validate() != nil {
@@ -768,6 +812,35 @@ func TestClosedUnmergedSetupReleasesAllocationAndAllowsFreshOperation(t *testing
 	second, err := service.CreateGitHubProject(context.Background(), command, repo)
 	if err != nil || second.Status != models4datatug.GitHubProjectPendingMerge || paidQuota(t, db).Allocated != 1 {
 		t.Fatalf("fresh operation %+v: %v quota=%+v", second, err, paidQuota(t, db))
+	}
+}
+
+func TestClosedBusinessSetupRemovesPendingAdmissionWithoutProQuotaMutation(t *testing.T) {
+	db, service, _ := newBusinessProjectFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	command := githubCommand()
+	command.BillingIntent = BillingIntentSpaceBusiness
+	command.Source.CIEnabled = false
+	created, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil || created.Status != models4datatug.GitHubProjectPendingMerge {
+		t.Fatalf("Business setup create=%+v err=%v", created, err)
+	}
+	repo.state = "closed"
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged {
+		t.Fatalf("Business closed setup status=%+v err=%v", status, err)
+	}
+	projectRecord, _ := models4datatug.NewSharedLinkedProjectRecord("space", created.SharedProjectID)
+	if err := db.Get(context.Background(), projectRecord); !record.IsNotFound(err) {
+		t.Fatalf("closed Business project remained visible: %v", err)
+	}
+	admissionRecord, _ := models4datatug.NewProjectAdmissionRecord("space", created.SharedProjectID)
+	if err := db.Get(context.Background(), admissionRecord); !record.IsNotFound(err) {
+		t.Fatalf("closed Business admission remained allocated: %v", err)
+	}
+	status, err = service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged {
+		t.Fatalf("Business cleanup replay=%+v err=%v", status, err)
 	}
 }
 

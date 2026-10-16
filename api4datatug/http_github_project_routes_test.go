@@ -228,11 +228,13 @@ func (*routeCreateRepo) FindCommitByMarker(context.Context, string, string, stri
 
 type routeWorkflowPreflightRepo struct {
 	routeCreateRepo
-	required bool
-	err      error
+	required      bool
+	err           error
+	preflightHead string
 }
 
-func (r *routeWorkflowPreflightRepo) RequiresWorkflowMutation(context.Context, string, string) (bool, error) {
+func (r *routeWorkflowPreflightRepo) RequiresWorkflowMutation(_ context.Context, _ string, expectedHead, _ string) (bool, error) {
+	r.preflightHead = expectedHead
 	return r.required, r.err
 }
 
@@ -895,6 +897,9 @@ func TestGitHubProjectCreateRequestsWorkflowScopeOnlyWhenPlanNeedsMutation(t *te
 			}
 			if test.wantStatus == http.StatusCreated && service.createCommand.Source.CIEnabled != test.ciEnabled {
 				t.Fatalf("create CI choice=%t, want %t", service.createCommand.Source.CIEnabled, test.ciEnabled)
+			}
+			if test.ciEnabled && preflightRepo.preflightHead != strings.Repeat("a", 40) {
+				t.Fatalf("workflow scope preflight used head %q instead of the immutable requested base", preflightRepo.preflightHead)
 			}
 		})
 	}

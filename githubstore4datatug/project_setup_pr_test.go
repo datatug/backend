@@ -19,14 +19,16 @@ import (
 )
 
 type setupPRFake struct {
-	refs                           map[string]string
-	commits                        map[string]githubauth4datatug.GitHubCommit
-	trees                          map[string][]githubauth4datatug.GitHubTreeEntry
-	blobs                          map[string][]byte
-	files                          map[string][]byte
-	prs                            map[int64]githubauth4datatug.GitHubPullRequest
-	next                           int
-	loseBranch, loseCommit, losePR bool
+	refs                                    map[string]string
+	commits                                 map[string]githubauth4datatug.GitHubCommit
+	trees                                   map[string][]githubauth4datatug.GitHubTreeEntry
+	blobs                                   map[string][]byte
+	files                                   map[string][]byte
+	prs                                     map[int64]githubauth4datatug.GitHubPullRequest
+	next                                    int
+	loseBranch, loseCommit, losePR          bool
+	createBranchErr, findPRErr, createPRErr error
+	findPRResult                            *githubauth4datatug.GitHubPullRequest
 }
 
 func newSetupPRFake() *setupPRFake {
@@ -100,6 +102,9 @@ func (f *setupPRFake) addCommit(branch, oid, message string, parents []string) {
 	f.refs[branch] = oid
 }
 func (f *setupPRFake) CreateBranchRef(_ context.Context, branch, oid string) error {
+	if f.createBranchErr != nil {
+		return f.createBranchErr
+	}
 	if _, ok := f.refs[branch]; ok {
 		return errors.New("already exists")
 	}
@@ -111,6 +116,9 @@ func (f *setupPRFake) CreateBranchRef(_ context.Context, branch, oid string) err
 	return nil
 }
 func (f *setupPRFake) CreatePullRequest(_ context.Context, title, body, head, base string) (githubauth4datatug.GitHubPullRequest, error) {
+	if f.createPRErr != nil {
+		return githubauth4datatug.GitHubPullRequest{}, f.createPRErr
+	}
 	f.next++
 	p := githubauth4datatug.GitHubPullRequest{Number: int64(f.next), URL: fmt.Sprintf("https://github.com/owner/repo/pull/%d", f.next), State: "open", HeadBranch: head, HeadSHA: f.refs[head], HeadRepositoryID: 91, BaseBranch: base, BaseRepositoryID: 91, Body: body}
 	f.prs[p.Number] = p
@@ -121,6 +129,12 @@ func (f *setupPRFake) CreatePullRequest(_ context.Context, title, body, head, ba
 	return p, nil
 }
 func (f *setupPRFake) FindPullRequest(_ context.Context, head, base, marker string) (githubauth4datatug.GitHubPullRequest, error) {
+	if f.findPRErr != nil {
+		return githubauth4datatug.GitHubPullRequest{}, f.findPRErr
+	}
+	if f.findPRResult != nil {
+		return *f.findPRResult, nil
+	}
 	for _, p := range f.prs {
 		if p.HeadBranch == head && p.BaseBranch == base && strings.Contains(p.Body, marker) {
 			return p, nil
@@ -172,6 +186,36 @@ func TestCreateSetupPullRequestUsesOwnBranchAndRecoversLostResponses(t *testing.
 			}
 			if err := repo.VerifySetupFiles(context.Background(), pr.Commit, files); err != nil {
 				t.Fatalf("verify setup files: %v", err)
+			}
+		})
+	}
+}
+
+func TestCreateSetupPullRequestFailsClosedOnBranchAndPullRequestProviderGaps(t *testing.T) {
+	scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+	files := map[string][]byte{"demo/datatug-project.json": []byte("{}\n")}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*setupPRFake)
+		want   error
+	}{
+		{name: "branch create fails without proof", mutate: func(f *setupPRFake) { f.createBranchErr = errors.New("branch create rejected") }, want: ErrGitHubCreateProof},
+		{name: "pull request listing fails", mutate: func(f *setupPRFake) { f.findPRErr = errors.New("PR lookup unavailable") }, want: errors.New("PR lookup unavailable")},
+		{name: "PR create and recovery both fail", mutate: func(f *setupPRFake) { f.createPRErr = errors.New("create rejected") }, want: ErrGitHubCreateProof},
+		{name: "found PR belongs to another repository", mutate: func(f *setupPRFake) {
+			f.findPRResult = &githubauth4datatug.GitHubPullRequest{Number: 22, URL: "https://github.com/owner/repo/pull/22", State: "open", HeadBranch: "datatug/foreign", HeadSHA: strings.Repeat("b", 40), HeadRepositoryID: 92, BaseBranch: "main", BaseRepositoryID: 91}
+		}, want: ErrGitHubCreateProof},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newSetupPRFake()
+			tc.mutate(fake)
+			repository := &createRepository{client: fake}
+			_, _, err := repository.CreateSetupPullRequest(context.Background(), scope, "main", strings.Repeat("a", 40), "failure-op", "failure-marker", false, files)
+			if err == nil || errors.Is(tc.want, ErrGitHubCreateProof) && !errors.Is(err, tc.want) {
+				t.Fatalf("provider failure was accepted or misclassified: %v", err)
+			}
+			if fake.refs["main"] != strings.Repeat("a", 40) {
+				t.Fatal("setup failure mutated the selected base branch")
 			}
 		})
 	}
@@ -232,23 +276,27 @@ func TestVerifySetupFilesOnBranchRequiresMergedAncestryAndCurrentProof(t *testin
 func TestRequiresWorkflowMutationPlansOnlyCompatibleManagedWorkflow(t *testing.T) {
 	fake := newSetupPRFake()
 	repository := &createRepository{client: fake}
-	mutate, err := repository.RequiresWorkflowMutation(context.Background(), "main", "demo")
+	mutate, err := repository.RequiresWorkflowMutation(context.Background(), "main", strings.Repeat("a", 40), "demo")
 	if err != nil || !mutate {
 		t.Fatalf("missing managed workflow plan=(%t, %v), want mutation", mutate, err)
 	}
 	workflowPath := setupWorkflowPath("demo")
 	fake.files[workflowPath] = []byte(setupWorkflow("demo", "main"))
 	fake.addCommit("main", strings.Repeat("c", 40), "add compatible workflow", []string{strings.Repeat("a", 40)})
-	mutate, err = repository.RequiresWorkflowMutation(context.Background(), "main", "demo")
+	mutate, err = repository.RequiresWorkflowMutation(context.Background(), "main", strings.Repeat("a", 40), "demo")
+	if err != nil || !mutate {
+		t.Fatalf("frozen pre-consent head lost its workflow plan after base advancement: mutate=%t err=%v", mutate, err)
+	}
+	mutate, err = repository.RequiresWorkflowMutation(context.Background(), "main", strings.Repeat("c", 40), "demo")
 	if err != nil || mutate {
 		t.Fatalf("compatible workflow plan=(%t, %v), want reuse", mutate, err)
 	}
 	fake.files[workflowPath] = []byte("name: unrelated workflow\n")
 	fake.addCommit("main", strings.Repeat("d", 40), "replace managed workflow", []string{strings.Repeat("c", 40)})
-	if mutate, err = repository.RequiresWorkflowMutation(context.Background(), "main", "demo"); mutate || !errors.Is(err, facade4datatug.ErrGitHubProjectConflict) {
+	if mutate, err = repository.RequiresWorkflowMutation(context.Background(), "main", strings.Repeat("d", 40), "demo"); mutate || !errors.Is(err, facade4datatug.ErrGitHubProjectConflict) {
 		t.Fatalf("unrelated workflow plan=(%t, %v), want conflict", mutate, err)
 	}
-	if _, err = repository.RequiresWorkflowMutation(context.Background(), "${{ github.ref }}", "demo"); !errors.Is(err, facade4datatug.ErrGitHubProjectInvalid) {
+	if _, err = repository.RequiresWorkflowMutation(context.Background(), "${{ github.ref }}", strings.Repeat("a", 40), "demo"); !errors.Is(err, facade4datatug.ErrGitHubProjectInvalid) {
 		t.Fatalf("unsafe base branch error=%v", err)
 	}
 }
@@ -270,7 +318,7 @@ func TestSetupWorkflowFolderGlobIsQuotedAndPermissionIsReadOnly(t *testing.T) {
 func TestSetupWorkflowRejectsExpressionInBaseBranch(t *testing.T) {
 	f := newSetupPRFake()
 	repo := &createRepository{client: f}
-	_, err := repo.RequiresWorkflowMutation(context.Background(), "${{ github.ref }}", "demo")
+	_, err := repo.RequiresWorkflowMutation(context.Background(), "${{ github.ref }}", strings.Repeat("a", 40), "demo")
 	if err == nil {
 		t.Fatal("expression-bearing base branch accepted")
 	}
