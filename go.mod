@@ -1,6 +1,6 @@
 module github.com/datatug/backend
 
-go 1.27.0
+go 1.27.2
 
 require (
 	cloud.google.com/go/firestore v1.26.0
@@ -89,7 +89,7 @@ require (
 	go.uber.org/mock v0.6.0 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/mod v0.41.0 // indirect
-	golang.org/x/net v0.60.0 // indirect
+	golang.org/x/net v0.61.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
