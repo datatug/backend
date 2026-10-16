@@ -83,3 +83,47 @@ func TestHostedGitHubProjectAssetDetailValidatesIDsAndMissingFiles(t *testing.T)
 		}
 	}
 }
+
+func TestGitHubProjectAssetHandlersReturnInvalidSnapshotErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handler func(GitHubProjectRouteOptions) http.HandlerFunc
+		asset   string
+		query   string
+	}{
+		{name: "boards", handler: httpGetGitHubAllBoards, asset: "boards/bad@id.board.json", query: ""},
+		{name: "board detail", handler: httpGetGitHubBoard, asset: "boards/board-check/board.json", query: "&id=board-check"},
+		{name: "entities", handler: httpGetGitHubAllEntities, asset: "entities/bad@id.entity.json", query: ""},
+		{name: "entity detail id", handler: httpGetGitHubEntity, query: "&id=../escape"},
+		{name: "environments", handler: httpGetGitHubAllEnvironments, asset: "environments/bad@id/environment-summary.json", query: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubRoutePrincipal(t)
+			options, provider, _ := routeOptions(t, githubauth4datatug.RepositoryRead)
+			if tc.asset != "" {
+				content := []byte(`{"id":"bad@id","title":"Bad"}`)
+				oid := routeBlobOID(content)
+				provider.repo.blobs[oid] = content
+				provider.repo.tree = append(provider.repo.tree, githubauth4datatug.GitHubTreeEntry{Path: "datatug/" + tc.asset, Type: "blob", OID: oid, Mode: "100644", Size: int64(len(content))})
+			}
+			w := httptest.NewRecorder()
+			tc.handler(options)(w, httptest.NewRequest(http.MethodGet, "/?storage=github.com&project=repo@owner@datatug&branch=work"+tc.query, nil))
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_project") {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestWriteGitHubAssetSnapshotJSONRejectsUnencodableAndOversizedPayloads(t *testing.T) {
+	for _, payload := range []any{make(chan int), strings.Repeat("x", maxProjectAssetResponse+1)} {
+		w := httptest.NewRecorder()
+		writeGitHubAssetSnapshotJSON(w, routeHead, payload)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "project_asset_too_large") {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		if w.Header().Get("X-Datatug-Branch-Head") != "" {
+			t.Fatalf("branch head advertised for failed response: %v", w.Header())
+		}
+	}
+}
