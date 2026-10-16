@@ -45,6 +45,7 @@ jobs:
       tag_prefix: v
       code_coverage: true
       min_test_coverage_percent: 88
+      go_version: '1.27.2'
       # Existing Sneat Releaser App; private-module tokens request read-only
       # access to these exact repositories. Checkout/release still use GITHUB_TOKEN.
       GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core

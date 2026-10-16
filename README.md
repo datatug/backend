@@ -87,11 +87,12 @@ manual runs, and same-repository PRs. zizmor audits the GitHub Actions
 workflows, while Gitleaks scans PR commits or the checked-out branch history.
 Fork PRs receive only the credential-free workflow and secret scans. Scanner
 reports are retained as private Actions artifacts for seven days. These checks
-do not replace CodeQL or prove the absence of vulnerabilities; govulncheck only
-reports known issues reachable through analyzed code, and gosec uses static
-rules that require human triage. The workflow pins govulncheck v1.9.0, gosec
+do not replace CodeQL or prove the absence of vulnerabilities; govulncheck
+blocks known issues reachable through analyzed code and also reports
+module-level advisories without call traces, while gosec uses static rules that
+require human triage. The workflow pins govulncheck v1.9.0, gosec
 v2.29.0, zizmor v1.31.1, and Gitleaks CLI v8.30.1. Local equivalents are
-`govulncheck ./...`, `gosec ./...`, `zizmor --offline .github/workflows/`, and
+`govulncheck ./...`, `gosec --exclude-rules='(^|/)githubstore4datatug/project_create_repository[.]go$:G505' ./...`, `zizmor --offline .github/workflows/`, and
 `gitleaks git --redact`. Runs use GitHub Actions runner time and do not send
 source to a hosted scanner; zizmor runs offline, so it skips audits that need
 GitHub API access.
