@@ -138,7 +138,7 @@ func (p GitHubProjectSetupPR) Validate() error {
 		return ErrInvalidGitHubBinding
 	}
 	for _, c := range p.Commit {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 			return ErrInvalidGitHubBinding
 		}
 	}

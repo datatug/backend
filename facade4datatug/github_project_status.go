@@ -127,14 +127,15 @@ func (s *SharedProjectService) GetGitHubProjectCreateStatus(ctx context.Context,
 		result.SetupPR = &setup
 		return result, nil
 	}
-	if prState == "open_modified" {
+	switch prState {
+	case "open_modified":
 		if op.Status != models4datatug.GitHubProjectNeedsReview {
 			if err := s.markGitHubCreateNeedsReview(ctx, *op); err != nil {
 				return result, err
 			}
 		}
 		result.Status = models4datatug.GitHubProjectNeedsReview
-	} else if prState == "closed" || prState == "closed_modified" {
+	case "closed", "closed_modified":
 		if err := s.markGitHubCreateClosed(ctx, *op); err != nil {
 			return result, err
 		}

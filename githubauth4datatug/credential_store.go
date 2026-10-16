@@ -535,30 +535,12 @@ func (s *CredentialStore) requireReconnectMode(ctx context.Context, userID, atte
 	})
 }
 
-func (s *CredentialStore) sealTokens(userID string, tokens OAuthTokens) (sealedValue, error) {
-	if err := tokens.validate(); err != nil {
-		return sealedValue{}, err
-	}
-	// #nosec G117 -- token fields are marshaled in memory immediately before authenticated encryption.
-	plaintext, err := json.Marshal(tokenEnvelope{
-		AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken,
-		AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt,
-	})
-	if err != nil {
-		return sealedValue{}, errors.New("cannot encode GitHub credentials")
-	}
-	return s.tokenCipher.seal(userID, plaintext)
-}
-
-func (s *CredentialStore) sealTokensMode(userID string, tokens OAuthTokens, mode string) (sealedValue, error) {
-	return s.sealTokensModeBound(userID, tokens, mode, "")
-}
-
 func (s *CredentialStore) sealTokensModeBound(userID string, tokens OAuthTokens, mode, clientID string) (sealedValue, error) {
 	if mode == providerModeOAuthApp {
 		if err := tokens.validateOAuthApp(); err != nil {
 			return sealedValue{}, err
 		}
+		// #nosec G117 -- token fields are marshaled in memory immediately before authenticated encryption.
 		plaintext, err := json.Marshal(tokenEnvelope{AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken, AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt, ProviderMode: mode, ClientID: clientID})
 		if err != nil {
 			return sealedValue{}, errors.New("cannot encode GitHub credentials")
@@ -568,6 +550,7 @@ func (s *CredentialStore) sealTokensModeBound(userID string, tokens OAuthTokens,
 	if err := tokens.validate(); err != nil {
 		return sealedValue{}, err
 	}
+	// #nosec G117 -- token fields are marshaled in memory immediately before authenticated encryption.
 	plaintext, err := json.Marshal(tokenEnvelope{AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken, AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt, ProviderMode: mode, ClientID: clientID})
 	if err != nil {
 		return sealedValue{}, errors.New("cannot encode GitHub credentials")
