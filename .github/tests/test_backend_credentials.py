@@ -7,21 +7,23 @@ import textwrap
 import unittest
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/backend-ci.yml"
+SECURITY_WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/security.yml"
 
 
-def helper_source():
-    workflow = WORKFLOW.read_text()
+def helper_source(workflow_path=WORKFLOW):
+    workflow = workflow_path.read_text()
     return textwrap.dedent(workflow.split("<<'CREDENTIAL_HELPER'\n", 1)[1].split("          CREDENTIAL_HELPER", 1)[0])
 
 
 class CredentialScopeTests(unittest.TestCase):
-    def invoke(self, path, protocol="https", host="github.com", operation="get", tokens=True):
+    def invoke(self, path, protocol="https", host="github.com", operation="get", tokens=True,
+               workflow_path=WORKFLOW):
         env = os.environ.copy()
         env.pop("PRIVATE_MODULE_READ_TOKEN", None)
         env.pop("DATATUG_MODULE_READ_TOKEN", None)
         if tokens:
             env.update(PRIVATE_MODULE_READ_TOKEN="synthetic-sneat", DATATUG_MODULE_READ_TOKEN="synthetic-datatug")
-        return subprocess.run(["bash", "-c", helper_source(), "helper", operation],
+        return subprocess.run(["bash", "-c", helper_source(workflow_path), "helper", operation],
                               input=f"protocol={protocol}\nhost={host}\npath={path}\n\n",
                               text=True, capture_output=True, env=env, check=False)
 
@@ -82,6 +84,30 @@ class CredentialScopeTests(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, succeeds, result.stderr)
                 expected_mask = "::add-mask::eC1hY2Nlc3MtdG9rZW46c3ludGhldGlj\n" if installation == "yes" else ""
                 self.assertEqual(result.stdout, expected_mask)
+
+    def test_security_workflow_credential_helper_is_exact_repository_scoped(self):
+        for path, token in [("sneat-co/sneat-core-modules", "synthetic-sneat"),
+                            ("sneat-co/paymentus", "synthetic-sneat"),
+                            ("datatug/datatug-core", "synthetic-datatug")]:
+            for suffix in ("", ".git"):
+                with self.subTest(path=path + suffix):
+                    result = self.invoke(path + suffix, workflow_path=SECURITY_WORKFLOW)
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, f"username=x-access-token\npassword={token}\n")
+        for path in ("datatug/backend", "datatug/datatug-core-extra", "sneat-co/paymentus/child"):
+            with self.subTest(path=path):
+                result = self.invoke(path, tokens=False, workflow_path=SECURITY_WORKFLOW)
+                self.assertEqual((result.returncode, result.stdout), (0, ""))
+
+    def test_security_workflow_skips_go_secrets_for_fork_prs(self):
+        workflow = SECURITY_WORKFLOW.read_text()
+        self.assertIn("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        self.assertIn("workflow-and-secret-security:", workflow)
+        self.assertIn("  pull_request:\n", workflow)
+        self.assertNotIn("pull_request_target:", workflow)
+        untrusted_scan_job = workflow.split("  workflow-and-secret-security:\n", 1)[1]
+        self.assertNotIn("secrets.", untrusted_scan_job)
+        self.assertNotIn("permission-contents: write", untrusted_scan_job)
 
 
 if __name__ == "__main__":
