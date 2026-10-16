@@ -158,7 +158,10 @@ func (r *createRepository) FindCommitByMarker(ctx context.Context, branch, expec
 }
 
 func (r *createRepository) verifyCommitFiles(ctx context.Context, commit githubauth4datatug.GitHubCommit, files map[string][]byte) error {
-	if len(files) == 0 || len(files) > template4datatug.DemoProjectFileCount {
+	// The pinned template is fixed at 637 files. A project-create commit may
+	// additionally include its root README and, for CI-enabled setups, one
+	// managed workflow; both extras are included in the verified proof map.
+	if len(files) == 0 || len(files) > template4datatug.DemoProjectFileCount+2 {
 		return ErrGitHubCreateProof
 	}
 	tree, err := r.client.GetTree(ctx, commit.TreeOID)

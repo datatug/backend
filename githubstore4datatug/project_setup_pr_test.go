@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/backend/template4datatug"
 )
 
 type setupPRFake struct {
@@ -173,6 +175,41 @@ func TestCreateSetupPullRequestUsesOwnBranchAndRecoversLostResponses(t *testing.
 			}
 		})
 	}
+}
+
+func TestCreateSetupPullRequestAcceptsAndProvesEntirePinnedTemplate(t *testing.T) {
+	for _, ciEnabled := range []bool{false, true} {
+		name := "CI disabled"
+		if ciEnabled {
+			name = "CI enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			files, err := template4datatug.CloneDemoProject("demo", "project-id", "Demo", time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC))
+			if err != nil || len(files) != template4datatug.DemoProjectFileCount {
+				t.Fatalf("CloneDemoProject() files=%d err=%v; want pinned %d-file project", len(files), err, template4datatug.DemoProjectFileCount)
+			}
+			fake := newSetupPRFake()
+			repository := &createRepository{client: fake}
+			scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+			setup, proof, err := repository.CreateSetupPullRequest(context.Background(), scope, "main", strings.Repeat("a", 40), "full-template", "full-template-marker", ciEnabled, files)
+			if err != nil {
+				t.Fatalf("CreateSetupPullRequest(full template, ci=%t): %v", ciEnabled, err)
+			}
+			if len(proof) != len(files)+1+btoi(ciEnabled) {
+				t.Fatalf("proof files=%d, template=%d, ci=%t", len(proof), len(files), ciEnabled)
+			}
+			if err := repository.VerifySetupFiles(context.Background(), setup.Commit, proof); err != nil {
+				t.Fatalf("VerifySetupFiles(full template, ci=%t): %v", ciEnabled, err)
+			}
+		})
+	}
+}
+
+func btoi(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func TestSetupWorkflowFolderGlobIsQuotedAndPermissionIsReadOnly(t *testing.T) {
