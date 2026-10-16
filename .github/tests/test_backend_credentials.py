@@ -64,7 +64,7 @@ class CredentialScopeTests(unittest.TestCase):
             root = Path(directory)
             # Synthetic CLI doubles validate proof ordering, exit propagation,
             # and header isolation. Real GitHub access is proved only by CI.
-            (root / "gh").write_text('#!/bin/bash\n[ "$FAKE_INSTALLATION" = yes ] && echo datatug/datatug-core\n')
+            (root / "gh").write_text('#!/bin/bash\ncase "$FAKE_INSTALLATION" in\n  yes) echo datatug/datatug-core ;;\n  extra) printf \'datatug/datatug-core\\ndatatug/backend\\n\' ;;\n  duplicate) printf \'datatug/datatug-core\\ndatatug/datatug-core\\n\' ;;\n  *) exit 1 ;;\nesac\n')
             (root / "git").write_text('''#!/bin/bash
 [ "$FAKE_GIT" = yes ] || exit 42
 [ "$1" = -C ] && [ "$2" = "$RUNNER_TEMP" ] || exit 43
@@ -75,12 +75,13 @@ class CredentialScopeTests(unittest.TestCase):
 ''')
             for name in ("gh", "git"):
                 (root / name).chmod(0o700)
-            for installation, git, succeeds in (("yes", "yes", True), ("no", "yes", False), ("yes", "no", False)):
+            for installation, git, succeeds in (("yes", "yes", True), ("no", "yes", False), ("extra", "yes", False), ("duplicate", "yes", False), ("yes", "no", False)):
                 env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], GH_TOKEN="synthetic",
                            RUNNER_TEMP=directory, FAKE_INSTALLATION=installation, FAKE_GIT=git)
                 result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
                 self.assertEqual(result.returncode == 0, succeeds, result.stderr)
-                self.assertEqual(result.stdout, "")
+                expected_mask = "::add-mask::eC1hY2Nlc3MtdG9rZW46c3ludGhldGlj\n" if installation == "yes" else ""
+                self.assertEqual(result.stdout, expected_mask)
 
 
 if __name__ == "__main__":

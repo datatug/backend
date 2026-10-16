@@ -102,10 +102,11 @@ jobs:
           set -euo pipefail
           test -n "${GH_TOKEN:?missing DataTug installation token}"
           gh api --paginate /installation/repositories --jq '.repositories[].full_name' | \
-            awk '$0 == "datatug/datatug-core" { found = 1 } END { exit !found }'
+            awk '{ count++; if ($0 != "datatug/datatug-core") invalid = 1 } END { exit (invalid || count != 1) }'
           # An explicit auth header makes an invalid token fail even while Core
           # is public. Run outside checkout to exclude local checkout headers.
           authorization="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          printf '::add-mask::%s\n' "$authorization"
           GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
             GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
