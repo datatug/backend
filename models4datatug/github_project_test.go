@@ -108,6 +108,30 @@ func TestGitHubBindingAndLocatorRejectAmbiguousPaths(t *testing.T) {
 	}
 }
 
+func TestGitHubProjectSetupPRDescriptorRequiresValidIdentityAndCommit(t *testing.T) {
+	setup := GitHubProjectSetupPR{Number: 12, RepositoryID: 123, URL: "https://github.com/owner/repo/pull/12", HeadBranch: "datatug/setup-op", BaseBranch: "main", Commit: strings.Repeat("a", 40)}
+	if err := setup.Validate(); err != nil {
+		t.Fatalf("valid setup PR descriptor rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*GitHubProjectSetupPR){
+		"missing PR number":           func(p *GitHubProjectSetupPR) { p.Number = 0 },
+		"missing repository identity": func(p *GitHubProjectSetupPR) { p.RepositoryID = 0 },
+		"missing URL":                 func(p *GitHubProjectSetupPR) { p.URL = "" },
+		"missing head":                func(p *GitHubProjectSetupPR) { p.HeadBranch = "" },
+		"missing base":                func(p *GitHubProjectSetupPR) { p.BaseBranch = "" },
+		"short commit":                func(p *GitHubProjectSetupPR) { p.Commit = strings.Repeat("a", 39) },
+		"non-hex commit":              func(p *GitHubProjectSetupPR) { p.Commit = strings.Repeat("g", 40) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := setup
+			mutate(&invalid)
+			if err := invalid.Validate(); err == nil {
+				t.Fatal("invalid setup PR descriptor accepted")
+			}
+		})
+	}
+}
+
 func TestGitHubOperationRejectsChangedScopeAndUnfinishedReadyState(t *testing.T) {
 	a, _ := NewGitHubProjectCreateOperationRecord("actor", "op")
 	b, _ := NewGitHubProjectCreateOperationRecord("actor", "op")

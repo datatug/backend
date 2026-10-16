@@ -150,6 +150,14 @@ func TestGitHubOAuthAppClientRequestsExactScopesAndAcceptsNonExpiringToken(t *te
 			t.Fatalf("authorization URL %q, err=%v", raw, err)
 		}
 	}
+	defaultURL, err := client.AuthorizationURL("default-state", "challenge", 0)
+	if err != nil {
+		t.Fatalf("OAuth App default AuthorizationURL: %v", err)
+	}
+	defaultParsed, err := url.Parse(defaultURL)
+	if err != nil || defaultParsed.Query().Get("scope") != "repo workflow" {
+		t.Fatalf("OAuth App default authorization scopes=%q err=%v", defaultParsed.Query().Get("scope"), err)
+	}
 	tokens, err := client.Exchange(context.Background(), "code", "verifier")
 	if err != nil || tokens.accessToken != "oauth-access" || !tokens.accessExpiresAt.IsZero() || !tokens.refreshExpiresAt.IsZero() {
 		t.Fatalf("non-expiring OAuth token = %v, %v", tokens, err)
@@ -160,6 +168,50 @@ func TestGitHubOAuthAppClientRequestsExactScopesAndAcceptsNonExpiringToken(t *te
 	}
 	if tokenRequests != 1 || userRequests != 1 {
 		t.Fatalf("requests token=%d user=%d", tokenRequests, userRequests)
+	}
+}
+
+func TestGitHubOAuthAppRefreshAndScopedClientStayRepositoryBound(t *testing.T) {
+	var refreshed, apiRequests int
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.String() == githubOAuthTokenURL {
+			refreshed++
+			form, err := url.ParseQuery(mustReadBody(t, request))
+			if err != nil || form.Get("grant_type") != "refresh_token" || form.Get("refresh_token") != "refresh-me" {
+				t.Fatalf("OAuth refresh request=%v err=%v", form, err)
+			}
+			return jsonResponse(`{"access_token":"next-access","refresh_token":"next-refresh","expires_in":3600,"refresh_token_expires_in":7200}`), nil
+		}
+		apiRequests++
+		if request.URL.String() != githubAPIURL+"/repos/owner/repo/contents/datatug" || request.Header.Get("Authorization") != "Bearer next-access" {
+			t.Fatalf("scoped OAuth request URL/auth=%q / %q", request.URL, request.Header.Get("Authorization"))
+		}
+		return jsonResponse(`[]`), nil
+	})
+	client, err := NewGitHubOAuthAppClient(GitHubOAuthAppConfig{ClientID: "oauth-client", ClientSecret: "oauth-secret", CallbackURL: "https://datatug.app/github/callback"}, &http.Client{Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := client.Refresh(context.Background(), "refresh-me")
+	if err != nil || rotated.accessToken != "next-access" || rotated.refreshToken != "next-refresh" {
+		t.Fatalf("OAuth App refresh=%+v err=%v", rotated, err)
+	}
+	scoped := client.ScopedHTTPClient(rotated, RepositoryRef{ID: 91, Owner: "owner", Name: "repo"}, "R_abc", RepositoryRead)
+	response, err := scoped.Get(githubAPIURL + "/repos/owner/repo/contents/datatug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if refreshed != 1 || apiRequests != 1 {
+		t.Fatalf("unexpected calls refresh=%d API=%d", refreshed, apiRequests)
+	}
+	response, err = scoped.Get(githubAPIURL + "/repos/other/repo/contents/datatug")
+	if err == nil {
+		_ = response.Body.Close()
+		t.Fatal("OAuth scoped client accepted a request for another repository")
+	}
+	if apiRequests != 1 {
+		t.Fatalf("cross-repository request reached GitHub transport: calls=%d", apiRequests)
 	}
 }
 
@@ -205,6 +257,66 @@ func TestOAuthRepositoriesPaginatesAndRejectsUnsafeInventory(t *testing.T) {
 				t.Fatalf("OAuthRepositories() = (%d, %v), want no partial inventory and denial", len(got), err)
 			}
 		})
+	}
+}
+
+func TestGitHubOAuthAppClientFailsClosedOnConfigurationAndScopeBinding(t *testing.T) {
+	for _, config := range []GitHubOAuthAppConfig{
+		{},
+		{ClientID: "client", ClientSecret: "secret", CallbackURL: "http://datatug.app/github/callback"},
+		{ClientID: "client", CallbackURL: "https://datatug.app/github/callback"},
+	} {
+		if client, err := NewGitHubOAuthAppClient(config, nil); client != nil || !errors.Is(err, ErrGitHubOAuthAppNotConfigured) {
+			t.Fatalf("invalid OAuth config accepted: client=%v err=%v", client, err)
+		}
+	}
+	client, err := NewGitHubOAuthAppClient(GitHubOAuthAppConfig{ClientID: "client", ClientSecret: "secret", CallbackURL: "https://datatug.app/github/callback"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name         string
+		repositoryID int64
+		scopes       []string
+		want         error
+	}{{"repository picker cannot bind authorization", 91, []string{"repo"}, ErrGitHubOAuthAppNotConfigured}, {"unsupported scope", 0, []string{"admin"}, ErrGitHubScopesDenied}, {"duplicate scope", 0, []string{"repo", "repo"}, ErrGitHubScopesDenied}} {
+		if _, err := client.AuthorizationURLWithScopes("state", "challenge", test.repositoryID, test.scopes); !errors.Is(err, test.want) {
+			t.Errorf("%s error=%v want=%v", test.name, err, test.want)
+		}
+	}
+}
+
+func TestOAuthRepositoryByNameUsesActorTokenAndRejectsMismatchedIdentity(t *testing.T) {
+	const valid = `{"id":41,"node_id":"R_abc","name":"demo","full_name":"acme/demo","default_branch":"main","owner":{"login":"acme"},"permissions":{"pull":true,"push":true,"admin":false}}`
+	var requests int
+	client := &githubUserClient{accessToken: "actor-token", client: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requests++
+		if request.Method != http.MethodGet || request.URL.Path != "/repos/acme/demo" || request.Header.Get("Authorization") != "Bearer actor-token" {
+			t.Fatalf("repository resolution request=%s %s auth=%q", request.Method, request.URL, request.Header.Get("Authorization"))
+		}
+		return jsonResponse(valid), nil
+	})}}
+	repository, err := client.RepositoryByName(context.Background(), "acme", "demo")
+	if err != nil || repository.ID != 41 || repository.DefaultBranch != "main" || repository.Permissions.Push != true || requests != 1 {
+		t.Fatalf("RepositoryByName() = (%+v, %v), requests=%d", repository, err, requests)
+	}
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{"different owner", strings.Replace(valid, `"login":"acme"`, `"login":"other"`, 1)},
+		{"different full name", strings.Replace(valid, "acme/demo", "acme/other", 1)},
+		{"missing default branch", strings.Replace(valid, `"default_branch":"main"`, `"default_branch":null`, 1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			bad := &githubUserClient{accessToken: "actor-token", client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return jsonResponse(test.body), nil })}}
+			if _, err := bad.RepositoryByName(context.Background(), "acme", "demo"); !errors.Is(err, ErrGitHubRepositoryDenied) {
+				t.Fatalf("RepositoryByName() error=%v", err)
+			}
+		})
+	}
+	if _, err := client.RepositoryByName(context.Background(), "../acme", "demo"); !errors.Is(err, ErrGitHubRepositoryDenied) {
+		t.Fatalf("unsafe owner accepted: %v", err)
 	}
 }
 

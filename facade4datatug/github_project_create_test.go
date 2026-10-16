@@ -3,15 +3,91 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
 )
+
+type pendingSetupQueryDB struct {
+	dal.DB
+	records  []record.Record
+	queryErr error
+	readErr  error
+}
+
+func (d *pendingSetupQueryDB) ExecuteQueryToRecordsReader(context.Context, dal.Query) (dal.RecordsReader, error) {
+	if d.queryErr != nil {
+		return nil, d.queryErr
+	}
+	return &pendingSetupRecordsReader{records: append([]record.Record(nil), d.records...), readErr: d.readErr}, nil
+}
+
+type pendingSetupRecordsReader struct {
+	records []record.Record
+	index   int
+	readErr error
+}
+
+type githubSetupUpdateFaultDB struct {
+	dal.DB
+	err    error
+	failAt int
+}
+
+func (db githubSetupUpdateFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	failAt := db.failAt
+	if failAt <= 0 {
+		failAt = 1
+	}
+	calls := 0
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, githubSetupUpdateFaultTx{ReadwriteTransaction: tx, err: db.err, calls: &calls, failAt: failAt})
+	}, options...)
+}
+
+type githubSetupUpdateFaultTx struct {
+	dal.ReadwriteTransaction
+	err    error
+	calls  *int
+	failAt int
+}
+
+func (tx githubSetupUpdateFaultTx) Update(ctx context.Context, key *record.Key, values []update.Update, preconditions ...dal.Precondition) error {
+	*tx.calls++
+	if *tx.calls == tx.failAt {
+		return tx.err
+	}
+	return tx.ReadwriteTransaction.Update(ctx, key, values, preconditions...)
+}
+
+func (tx githubSetupUpdateFaultTx) Delete(ctx context.Context, key *record.Key) error {
+	*tx.calls++
+	if *tx.calls == tx.failAt {
+		return tx.err
+	}
+	return tx.ReadwriteTransaction.Delete(ctx, key)
+}
+
+func (r *pendingSetupRecordsReader) Cursor() (string, error) { return "", nil }
+func (r *pendingSetupRecordsReader) Close() error            { return nil }
+func (r *pendingSetupRecordsReader) Next() (record.Record, error) {
+	if r.readErr != nil {
+		return nil, r.readErr
+	}
+	if r.index >= len(r.records) {
+		return nil, dal.ErrNoMoreRecords
+	}
+	row := r.records[r.index]
+	r.index++
+	return row, nil
+}
 
 const (
 	createBaseHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -153,6 +229,32 @@ func githubCommand() GitHubProjectCreateCommand {
 	}
 }
 
+func TestGitHubProjectCreateCommandValidationRejectsEachUntrustedBindingField(t *testing.T) {
+	mutations := map[string]func(*GitHubProjectCreateCommand){
+		"missing actor":         func(c *GitHubProjectCreateCommand) { c.ActorID = "" },
+		"missing space":         func(c *GitHubProjectCreateCommand) { c.SpaceID = "../space" },
+		"invalid title":         func(c *GitHubProjectCreateCommand) { c.Title = " Owned " },
+		"invalid repository":    func(c *GitHubProjectCreateCommand) { c.Source.Binding.Owner = "owner/name" },
+		"invalid folder":        func(c *GitHubProjectCreateCommand) { c.Source.Binding.Folder = "../escape" },
+		"missing branch":        func(c *GitHubProjectCreateCommand) { c.Source.Binding.Branch = "" },
+		"invalid expected head": func(c *GitHubProjectCreateCommand) { c.Source.ExpectedHead = "not-a-git-oid" },
+		"unknown template":      func(c *GitHubProjectCreateCommand) { c.Source.TemplateID = "untrusted-template" },
+		"wrong template commit": func(c *GitHubProjectCreateCommand) { c.Source.TemplateCommit = "other-commit" },
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			command := githubCommand()
+			mutate(&command)
+			if err := command.Validate(); !errors.Is(err, ErrGitHubProjectInvalid) {
+				t.Fatalf("invalid command accepted: %v", err)
+			}
+		})
+	}
+	if err := githubCommand().Validate(); err != nil {
+		t.Fatalf("valid canonical create command rejected: %v", err)
+	}
+}
+
 func githubRepo() *fakeGitHubCreateRepo {
 	return &fakeGitHubCreateRepo{
 		head:  createBaseHead,
@@ -162,24 +264,69 @@ func githubRepo() *fakeGitHubCreateRepo {
 
 type fakeGitHubSetupPRRepo struct {
 	*fakeGitHubCreateRepo
-	state        string
-	merged       bool
-	headModified bool
-	mergeSHA     string
-	verifyErr    error
-	repairErr    error
-	repairHead   string
+	state              string
+	merged             bool
+	headModified       bool
+	mergeSHA           string
+	verifyErr          error
+	repairErr          error
+	repairHead         string
+	setupCalls         int
+	readCalls          int
+	readErr            error
+	advanceBaseOnSetup bool
+}
+
+// fakeGitHubStatusOnlyRepo intentionally omits GitHubSetupRepairRepository so
+// the needs-review path without a trusted repair capability stays covered.
+type fakeGitHubStatusOnlyRepo struct{ base *fakeGitHubSetupPRRepo }
+
+func (r fakeGitHubStatusOnlyRepo) Scope() GitHubCreateRepositoryScope {
+	return r.base.Scope()
+}
+func (r fakeGitHubStatusOnlyRepo) CurrentHead(ctx context.Context, branch string) (string, error) {
+	return r.base.CurrentHead(ctx, branch)
+}
+func (r fakeGitHubStatusOnlyRepo) EnsureFolderEmpty(ctx context.Context, head, folder string) error {
+	return r.base.EnsureFolderEmpty(ctx, head, folder)
+}
+func (r fakeGitHubStatusOnlyRepo) CreateFilesCommit(ctx context.Context, branch, head, message string, files map[string][]byte) (string, error) {
+	return r.base.CreateFilesCommit(ctx, branch, head, message, files)
+}
+func (r fakeGitHubStatusOnlyRepo) FindCommitByMarker(ctx context.Context, branch, head, marker string, files map[string][]byte) (string, error) {
+	return r.base.FindCommitByMarker(ctx, branch, head, marker, files)
+}
+func (r fakeGitHubStatusOnlyRepo) RequiresWorkflowMutation(ctx context.Context, branch, folder string) (bool, error) {
+	return r.base.RequiresWorkflowMutation(ctx, branch, folder)
+}
+func (r fakeGitHubStatusOnlyRepo) CreateSetupPullRequest(ctx context.Context, scope GitHubCreateRepositoryScope, branch, head, operationID, marker string, ci bool, files map[string][]byte) (models4datatug.GitHubProjectSetupPR, map[string][]byte, error) {
+	return r.base.CreateSetupPullRequest(ctx, scope, branch, head, operationID, marker, ci, files)
+}
+func (r fakeGitHubStatusOnlyRepo) ReadSetupPullRequest(ctx context.Context, setup models4datatug.GitHubProjectSetupPR) (string, bool, string, error) {
+	return r.base.ReadSetupPullRequest(ctx, setup)
+}
+func (r fakeGitHubStatusOnlyRepo) VerifySetupFiles(ctx context.Context, head string, files map[string][]byte) error {
+	return r.base.VerifySetupFiles(ctx, head, files)
 }
 
 func (f *fakeGitHubSetupPRRepo) RequiresWorkflowMutation(context.Context, string, string) (bool, error) {
 	return false, nil
 }
 func (f *fakeGitHubSetupPRRepo) CreateSetupPullRequest(_ context.Context, scope GitHubCreateRepositoryScope, base, expected, operationID, marker string, ci bool, files map[string][]byte) (models4datatug.GitHubProjectSetupPR, map[string][]byte, error) {
+	f.setupCalls++
+	if f.advanceBaseOnSetup {
+		f.advanceBaseOnSetup = false
+		f.head = strings.Repeat("c", 40)
+	}
 	branch := "datatug/setup-" + operationID
 	setup := models4datatug.GitHubProjectSetupPR{Number: 17, URL: "https://github.com/owner/repo/pull/17", HeadBranch: branch, BaseBranch: base, Commit: createNewHead, RepositoryID: scope.RepositoryID}
 	return setup, files, nil
 }
 func (f *fakeGitHubSetupPRRepo) ReadSetupPullRequest(context.Context, models4datatug.GitHubProjectSetupPR) (string, bool, string, error) {
+	f.readCalls++
+	if f.readErr != nil {
+		return "", false, "", f.readErr
+	}
 	state := f.state
 	if f.headModified {
 		state += "_modified"
@@ -229,6 +376,54 @@ func TestMergedModifiedSetupFilesBecomeNeedsReview(t *testing.T) {
 	}
 }
 
+func TestMergedModifiedSetupWithoutRepairCapabilityNeedsReview(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	base := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "closed"}
+	repo := fakeGitHubStatusOnlyRepo{base: base}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	if _, err := service.CreateGitHubProject(context.Background(), command, repo); err != nil {
+		t.Fatal(err)
+	}
+	base.merged, base.mergeSHA, base.verifyErr = true, createNewHead, ErrGitHubSetupFilesMismatch
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectNeedsReview || status.ProjectID != "" || status.SetupPR == nil {
+		t.Fatalf("merged setup without repair capability status=%+v err=%v", status, err)
+	}
+	if paidQuota(t, db).Allocated != 1 {
+		t.Fatal("unverified merged setup released its paid reservation")
+	}
+}
+
+func TestMergedOperationWithCorruptPersistedSetupDigestNeedsReview(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "closed", merged: true, mergeSHA: createNewHead}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	created, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opRecord, operation := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := db.Get(context.Background(), opRecord); err != nil {
+		t.Fatal(err)
+	}
+	operation.SetupDigest = "corrupted-digest"
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, opRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectNeedsReview || status.ProjectID != "" || created.Project == "" {
+		t.Fatalf("corrupted setup proof status=%+v err=%v", status, err)
+	}
+	quota := paidQuota(t, db)
+	if quota.Allocated != 1 {
+		t.Fatalf("corrupt setup digest activated or released the pending project: %+v", quota)
+	}
+}
+
 func TestTransientMergedSetupVerificationCanRetry(t *testing.T) {
 	db, service, _ := paidCreateFixture(t)
 	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "closed"}
@@ -267,11 +462,18 @@ func TestNeedsReviewCanRecoverAfterOwnedFilesAreRepairedOnBase(t *testing.T) {
 	if err != nil || status.Status != models4datatug.GitHubProjectNeedsReview {
 		t.Fatalf("initial bad merge status=%+v err=%v", status, err)
 	}
-	repo.verifyErr = nil
+	repo.repairErr = errors.New("repair branch temporarily unavailable")
+	if _, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo); !errors.Is(err, ErrGitHubOutcomeUncertain) {
+		t.Fatalf("transient repair read was terminalized: %v", err)
+	}
 	repo.repairErr, repo.repairHead = nil, strings.Repeat("f", 40)
 	status, err = service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
 	if err != nil || status.Status != GitHubProjectCreateMergedReady || status.ProjectID != created.SharedProjectID {
 		t.Fatalf("repaired base status=%+v err=%v", status, err)
+	}
+	opRecord, operation := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := service.db.Get(context.Background(), opRecord); err != nil || operation.CommittedHead != repo.repairHead {
+		t.Fatalf("repaired descendant head was not activated: op=%+v err=%v", operation, err)
 	}
 }
 
@@ -291,6 +493,34 @@ func TestGitHubSetupPRWaitsForVerifiedMergeBeforeReady(t *testing.T) {
 	if paidQuota(t, db).Allocated != 1 {
 		t.Fatal("pending PR did not retain its reservation")
 	}
+	if err := db.Get(context.Background(), opRecord); err != nil {
+		t.Fatal(err)
+	}
+	listDB := &pendingSetupQueryDB{DB: db, records: []record.Record{opRecord}}
+	service.db = listDB
+	pending, err := service.ListPendingGitHubProjectSetups(context.Background(), "actor")
+	if err != nil || len(pending.Setups) != 1 || pending.Truncated || pending.Setups[0].OperationID != "op" || pending.Setups[0].Status != models4datatug.GitHubProjectPendingMerge || pending.Setups[0].Title != "Customer queries" || pending.Setups[0].ExpectedHead != createBaseHead || pending.Setups[0].SetupPR == nil {
+		t.Fatalf("actor pending setup listing=%+v err=%v", pending, err)
+	}
+	listDB.records = make([]record.Record, maxPendingGitHubProjectSetups+1)
+	for i := range listDB.records {
+		listDB.records[i] = opRecord
+	}
+	pending, err = service.ListPendingGitHubProjectSetups(context.Background(), "actor")
+	if err != nil || len(pending.Setups) != maxPendingGitHubProjectSetups || !pending.Truncated {
+		t.Fatalf("bounded pending listing=%+v err=%v", pending, err)
+	}
+	foreignOperation := op
+	foreignOperation.ActorID = "other-actor"
+	listDB.records = []record.Record{record.NewRecordWithData(opRecord.Key(), &foreignOperation)}
+	if _, err := service.ListPendingGitHubProjectSetups(context.Background(), "actor"); !errors.Is(err, ErrGitHubOutcomeUncertain) {
+		t.Fatalf("cross-actor stored operation was not rejected: %v", err)
+	}
+	listDB.records = nil
+	foreign, err := service.ListPendingGitHubProjectSetups(context.Background(), "other-actor")
+	if err != nil || len(foreign.Setups) != 0 {
+		t.Fatalf("foreign actor saw pending setup: %+v err=%v", foreign, err)
+	}
 	indexRecord, _ := models4datatug.NewUserExtRecord("actor", "datatug")
 	if err := db.Get(context.Background(), indexRecord); !record.IsNotFound(err) {
 		t.Fatalf("pending project entered index: %v", err)
@@ -302,9 +532,202 @@ func TestGitHubSetupPRWaitsForVerifiedMergeBeforeReady(t *testing.T) {
 	if err != nil || status.Status != GitHubProjectCreateMergedReady || status.ProjectID == "" {
 		t.Fatalf("merged status %+v: %v", status, err)
 	}
+	readsAfterMerge := repo.readCalls
+	status, err = service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != GitHubProjectCreateMergedReady || status.ProjectID != result.SharedProjectID || repo.readCalls != readsAfterMerge {
+		t.Fatalf("ready replay=%+v err=%v PR reads=%d want=%d", status, err, repo.readCalls, readsAfterMerge)
+	}
+	listDB.records = nil
 	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord("space", result.SharedProjectID)
 	if err := db.Get(context.Background(), projectRecord); err != nil || project.Status != models4datatug.GitHubProjectReady {
 		t.Fatalf("ready project %+v: %v", project, err)
+	}
+	pending, err = service.ListPendingGitHubProjectSetups(context.Background(), "actor")
+	if err != nil || len(pending.Setups) != 0 {
+		t.Fatalf("activated operation remained in pending discovery: %+v err=%v", pending, err)
+	}
+}
+
+func TestListPendingGitHubProjectSetupsFailsClosedOnInvalidInputAndStorageErrors(t *testing.T) {
+	ctx := context.Background()
+	if _, err := (*SharedProjectService)(nil).ListPendingGitHubProjectSetups(ctx, "actor"); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Fatalf("nil service error=%v", err)
+	}
+	_, service, _ := paidCreateFixture(t)
+	if _, err := service.ListPendingGitHubProjectSetups(ctx, ""); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Fatalf("empty actor error=%v", err)
+	}
+	service.db = &pendingSetupQueryDB{DB: service.db, queryErr: errors.New("query failed")}
+	if _, err := service.ListPendingGitHubProjectSetups(ctx, "actor"); !errors.Is(err, ErrSharedProjectUnavailable) {
+		t.Fatalf("query error=%v", err)
+	}
+	service.db = &pendingSetupQueryDB{DB: service.db.(*pendingSetupQueryDB).DB, readErr: errors.New("read failed")}
+	if _, err := service.ListPendingGitHubProjectSetups(ctx, "actor"); !errors.Is(err, ErrSharedProjectUnavailable) {
+		t.Fatalf("reader error=%v", err)
+	}
+}
+
+func TestListPendingGitHubProjectSetupsReportsBusinessIntentFromVerifiedReceipt(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	if _, err := service.CreateGitHubProject(context.Background(), command, repo); err != nil {
+		t.Fatal(err)
+	}
+	opRecord, operation := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := db.Get(context.Background(), opRecord); err != nil {
+		t.Fatal(err)
+	}
+	receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord("space", "op")
+	if err := db.Get(context.Background(), receiptRecord); err != nil {
+		t.Fatal(err)
+	}
+	receipt.Product, receipt.PayerID = BusinessProjectProductID, "space"
+	requestDigest := models4datatug.GitHubSharedProjectCreateDigest("actor", "space", "op", receipt.Title, "space", receipt.Mode, receipt.Product, *receipt.GitHub)
+	receipt.RequestDigest, operation.RequestDigest = requestDigest, requestDigest
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Set(ctx, receiptRecord); err != nil {
+			return err
+		}
+		return tx.Set(ctx, opRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service.db = &pendingSetupQueryDB{DB: db, records: []record.Record{opRecord}}
+	result, err := service.ListPendingGitHubProjectSetups(context.Background(), "actor")
+	if err != nil || len(result.Setups) != 1 || result.Setups[0].BillingIntent != BillingIntentSpaceBusiness {
+		t.Fatalf("Business pending intent=%+v error=%v", result, err)
+	}
+}
+
+func TestListPendingGitHubProjectSetupsIncludesInterruptedInitializationWithoutPR(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	if _, err := service.CreateGitHubProject(context.Background(), command, repo); err != nil {
+		t.Fatal(err)
+	}
+	opRecord, operation := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := db.Get(context.Background(), opRecord); err != nil {
+		t.Fatal(err)
+	}
+	operation.Status = models4datatug.GitHubProjectInitializing
+	operation.SetupPR = models4datatug.GitHubProjectSetupPR{}
+	operation.SetupFiles = nil
+	operation.SetupDigest = ""
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, opRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service.db = &pendingSetupQueryDB{DB: db, records: []record.Record{opRecord}}
+	result, err := service.ListPendingGitHubProjectSetups(context.Background(), "actor")
+	if err != nil || len(result.Setups) != 1 || result.Setups[0].Status != models4datatug.GitHubProjectInitializing || result.Setups[0].SetupPR != nil {
+		t.Fatalf("interrupted initialization listing=%+v error=%v", result, err)
+	}
+}
+
+func TestGitHubProjectCreateStatusRejectsInvalidAndWrongRepositoryAuthority(t *testing.T) {
+	ctx := context.Background()
+	if _, err := (*SharedProjectService)(nil).GetGitHubProjectCreateStatus(ctx, "actor", "op", githubRepo()); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Fatalf("nil service error=%v", err)
+	}
+	_, service, _ := paidCreateFixture(t)
+	if _, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "", githubRepo()); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Fatalf("empty operation error=%v", err)
+	}
+	if _, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "missing", githubRepo()); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Fatalf("missing operation error=%v", err)
+	}
+	createdRepo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	created, err := service.CreateGitHubProject(ctx, githubCommand(), createdRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongRepo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	wrongRepo.scope.RepositoryID++
+	if _, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "op", wrongRepo); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("wrong repository status read error=%v", err)
+	}
+	wrongActor := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	wrongActor.scope.ActorID = "other-actor"
+	if _, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "op", wrongActor); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("wrong actor status read error=%v", err)
+	}
+	wrongPermission := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	wrongPermission.scope.Permission = "admin"
+	if _, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "op", wrongPermission); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("unsupported repository permission status read error=%v", err)
+	}
+	if _, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "op", githubRepo()); !errors.Is(err, ErrSharedProjectUnavailable) {
+		t.Fatalf("repository without setup-PR status support error=%v", err)
+	}
+	createdRepo.readErr = errors.New("provider timeout")
+	if _, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "op", createdRepo); err == nil {
+		t.Fatal("provider PR read error was hidden")
+	}
+	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord("space", created.SharedProjectID)
+	if err := service.db.Get(ctx, projectRecord); err != nil || project.Status != models4datatug.GitHubProjectPendingMerge {
+		t.Fatalf("transient PR read error changed project activation: %+v %v", project, err)
+	}
+}
+
+func TestGitHubProjectCreateStatusReturnsReadyAndInterruptedStatesWithoutPRLookup(t *testing.T) {
+	ctx := context.Background()
+	_, service, _ := paidCreateFixture(t)
+	repo := githubRepo() // Legacy direct-commit repository adapter has no PR-status port.
+	created, err := service.CreateGitHubProject(ctx, githubCommand(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "op", repo)
+	if err != nil || ready.Status != GitHubProjectCreateMergedReady || ready.ProjectID != created.SharedProjectID || ready.SetupPR != nil {
+		t.Fatalf("ready direct-commit replay=%+v err=%v", ready, err)
+	}
+
+	opRecord, operation := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := service.db.Get(ctx, opRecord); err != nil {
+		t.Fatal(err)
+	}
+	operation.Status = models4datatug.GitHubProjectInitializing
+	operation.CommittedHead = ""
+	if err := service.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, opRecord)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	interrupted, err := service.GetGitHubProjectCreateStatus(ctx, "actor", "op", repo)
+	if err != nil || interrupted.Status != models4datatug.GitHubProjectInitializing || interrupted.SetupPR != nil {
+		t.Fatalf("interrupted initialization status=%+v err=%v", interrupted, err)
+	}
+}
+
+func TestGitHubSetupPRRetrySurvivesBaseAdvanceAfterReservation(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open", advanceBaseOnSetup: true}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	first, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil || first.Status != models4datatug.GitHubProjectPendingMerge || paidQuota(t, db).Allocated != 1 {
+		t.Fatalf("setup after admitted base advance result=%+v err=%v quota=%+v", first, err, paidQuota(t, db))
+	}
+	retry, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil || retry.SetupPR == nil || first.SetupPR == nil || retry.SetupPR.Number != first.SetupPR.Number || repo.setupCalls != 1 || paidQuota(t, db).Allocated != 1 {
+		t.Fatalf("same-operation retry result=%+v err=%v calls=%d quota=%+v", retry, err, repo.setupCalls, paidQuota(t, db))
+	}
+}
+
+func TestGitHubSetupPRStaleHeadIsRejectedBeforeReservation(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	repo.head = strings.Repeat("c", 40)
+	if _, err := service.CreateGitHubProject(context.Background(), githubCommand(), repo); !errors.Is(err, ErrGitHubProjectConflict) {
+		t.Fatalf("stale selected head error=%v", err)
+	}
+	if paidQuota(t, db).Allocated != 0 || repo.setupCalls != 0 {
+		t.Fatalf("stale request reserved quota or wrote provider state: quota=%+v setup calls=%d", paidQuota(t, db), repo.setupCalls)
 	}
 }
 
@@ -321,6 +744,11 @@ func TestClosedUnmergedSetupReleasesAllocationAndAllowsFreshOperation(t *testing
 	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
 	if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged {
 		t.Fatalf("closed status %+v: %v", status, err)
+	}
+	readsAfterClose := repo.readCalls
+	status, err = service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged || repo.readCalls != readsAfterClose {
+		t.Fatalf("closed replay=%+v err=%v PR reads=%d want=%d", status, err, repo.readCalls, readsAfterClose)
 	}
 	if quota := paidQuota(t, db); quota.Allocated != 0 {
 		t.Fatalf("closed PR kept quota allocated: %+v", quota)
@@ -340,6 +768,74 @@ func TestClosedUnmergedSetupReleasesAllocationAndAllowsFreshOperation(t *testing
 	second, err := service.CreateGitHubProject(context.Background(), command, repo)
 	if err != nil || second.Status != models4datatug.GitHubProjectPendingMerge || paidQuota(t, db).Allocated != 1 {
 		t.Fatalf("fresh operation %+v: %v quota=%+v", second, err, paidQuota(t, db))
+	}
+}
+
+func TestClosedSetupCleanupTransactionFailureRollsBackAndCanRetry(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	created, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.state = "closed"
+	service.db = githubSetupUpdateFaultDB{DB: db, err: errors.New("transaction update failed")}
+	if _, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo); err == nil {
+		t.Fatal("closed cleanup transaction failure was hidden")
+	}
+	service.db = db
+	if quota := paidQuota(t, db); quota.Allocated != 1 {
+		t.Fatalf("failed cleanup partially released quota: %+v", quota)
+	}
+	projectRecord, _ := models4datatug.NewSharedLinkedProjectRecord("space", created.SharedProjectID)
+	if err := db.Get(context.Background(), projectRecord); err != nil {
+		t.Fatalf("failed cleanup removed pending project: %v", err)
+	}
+	locator, _ := models4datatug.NewGitHubProjectLocatorRecord(123, "datatug")
+	if err := db.Get(context.Background(), locator); err != nil {
+		t.Fatalf("failed cleanup removed locator: %v", err)
+	}
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged || paidQuota(t, db).Allocated != 0 {
+		t.Fatalf("cleanup retry status=%+v error=%v quota=%+v", status, err, paidQuota(t, db))
+	}
+	status, err = service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged || paidQuota(t, db).Allocated != 0 {
+		t.Fatalf("idempotent cleanup status=%+v error=%v quota=%+v", status, err, paidQuota(t, db))
+	}
+}
+
+func TestClosedSetupCleanupRollsBackEachFinalizationWriteAndRetries(t *testing.T) {
+	for failAt := 2; failAt <= 6; failAt++ {
+		t.Run(fmt.Sprintf("write-%d", failAt), func(t *testing.T) {
+			db, service, _ := paidCreateFixture(t)
+			repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+			command := githubCommand()
+			command.Source.CIEnabled = false
+			created, err := service.CreateGitHubProject(context.Background(), command, repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo.state = "closed"
+			service.db = githubSetupUpdateFaultDB{DB: db, err: errors.New("injected transactional write failure"), failAt: failAt}
+			if _, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo); err == nil {
+				t.Fatalf("cleanup write %d failure was hidden", failAt)
+			}
+			service.db = db
+			if quota := paidQuota(t, db); quota.Allocated != 1 {
+				t.Fatalf("failed cleanup write %d partially released quota: %+v", failAt, quota)
+			}
+			projectRecord, _ := models4datatug.NewSharedLinkedProjectRecord("space", created.SharedProjectID)
+			if err := db.Get(context.Background(), projectRecord); err != nil {
+				t.Fatalf("failed cleanup write %d removed pending project: %v", failAt, err)
+			}
+			status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+			if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged || paidQuota(t, db).Allocated != 0 {
+				t.Fatalf("cleanup retry after write %d: status=%+v err=%v quota=%+v", failAt, status, err, paidQuota(t, db))
+			}
+		})
 	}
 }
 

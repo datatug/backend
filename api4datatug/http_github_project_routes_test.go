@@ -144,6 +144,9 @@ func (p *routeProvider) AuthorizeReadRepository(_ context.Context, uid string, r
 
 type routeService struct {
 	readErr, writeErr, saveErr, errorCreate       error
+	statusErr                                     error
+	pendingSetups                                 facade4datatug.PendingGitHubProjectSetups
+	pendingErr                                    error
 	readCalls, writeCalls, saveCalls, createCalls int
 	createCommand                                 facade4datatug.GitHubProjectCreateCommand
 	received                                      dto.SaveQueryRequest
@@ -196,8 +199,17 @@ func (s *routeService) CreateGitHubProject(_ context.Context, command facade4dat
 	}
 	return facade4datatug.GitHubProjectCreateResult{ID: "repo@owner@datatug", Project: "repo@owner@datatug", Storage: "github.com"}, nil
 }
-func (s *routeService) GetGitHubProjectCreateStatus(context.Context, string, string, facade4datatug.GitHubCreateRepository) (facade4datatug.GitHubProjectCreateStatus, error) {
-	return facade4datatug.GitHubProjectCreateStatus{}, nil
+func (s *routeService) GetGitHubProjectCreateStatus(_ context.Context, _ string, operationID string, _ facade4datatug.GitHubCreateRepository) (facade4datatug.GitHubProjectCreateStatus, error) {
+	if s.statusErr != nil {
+		return facade4datatug.GitHubProjectCreateStatus{}, s.statusErr
+	}
+	return facade4datatug.GitHubProjectCreateStatus{OperationID: operationID, Status: "pending_merge"}, nil
+}
+func (s *routeService) ListPendingGitHubProjectSetups(_ context.Context, actorID string) (facade4datatug.PendingGitHubProjectSetups, error) {
+	if actorID != "firebase-actor" {
+		return facade4datatug.PendingGitHubProjectSetups{}, facade4datatug.ErrSharedProjectUnauthorized
+	}
+	return s.pendingSetups, s.pendingErr
 }
 
 type routeCreateRepo struct{}
@@ -212,6 +224,16 @@ func (*routeCreateRepo) CreateFilesCommit(context.Context, string, string, strin
 }
 func (*routeCreateRepo) FindCommitByMarker(context.Context, string, string, string, map[string][]byte) (string, error) {
 	return "", nil
+}
+
+type routeWorkflowPreflightRepo struct {
+	routeCreateRepo
+	required bool
+	err      error
+}
+
+func (r *routeWorkflowPreflightRepo) RequiresWorkflowMutation(context.Context, string, string) (bool, error) {
+	return r.required, r.err
 }
 
 type routeQueryRepository struct{}
@@ -805,5 +827,75 @@ func TestHostedGitHubSaveRejectsEmptyOversizedAndUnconfiguredRequestsBeforeProvi
 	httpPostGitHubSaveQuery(GitHubProjectRouteOptions{})(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured save=%d", w.Code)
+	}
+}
+
+func TestGitHubProjectCreateRequestsWorkflowScopeOnlyWhenPlanNeedsMutation(t *testing.T) {
+	stubRoutePrincipal(t)
+	oldDecode := verifyAuthenticatedRequestAndDecodeBody
+	t.Cleanup(func() { verifyAuthenticatedRequestAndDecodeBody = oldDecode })
+	verifyAuthenticatedRequestAndDecodeBody = func(w http.ResponseWriter, r *http.Request, _ verify.RequestOptions, request facade.Request) (facade.ContextWithUser, error) {
+		if err := json.NewDecoder(r.Body).Decode(request); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return nil, err
+		}
+		if err := request.Validate(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return nil, err
+		}
+		return githubTestUserContext(r), nil
+	}
+	body := `{"title":"Owned","spaceID":"space","operationID":"create-new","ciEnabled":true,"github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	for _, test := range []struct {
+		name       string
+		ciEnabled  bool
+		required   bool
+		preflight  error
+		upgradeErr error
+		wantStatus int
+		wantCalls  int
+	}{
+		{"new workflow escalates", true, true, nil, nil, http.StatusCreated, 2},
+		{"reusable workflow keeps repo scope", true, false, nil, nil, http.StatusCreated, 1},
+		{"CI off skips workflow preflight", false, true, nil, nil, http.StatusCreated, 1},
+		{"workflow conflict stops before create", true, false, facade4datatug.ErrGitHubProjectConflict, nil, http.StatusConflict, 1},
+		{"missing workflow scope is typed", true, true, nil, githubauth4datatug.ErrGitHubScopesDenied, http.StatusConflict, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options, _, service := routeOptions(t, githubauth4datatug.RepositoryWrite)
+			actualBody := strings.Replace(body, `"ciEnabled":true`, `"ciEnabled":false`, 1)
+			if test.ciEnabled {
+				actualBody = body
+			}
+			calls := make([][]string, 0, 2)
+			preflightRepo := &routeWorkflowPreflightRepo{required: test.required, err: test.preflight}
+			options.AuthorizeRepositoryWithScopes = func(_ context.Context, uid string, id int64, owner, name string, scopes []string) (facade4datatug.GitHubCreateRepository, error) {
+				if uid != "firebase-actor" || id != 91 || owner != "owner" || name != "repo" {
+					t.Fatalf("wrong authorization binding uid=%q id=%d owner=%q name=%q", uid, id, owner, name)
+				}
+				calls = append(calls, append([]string(nil), scopes...))
+				if len(calls) == 2 && test.upgradeErr != nil {
+					return nil, test.upgradeErr
+				}
+				return preflightRepo, nil
+			}
+			w := httptest.NewRecorder()
+			httpPostCreateGitHubProject(options)(w, httptest.NewRequest(http.MethodPost, "/?store=github.com", strings.NewReader(actualBody)))
+			if w.Code != test.wantStatus || len(calls) != test.wantCalls {
+				t.Fatalf("status=%d scope calls=%v body=%s", w.Code, calls, w.Body.String())
+			}
+			if test.wantStatus == http.StatusCreated && service.createCalls != 1 {
+				t.Fatalf("create calls=%d", service.createCalls)
+			}
+			if len(calls) > 0 && strings.Join(calls[0], ",") != "repo" {
+				t.Fatalf("initial scope request=%v", calls[0])
+			}
+			if test.wantCalls == 2 && strings.Join(calls[1], ",") != "repo,workflow" {
+				t.Fatalf("upgrade scope request=%v", calls[1])
+			}
+			if test.wantStatus == http.StatusCreated && service.createCommand.Source.CIEnabled != test.ciEnabled {
+				t.Fatalf("create CI choice=%t, want %t", service.createCommand.Source.CIEnabled, test.ciEnabled)
+			}
+		})
 	}
 }

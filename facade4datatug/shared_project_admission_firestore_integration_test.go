@@ -400,6 +400,83 @@ func TestPaidSharedProjectFirestoreRoundtrip(t *testing.T) {
 	})
 }
 
+func TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery(t *testing.T) {
+	db, _, ctx, _ := paidFirestore(t)
+	service := &SharedProjectService{db: db}
+	const actor = "setup-owner"
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const setupCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	statuses := []struct {
+		actor string
+		id    string
+		state string
+	}{
+		{actor, "init-op", models4datatug.GitHubProjectInitializing},
+		{actor, "pending-op", models4datatug.GitHubProjectPendingMerge},
+		{actor, "review-op", models4datatug.GitHubProjectNeedsReview},
+		{actor, "ready-op", models4datatug.GitHubProjectReady},
+		{"different-owner", "foreign-op", models4datatug.GitHubProjectPendingMerge},
+	}
+	for i, tc := range statuses {
+		spaceID := fmt.Sprintf("space-%d", i)
+		projectID := fmt.Sprintf("project-%d", i)
+		binding := models4datatug.GitHubProjectBinding{RepositoryID: int64(100 + i), Owner: "owner", Name: "repo", Folder: fmt.Sprintf("project-%d", i), Branch: "main"}
+		source := models4datatug.GitHubCreateSource{Binding: binding, ExpectedHead: head, TemplateID: "demo-project-1", TemplateCommit: "template-revision", CIEnabled: true}
+		requestDigest := models4datatug.GitHubSharedProjectCreateDigest(tc.actor, spaceID, tc.id, "Project", "payer", "live", "datatug", source)
+		opRecord, operation := models4datatug.NewGitHubProjectCreateOperationRecord(tc.actor, tc.id)
+		operation.Version, operation.ActorID, operation.OperationID = 1, tc.actor, tc.id
+		operation.SpaceID, operation.ProjectID, operation.RequestDigest = spaceID, projectID, requestDigest
+		operation.Binding, operation.ExpectedHead = binding, head
+		operation.TemplateID, operation.TemplateCommit, operation.Status = source.TemplateID, source.TemplateCommit, tc.state
+		operation.CreatedAt = time.Date(2026, 10, 16, 12, 0, i, 0, time.UTC)
+		if tc.state != models4datatug.GitHubProjectInitializing {
+			operation.SetupPR = models4datatug.GitHubProjectSetupPR{Number: int64(10 + i), URL: fmt.Sprintf("https://github.com/owner/repo/pull/%d", 10+i), HeadBranch: "datatug/setup-op", BaseBranch: "main", Commit: setupCommit, RepositoryID: binding.RepositoryID}
+			operation.SetupFiles = map[string][]byte{"project/datatug-project.json": []byte("{}\n")}
+			operation.SetupDigest = githubSetupFilesDigest(operation.SetupFiles)
+			if tc.state == models4datatug.GitHubProjectReady {
+				operation.CommittedHead = setupCommit
+			}
+		}
+		receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(spaceID, tc.id)
+		receipt.Version, receipt.ActorID, receipt.SpaceID, receipt.CommandID = 2, tc.actor, spaceID, tc.id
+		receipt.Title, receipt.ProjectID, receipt.CreatedAt = "Project", projectID, operation.CreatedAt
+		receipt.PayerID, receipt.Mode, receipt.Product = "payer", "live", "datatug"
+		receipt.GitHub, receipt.RequestDigest = &source, requestDigest
+		if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			if err := tx.Set(txCtx, opRecord); err != nil {
+				return err
+			}
+			return tx.Set(txCtx, receiptRecord)
+		}); err != nil {
+			t.Fatalf("seed %s operation: %v", tc.id, err)
+		}
+	}
+
+	result, err := service.ListPendingGitHubProjectSetups(ctx, actor)
+	if err != nil {
+		t.Fatalf("list pending setups through Firestore DAL: %v", err)
+	}
+	if len(result.Setups) != 3 || result.Truncated {
+		t.Fatalf("pending setup query result=%+v; want the actor's three active operations only", result)
+	}
+	seen := make(map[string]PendingGitHubProjectSetup, len(result.Setups))
+	for _, setup := range result.Setups {
+		seen[setup.OperationID] = setup
+	}
+	for id, status := range map[string]string{"init-op": models4datatug.GitHubProjectInitializing, "pending-op": models4datatug.GitHubProjectPendingMerge, "review-op": models4datatug.GitHubProjectNeedsReview} {
+		setup, ok := seen[id]
+		if !ok || setup.Status != status || setup.Owner != "owner" || setup.RepositoryID == 0 || setup.Folder == "" || setup.Branch != "main" || setup.ExpectedHead != head || setup.TemplateID != "demo-project-1" || setup.TemplateCommit != "template-revision" || setup.Title != "Project" || setup.SpaceID == "" {
+			t.Fatalf("resume metadata for %s = %+v, found=%t", id, setup, ok)
+		}
+		if status == models4datatug.GitHubProjectInitializing && setup.SetupPR != nil {
+			t.Fatalf("interrupted initialization unexpectedly has setup PR: %+v", setup)
+		}
+		if status != models4datatug.GitHubProjectInitializing && (setup.SetupPR == nil || setup.SetupPR.Number == 0) {
+			t.Fatalf("submitted operation omitted setup PR identity: %+v", setup)
+		}
+	}
+}
+
 func TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath(t *testing.T) {
 	db, _, ctx, _ := paidFirestore(t)
 	anchor := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)

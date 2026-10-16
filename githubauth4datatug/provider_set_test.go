@@ -11,6 +11,13 @@ import (
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
+type providerSetReadFaultDB struct {
+	dal.DB
+	err error
+}
+
+func (db providerSetReadFaultDB) Get(context.Context, record.Record) error { return db.err }
+
 func TestProviderSetUsesOAuthWhenPresentAndFailsClosedWhenDamaged(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	now := time.Now().UTC()
@@ -34,6 +41,10 @@ func TestProviderSetUsesOAuthWhenPresentAndFailsClosedWhenDamaged(t *testing.T) 
 	if err != nil || selected != oauth {
 		t.Fatalf("OAuth credential should select OAuth mode: %p %v", selected, err)
 	}
+	selected, err = (ProviderSet{GitHubApp: app}).ForUser(context.Background(), "firebase-user")
+	if selected != nil || !errors.Is(err, ErrGitHubOAuthAppNotConfigured) {
+		t.Fatalf("OAuth credential with temporarily absent OAuth config must fail closed, selected=%p error=%v", selected, err)
+	}
 	key := credentialKeyFor("firebase-user", providerModeOAuthApp)
 	value := new(credentialRecord)
 	if err := db.Get(context.Background(), record.NewRecordWithData(key, value)); err != nil {
@@ -48,5 +59,19 @@ func TestProviderSetUsesOAuthWhenPresentAndFailsClosedWhenDamaged(t *testing.T) 
 	selected, err = set.ForUser(context.Background(), "firebase-user")
 	if selected != nil || !errors.Is(err, ErrReauthorizationRequired) {
 		t.Fatalf("damaged OAuth identity must fail closed, selected=%p error=%v", selected, err)
+	}
+}
+
+func TestProviderSetDoesNotFallbackWhenOAuthCredentialLookupFails(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	store, err := NewCredentialStore(db, bytesOf(0x41, 32), time.Now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := newProvider(store, &fakeOAuthApp{}, &fakeInstallation{}, ProviderOptions{})
+	app.mode, app.clientID = providerModeGitHubApp, "app-client"
+	store.db = providerSetReadFaultDB{DB: db, err: errors.New("credential store unavailable")}
+	if selected, err := (ProviderSet{GitHubApp: app}).ForUser(context.Background(), "actor"); selected != nil || !errors.Is(err, ErrReauthorizationRequired) {
+		t.Fatalf("OAuth lookup failure fell back to GitHub App: selected=%p error=%v", selected, err)
 	}
 }

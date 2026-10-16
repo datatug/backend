@@ -42,6 +42,31 @@ func TestGitHubCreateRequestAcceptsLegacyOperationIdAliasButRejectsAmbiguity(t *
 	}
 }
 
+func TestGitHubCreateRequestValidationRejectsUnsafeOrUnboundFields(t *testing.T) {
+	validJSON := `{"title":"Queries","spaceID":"space","operationID":"op","github":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	for name, body := range map[string]string{
+		"missing title":         strings.Replace(validJSON, `"title":"Queries",`, "", 1),
+		"missing space":         strings.Replace(validJSON, `"spaceID":"space",`, "", 1),
+		"missing operation":     strings.Replace(validJSON, `"operationID":"op",`, "", 1),
+		"missing repository ID": strings.Replace(validJSON, `"repositoryID":123,`, `"repositoryID":0,`, 1),
+		"unsafe folder":         strings.Replace(validJSON, `"folder":"datatug"`, `"folder":"../outside"`, 1),
+		"missing branch":        strings.Replace(validJSON, `"branch":"work"`, `"branch":""`, 1),
+		"missing expected head": strings.Replace(validJSON, `"expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`, `"expectedBranchHead":""`, 1),
+		"wrong template ID":     strings.Replace(validJSON, `"demo-project-1"`, `"other-template"`, 1),
+		"wrong template commit": strings.Replace(validJSON, `436350d41371103be11144ffa346c605f85e1342`, strings.Repeat("b", 40), 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var request CreateGitHubProjectRequest
+			if err := json.Unmarshal([]byte(body), &request); err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			if err := request.Validate(); err == nil {
+				t.Fatal("invalid project create request accepted")
+			}
+		})
+	}
+}
+
 func TestGitHubCreateRouteFailsClosedWithoutHostBindings(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/v0/datatug/projects/create_project?store=github.com", strings.NewReader(`{}`))
 	response := httptest.NewRecorder()

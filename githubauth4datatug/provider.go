@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/datatug/backend/models4datatug"
 )
 
 const (
@@ -161,6 +163,10 @@ type scopedRepositoryUserClient interface {
 	CurrentUserScopes(context.Context) (GitHubActor, []string, error)
 }
 
+type oauthRepositoryLister interface {
+	OAuthRepositories(context.Context) ([]GitHubRepository, error)
+}
+
 type appOAuthClient interface {
 	AuthorizationURL(state, codeChallenge string, repositoryID int64) (string, error)
 	Exchange(context.Context, string, string) (OAuthTokens, error)
@@ -209,6 +215,19 @@ func (s ProviderSet) ForUser(ctx context.Context, firebaseUID string) (*Provider
 		if _, err := s.OAuthApp.store.loadCredentialsMode(ctx, firebaseUID, providerModeOAuthApp, s.OAuthApp.clientID); err == nil {
 			return s.OAuthApp, nil
 		} else if !errors.Is(err, ErrCredentialMissing) {
+			return nil, ErrReauthorizationRequired
+		}
+	} else if s.GitHubApp != nil && s.GitHubApp.store != nil && s.GitHubApp.store.db != nil {
+		// OAuth configuration can be temporarily absent during rotation. Never
+		// reinterpret an existing OAuth credential as legacy App authority.
+		value := new(credentialRecord)
+		err := s.GitHubApp.store.db.Get(ctx, record.NewRecordWithData(
+			models4datatug.NewGithubOAuthAppCredentialKey(firebaseUID), value,
+		))
+		if err == nil {
+			return nil, ErrGitHubOAuthAppNotConfigured
+		}
+		if !errors.Is(err, record.ErrRecordNotFound) {
 			return nil, ErrReauthorizationRequired
 		}
 	}
@@ -477,7 +496,7 @@ func (p *Provider) ListRepositories(ctx context.Context, firebaseUID string) ([]
 		if scopeErr != nil || scopedActor.ID != actor.ID || !strings.EqualFold(scopedActor.Login, actor.Login) || !hasOAuthScope(scopes, "repo") {
 			return nil, ErrGitHubScopesDenied
 		}
-		oauthClient, ok := client.(*githubUserClient)
+		oauthClient, ok := client.(oauthRepositoryLister)
 		if !ok {
 			return nil, ErrGitHubRepositoryDenied
 		}
@@ -763,10 +782,15 @@ func validOAuthScopes(scopes []string) bool {
 	if len(scopes) == 0 || len(scopes) > 2 {
 		return false
 	}
+	seen := make(map[string]struct{}, len(scopes))
 	for _, scope := range scopes {
 		if scope != "repo" && scope != "workflow" {
 			return false
 		}
+		if _, exists := seen[scope]; exists {
+			return false
+		}
+		seen[scope] = struct{}{}
 	}
 	return true
 }

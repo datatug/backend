@@ -40,6 +40,7 @@ type GitHubProjectRouteOptions struct {
 type githubProjectService interface {
 	CreateGitHubProject(context.Context, facade4datatug.GitHubProjectCreateCommand, facade4datatug.GitHubCreateRepository) (facade4datatug.GitHubProjectCreateResult, error)
 	GetGitHubProjectCreateStatus(context.Context, string, string, facade4datatug.GitHubCreateRepository) (facade4datatug.GitHubProjectCreateStatus, error)
+	ListPendingGitHubProjectSetups(context.Context, string) (facade4datatug.PendingGitHubProjectSetups, error)
 	ResolveGitHubProject(context.Context, string, int64, string, string, string) (facade4datatug.GitHubProjectAccess, error)
 	ReadGitHubProjectAIEligibility(context.Context, string, int64, string, string, string) (facade4datatug.ProjectAIEligibility, error)
 	AuthorizeGitHubProjectWrite(context.Context, string, int64, string, string, string) (facade4datatug.GitHubProjectAccess, error)
@@ -333,6 +334,36 @@ func httpGetGitHubProjectCreateStatus(options GitHubProjectRouteOptions) http.Ha
 				status, code = http.StatusNotFound, "not_found"
 			}
 			sharedProjectError(w, status, code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(result)
+	}
+}
+
+func httpGetPendingGitHubProjectSetups(options GitHubProjectRouteOptions) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		service := options.service()
+		if service == nil {
+			sharedProjectError(w, http.StatusServiceUnavailable, "github_unavailable")
+			return
+		}
+		ctx, err := verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+		if err != nil {
+			return
+		}
+		if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" {
+			sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		result, err := service.ListPendingGitHubProjectSetups(ctx, ctx.User().GetUserID())
+		if err != nil {
+			if errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized) || errors.Is(err, facade4datatug.ErrGitHubProjectInvalid) {
+				sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
+			} else {
+				sharedProjectError(w, http.StatusServiceUnavailable, "github_unavailable")
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

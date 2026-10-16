@@ -130,10 +130,10 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 			t.Errorf("missing qualified asset read route %s", path)
 		}
 	}
-	if len(routes) != 54 {
+	if len(routes) != 55 {
 		t.Fatalf("routes %+v", routes)
 	}
-	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status"} {
+	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status", "GET /v0/datatug/github/projects/pending-setups"} {
 		if h := routes[route]; h == nil {
 			t.Fatalf("missing opt-in route %s", route)
 		} else if w := httptest.NewRecorder(); route[:3] == "GET" {

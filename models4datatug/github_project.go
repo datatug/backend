@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	GitHubProjectInitializing   = "initializing"
-	GitHubProjectReady          = "ready"
-	GitHubProjectPendingMerge   = "pending_merge"
-	GitHubProjectClosedUnmerged = "closed_unmerged"
-	GitHubProjectNeedsReview    = "needs_review"
+	GitHubProjectCreateOperationsCollection = "datatugGithubProjectCreateOperations"
+	GitHubProjectInitializing               = "initializing"
+	GitHubProjectReady                      = "ready"
+	GitHubProjectPendingMerge               = "pending_merge"
+	GitHubProjectClosedUnmerged             = "closed_unmerged"
+	GitHubProjectNeedsReview                = "needs_review"
 )
 
 var (
@@ -150,7 +151,7 @@ func (p GitHubProjectSetupPR) Validate() error {
 func NewGitHubProjectCreateOperationRecord(actorID, operationID string) (record.Record, *GitHubProjectCreateOperation) {
 	data, _ := json.Marshal([3]string{"github-project-create-operation/1", actorID, operationID})
 	sum := sha256.Sum256(data)
-	key := record.NewKeyWithID("datatugGithubProjectCreateOperations", hex.EncodeToString(sum[:]))
+	key := record.NewKeyWithID(GitHubProjectCreateOperationsCollection, hex.EncodeToString(sum[:]))
 	value := new(GitHubProjectCreateOperation)
 	return record.NewRecordWithData(key, value), value
 }

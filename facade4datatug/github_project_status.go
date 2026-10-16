@@ -3,7 +3,9 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
+	"reflect"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -21,6 +23,103 @@ type GitHubProjectCreateStatus struct {
 }
 
 const GitHubProjectCreateMergedReady = "merged_ready"
+
+const maxPendingGitHubProjectSetups = 50
+
+// PendingGitHubProjectSetup is safe recovery metadata for the authenticated
+// actor. It intentionally excludes the server-side setup file proof and all
+// credential/state material.
+type PendingGitHubProjectSetup struct {
+	OperationID    string                               `json:"operationID"`
+	Status         string                               `json:"status"`
+	SpaceID        string                               `json:"spaceID"`
+	ProjectID      string                               `json:"projectID"`
+	Title          string                               `json:"title"`
+	RepositoryID   int64                                `json:"repositoryID"`
+	Owner          string                               `json:"owner"`
+	Name           string                               `json:"name"`
+	Folder         string                               `json:"folder"`
+	Branch         string                               `json:"branch"`
+	CIEnabled      bool                                 `json:"ciEnabled"`
+	BillingIntent  SharedProjectBillingIntent           `json:"billingIntent,omitempty"`
+	ExpectedHead   string                               `json:"expectedHead"`
+	TemplateID     string                               `json:"templateID"`
+	TemplateCommit string                               `json:"templateCommit"`
+	SetupPR        *models4datatug.GitHubProjectSetupPR `json:"setupPR,omitempty"`
+}
+
+type PendingGitHubProjectSetups struct {
+	Setups    []PendingGitHubProjectSetup `json:"setups"`
+	Truncated bool                        `json:"truncated"`
+}
+
+// ListPendingGitHubProjectSetups queries only records owned by actorID and
+// bounds both the provider work and the response size for lost-tab recovery.
+func (s *SharedProjectService) ListPendingGitHubProjectSetups(ctx context.Context, actorID string) (PendingGitHubProjectSetups, error) {
+	result := PendingGitHubProjectSetups{Setups: make([]PendingGitHubProjectSetup, 0)}
+	if s == nil || sharedProjectPortAbsent(s.db) || actorID == "" {
+		return result, ErrGitHubProjectInvalid
+	}
+	query := dal.From(dal.NewRootCollectionRef(models4datatug.GitHubProjectCreateOperationsCollection, "")).NewQuery().
+		WhereField("actorID", dal.Equal, actorID).
+		WhereField("status", dal.In, []string{models4datatug.GitHubProjectInitializing, models4datatug.GitHubProjectPendingMerge, models4datatug.GitHubProjectNeedsReview}).
+		OrderBy(dal.Ascending(dal.DocumentID())).Limit(maxPendingGitHubProjectSetups + 1).
+		SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithIncompleteKey(models4datatug.GitHubProjectCreateOperationsCollection, reflect.String, new(models4datatug.GitHubProjectCreateOperation))
+		})
+	reader, err := s.db.ExecuteQueryToRecordsReader(ctx, query)
+	if err != nil {
+		return result, ErrSharedProjectUnavailable
+	}
+	defer func() { _ = reader.Close() }()
+	operations := make([]*models4datatug.GitHubProjectCreateOperation, 0, maxPendingGitHubProjectSetups+1)
+	for {
+		row, readErr := reader.Next()
+		if errors.Is(readErr, dal.ErrNoMoreRecords) || errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return PendingGitHubProjectSetups{}, ErrSharedProjectUnavailable
+		}
+		op, ok := row.Data().(*models4datatug.GitHubProjectCreateOperation)
+		if !ok || op.Validate() != nil || op.ActorID != actorID || (op.Status != models4datatug.GitHubProjectInitializing && op.Status != models4datatug.GitHubProjectPendingMerge && op.Status != models4datatug.GitHubProjectNeedsReview) {
+			return PendingGitHubProjectSetups{}, ErrGitHubOutcomeUncertain
+		}
+		operations = append(operations, op)
+	}
+	for _, op := range operations {
+		receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(op.SpaceID, op.OperationID)
+		if err := s.db.Get(ctx, receiptRecord); err != nil || receipt.Validate() != nil || receipt.ActorID != actorID || receipt.GitHub == nil || receipt.RequestDigest != op.RequestDigest || receipt.ProjectID != op.ProjectID {
+			return PendingGitHubProjectSetups{}, ErrGitHubOutcomeUncertain
+		}
+		status := op.Status
+		entry := PendingGitHubProjectSetup{
+			OperationID: op.OperationID, Status: status, SpaceID: op.SpaceID, ProjectID: op.ProjectID,
+			Title: receipt.Title, RepositoryID: op.Binding.RepositoryID, Owner: op.Binding.Owner,
+			Name: op.Binding.Name, Folder: op.Binding.Folder, Branch: op.Binding.Branch,
+			CIEnabled: receipt.GitHub.CIEnabled, ExpectedHead: receipt.GitHub.ExpectedHead,
+			TemplateID: receipt.GitHub.TemplateID, TemplateCommit: receipt.GitHub.TemplateCommit,
+		}
+		if receipt.Product == BusinessProjectProductID {
+			entry.BillingIntent = BillingIntentSpaceBusiness
+		} else if receipt.Product == "datatug" {
+			entry.BillingIntent = BillingIntentPersonalPro
+		} else {
+			return PendingGitHubProjectSetups{}, ErrGitHubOutcomeUncertain
+		}
+		if op.SetupPR.Validate() == nil {
+			setup := op.SetupPR
+			entry.SetupPR = &setup
+		}
+		result.Setups = append(result.Setups, entry)
+		if len(result.Setups) > maxPendingGitHubProjectSetups {
+			result.Truncated = true
+			result.Setups = result.Setups[:maxPendingGitHubProjectSetups]
+			break
+		}
+	}
+	return result, nil
+}
 
 // GetGitHubProjectCreateStatus rechecks the PR using the freshly authorized
 // repository adapter. A project becomes ready only after the merge commit
@@ -140,7 +239,7 @@ func (s *SharedProjectService) GetGitHubProjectCreateStatus(ctx context.Context,
 			return result, err
 		}
 		result.Status = models4datatug.GitHubProjectClosedUnmerged
-	} else {
+	default:
 		result.Status = models4datatug.GitHubProjectPendingMerge
 	}
 	setup := op.SetupPR

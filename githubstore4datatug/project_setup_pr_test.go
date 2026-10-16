@@ -205,6 +205,54 @@ func TestCreateSetupPullRequestAcceptsAndProvesEntirePinnedTemplate(t *testing.T
 	}
 }
 
+func TestVerifySetupFilesOnBranchRequiresMergedAncestryAndCurrentProof(t *testing.T) {
+	fake := newSetupPRFake()
+	repository := &createRepository{client: fake}
+	scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+	setup, proof, err := repository.CreateSetupPullRequest(context.Background(), scope, "main", strings.Repeat("a", 40), "ancestry-op", "ancestry-marker", false, map[string][]byte{"demo/datatug-project.json": []byte("{}\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := strings.Repeat("d", 40)
+	fake.addCommit("main", merged, "merge setup", []string{setup.Commit})
+	if head, err := repository.VerifySetupFilesOnBranch(context.Background(), "main", merged, proof); err != nil || head != merged {
+		t.Fatalf("verified merged setup head=%q err=%v", head, err)
+	}
+	if _, err := repository.VerifySetupFilesOnBranch(context.Background(), "main", strings.Repeat("e", 40), proof); !errors.Is(err, facade4datatug.ErrGitHubSetupFilesMismatch) {
+		t.Fatalf("unrelated merge commit accepted: %v", err)
+	}
+	delete(fake.files, "demo/datatug-project.json")
+	corrupt := strings.Repeat("f", 40)
+	fake.addCommit("main", corrupt, "later edit removes manifest", []string{merged})
+	if _, err := repository.VerifySetupFilesOnBranch(context.Background(), "main", merged, proof); !errors.Is(err, facade4datatug.ErrGitHubSetupFilesMismatch) {
+		t.Fatalf("repaired ancestry with missing owned manifest accepted: %v", err)
+	}
+}
+
+func TestRequiresWorkflowMutationPlansOnlyCompatibleManagedWorkflow(t *testing.T) {
+	fake := newSetupPRFake()
+	repository := &createRepository{client: fake}
+	mutate, err := repository.RequiresWorkflowMutation(context.Background(), "main", "demo")
+	if err != nil || !mutate {
+		t.Fatalf("missing managed workflow plan=(%t, %v), want mutation", mutate, err)
+	}
+	workflowPath := setupWorkflowPath("demo")
+	fake.files[workflowPath] = []byte(setupWorkflow("demo", "main"))
+	fake.addCommit("main", strings.Repeat("c", 40), "add compatible workflow", []string{strings.Repeat("a", 40)})
+	mutate, err = repository.RequiresWorkflowMutation(context.Background(), "main", "demo")
+	if err != nil || mutate {
+		t.Fatalf("compatible workflow plan=(%t, %v), want reuse", mutate, err)
+	}
+	fake.files[workflowPath] = []byte("name: unrelated workflow\n")
+	fake.addCommit("main", strings.Repeat("d", 40), "replace managed workflow", []string{strings.Repeat("c", 40)})
+	if mutate, err = repository.RequiresWorkflowMutation(context.Background(), "main", "demo"); mutate || !errors.Is(err, facade4datatug.ErrGitHubProjectConflict) {
+		t.Fatalf("unrelated workflow plan=(%t, %v), want conflict", mutate, err)
+	}
+	if _, err = repository.RequiresWorkflowMutation(context.Background(), "${{ github.ref }}", "demo"); !errors.Is(err, facade4datatug.ErrGitHubProjectInvalid) {
+		t.Fatalf("unsafe base branch error=%v", err)
+	}
+}
+
 func btoi(value bool) int {
 	if value {
 		return 1
@@ -288,6 +336,27 @@ func TestCreateSetupPullRequestResumesAfterEmptyBranchCreation(t *testing.T) {
 	}
 	if pr.Number == 0 || f.refs[branch] == strings.Repeat("a", 40) {
 		t.Fatalf("branch recovery did not create setup commit: %+v", pr)
+	}
+}
+
+func TestCreateSetupPullRequestContinuesFrozenHeadAfterBaseAdvances(t *testing.T) {
+	f := newSetupPRFake()
+	oldHead := strings.Repeat("a", 40)
+	newHead := strings.Repeat("d", 40)
+	f.addCommit("main", newHead, "concurrent base change", []string{oldHead})
+	repo := &createRepository{client: f}
+	scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+	files := map[string][]byte{"demo/datatug-project.json": []byte("{}\n")}
+	first, _, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", oldHead, "op-base-advanced", "marker-base-advanced", false, files)
+	if err != nil {
+		t.Fatalf("create setup PR from admitted frozen head after base advanced: %v", err)
+	}
+	if len(f.prs) != 1 || first.Number == 0 {
+		t.Fatalf("expected one setup PR, got result=%+v prs=%d", first, len(f.prs))
+	}
+	replayed, _, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", oldHead, "op-base-advanced", "marker-base-advanced", false, files)
+	if err != nil || replayed.Number != first.Number || len(f.prs) != 1 {
+		t.Fatalf("same-operation retry did not recover the same PR: first=%+v replayed=%+v prs=%d err=%v", first, replayed, len(f.prs), err)
 	}
 }
 

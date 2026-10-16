@@ -21,6 +21,10 @@ func TestGitHubCredentialAndOAuthStateKeysArePrivateAndActorBound(t *testing.T) 
 	if credential.String() == otherCredential.String() {
 		t.Fatal("credential keys collide across Firebase users")
 	}
+	oauthCredential := NewGithubOAuthAppCredentialKey(uid)
+	if oauthCredential.Collection() != GithubOAuthAppCredentialsCollection || oauthCredential.ID != wantActorKey || oauthCredential.String() == credential.String() {
+		t.Fatalf("OAuth credential key = %q, want isolated private collection and UID digest", oauthCredential.String())
+	}
 
 	stateDigest := hex.EncodeToString(sha256Bytes([]byte("raw-oauth-state")))
 	state := NewGithubOAuthStateKey(uid, stateDigest)

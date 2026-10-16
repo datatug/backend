@@ -25,6 +25,7 @@ type blobReadClient interface {
 }
 
 var _ facade4datatug.GitHubSetupPullRequestRepository = (*createRepository)(nil)
+var _ facade4datatug.GitHubSetupRepairRepository = (*createRepository)(nil)
 
 func (r *createRepository) RequiresWorkflowMutation(ctx context.Context, base, folder string) (bool, error) {
 	if template4datatug.ValidateFolder(folder) != nil || strings.Contains(base, "${{") {
@@ -112,10 +113,10 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 	if commit == "" {
 		refHead, refErr := r.CurrentHead(ctx, branch)
 		if refErr != nil {
-			actual, baseErr := r.CurrentHead(ctx, base)
-			if baseErr != nil || actual != expectedHead {
-				return empty, nil, facade4datatug.ErrGitHubProjectConflict
-			}
+			// Admission already checked the selected branch before reserving quota.
+			// Continue this operation from its frozen expectedHead even if the base
+			// advanced afterward; the PR will surface any normal merge conflict.
+			// The setup branch is deterministic and never writes to the base branch.
 			if err := api.CreateBranchRef(ctx, branch, expectedHead); err != nil {
 				// The create may have succeeded while its response was lost. Recover
 				// the still-empty branch at the expected head, or our exact commit.

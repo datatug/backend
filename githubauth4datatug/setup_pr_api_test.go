@@ -71,3 +71,46 @@ func TestSetupPullRequestAPIUsesScopedRepositoryAndValidatesIdentity(t *testing.
 		})
 	}
 }
+
+func TestSetupBranchMutationRequiresWriteScopeAndExpectedHead(t *testing.T) {
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	var calls []string
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		calls = append(calls, request.Method+" "+request.URL.Path)
+		if request.Header.Get("Authorization") != "Bearer actor-token" {
+			t.Fatalf("branch mutation was not actor-scoped: %q", request.Header.Get("Authorization"))
+		}
+		if request.Method == http.MethodGet {
+			return jsonResponse(`{"ref":"refs/heads/setup/op","object":{"sha":"` + head + `"}}`), nil
+		}
+		if request.Method == http.MethodPost {
+			response := jsonResponse(`{}`)
+			response.StatusCode = http.StatusCreated
+			return response, nil
+		}
+		response := jsonResponse("")
+		response.StatusCode = http.StatusNoContent
+		return response, nil
+	})
+	repository := &AuthorizedGitHubRepository{
+		repository: GitHubRepository{ID: 41, Owner: "acme", Name: "demo"}, permission: RepositoryWrite,
+		client: &http.Client{Transport: bearerRoundTripper{base: transport, token: "actor-token"}},
+	}
+	if err := repository.CreateBranchRef(context.Background(), "setup/op", head); err != nil {
+		t.Fatalf("CreateBranchRef() error: %v", err)
+	}
+	if err := repository.DeleteBranchIfHead(context.Background(), "setup/op", head); err != nil {
+		t.Fatalf("DeleteBranchIfHead() error: %v", err)
+	}
+	if len(calls) != 3 || calls[0] != "POST /repos/acme/demo/git/refs" || calls[1] != "GET /repos/acme/demo/git/ref/heads/setup/op" || calls[2] != "DELETE /repos/acme/demo/git/refs/heads/setup/op" {
+		t.Fatalf("branch API calls = %v", calls)
+	}
+	readOnly := *repository
+	readOnly.permission = RepositoryRead
+	if err := readOnly.CreateBranchRef(context.Background(), "setup/op", head); !errors.Is(err, ErrGitHubPermissionDenied) {
+		t.Fatalf("read-only branch create error = %v", err)
+	}
+	if err := repository.DeleteBranchIfHead(context.Background(), "setup/op", strings.Repeat("b", 40)); !errors.Is(err, ErrGitHubRepositoryDenied) {
+		t.Fatalf("changed branch head delete error = %v", err)
+	}
+}

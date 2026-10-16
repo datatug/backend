@@ -31,6 +31,9 @@ type oauthModeUserClient struct {
 func (f oauthModeUserClient) CurrentUserScopes(context.Context) (GitHubActor, []string, error) {
 	return f.app.actor, append([]string(nil), f.scopes...), nil
 }
+func (f oauthModeUserClient) OAuthRepositories(context.Context) ([]GitHubRepository, error) {
+	return append([]GitHubRepository(nil), f.app.repositories...), nil
+}
 
 func TestOAuthAppModeUsesSubmitScopesAndNoInstallation(t *testing.T) {
 	ctx := context.Background()
@@ -44,9 +47,15 @@ func TestOAuthAppModeUsesSubmitScopesAndNoInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := RepositoryRef{ID: 91, Owner: "owner", Name: "repo"}
-	app := &oauthModeFakeApp{fakeOAuthApp: &fakeOAuthApp{actor: GitHubActor{ID: 5, Login: "alice"}, repositories: []GitHubRepository{{ID: ref.ID, Owner: ref.Owner, Name: ref.Name, NodeID: "R_abc", Permissions: GitHubRepositoryPermissions{Pull: true, Push: true}}}}, scopes: []string{"repo", "workflow"}}
+	app := &oauthModeFakeApp{fakeOAuthApp: &fakeOAuthApp{actor: GitHubActor{ID: 5, Login: "alice"}, repositories: []GitHubRepository{{ID: ref.ID, Owner: ref.Owner, Name: ref.Name, NodeID: "R_abc", Permissions: GitHubRepositoryPermissions{Pull: true, Push: true}, EffectivePermission: RepositoryWrite}}}, scopes: []string{"repo", "workflow"}}
 	provider := newProvider(store, app, nil, ProviderOptions{Now: func() time.Time { return now }})
 	provider.mode, provider.clientID = providerModeOAuthApp, "oauth-client"
+	if _, err := provider.BeginAuthorizationWithScopes(ctx, "firebase-user", []string{"repo"}); err != nil {
+		t.Fatalf("BeginAuthorizationWithScopes failed: %v", err)
+	}
+	if _, err := provider.BeginProjectAuthorization(ctx, "firebase-user", "operation-1", []string{"admin"}); err != ErrGitHubScopesDenied {
+		t.Fatalf("unsupported scope request=%v", err)
+	}
 	authURL, err := provider.BeginProjectAuthorization(ctx, "firebase-user", "operation-1", []string{"repo", "workflow"})
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +65,11 @@ func TestOAuthAppModeUsesSubmitScopesAndNoInstallation(t *testing.T) {
 		t.Fatalf("authorization URL=%q err=%v", authURL, err)
 	}
 	state := parsed.Query().Get("state")
+	provider.clientID = "different-client"
+	if err := provider.CompleteProjectAuthorization(ctx, "firebase-user", state, "code", "operation-1"); err != ErrOAuthStateInvalid {
+		t.Fatalf("cross-client state was accepted: %v", err)
+	}
+	provider.clientID = "oauth-client"
 	if err := provider.CompleteProjectAuthorization(ctx, "firebase-user", state, "code", "wrong-operation"); err != ErrOAuthStateInvalid {
 		t.Fatalf("wrong operation completion=%v", err)
 	}
@@ -67,6 +81,19 @@ func TestOAuthAppModeUsesSubmitScopesAndNoInstallation(t *testing.T) {
 	if err := provider.CompleteProjectAuthorization(ctx, "firebase-user", parsed.Query().Get("state"), "code", "operation-1"); err != nil {
 		t.Fatalf("OAuth App completion without installation: %v", err)
 	}
+
+	// A fresh connection that declines a requested workflow scope must not save
+	// the GitHub identity or silently continue with repository writes.
+	app.scopes = []string{"repo"}
+	deniedURL, err := provider.BeginProjectAuthorization(ctx, "firebase-user", "operation-2", []string{"repo", "workflow"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedState, _ := url.Parse(deniedURL)
+	if err := provider.CompleteProjectAuthorization(ctx, "firebase-user", deniedState.Query().Get("state"), "code", "operation-2"); err != ErrGitHubScopesDenied {
+		t.Fatalf("authorization missing submitted workflow scope=%v", err)
+	}
+	app.scopes = []string{"repo", "workflow"}
 	if _, err := provider.AuthorizeRepositoryWithScopes(ctx, "firebase-user", ref, RepositoryWrite, []string{"repo", "workflow"}); err != nil {
 		t.Fatalf("freshly scoped repo write without installation: %v", err)
 	}
@@ -78,5 +105,19 @@ func TestOAuthAppModeUsesSubmitScopesAndNoInstallation(t *testing.T) {
 	actor, scopes, err := provider.CurrentActorScopes(ctx, "firebase-user")
 	if err != nil || actor.ID != 5 || len(scopes) != 2 {
 		t.Fatalf("fresh scope check actor=%+v scopes=%v err=%v", actor, scopes, err)
+	}
+	app.scopes = []string{"repo"}
+	repositories, err := provider.ListRepositories(ctx, "firebase-user")
+	if err != nil || len(repositories) != 1 || repositories[0].EffectivePermission != RepositoryWrite {
+		t.Fatalf("repo-scoped picker result=%+v err=%v", repositories, err)
+	}
+	app.scopes = []string{"workflow"}
+	if repositories, err = provider.ListRepositories(ctx, "firebase-user"); err != ErrGitHubScopesDenied || repositories != nil {
+		t.Fatalf("repo picker without repo scope returned=%+v err=%v", repositories, err)
+	}
+	app.scopes = []string{"repo", "workflow"}
+	app.actor = GitHubActor{ID: 6, Login: "mallory"}
+	if _, _, err = provider.CurrentActorScopes(ctx, "firebase-user"); err != ErrGitHubActorMismatch {
+		t.Fatalf("fresh actor change was not rejected: %v", err)
 	}
 }
