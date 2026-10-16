@@ -100,11 +100,12 @@ func (s *SharedProjectService) ListPendingGitHubProjectSetups(ctx context.Contex
 			CIEnabled: receipt.GitHub.CIEnabled, ExpectedHead: receipt.GitHub.ExpectedHead,
 			TemplateID: receipt.GitHub.TemplateID, TemplateCommit: receipt.GitHub.TemplateCommit,
 		}
-		if receipt.Product == BusinessProjectProductID {
+		switch receipt.Product {
+		case BusinessProjectProductID:
 			entry.BillingIntent = BillingIntentSpaceBusiness
-		} else if receipt.Product == "datatug" {
+		case "datatug":
 			entry.BillingIntent = BillingIntentPersonalPro
-		} else {
+		default:
 			return PendingGitHubProjectSetups{}, ErrGitHubOutcomeUncertain
 		}
 		if op.SetupPR.Validate() == nil {
