@@ -4,6 +4,7 @@
 cover.out
 *.out
 *.test
+/.github/tools/firestore-emulator/node_modules/
 specscore.local.yaml
 **/.*.lifecycle-transaction.lock
 .specscore-lifecycle.lock
