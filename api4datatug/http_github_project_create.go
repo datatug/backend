@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
@@ -23,9 +24,12 @@ import (
 // AuthorizeRepository must freshly bind the Firebase UID to the current
 // GitHub user, selected installation, immutable repository and write grant.
 type GitHubProjectRouteOptions struct {
-	Service             *facade4datatug.SharedProjectService
-	Provider            *githubauth4datatug.Provider
-	AuthorizeRepository func(context.Context, string, int64, string, string) (facade4datatug.GitHubCreateRepository, error)
+	Service                       *facade4datatug.SharedProjectService
+	Provider                      *githubauth4datatug.Provider
+	ProviderSet                   githubauth4datatug.ProviderSet
+	AuthorizeRepository           func(context.Context, string, int64, string, string) (facade4datatug.GitHubCreateRepository, error)
+	AuthorizeRepositoryWithScopes func(context.Context, string, int64, string, string, []string) (facade4datatug.GitHubCreateRepository, error)
+	AuthorizeStatusRepository     func(context.Context, string, int64, string, string) (facade4datatug.GitHubCreateRepository, error)
 	// These package-private ports make the transport testable without exposing
 	// a production route option that could bypass the dedicated GitHub App.
 	serviceOverride         githubProjectService
@@ -35,6 +39,7 @@ type GitHubProjectRouteOptions struct {
 
 type githubProjectService interface {
 	CreateGitHubProject(context.Context, facade4datatug.GitHubProjectCreateCommand, facade4datatug.GitHubCreateRepository) (facade4datatug.GitHubProjectCreateResult, error)
+	GetGitHubProjectCreateStatus(context.Context, string, string, facade4datatug.GitHubCreateRepository) (facade4datatug.GitHubProjectCreateStatus, error)
 	ResolveGitHubProject(context.Context, string, int64, string, string, string) (facade4datatug.GitHubProjectAccess, error)
 	ReadGitHubProjectAIEligibility(context.Context, string, int64, string, string, string) (facade4datatug.ProjectAIEligibility, error)
 	AuthorizeGitHubProjectWrite(context.Context, string, int64, string, string, string) (facade4datatug.GitHubProjectAccess, error)
@@ -54,16 +59,41 @@ type githubProjectProvider interface {
 	ResolveRepositoryByName(context.Context, string, string, string) (githubauth4datatug.GitHubRepository, error)
 	AuthorizeReadRepository(context.Context, string, githubauth4datatug.RepositoryRef) (githubProjectReadRepository, error)
 }
-type githubProjectProviderAdapter struct{ provider *githubauth4datatug.Provider }
+type githubProjectProviderAdapter struct {
+	provider    *githubauth4datatug.Provider
+	providerSet *githubauth4datatug.ProviderSet
+}
+
+func (a githubProjectProviderAdapter) selectProvider(ctx context.Context, uid string) (*githubauth4datatug.Provider, error) {
+	if a.providerSet != nil {
+		return a.providerSet.ForUser(ctx, uid)
+	}
+	if a.provider == nil {
+		return nil, githubauth4datatug.ErrCredentialMissing
+	}
+	return a.provider, nil
+}
 
 func (a githubProjectProviderAdapter) ListRepositories(ctx context.Context, uid string) ([]githubauth4datatug.GitHubRepository, error) {
-	return a.provider.ListRepositories(ctx, uid)
+	p, err := a.selectProvider(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	return p.ListRepositories(ctx, uid)
 }
 func (a githubProjectProviderAdapter) ResolveRepositoryByName(ctx context.Context, uid, owner, name string) (githubauth4datatug.GitHubRepository, error) {
-	return a.provider.ResolveRepositoryByName(ctx, uid, owner, name)
+	p, err := a.selectProvider(ctx, uid)
+	if err != nil {
+		return githubauth4datatug.GitHubRepository{}, err
+	}
+	return p.ResolveRepositoryByName(ctx, uid, owner, name)
 }
 func (a githubProjectProviderAdapter) AuthorizeReadRepository(ctx context.Context, uid string, ref githubauth4datatug.RepositoryRef) (githubProjectReadRepository, error) {
-	return a.provider.AuthorizeRepository(ctx, uid, ref, githubauth4datatug.RepositoryRead)
+	p, err := a.selectProvider(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	return p.AuthorizeRepository(ctx, uid, ref, githubauth4datatug.RepositoryRead)
 }
 
 func (o GitHubProjectRouteOptions) service() githubProjectService {
@@ -79,6 +109,10 @@ func (o GitHubProjectRouteOptions) provider() githubProjectProvider {
 	if o.providerOverride != nil {
 		return o.providerOverride
 	}
+	if o.ProviderSet.GitHubApp != nil || o.ProviderSet.OAuthApp != nil {
+		providerSet := o.ProviderSet
+		return githubProjectProviderAdapter{providerSet: &providerSet}
+	}
 	if o.Provider != nil {
 		return githubProjectProviderAdapter{provider: o.Provider}
 	}
@@ -88,7 +122,15 @@ func (o GitHubProjectRouteOptions) queryRepository(ctx context.Context, uid stri
 	if o.queryRepositoryOverride != nil {
 		return o.queryRepositoryOverride(ctx, uid, id, owner, name)
 	}
-	return githubstore4datatug.AuthorizeQueryRepository(ctx, o.Provider, uid, id, owner, name)
+	provider := o.Provider
+	if o.ProviderSet.GitHubApp != nil || o.ProviderSet.OAuthApp != nil {
+		selected, err := o.ProviderSet.ForUser(ctx, uid)
+		if err != nil {
+			return nil, err
+		}
+		provider = selected
+	}
+	return githubstore4datatug.AuthorizeQueryRepository(ctx, provider, uid, id, owner, name)
 }
 
 func httpPostCreateProjectByStore(ids facade4datatug.IDGenerator, github GitHubProjectRouteOptions) http.HandlerFunc {
@@ -106,8 +148,9 @@ func httpPostCreateProjectByStore(ids facade4datatug.IDGenerator, github GitHubP
 type CreateGitHubProjectRequest struct {
 	Title         string                                    `json:"title"`
 	SpaceID       string                                    `json:"spaceID"`
-	OperationID   string                                    `json:"operationId"`
+	OperationID   string                                    `json:"operationID"`
 	BillingIntent facade4datatug.SharedProjectBillingIntent `json:"billingIntent,omitempty"`
+	CIEnabled     *bool                                     `json:"ciEnabled,omitempty"`
 	GitHub        struct {
 		RepositoryID       int64  `json:"repositoryID"`
 		Owner              string `json:"owner"`
@@ -126,6 +169,18 @@ type CreateGitHubProjectRequest struct {
 // must never silently discard richer client metadata before computing a
 // request digest or writing to GitHub.
 func (v *CreateGitHubProjectRequest) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	if _, old := members["operationId"]; old {
+		if _, current := members["operationID"]; current {
+			return validation.NewErrBadRequestFieldValue("operationID", "must be specified once")
+		}
+		members["operationID"] = members["operationId"]
+		delete(members, "operationId")
+		data, _ = json.Marshal(members)
+	}
 	type raw CreateGitHubProjectRequest
 	var parsed raw
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -150,7 +205,7 @@ func (v CreateGitHubProjectRequest) Validate() error {
 func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if options.service() == nil || options.AuthorizeRepository == nil {
+		if options.service() == nil || (options.AuthorizeRepository == nil && options.AuthorizeRepositoryWithScopes == nil) {
 			sharedProjectError(w, http.StatusServiceUnavailable, "github_unavailable")
 			return
 		}
@@ -168,11 +223,44 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 			return
 		}
 		actorID := ctx.User().GetUserID()
-		repo, err := options.AuthorizeRepository(ctx, actorID, request.GitHub.RepositoryID, request.GitHub.Owner, request.GitHub.Name)
+		ciEnabled := true
+		if request.CIEnabled != nil {
+			ciEnabled = *request.CIEnabled
+		}
+		var repo facade4datatug.GitHubCreateRepository
+		if options.AuthorizeRepositoryWithScopes != nil {
+			repo, err = options.AuthorizeRepositoryWithScopes(ctx, actorID, request.GitHub.RepositoryID, request.GitHub.Owner, request.GitHub.Name, []string{"repo"})
+		} else {
+			repo, err = options.AuthorizeRepository(ctx, actorID, request.GitHub.RepositoryID, request.GitHub.Owner, request.GitHub.Name)
+		}
 		if err != nil {
 			status, code := githubAuthorizationStatus(err)
 			sharedProjectError(w, status, code)
 			return
+		}
+		if ciEnabled && options.AuthorizeRepositoryWithScopes != nil {
+			if preflight, ok := repo.(interface {
+				RequiresWorkflowMutation(context.Context, string, string) (bool, error)
+			}); ok {
+				required, preflightErr := preflight.RequiresWorkflowMutation(ctx, request.GitHub.Branch, request.GitHub.Folder)
+				if preflightErr != nil {
+					if errors.Is(preflightErr, facade4datatug.ErrGitHubProjectConflict) {
+						sharedProjectError(w, http.StatusConflict, "workflow_conflict")
+						return
+					}
+					status, code := githubAuthorizationStatus(preflightErr)
+					sharedProjectError(w, status, code)
+					return
+				}
+				if required {
+					repo, err = options.AuthorizeRepositoryWithScopes(ctx, actorID, request.GitHub.RepositoryID, request.GitHub.Owner, request.GitHub.Name, []string{"repo", "workflow"})
+					if err != nil {
+						status, code := githubAuthorizationStatus(err)
+						sharedProjectError(w, status, code)
+						return
+					}
+				}
+			}
 		}
 		command := facade4datatug.GitHubProjectCreateCommand{
 			ActorID: actorID, SpaceID: request.SpaceID, OperationID: request.OperationID, Title: request.Title,
@@ -183,6 +271,7 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 					Folder: request.GitHub.Folder, Branch: request.GitHub.Branch,
 				},
 				ExpectedHead: request.GitHub.ExpectedBranchHead, TemplateID: request.Template.ID, TemplateCommit: request.Template.Commit,
+				CIEnabled: ciEnabled,
 			},
 		}
 		response, err := options.service().CreateGitHubProject(ctx, command, repo)
@@ -204,5 +293,49 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(response)
+	}
+}
+
+func httpGetGitHubProjectCreateStatus(options GitHubProjectRouteOptions) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if options.service() == nil || options.AuthorizeStatusRepository == nil {
+			sharedProjectError(w, http.StatusServiceUnavailable, "github_unavailable")
+			return
+		}
+		operationID, owner, name := r.URL.Query().Get("operationID"), r.URL.Query().Get("owner"), r.URL.Query().Get("name")
+		repositoryID, err := strconv.ParseInt(r.URL.Query().Get("repositoryID"), 10, 64)
+		if operationID == "" || owner == "" || name == "" || err != nil || repositoryID <= 0 {
+			sharedProjectError(w, http.StatusBadRequest, "invalid")
+			return
+		}
+		ctx, err := verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+		if err != nil {
+			return
+		}
+		if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" {
+			sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		uid := ctx.User().GetUserID()
+		repo, err := options.AuthorizeStatusRepository(ctx, uid, repositoryID, owner, name)
+		if err != nil {
+			status, code := githubAuthorizationStatus(err)
+			sharedProjectError(w, status, code)
+			return
+		}
+		result, err := options.service().GetGitHubProjectCreateStatus(ctx, uid, operationID, repo)
+		if err != nil {
+			status, code := http.StatusServiceUnavailable, "github_unavailable"
+			if errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized) {
+				status, code = http.StatusForbidden, "unauthorized"
+			} else if errors.Is(err, facade4datatug.ErrGitHubProjectInvalid) {
+				status, code = http.StatusNotFound, "not_found"
+			}
+			sharedProjectError(w, status, code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(result)
 	}
 }

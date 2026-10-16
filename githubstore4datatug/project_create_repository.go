@@ -35,10 +35,25 @@ var _ facade4datatug.GitHubCreateRepository = (*createRepository)(nil)
 // dedicated DataTug App provider rechecks the current Firebase UID, GitHub
 // actor, installation, repository identity and effective user write grant.
 func AuthorizeCreateRepository(ctx context.Context, provider *githubauth4datatug.Provider, firebaseUID string, repositoryID int64, owner, name string) (facade4datatug.GitHubCreateRepository, error) {
+	return AuthorizeCreateRepositoryWithScopes(ctx, provider, firebaseUID, repositoryID, owner, name, []string{"repo"})
+}
+
+func AuthorizeCreateRepositoryWithScopes(ctx context.Context, provider *githubauth4datatug.Provider, firebaseUID string, repositoryID int64, owner, name string, scopes []string) (facade4datatug.GitHubCreateRepository, error) {
 	if provider == nil {
 		return nil, githubauth4datatug.ErrGitHubAppNotConfigured
 	}
-	client, err := provider.AuthorizeRepository(ctx, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryWrite)
+	client, err := provider.AuthorizeRepositoryWithScopes(ctx, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryWrite, scopes)
+	if err != nil {
+		return nil, err
+	}
+	return &createRepository{client: client}, nil
+}
+
+func AuthorizeProjectStatusRepository(ctx context.Context, provider *githubauth4datatug.Provider, firebaseUID string, repositoryID int64, owner, name string) (facade4datatug.GitHubCreateRepository, error) {
+	if provider == nil {
+		return nil, githubauth4datatug.ErrGitHubAppNotConfigured
+	}
+	client, err := provider.AuthorizeRepository(ctx, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryRead)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +98,7 @@ func (r *createRepository) EnsureFolderEmpty(ctx context.Context, head, folder s
 }
 
 func (r *createRepository) CreateFilesCommit(ctx context.Context, branch, expectedHead, message string, files map[string][]byte) (string, error) {
-	if len(files) == 0 || len(files) > template4datatug.DemoProjectFileCount {
+	if len(files) == 0 || len(files) > template4datatug.DemoProjectFileCount+2 {
 		return "", ErrGitHubCreateProof
 	}
 	paths := make([]string, 0, len(files))
@@ -153,7 +168,7 @@ func (r *createRepository) verifyCommitFiles(ctx context.Context, commit githuba
 	for name := range files {
 		at := strings.IndexByte(name, '/')
 		if at < 1 {
-			return ErrGitHubCreateProof
+			continue
 		}
 		if folder == "" {
 			folder = name[:at]
@@ -175,11 +190,18 @@ func (r *createRepository) verifyCommitFiles(ctx context.Context, commit githuba
 	prefix := folder + "/"
 	verified := make(map[string]bool, len(files))
 	for _, entry := range tree {
-		if !strings.HasPrefix(entry.Path, prefix) || entry.Type == "tree" {
+		content, expected := files[entry.Path]
+		inProject := strings.HasPrefix(entry.Path, prefix)
+		if entry.Type == "tree" {
 			continue
 		}
-		content, expected := files[entry.Path]
-		if !expected || entry.Type != "blob" || entry.Mode != "100644" || entry.Size != int64(len(content)) || !gitBlobOIDMatches(entry.OID, content) {
+		if inProject && !expected {
+			return ErrGitHubCreateProof
+		}
+		if !expected {
+			continue
+		}
+		if entry.Type != "blob" || entry.Mode != "100644" || entry.Size != int64(len(content)) || !gitBlobOIDMatches(entry.OID, content) {
 			return ErrGitHubCreateProof
 		}
 		verified[entry.Path] = true

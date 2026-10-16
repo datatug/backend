@@ -37,6 +37,15 @@ type GitHubCreateRepository interface {
 	FindCommitByMarker(context.Context, string, string, string, map[string][]byte) (string, error)
 }
 
+// GitHubSetupPullRequestRepository is the production setup flow. It creates
+// an operation-bound branch and PR without modifying the selected base branch.
+type GitHubSetupPullRequestRepository interface {
+	RequiresWorkflowMutation(context.Context, string, string) (bool, error)
+	CreateSetupPullRequest(context.Context, GitHubCreateRepositoryScope, string, string, string, string, bool, map[string][]byte) (models4datatug.GitHubProjectSetupPR, map[string][]byte, error)
+	ReadSetupPullRequest(context.Context, models4datatug.GitHubProjectSetupPR) (string, bool, string, error)
+	VerifySetupFiles(context.Context, string, map[string][]byte) error
+}
+
 type GitHubCreateRepositoryScope struct {
 	ActorID, Owner, Name, Permission string
 	RepositoryID                     int64
@@ -59,22 +68,27 @@ func (c GitHubProjectCreateCommand) Validate() error {
 }
 
 type GitHubProjectCreateResult struct {
-	ID              string `json:"id"`
-	Storage         string `json:"storage"`
-	Project         string `json:"project"`
-	SpaceID         string `json:"spaceID"`
-	SharedProjectID string `json:"sharedProjectID"`
-	Branch          string `json:"branch"`
-	BranchHead      string `json:"branchHead"`
-	Revision        string `json:"revision"`
-	TemplateID      string `json:"templateID"`
-	TemplateCommit  string `json:"templateCommit"`
+	OperationID     string                               `json:"operationID"`
+	ID              string                               `json:"id"`
+	Storage         string                               `json:"storage"`
+	Project         string                               `json:"project"`
+	SpaceID         string                               `json:"spaceID"`
+	SharedProjectID string                               `json:"sharedProjectID"`
+	Branch          string                               `json:"branch"`
+	BranchHead      string                               `json:"branchHead"`
+	Revision        string                               `json:"revision"`
+	TemplateID      string                               `json:"templateID"`
+	TemplateCommit  string                               `json:"templateCommit"`
+	Status          string                               `json:"status"`
+	SetupPR         *models4datatug.GitHubProjectSetupPR `json:"setupPR,omitempty"`
 }
 
 type githubCreateReservation struct {
 	projectID string
 	createdAt time.Time
 	readyHead string
+	setupPR   *models4datatug.GitHubProjectSetupPR
+	status    string
 }
 
 // CreateGitHubProject reserves paid shared-project capacity and owner linkage
@@ -152,11 +166,32 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	if reserved.readyHead != "" {
 		return githubCreateResult(command, reserved.projectID, reserved.readyHead), nil
 	}
+	if reserved.setupPR != nil && reserved.status == models4datatug.GitHubProjectClosedUnmerged {
+		result := githubCreatePendingResult(command, reserved.projectID, *reserved.setupPR)
+		result.Status = models4datatug.GitHubProjectClosedUnmerged
+		return result, nil
+	}
 	files, err := template4datatug.CloneDemoProject(binding.Folder, reserved.projectID, command.Title, reserved.createdAt)
 	if err != nil {
 		return zero, err
 	}
 	marker := githubCreateMarker(command.ActorID, command.OperationID, digest)
+	if prRepo, ok := repo.(GitHubSetupPullRequestRepository); ok {
+		if reserved.setupPR != nil {
+			return githubCreatePendingResult(command, reserved.projectID, *reserved.setupPR), nil
+		}
+		setupPR, setupFiles, err := prRepo.CreateSetupPullRequest(ctx, scope, binding.Branch, command.Source.ExpectedHead, command.OperationID, marker, command.Source.CIEnabled, files)
+		if err != nil {
+			return zero, ErrGitHubOutcomeUncertain
+		}
+		if setupPR.Validate() != nil || setupPR.RepositoryID != binding.RepositoryID {
+			return zero, ErrGitHubOutcomeUncertain
+		}
+		if err := s.markGitHubCreatePending(ctx, command, createBinding, reserved.projectID, setupPR, setupFiles); err != nil {
+			return zero, ErrGitHubOutcomeUncertain
+		}
+		return githubCreatePendingResult(command, reserved.projectID, setupPR), nil
+	}
 	committedHead, err := repo.FindCommitByMarker(ctx, binding.Branch, command.Source.ExpectedHead, marker, files)
 	if err != nil {
 		return zero, ErrGitHubOutcomeUncertain
@@ -185,18 +220,39 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	return githubCreateResult(command, reserved.projectID, committedHead), nil
 }
 
+func githubCreatePendingResult(c GitHubProjectCreateCommand, projectID string, setupPR models4datatug.GitHubProjectSetupPR) GitHubProjectCreateResult {
+	result := githubCreateResult(c, projectID, setupPR.Commit)
+	result.Status = models4datatug.GitHubProjectPendingMerge
+	result.SetupPR = &setupPR
+	return result
+}
+
 func githubCreateMarker(actorID, operationID, digest string) string {
 	b, _ := json.Marshal([4]string{"github-project-create/1", actorID, operationID, digest})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
+func githubSetupFilesDigest(files map[string][]byte) string {
+	if len(files) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(files)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func githubCreateResult(c GitHubProjectCreateCommand, projectID, committedHead string) GitHubProjectCreateResult {
 	externalID := models4datatug.NewGithubProjectID(c.Source.Binding.Owner, c.Source.Binding.Name, c.Source.Binding.Folder)
 	return GitHubProjectCreateResult{
-		ID: externalID, Storage: models4datatug.GithubStoreID, Project: externalID, SpaceID: c.SpaceID,
+		OperationID: c.OperationID,
+		ID:          externalID, Storage: models4datatug.GithubStoreID, Project: externalID, SpaceID: c.SpaceID,
 		SharedProjectID: projectID, Branch: c.Source.Binding.Branch, BranchHead: committedHead,
 		Revision: committedHead, TemplateID: c.Source.TemplateID, TemplateCommit: c.Source.TemplateCommit,
+		Status: models4datatug.GitHubProjectReady,
 	}
 }
 
@@ -276,7 +332,11 @@ func (s *SharedProjectService) reserveGitHubCreate(ctx context.Context, activati
 			if err := s.applyExplicitCreateActivation(activationCtx, txCtx, tx, binding, observedAt); err != nil {
 				return err
 			}
-			result = githubCreateReservation{projectID: op.ProjectID, createdAt: op.CreatedAt, readyHead: op.CommittedHead}
+			result = githubCreateReservation{projectID: op.ProjectID, createdAt: op.CreatedAt, readyHead: op.CommittedHead, status: op.Status}
+			if op.SetupPR.Validate() == nil {
+				setup := op.SetupPR
+				result.setupPR = &setup
+			}
 			return nil
 		}
 		if idErr != nil {
@@ -358,27 +418,61 @@ func (s *SharedProjectService) reserveGitHubCreate(ctx context.Context, activati
 	return result, err
 }
 
+func (s *SharedProjectService) markGitHubCreatePending(ctx context.Context, command GitHubProjectCreateCommand, binding SharedProjectCreateBinding, projectID string, setupPR models4datatug.GitHubProjectSetupPR, setupFiles map[string][]byte) error {
+	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord(command.ActorID, command.OperationID)
+		if err := tx.Get(txCtx, opRecord); err != nil || op.Match(command.ActorID, command.OperationID, command.SpaceID, binding.RequestDigest) != nil || op.ProjectID != projectID {
+			return fmt.Errorf("operation mismatch during finalization: %w", ErrGitHubProjectConflict)
+		}
+		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, projectID)
+		if err := tx.Get(txCtx, projectRecord); err != nil || project.Status != models4datatug.GitHubProjectInitializing {
+			return fmt.Errorf("project mismatch during finalization: %w", ErrGitHubProjectConflict)
+		}
+		locatorRecord, locator := models4datatug.NewGitHubProjectLocatorRecord(command.Source.Binding.RepositoryID, command.Source.Binding.Folder)
+		if err := tx.Get(txCtx, locatorRecord); err != nil || locator.Status != models4datatug.GitHubProjectInitializing {
+			return fmt.Errorf("locator mismatch during finalization: %w", ErrGitHubProjectConflict)
+		}
+		if op.Status == models4datatug.GitHubProjectPendingMerge && op.SetupPR == setupPR {
+			return nil
+		}
+		if op.Status != models4datatug.GitHubProjectInitializing || setupPR.Validate() != nil {
+			return fmt.Errorf("receipt mismatch during finalization: %w", ErrGitHubProjectConflict)
+		}
+		setupDigest := githubSetupFilesDigest(setupFiles)
+		if setupDigest == "" {
+			return fmt.Errorf("admission mismatch during finalization: %w", ErrGitHubProjectConflict)
+		}
+		if err := tx.Update(txCtx, opRecord.Key(), []update.Update{update.ByFieldPath([]string{"status"}, models4datatug.GitHubProjectPendingMerge), update.ByFieldPath([]string{"setupPR"}, setupPR), update.ByFieldPath([]string{"setupFiles"}, setupFiles), update.ByFieldPath([]string{"setupDigest"}, setupDigest)}); err != nil {
+			return err
+		}
+		if err := tx.Update(txCtx, projectRecord.Key(), []update.Update{update.ByFieldPath([]string{"status"}, models4datatug.GitHubProjectPendingMerge)}); err != nil {
+			return err
+		}
+		return tx.Update(txCtx, locatorRecord.Key(), []update.Update{update.ByFieldPath([]string{"status"}, models4datatug.GitHubProjectPendingMerge)})
+	})
+}
+
 func (s *SharedProjectService) finishGitHubCreate(ctx context.Context, command GitHubProjectCreateCommand, binding SharedProjectCreateBinding, projectID, committedHead string) error {
 	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord(command.ActorID, command.OperationID)
 		if err := tx.Get(txCtx, opRecord); err != nil || op.Match(command.ActorID, command.OperationID, command.SpaceID, binding.RequestDigest) != nil || op.ProjectID != projectID {
-			return ErrGitHubProjectConflict
+			return fmt.Errorf("operation mismatch finalizing: %w", ErrGitHubProjectConflict)
 		}
 		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, projectID)
 		if err := tx.Get(txCtx, projectRecord); err != nil || project.GitHub == nil || *project.GitHub != command.Source.Binding || project.Storage != models4datatug.GithubStoreID {
-			return ErrGitHubProjectConflict
+			return fmt.Errorf("project mismatch finalizing: %w", ErrGitHubProjectConflict)
 		}
 		locatorRecord, locator := models4datatug.NewGitHubProjectLocatorRecord(command.Source.Binding.RepositoryID, command.Source.Binding.Folder)
 		if err := tx.Get(txCtx, locatorRecord); err != nil || locator.Validate() != nil || locator.SpaceID != command.SpaceID || locator.ProjectID != projectID {
-			return ErrGitHubProjectConflict
+			return fmt.Errorf("locator mismatch finalizing: %w", ErrGitHubProjectConflict)
 		}
 		receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(command.SpaceID, command.OperationID)
 		if err := tx.Get(txCtx, receiptRecord); err != nil || receipt.Validate() != nil || receipt.RequestDigest != binding.RequestDigest || receipt.ProjectID != projectID {
-			return ErrGitHubProjectConflict
+			return fmt.Errorf("receipt mismatch finalizing: %w", ErrGitHubProjectConflict)
 		}
 		admissionRecord, admission := models4datatug.NewProjectAdmissionRecord(command.SpaceID, projectID)
 		if err := tx.Get(txCtx, admissionRecord); err != nil || admission.Validate() != nil || admission.RequestDigest != binding.RequestDigest || admission.ProjectID != projectID {
-			return ErrGitHubProjectConflict
+			return fmt.Errorf("admission mismatch finalizing: %w", ErrGitHubProjectConflict)
 		}
 		userIndexRecord, userIndex, indexExists, err := readProjectIndex(txCtx, tx, command.ActorID)
 		if err != nil {
@@ -390,8 +484,8 @@ func (s *SharedProjectService) finishGitHubCreate(ctx context.Context, command G
 			}
 			return nil
 		}
-		if op.Status != models4datatug.GitHubProjectInitializing || project.Status != models4datatug.GitHubProjectInitializing || locator.Status != models4datatug.GitHubProjectInitializing || op.CommittedHead != "" {
-			return ErrGitHubProjectConflict
+		if (op.Status != models4datatug.GitHubProjectInitializing && op.Status != models4datatug.GitHubProjectPendingMerge) || project.Status != op.Status || locator.Status != op.Status || op.CommittedHead != "" {
+			return fmt.Errorf("final state mismatch op=%s project=%s locator=%s head=%q: %w", op.Status, project.Status, locator.Status, op.CommittedHead, ErrGitHubProjectConflict)
 		}
 		if err := tx.Update(txCtx, opRecord.Key(), []update.Update{
 			update.ByFieldPath([]string{"status"}, models4datatug.GitHubProjectReady),

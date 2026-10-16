@@ -196,6 +196,9 @@ func (s *routeService) CreateGitHubProject(_ context.Context, command facade4dat
 	}
 	return facade4datatug.GitHubProjectCreateResult{ID: "repo@owner@datatug", Project: "repo@owner@datatug", Storage: "github.com"}, nil
 }
+func (s *routeService) GetGitHubProjectCreateStatus(context.Context, string, string, facade4datatug.GitHubCreateRepository) (facade4datatug.GitHubProjectCreateStatus, error) {
+	return facade4datatug.GitHubProjectCreateStatus{}, nil
+}
 
 type routeCreateRepo struct{}
 

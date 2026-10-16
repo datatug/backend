@@ -26,9 +26,10 @@ const (
 )
 
 type GitHubAppClient struct {
-	config     GitHubAppConfig
-	httpClient *http.Client
-	now        func() time.Time
+	config       GitHubAppConfig
+	httpClient   *http.Client
+	now          func() time.Time
+	oauthAppMode bool
 }
 
 func NewGitHubAppClient(config GitHubAppConfig, client *http.Client) (*GitHubAppClient, error) {
@@ -114,10 +115,25 @@ func (c *GitHubAppClient) exchange(ctx context.Context, form url.Values) (OAuthT
 		Error                 string `json:"error"`
 	}
 	maxSeconds := int64((1<<63 - 1) / int64(time.Second))
-	if json.Unmarshal(body, &wire) != nil || wire.Error != "" || wire.ExpiresIn <= 0 || wire.RefreshTokenExpiresIn <= 0 || wire.ExpiresIn > maxSeconds || wire.RefreshTokenExpiresIn > maxSeconds {
+	if json.Unmarshal(body, &wire) != nil || wire.Error != "" || wire.AccessToken == "" || (wire.ExpiresIn > maxSeconds) || (wire.RefreshTokenExpiresIn > maxSeconds) {
 		return OAuthTokens{}, ErrReauthorizationRequired
 	}
 	now := c.now()
+	if c.oauthAppMode {
+		if wire.RefreshToken == "" {
+			if wire.ExpiresIn != 0 || wire.RefreshTokenExpiresIn != 0 {
+				return OAuthTokens{}, ErrReauthorizationRequired
+			}
+			return newOAuthAppTokens(wire.AccessToken, "", time.Time{}, time.Time{})
+		}
+		if wire.ExpiresIn <= 0 || wire.RefreshTokenExpiresIn <= 0 {
+			return OAuthTokens{}, ErrReauthorizationRequired
+		}
+		return newOAuthAppTokens(wire.AccessToken, wire.RefreshToken, now.Add(time.Duration(wire.ExpiresIn)*time.Second), now.Add(time.Duration(wire.RefreshTokenExpiresIn)*time.Second))
+	}
+	if wire.ExpiresIn <= 0 || wire.RefreshTokenExpiresIn <= 0 {
+		return OAuthTokens{}, ErrReauthorizationRequired
+	}
 	tokens, err := newOAuthTokens(
 		wire.AccessToken,
 		wire.RefreshToken,
@@ -128,6 +144,62 @@ func (c *GitHubAppClient) exchange(ctx context.Context, form url.Values) (OAuthT
 		return OAuthTokens{}, ErrReauthorizationRequired
 	}
 	return tokens, nil
+}
+
+// GitHubOAuthAppClient uses the existing DataTug OAuth App identity. It does
+// not depend on a GitHub App installation and requests classic repo+workflow
+// scopes together at the create-submit consent step.
+type GitHubOAuthAppClient struct {
+	config GitHubOAuthAppConfig
+	inner  *GitHubAppClient
+}
+
+func NewGitHubOAuthAppClient(config GitHubOAuthAppConfig, client *http.Client) (*GitHubOAuthAppClient, error) {
+	if strings.TrimSpace(config.ClientID) == "" || strings.TrimSpace(config.ClientSecret) == "" || !validCallbackURL(config.CallbackURL) {
+		return nil, ErrGitHubOAuthAppNotConfigured
+	}
+	inner, err := NewGitHubAppClient(GitHubAppConfig{AppID: DataTugGitHubAppID, ClientID: config.ClientID, ClientSecret: config.ClientSecret, CallbackURL: config.CallbackURL}, client)
+	if err != nil {
+		return nil, err
+	}
+	inner.oauthAppMode = true
+	return &GitHubOAuthAppClient{config: config, inner: inner}, nil
+}
+
+func (c *GitHubOAuthAppClient) AuthorizationURL(state, challenge string, repositoryID int64) (string, error) {
+	return c.AuthorizationURLWithScopes(state, challenge, repositoryID, []string{"repo", "workflow"})
+}
+func (c *GitHubOAuthAppClient) AuthorizationURLWithScopes(state, challenge string, repositoryID int64, scopes []string) (string, error) {
+	if repositoryID != 0 {
+		return "", ErrGitHubOAuthAppNotConfigured
+	}
+	if !validOAuthScopes(scopes) {
+		return "", ErrGitHubScopesDenied
+	}
+	raw, err := c.inner.AuthorizationURL(state, challenge, 0)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", ErrGitHubOAuthAppNotConfigured
+	}
+	q := u.Query()
+	q.Set("scope", strings.Join(scopes, " "))
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+func (c *GitHubOAuthAppClient) Exchange(ctx context.Context, code, verifier string) (OAuthTokens, error) {
+	return c.inner.Exchange(ctx, code, verifier)
+}
+func (c *GitHubOAuthAppClient) Refresh(ctx context.Context, token string) (OAuthTokens, error) {
+	return c.inner.Refresh(ctx, token)
+}
+func (c *GitHubOAuthAppClient) UserClient(tokens OAuthTokens) repositoryUserClient {
+	return c.inner.UserClient(tokens)
+}
+func (c *GitHubOAuthAppClient) ScopedHTTPClient(tokens OAuthTokens, repo RepositoryRef, nodeID string, operation RepositoryOperation) *http.Client {
+	return c.inner.ScopedHTTPClient(tokens, repo, nodeID, operation)
 }
 
 func (c *GitHubAppClient) UserClient(tokens OAuthTokens) repositoryUserClient {
@@ -159,14 +231,44 @@ type githubUserClient struct {
 }
 
 func (c *githubUserClient) CurrentUser(ctx context.Context) (GitHubActor, error) {
+	actor, _, err := c.CurrentUserScopes(ctx)
+	return actor, err
+}
+
+// CurrentUserScopes returns actor identity and authoritative granted classic
+// scopes from the same fresh api.github.com/user response.
+func (c *githubUserClient) CurrentUserScopes(ctx context.Context) (GitHubActor, []string, error) {
 	var wire struct {
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
 	}
-	if err := c.get(ctx, "/user", &wire); err != nil || wire.ID <= 0 || strings.TrimSpace(wire.Login) == "" {
-		return GitHubActor{}, ErrGitHubActorMismatch
+	u, _ := url.Parse(githubAPIURL + "/user")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return GitHubActor{}, nil, ErrGitHubActorMismatch
 	}
-	return GitHubActor{ID: wire.ID, Login: wire.Login}, nil
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
+	req.Header.Set("Authorization", "Bearer "+c.accessToken)
+	resp, err := doWithoutRedirects(c.client, req)
+	if err != nil {
+		return GitHubActor{}, nil, ErrGitHubActorMismatch
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return GitHubActor{}, nil, ErrGitHubActorMismatch
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes))
+	if err != nil || json.Unmarshal(body, &wire) != nil || wire.ID <= 0 || strings.TrimSpace(wire.Login) == "" {
+		return GitHubActor{}, nil, ErrGitHubActorMismatch
+	}
+	scopes := make([]string, 0)
+	for _, scope := range strings.Split(resp.Header.Get("X-OAuth-Scopes"), ",") {
+		if scope = strings.TrimSpace(scope); scope != "" {
+			scopes = append(scopes, scope)
+		}
+	}
+	return GitHubActor{ID: wire.ID, Login: wire.Login}, scopes, nil
 }
 
 func (c *githubUserClient) Repository(ctx context.Context, ref RepositoryRef) (GitHubRepository, error) {
@@ -320,6 +422,80 @@ func (c *githubUserClient) DataTugRepositories(ctx context.Context) ([]GitHubRep
 		}
 	}
 	return result, nil
+}
+
+func (c *githubUserClient) OAuthRepositories(ctx context.Context) ([]GitHubRepository, error) {
+	const pageSize = 100
+	seenIDs := map[int64]bool{}
+	seenNames := map[string]bool{}
+	result := make([]GitHubRepository, 0)
+	for page := 1; page <= maxGitHubInventoryPages; page++ {
+		path := fmt.Sprintf("/user/repos?per_page=%d&page=%d&affiliation=owner,collaborator,organization_member&sort=full_name", pageSize, page)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubAPIURL+path, nil)
+		if err != nil {
+			return nil, ErrGitHubRepositoryDenied
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
+		req.Header.Set("Authorization", "Bearer "+c.accessToken)
+		resp, err := doWithoutRedirects(c.client, req)
+		if err != nil {
+			return nil, ErrGitHubRepositoryDenied
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes+1))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || readErr != nil || len(body) > maxGitHubResponseBytes {
+			return nil, ErrGitHubRepositoryDenied
+		}
+		var items []struct {
+			ID            int64   `json:"id"`
+			NodeID        string  `json:"node_id"`
+			Name          string  `json:"name"`
+			FullName      string  `json:"full_name"`
+			DefaultBranch *string `json:"default_branch"`
+			Owner         struct {
+				Login string `json:"login"`
+			} `json:"owner"`
+			Permissions struct {
+				Pull  *bool `json:"pull"`
+				Push  *bool `json:"push"`
+				Admin *bool `json:"admin"`
+			} `json:"permissions"`
+		}
+		if json.Unmarshal(body, &items) != nil || items == nil {
+			return nil, ErrGitHubRepositoryDenied
+		}
+		if len(items) > pageSize {
+			return nil, ErrGitHubRepositoryDenied
+		}
+		for _, item := range items {
+			if item.ID <= 0 || item.NodeID == "" || !validGitHubName(item.Owner.Login) || !validGitHubName(item.Name) || !strings.EqualFold(item.FullName, item.Owner.Login+"/"+item.Name) || item.DefaultBranch == nil || (*item.DefaultBranch != "" && !validBranchName(*item.DefaultBranch)) || item.Permissions.Pull == nil || item.Permissions.Push == nil || item.Permissions.Admin == nil {
+				return nil, ErrGitHubRepositoryDenied
+			}
+			name := strings.ToLower(item.FullName)
+			if seenIDs[item.ID] || seenNames[name] {
+				return nil, ErrGitHubRepositoryDenied
+			}
+			seenIDs[item.ID] = true
+			seenNames[name] = true
+			permissions := GitHubRepositoryPermissions{Pull: *item.Permissions.Pull, Push: *item.Permissions.Push, Admin: *item.Permissions.Admin}
+			if !permissions.Pull {
+				continue
+			}
+			level := RepositoryRead
+			if permissions.Push || permissions.Admin {
+				level = RepositoryWrite
+			}
+			result = append(result, GitHubRepository{ID: item.ID, NodeID: item.NodeID, Owner: item.Owner.Login, Name: item.Name, DefaultBranch: *item.DefaultBranch, Permissions: permissions, EffectivePermission: level})
+			if len(result) > maxGitHubInventoryItems {
+				return nil, ErrGitHubRepositoryDenied
+			}
+		}
+		if len(items) < pageSize {
+			return result, nil
+		}
+	}
+	return nil, ErrGitHubRepositoryDenied
 }
 
 func listGitHubPages[T any](ctx context.Context, client *githubUserClient, path, arrayField string) ([]T, error) {
@@ -624,6 +800,7 @@ func validCallbackURL(value string) bool {
 }
 
 var _ appOAuthClient = (*GitHubAppClient)(nil)
+var _ appOAuthClient = (*GitHubOAuthAppClient)(nil)
 
 func (c *GitHubAppClient) String() string {
 	return fmt.Sprintf("GitHub App client [%s]", DataTugGitHubAppSlug)

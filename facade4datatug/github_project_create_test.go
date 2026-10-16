@@ -160,6 +160,99 @@ func githubRepo() *fakeGitHubCreateRepo {
 	}
 }
 
+type fakeGitHubSetupPRRepo struct {
+	*fakeGitHubCreateRepo
+	state    string
+	merged   bool
+	mergeSHA string
+}
+
+func (f *fakeGitHubSetupPRRepo) RequiresWorkflowMutation(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+func (f *fakeGitHubSetupPRRepo) CreateSetupPullRequest(_ context.Context, scope GitHubCreateRepositoryScope, base, expected, operationID, marker string, ci bool, files map[string][]byte) (models4datatug.GitHubProjectSetupPR, map[string][]byte, error) {
+	branch := "datatug/setup-" + operationID
+	setup := models4datatug.GitHubProjectSetupPR{Number: 17, URL: "https://github.com/owner/repo/pull/17", HeadBranch: branch, BaseBranch: base, Commit: createNewHead, RepositoryID: scope.RepositoryID}
+	return setup, files, nil
+}
+func (f *fakeGitHubSetupPRRepo) ReadSetupPullRequest(context.Context, models4datatug.GitHubProjectSetupPR) (string, bool, string, error) {
+	return f.state, f.merged, f.mergeSHA, nil
+}
+func (f *fakeGitHubSetupPRRepo) VerifySetupFiles(_ context.Context, _ string, files map[string][]byte) error {
+	if len(files) == 0 {
+		return errors.New("missing files")
+	}
+	return nil
+}
+
+func TestGitHubSetupPRWaitsForVerifiedMergeBeforeReady(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	result, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil || result.Status != models4datatug.GitHubProjectPendingMerge || result.SetupPR == nil {
+		t.Fatalf("create result %+v: %v", result, err)
+	}
+	opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := db.Get(context.Background(), opRecord); err != nil || op.Validate() != nil {
+		t.Fatalf("stored pending operation invalid: %+v get=%v validate=%v", op, err, op.Validate())
+	}
+	if paidQuota(t, db).Allocated != 1 {
+		t.Fatal("pending PR did not retain its reservation")
+	}
+	indexRecord, _ := models4datatug.NewUserExtRecord("actor", "datatug")
+	if err := db.Get(context.Background(), indexRecord); !record.IsNotFound(err) {
+		t.Fatalf("pending project entered index: %v", err)
+	}
+	repo.state = "closed"
+	repo.merged = true
+	repo.mergeSHA = createNewHead
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != GitHubProjectCreateMergedReady || status.ProjectID == "" {
+		t.Fatalf("merged status %+v: %v", status, err)
+	}
+	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord("space", result.SharedProjectID)
+	if err := db.Get(context.Background(), projectRecord); err != nil || project.Status != models4datatug.GitHubProjectReady {
+		t.Fatalf("ready project %+v: %v", project, err)
+	}
+}
+
+func TestClosedUnmergedSetupReleasesAllocationAndAllowsFreshOperation(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	result, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.state = "closed"
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged {
+		t.Fatalf("closed status %+v: %v", status, err)
+	}
+	if quota := paidQuota(t, db); quota.Allocated != 0 {
+		t.Fatalf("closed PR kept quota allocated: %+v", quota)
+	}
+	projectRecord, _ := models4datatug.NewSharedLinkedProjectRecord("space", result.SharedProjectID)
+	if err := db.Get(context.Background(), projectRecord); !record.IsNotFound(err) {
+		t.Fatalf("closed project record retained: %v", err)
+	}
+	locator, _ := models4datatug.NewGitHubProjectLocatorRecord(123, "datatug")
+	if err := db.Get(context.Background(), locator); !record.IsNotFound(err) {
+		t.Fatalf("closed locator retained: %v", err)
+	}
+	command.OperationID = "op2"
+	command.Source.Binding.Folder = "datatug2"
+	repo.state = "open"
+	repo.head = createBaseHead
+	second, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil || second.Status != models4datatug.GitHubProjectPendingMerge || paidQuota(t, db).Allocated != 1 {
+		t.Fatalf("fresh operation %+v: %v quota=%+v", second, err, paidQuota(t, db))
+	}
+}
+
 func TestGitHubCreateReservesBeforeCommitAndReconcilesLostResponse(t *testing.T) {
 	db, service, _ := paidCreateFixture(t)
 	repo := githubRepo()

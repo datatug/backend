@@ -73,6 +73,48 @@ func TestCredentialStoreEncryptsActorBoundTokenAndOneTimeState(t *testing.T) {
 	}
 }
 
+func TestCredentialStoreSeparatesOAuthAppTokensAndBindsModeClientAndScopes(t *testing.T) {
+	ctx := context.Background()
+	db := sneatcoretesting.NewMemoryDB()
+	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+	store, err := NewCredentialStore(db, bytesOf(0x32, 32), func() time.Time { return now }, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := GitHubActor{ID: 707, Login: "oauth-actor"}
+	plain, err := newOAuthAppTokens("nonexpiring-access", "", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.saveOAuthTokensMode(ctx, "firebase-A", actor, plain, providerModeOAuthApp, "oauth-client-one"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := store.loadCredentialsMode(ctx, "firebase-A", providerModeOAuthApp, "oauth-client-one")
+	if err != nil || snapshot.ActorID != actor.ID || snapshot.Tokens.accessToken != "nonexpiring-access" || !snapshot.Tokens.accessExpiresAt.IsZero() {
+		t.Fatalf("OAuth App credential = %+v, %v", snapshot, err)
+	}
+	if _, err = store.loadCredentialsMode(ctx, "firebase-A", providerModeOAuthApp, "oauth-client-two"); !errors.Is(err, ErrReauthorizationRequired) {
+		t.Fatalf("OAuth client switch error = %v", err)
+	}
+	if _, err = store.loadCredentialsMode(ctx, "firebase-A", providerModeGitHubApp, "oauth-client-one"); !errors.Is(err, ErrCredentialMissing) {
+		t.Fatalf("provider-mode key collision error = %v", err)
+	}
+	if err = store.saveOAuthStateMode(ctx, "firebase-A", "oauth-state", "verifier", RepositoryRef{}, now.Add(time.Minute), providerModeOAuthApp, "oauth-client-one", []string{"repo", "workflow"}, "operation-123"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err = store.consumeOAuthStateMode(ctx, "firebase-A", "oauth-state", providerModeGitHubApp, "oauth-client-one"); !errors.Is(err, ErrOAuthStateInvalid) {
+		t.Fatalf("cross-mode state error = %v", err)
+	}
+	// The first mismatched consume consumes the one-time state, so a fresh
+	// independent state proves client-ID and operation binding.
+	if err = store.saveOAuthStateMode(ctx, "firebase-A", "oauth-state-two", "verifier", RepositoryRef{}, now.Add(time.Minute), providerModeOAuthApp, "oauth-client-one", []string{"repo"}, "operation-456"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err = store.consumeOAuthStateMode(ctx, "firebase-A", "oauth-state-two", providerModeOAuthApp, "oauth-client-two"); !errors.Is(err, ErrOAuthStateInvalid) {
+		t.Fatalf("cross-client state error = %v", err)
+	}
+}
+
 func TestProviderConnectsBeforeRepositorySelectionAndEnforcesLiveActorPermission(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)

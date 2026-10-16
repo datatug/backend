@@ -20,10 +20,12 @@ const (
 )
 
 var (
-	ErrGitHubAppNotConfigured = errors.New("DataTug GitHub App authorization is not configured")
-	ErrGitHubActorMismatch    = errors.New("GitHub account does not match the connected Firebase user")
-	ErrGitHubRepositoryDenied = errors.New("GitHub repository is not authorized")
-	ErrGitHubPermissionDenied = errors.New("GitHub user does not have the required repository permission")
+	ErrGitHubAppNotConfigured      = errors.New("DataTug GitHub App authorization is not configured")
+	ErrGitHubActorMismatch         = errors.New("GitHub account does not match the connected Firebase user")
+	ErrGitHubRepositoryDenied      = errors.New("GitHub repository is not authorized")
+	ErrGitHubPermissionDenied      = errors.New("GitHub user does not have the required repository permission")
+	ErrGitHubScopesDenied          = errors.New("GitHub OAuth App is missing required repository workflow scopes")
+	ErrGitHubOAuthAppNotConfigured = errors.New("DataTug GitHub OAuth App authorization is not configured")
 )
 
 // GitHubAppConfig contains server-side settings for the existing DataTug GitHub
@@ -36,6 +38,19 @@ type GitHubAppConfig struct {
 	PrivateKeyPEM []byte
 	CallbackURL   string
 }
+
+// GitHubOAuthAppConfig is deliberately separate from GitHubAppConfig: OAuth
+// App credentials and GitHub App credentials are different provider modes.
+type GitHubOAuthAppConfig struct {
+	ClientID     string
+	ClientSecret string
+	CallbackURL  string
+}
+
+const (
+	providerModeGitHubApp = "github-app"
+	providerModeOAuthApp  = "oauth-app"
+)
 
 type RepositoryOperation string
 
@@ -142,12 +157,19 @@ type repositoryUserClient interface {
 	DataTugRepositories(context.Context) ([]GitHubRepository, error)
 }
 
+type scopedRepositoryUserClient interface {
+	CurrentUserScopes(context.Context) (GitHubActor, []string, error)
+}
+
 type appOAuthClient interface {
 	AuthorizationURL(state, codeChallenge string, repositoryID int64) (string, error)
 	Exchange(context.Context, string, string) (OAuthTokens, error)
 	Refresh(context.Context, string) (OAuthTokens, error)
 	UserClient(OAuthTokens) repositoryUserClient
 	ScopedHTTPClient(OAuthTokens, RepositoryRef, string, RepositoryOperation) *http.Client
+}
+type scopedOAuthClient interface {
+	AuthorizationURLWithScopes(state, challenge string, repositoryID int64, scopes []string) (string, error)
 }
 
 type ProviderOptions struct {
@@ -163,7 +185,37 @@ type Provider struct {
 	store        *CredentialStore
 	app          appOAuthClient
 	installation InstallationAuthorizer
+	mode         string
+	clientID     string
 	options      ProviderOptions
+}
+
+// ProviderSet selects mode from server-owned credential presence. A damaged,
+// revoked or stale OAuth credential fails closed; only its genuine absence
+// permits the legacy App mode.
+type ProviderSet struct {
+	GitHubApp *Provider
+	OAuthApp  *Provider
+}
+
+func (s ProviderSet) ForUser(ctx context.Context, firebaseUID string) (*Provider, error) {
+	if err := validateUserID(firebaseUID); err != nil {
+		return nil, err
+	}
+	if s.OAuthApp != nil {
+		if s.OAuthApp.mode != providerModeOAuthApp {
+			return nil, ErrGitHubOAuthAppNotConfigured
+		}
+		if _, err := s.OAuthApp.store.loadCredentialsMode(ctx, firebaseUID, providerModeOAuthApp, s.OAuthApp.clientID); err == nil {
+			return s.OAuthApp, nil
+		} else if !errors.Is(err, ErrCredentialMissing) {
+			return nil, ErrReauthorizationRequired
+		}
+	}
+	if s.GitHubApp == nil || s.GitHubApp.mode != providerModeGitHubApp {
+		return nil, ErrCredentialMissing
+	}
+	return s.GitHubApp, nil
 }
 
 func NewProvider(db dal.DB, config GitHubAppConfig, platformCryptoRoot []byte, installation InstallationAuthorizer, options ProviderOptions) (*Provider, error) {
@@ -185,7 +237,29 @@ func NewProvider(db dal.DB, config GitHubAppConfig, platformCryptoRoot []byte, i
 	if err != nil {
 		return nil, ErrGitHubAppNotConfigured
 	}
-	return newProvider(store, app, installation, options), nil
+	p := newProvider(store, app, installation, options)
+	p.mode, p.clientID = providerModeGitHubApp, config.ClientID
+	return p, nil
+}
+
+// NewOAuthAppProvider configures the existing DataTug OAuth App identity for
+// submit-time repository write consent. It never constructs an App
+// installation authorizer and uses a separate encrypted credential record.
+func NewOAuthAppProvider(db dal.DB, config GitHubOAuthAppConfig, platformCryptoRoot []byte, options ProviderOptions) (*Provider, error) {
+	if strings.TrimSpace(config.ClientID) == "" || strings.TrimSpace(config.ClientSecret) == "" || !validCallbackURL(config.CallbackURL) {
+		return nil, ErrGitHubOAuthAppNotConfigured
+	}
+	store, err := NewCredentialStore(db, platformCryptoRoot, options.Now, options.RefreshLease)
+	if err != nil {
+		return nil, ErrGitHubOAuthAppNotConfigured
+	}
+	app, err := NewGitHubOAuthAppClient(config, nil)
+	if err != nil {
+		return nil, ErrGitHubOAuthAppNotConfigured
+	}
+	p := newProvider(store, app, nil, options)
+	p.mode, p.clientID = providerModeOAuthApp, config.ClientID
+	return p, nil
 }
 
 func newProvider(store *CredentialStore, app appOAuthClient, installation InstallationAuthorizer, options ProviderOptions) *Provider {
@@ -207,13 +281,25 @@ func newProvider(store *CredentialStore, app appOAuthClient, installation Instal
 	if options.RefreshWaitLimit <= 0 {
 		options.RefreshWaitLimit = 45 * time.Second
 	}
-	return &Provider{store: store, app: app, installation: installation, options: options}
+	return &Provider{store: store, app: app, installation: installation, mode: providerModeGitHubApp, options: options}
 }
 
 // BeginAuthorization connects a GitHub actor before repository selection.
 // The returned URL contains only short-lived state and a PKCE challenge.
 func (p *Provider) BeginAuthorization(ctx context.Context, firebaseUID string) (string, error) {
-	return p.beginAuthorization(ctx, firebaseUID, RepositoryRef{})
+	return p.beginAuthorization(ctx, firebaseUID, RepositoryRef{}, nil, "")
+}
+
+// BeginAuthorizationWithScopes starts OAuth App consent for an exact scope set.
+func (p *Provider) BeginAuthorizationWithScopes(ctx context.Context, firebaseUID string, scopes []string) (string, error) {
+	return p.beginAuthorization(ctx, firebaseUID, RepositoryRef{}, scopes, "")
+}
+
+func (p *Provider) BeginProjectAuthorization(ctx context.Context, firebaseUID, operationID string, scopes []string) (string, error) {
+	if operationID == "" || len(operationID) > 128 {
+		return "", ErrOAuthStateInvalid
+	}
+	return p.beginAuthorization(ctx, firebaseUID, RepositoryRef{}, scopes, operationID)
 }
 
 // BeginRepositoryAuthorization starts a repository-bound reconnection for an
@@ -222,10 +308,10 @@ func (p *Provider) BeginRepositoryAuthorization(ctx context.Context, firebaseUID
 	if err := repo.Validate(); err != nil {
 		return "", err
 	}
-	return p.beginAuthorization(ctx, firebaseUID, repo)
+	return p.beginAuthorization(ctx, firebaseUID, repo, nil, "")
 }
 
-func (p *Provider) beginAuthorization(ctx context.Context, firebaseUID string, repo RepositoryRef) (string, error) {
+func (p *Provider) beginAuthorization(ctx context.Context, firebaseUID string, repo RepositoryRef, scopes []string, operationID string) (string, error) {
 	if err := p.ready(); err != nil {
 		return "", err
 	}
@@ -246,11 +332,24 @@ func (p *Provider) beginAuthorization(ctx context.Context, firebaseUID string, r
 		return "", errors.New("could not start GitHub authorization")
 	}
 	expiresAt := p.options.Now().Add(p.options.OAuthStateLifetime)
-	if err = p.store.saveOAuthState(ctx, firebaseUID, state, verifier, repo, expiresAt); err != nil {
+	if p.mode == providerModeOAuthApp {
+		if len(scopes) == 0 {
+			scopes = []string{"repo", "workflow"}
+		}
+		if !validOAuthScopes(scopes) {
+			return "", ErrGitHubScopesDenied
+		}
+	}
+	if err = p.store.saveOAuthStateMode(ctx, firebaseUID, state, verifier, repo, expiresAt, p.mode, p.clientID, scopes, operationID); err != nil {
 		return "", errors.New("could not start GitHub authorization")
 	}
 	challenge := codeChallenge(verifier)
-	authorizationURL, err := p.app.AuthorizationURL(state, challenge, repo.ID)
+	var authorizationURL string
+	if scoped, ok := p.app.(scopedOAuthClient); ok && p.mode == providerModeOAuthApp {
+		authorizationURL, err = scoped.AuthorizationURLWithScopes(state, challenge, repo.ID, scopes)
+	} else {
+		authorizationURL, err = p.app.AuthorizationURL(state, challenge, repo.ID)
+	}
 	if err != nil {
 		return "", errors.New("could not start GitHub authorization")
 	}
@@ -261,18 +360,32 @@ func (p *Provider) beginAuthorization(ctx context.Context, firebaseUID string, r
 // exchanging the callback code. Callers must scrub code and state from the
 // callback URL before routing, logging, or analytics.
 func (p *Provider) CompleteAuthorization(ctx context.Context, firebaseUID, state, code string) error {
+	return p.completeAuthorization(ctx, firebaseUID, state, code, "")
+}
+
+func (p *Provider) CompleteProjectAuthorization(ctx context.Context, firebaseUID, state, code, operationID string) error {
+	if operationID == "" || len(operationID) > 128 {
+		return ErrOAuthStateInvalid
+	}
+	return p.completeAuthorization(ctx, firebaseUID, state, code, operationID)
+}
+
+func (p *Provider) completeAuthorization(ctx context.Context, firebaseUID, state, code, operationID string) error {
 	if err := p.ready(); err != nil {
 		return err
 	}
 	if err := validateUserID(firebaseUID); err != nil || state == "" || code == "" {
 		return ErrOAuthStateInvalid
 	}
-	repo, verifier, err := p.store.consumeOAuthState(ctx, firebaseUID, state)
+	repo, verifier, requestedScopes, storedOperationID, err := p.store.consumeOAuthStateMode(ctx, firebaseUID, state, p.mode, p.clientID)
 	if err != nil {
 		return ErrOAuthStateInvalid
 	}
+	if storedOperationID != operationID {
+		return ErrOAuthStateInvalid
+	}
 	tokens, err := p.app.Exchange(ctx, code, verifier)
-	if err != nil || tokens.validate() != nil {
+	if err != nil || p.validateTokens(tokens) != nil {
 		return ErrReauthorizationRequired
 	}
 	userClient := p.app.UserClient(tokens)
@@ -280,20 +393,59 @@ func (p *Provider) CompleteAuthorization(ctx context.Context, firebaseUID, state
 	if err != nil || actor.ID <= 0 || strings.TrimSpace(actor.Login) == "" {
 		return ErrReauthorizationRequired
 	}
+	if p.mode == providerModeOAuthApp {
+		scopeClient, ok := userClient.(scopedRepositoryUserClient)
+		if !ok {
+			return ErrGitHubScopesDenied
+		}
+		scopedActor, scopes, scopeErr := scopeClient.CurrentUserScopes(ctx)
+		if scopeErr != nil || scopedActor.ID != actor.ID || !strings.EqualFold(scopedActor.Login, actor.Login) || !hasRequiredOAuthScopes(scopes, requestedScopes) {
+			return ErrGitHubScopesDenied
+		}
+	}
 	if repo.ID != 0 {
 		githubRepo, repoErr := userClient.Repository(ctx, repo)
 		if repoErr != nil || !repositoryMatches(githubRepo, repo) || !githubRepo.Permissions.Pull {
 			return ErrGitHubRepositoryDenied
 		}
-		appAccess, accessErr := p.installation.AuthorizeDataTugAppRepository(ctx, repo)
-		if accessErr != nil || appAccess.InstallationID <= 0 || appAccess.RepositoryID != repo.ID || !appAccess.ContentsRead {
-			return ErrGitHubRepositoryDenied
+		if p.mode == providerModeGitHubApp {
+			appAccess, accessErr := p.installation.AuthorizeDataTugAppRepository(ctx, repo)
+			if accessErr != nil || appAccess.InstallationID <= 0 || appAccess.RepositoryID != repo.ID || !appAccess.ContentsRead {
+				return ErrGitHubRepositoryDenied
+			}
 		}
 	}
-	if err = p.store.saveOAuthTokens(ctx, firebaseUID, actor, tokens); err != nil {
+	if err = p.store.saveOAuthTokensMode(ctx, firebaseUID, actor, tokens, p.mode, p.clientID); err != nil {
 		return ErrReauthorizationRequired
 	}
 	return nil
+}
+
+func (p *Provider) CurrentActorScopes(ctx context.Context, firebaseUID string) (GitHubActor, []string, error) {
+	if err := p.ready(); err != nil {
+		return GitHubActor{}, nil, err
+	}
+	snapshot, tokens, err := p.accessTokens(ctx, firebaseUID)
+	if err != nil {
+		return GitHubActor{}, nil, err
+	}
+	client := p.app.UserClient(tokens)
+	actor, err := client.CurrentUser(ctx)
+	if err != nil || actor.ID != snapshot.ActorID || !strings.EqualFold(actor.Login, snapshot.ActorLogin) {
+		return GitHubActor{}, nil, ErrGitHubActorMismatch
+	}
+	if p.mode != providerModeOAuthApp {
+		return actor, nil, nil
+	}
+	scopeClient, ok := client.(scopedRepositoryUserClient)
+	if !ok {
+		return GitHubActor{}, nil, ErrGitHubScopesDenied
+	}
+	freshActor, scopes, err := scopeClient.CurrentUserScopes(ctx)
+	if err != nil || freshActor.ID != actor.ID || !strings.EqualFold(freshActor.Login, actor.Login) {
+		return GitHubActor{}, nil, ErrGitHubActorMismatch
+	}
+	return actor, scopes, nil
 }
 
 // ListRepositories returns only repositories the connected actor can read and
@@ -315,7 +467,24 @@ func (p *Provider) ListRepositories(ctx context.Context, firebaseUID string) ([]
 	if err != nil || actor.ID != snapshot.ActorID || !strings.EqualFold(actor.Login, snapshot.ActorLogin) {
 		return nil, ErrGitHubActorMismatch
 	}
-	repositories, err := client.DataTugRepositories(ctx)
+	var repositories []GitHubRepository
+	if p.mode == providerModeOAuthApp {
+		scopeClient, ok := client.(scopedRepositoryUserClient)
+		if !ok {
+			return nil, ErrGitHubScopesDenied
+		}
+		scopedActor, scopes, scopeErr := scopeClient.CurrentUserScopes(ctx)
+		if scopeErr != nil || scopedActor.ID != actor.ID || !strings.EqualFold(scopedActor.Login, actor.Login) || !hasOAuthScope(scopes, "repo") {
+			return nil, ErrGitHubScopesDenied
+		}
+		oauthClient, ok := client.(*githubUserClient)
+		if !ok {
+			return nil, ErrGitHubRepositoryDenied
+		}
+		repositories, err = oauthClient.OAuthRepositories(ctx)
+	} else {
+		repositories, err = client.DataTugRepositories(ctx)
+	}
 	if err != nil {
 		return nil, ErrGitHubRepositoryDenied
 	}
@@ -424,6 +593,13 @@ func (r *AuthorizedGitHubRepository) UpdateRefs(ctx context.Context, updates []G
 // App installation membership, repository identity, and the requested current
 // permission on every read or write.
 func (p *Provider) AuthorizeRepository(ctx context.Context, firebaseUID string, repoRef RepositoryRef, operation RepositoryOperation) (*AuthorizedGitHubRepository, error) {
+	return p.AuthorizeRepositoryWithScopes(ctx, firebaseUID, repoRef, operation, []string{"repo"})
+}
+
+// AuthorizeRepositoryWithScopes revalidates only the OAuth scopes required by
+// the exact planned mutation. Legacy GitHub App mode still always checks its
+// installation permissions independently.
+func (p *Provider) AuthorizeRepositoryWithScopes(ctx context.Context, firebaseUID string, repoRef RepositoryRef, operation RepositoryOperation, requiredScopes []string) (*AuthorizedGitHubRepository, error) {
 	if err := p.ready(); err != nil {
 		return nil, err
 	}
@@ -449,12 +625,23 @@ func (p *Provider) AuthorizeRepository(ctx context.Context, firebaseUID string, 
 	if operation == RepositoryWrite && !repo.Permissions.Push && !repo.Permissions.Admin {
 		return nil, ErrGitHubPermissionDenied
 	}
-	appAccess, err := p.installation.AuthorizeDataTugAppRepository(ctx, repoRef)
-	if err != nil || appAccess.InstallationID <= 0 || appAccess.RepositoryID != repoRef.ID || !appAccess.ContentsRead {
-		return nil, ErrGitHubRepositoryDenied
-	}
-	if operation == RepositoryWrite && !appAccess.ContentsWrite {
-		return nil, ErrGitHubPermissionDenied
+	if p.mode == providerModeGitHubApp {
+		appAccess, err := p.installation.AuthorizeDataTugAppRepository(ctx, repoRef)
+		if err != nil || appAccess.InstallationID <= 0 || appAccess.RepositoryID != repoRef.ID || !appAccess.ContentsRead {
+			return nil, ErrGitHubRepositoryDenied
+		}
+		if operation == RepositoryWrite && !appAccess.ContentsWrite {
+			return nil, ErrGitHubPermissionDenied
+		}
+	} else {
+		scopeClient, ok := userClient.(scopedRepositoryUserClient)
+		if !ok {
+			return nil, ErrGitHubScopesDenied
+		}
+		scopedActor, scopes, scopeErr := scopeClient.CurrentUserScopes(ctx)
+		if scopeErr != nil || scopedActor.ID != actor.ID || !strings.EqualFold(scopedActor.Login, actor.Login) || !hasRequiredOAuthScopes(scopes, requiredScopes) {
+			return nil, ErrGitHubScopesDenied
+		}
 	}
 	repo.EffectivePermission = operation
 	return &AuthorizedGitHubRepository{
@@ -471,20 +658,23 @@ func (p *Provider) accessTokens(ctx context.Context, firebaseUID string) (creden
 	// test injects a fixed logical clock for token expiry assertions.
 	deadline := time.Now().Add(p.options.RefreshWaitLimit)
 	for {
-		snapshot, err := p.store.loadCredentials(ctx, firebaseUID)
+		snapshot, err := p.store.loadCredentialsMode(ctx, firebaseUID, p.mode, p.clientID)
 		if err != nil {
 			return credentialSnapshot{}, OAuthTokens{}, err
 		}
 		now := p.options.Now()
 		if snapshot.RefreshState == refreshStatePending {
 			if now.Sub(snapshot.RefreshStarted) > p.options.RefreshLease {
-				_, _ = p.store.beginRefresh(ctx, firebaseUID, snapshot.Revision, "recovery-check")
+				_, _ = p.store.beginRefreshMode(ctx, firebaseUID, snapshot.Revision, "recovery-check", p.mode)
 				return credentialSnapshot{}, OAuthTokens{}, ErrReauthorizationRequired
 			}
 			if err = p.waitForRefresh(ctx, deadline); err != nil {
 				return credentialSnapshot{}, OAuthTokens{}, err
 			}
 			continue
+		}
+		if snapshot.Tokens.accessExpiresAt.IsZero() && p.mode == providerModeOAuthApp {
+			return snapshot, snapshot.Tokens, nil
 		}
 		if snapshot.Tokens.accessExpiresAt.After(now.Add(p.options.RefreshSkew)) {
 			return snapshot, snapshot.Tokens, nil
@@ -496,7 +686,7 @@ func (p *Provider) accessTokens(ctx context.Context, firebaseUID string) (creden
 		if idErr != nil {
 			return credentialSnapshot{}, OAuthTokens{}, ErrReauthorizationRequired
 		}
-		acquired, beginErr := p.store.beginRefresh(ctx, firebaseUID, snapshot.Revision, attemptID)
+		acquired, beginErr := p.store.beginRefreshMode(ctx, firebaseUID, snapshot.Revision, attemptID, p.mode)
 		if errors.Is(beginErr, ErrCredentialChanged) {
 			continue
 		}
@@ -510,12 +700,12 @@ func (p *Provider) accessTokens(ctx context.Context, firebaseUID string) (creden
 			return credentialSnapshot{}, OAuthTokens{}, ErrReauthorizationRequired
 		}
 		rotated, refreshErr := p.app.Refresh(ctx, snapshot.Tokens.refreshToken)
-		if refreshErr != nil || rotated.validate() != nil {
-			p.store.requireReconnect(ctx, firebaseUID, attemptID, snapshot.Revision)
+		if refreshErr != nil || p.validateTokens(rotated) != nil {
+			p.store.requireReconnectMode(ctx, firebaseUID, attemptID, snapshot.Revision, p.mode)
 			return credentialSnapshot{}, OAuthTokens{}, ErrReauthorizationRequired
 		}
-		if err = p.store.completeRefresh(ctx, firebaseUID, attemptID, snapshot.Revision, rotated); err != nil {
-			p.store.requireReconnect(ctx, firebaseUID, attemptID, snapshot.Revision)
+		if err = p.store.completeRefreshMode(ctx, firebaseUID, attemptID, snapshot.Revision, rotated, p.mode, p.clientID); err != nil {
+			p.store.requireReconnectMode(ctx, firebaseUID, attemptID, snapshot.Revision, p.mode)
 			return credentialSnapshot{}, OAuthTokens{}, ErrReauthorizationRequired
 		}
 		snapshot.Tokens = rotated
@@ -547,10 +737,46 @@ func (p *Provider) waitForRefresh(ctx context.Context, deadline time.Time) error
 }
 
 func (p *Provider) ready() error {
-	if p == nil || p.store == nil || p.app == nil || p.installation == nil {
+	if p == nil || p.store == nil || p.app == nil || (p.mode == providerModeGitHubApp && p.installation == nil) || p.mode == "" {
 		return ErrGitHubAppNotConfigured
 	}
 	return nil
+}
+
+func (p *Provider) validateTokens(tokens OAuthTokens) error {
+	if p.mode == providerModeOAuthApp {
+		return tokens.validateOAuthApp()
+	}
+	return tokens.validate()
+}
+
+func hasOAuthScope(scopes []string, required string) bool {
+	for _, scope := range scopes {
+		if strings.EqualFold(strings.TrimSpace(scope), required) {
+			return true
+		}
+	}
+	return false
+}
+
+func validOAuthScopes(scopes []string) bool {
+	if len(scopes) == 0 || len(scopes) > 2 {
+		return false
+	}
+	for _, scope := range scopes {
+		if scope != "repo" && scope != "workflow" {
+			return false
+		}
+	}
+	return true
+}
+func hasRequiredOAuthScopes(actual, required []string) bool {
+	for _, scope := range required {
+		if !hasOAuthScope(actual, scope) {
+			return false
+		}
+	}
+	return true
 }
 
 func repositoryMatches(actual GitHubRepository, expected RepositoryRef) bool {

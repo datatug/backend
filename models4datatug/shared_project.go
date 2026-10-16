@@ -100,6 +100,8 @@ type GitHubCreateSource struct {
 	ExpectedHead   string               `json:"expectedHead" firestore:"expectedHead"`
 	TemplateID     string               `json:"templateID" firestore:"templateID"`
 	TemplateCommit string               `json:"templateCommit" firestore:"templateCommit"`
+	CIEnabled      bool                 `json:"ciEnabled" firestore:"ciEnabled"`
+	SetupDigest    string               `json:"setupDigest,omitempty" firestore:"setupDigest,omitempty"`
 }
 
 func GitHubSharedProjectCreateDigest(actorID, spaceID, commandID, title, payer, mode, product string, source GitHubCreateSource) string {

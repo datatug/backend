@@ -116,6 +116,53 @@ func TestGitHubAppClientConfigurationAuthorizationAndOAuthExchange(t *testing.T)
 	}
 }
 
+func TestGitHubOAuthAppClientRequestsExactScopesAndAcceptsNonExpiringToken(t *testing.T) {
+	var tokenRequests, userRequests int
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.String() {
+		case githubOAuthTokenURL:
+			tokenRequests++
+			return jsonResponse(`{"access_token":"oauth-access","scope":"repo","token_type":"bearer"}`), nil
+		case githubAPIURL + "/user":
+			userRequests++
+			response := jsonResponse(`{"id":91,"login":"datatug-user"}`)
+			response.Header.Set("X-OAuth-Scopes", "repo, workflow")
+			return response, nil
+		default:
+			t.Fatalf("unexpected GitHub URL %s", request.URL)
+			return nil, errors.New("unexpected request")
+		}
+	})
+	client, err := NewGitHubOAuthAppClient(GitHubOAuthAppConfig{ClientID: "oauth-client", ClientSecret: "oauth-secret", CallbackURL: "https://datatug.app/github/callback"}, &http.Client{Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		scopes []string
+		want   string
+	}{{[]string{"repo"}, "repo"}, {[]string{"repo", "workflow"}, "repo workflow"}} {
+		raw, err := client.AuthorizationURLWithScopes("state", "challenge", 0, test.scopes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Query().Get("scope") != test.want || u.Query().Get("code_challenge_method") != "S256" {
+			t.Fatalf("authorization URL %q, err=%v", raw, err)
+		}
+	}
+	tokens, err := client.Exchange(context.Background(), "code", "verifier")
+	if err != nil || tokens.accessToken != "oauth-access" || !tokens.accessExpiresAt.IsZero() || !tokens.refreshExpiresAt.IsZero() {
+		t.Fatalf("non-expiring OAuth token = %v, %v", tokens, err)
+	}
+	actor, scopes, err := client.UserClient(tokens).(scopedRepositoryUserClient).CurrentUserScopes(context.Background())
+	if err != nil || actor.ID != 91 || actor.Login != "datatug-user" || !hasRequiredOAuthScopes(scopes, []string{"repo", "workflow"}) {
+		t.Fatalf("current actor/scopes = %+v %v %v", actor, scopes, err)
+	}
+	if tokenRequests != 1 || userRequests != 1 {
+		t.Fatalf("requests token=%d user=%d", tokenRequests, userRequests)
+	}
+}
+
 func TestGitHubAppClientRejectsInvalidOAuthResponsesAndRedirects(t *testing.T) {
 	for _, test := range []struct {
 		name      string

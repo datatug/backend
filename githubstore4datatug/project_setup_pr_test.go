@@ -1,0 +1,227 @@
+package githubstore4datatug
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/datatug/backend/facade4datatug"
+	"github.com/datatug/backend/githubauth4datatug"
+	"github.com/datatug/backend/models4datatug"
+)
+
+type setupPRFake struct {
+	refs                           map[string]string
+	commits                        map[string]githubauth4datatug.GitHubCommit
+	trees                          map[string][]githubauth4datatug.GitHubTreeEntry
+	blobs                          map[string][]byte
+	files                          map[string][]byte
+	prs                            map[int64]githubauth4datatug.GitHubPullRequest
+	next                           int
+	loseBranch, loseCommit, losePR bool
+}
+
+func newSetupPRFake() *setupPRFake {
+	f := &setupPRFake{refs: map[string]string{"main": strings.Repeat("a", 40)}, commits: map[string]githubauth4datatug.GitHubCommit{}, trees: map[string][]githubauth4datatug.GitHubTreeEntry{}, blobs: map[string][]byte{}, files: map[string][]byte{"README.md": []byte("Existing introduction.\n")}, prs: map[int64]githubauth4datatug.GitHubPullRequest{}}
+	f.addCommit("main", strings.Repeat("a", 40), "base", nil)
+	return f
+}
+func (f *setupPRFake) Scope() githubauth4datatug.RepositoryScope {
+	return githubauth4datatug.RepositoryScope{FirebaseUID: "actor", Repository: githubauth4datatug.GitHubRepository{ID: 91, Owner: "owner", Name: "repo"}, Permission: githubauth4datatug.RepositoryWrite}
+}
+func (f *setupPRFake) GetRef(_ context.Context, b string) (githubauth4datatug.GitHubRef, error) {
+	oid, ok := f.refs[b]
+	if !ok {
+		return githubauth4datatug.GitHubRef{}, errors.New("missing ref")
+	}
+	return githubauth4datatug.GitHubRef{Name: b, OID: oid}, nil
+}
+func (f *setupPRFake) GetCommit(_ context.Context, oid string) (githubauth4datatug.GitHubCommit, error) {
+	c, ok := f.commits[oid]
+	if !ok {
+		return githubauth4datatug.GitHubCommit{}, errors.New("missing commit")
+	}
+	return c, nil
+}
+func (f *setupPRFake) GetTree(_ context.Context, oid string) ([]githubauth4datatug.GitHubTreeEntry, error) {
+	v, ok := f.trees[oid]
+	if !ok {
+		return nil, errors.New("missing tree")
+	}
+	return v, nil
+}
+func (f *setupPRFake) GetBlob(_ context.Context, oid string) ([]byte, error) {
+	v, ok := f.blobs[oid]
+	if !ok {
+		return nil, errors.New("missing blob")
+	}
+	return append([]byte(nil), v...), nil
+}
+func (f *setupPRFake) CreateCommitOnBranch(_ context.Context, branch, expected, message string, changes []githubauth4datatug.GitHubFileChange) (githubauth4datatug.GitHubCommit, error) {
+	if f.refs[branch] != expected {
+		return githubauth4datatug.GitHubCommit{}, errors.New("head changed")
+	}
+	for _, c := range changes {
+		if c.Delete {
+			delete(f.files, c.Path)
+		} else {
+			f.files[c.Path] = append([]byte(nil), c.Content...)
+		}
+	}
+	oid := strings.Repeat("b", 39) + "c"
+	f.addCommit(branch, oid, message, []string{expected})
+	commit := f.commits[oid]
+	if f.loseCommit {
+		f.loseCommit = false
+		return githubauth4datatug.GitHubCommit{}, errors.New("response lost")
+	}
+	return commit, nil
+}
+func (f *setupPRFake) addCommit(branch, oid, message string, parents []string) {
+	f.next++
+	treeOID := fmt.Sprintf("%040x", f.next)
+	entries := make([]githubauth4datatug.GitHubTreeEntry, 0, len(f.files))
+	for path, b := range f.files {
+		h := sha1.Sum(append([]byte(fmt.Sprintf("blob %d\x00", len(b))), b...))
+		blob := hex.EncodeToString(h[:])
+		f.blobs[blob] = append([]byte(nil), b...)
+		entries = append(entries, githubauth4datatug.GitHubTreeEntry{Path: path, Type: "blob", OID: blob, Mode: "100644", Size: int64(len(b))})
+	}
+	f.trees[treeOID] = entries
+	f.commits[oid] = githubauth4datatug.GitHubCommit{OID: oid, TreeOID: treeOID, Message: message, ParentOIDs: parents}
+	f.refs[branch] = oid
+}
+func (f *setupPRFake) CreateBranchRef(_ context.Context, branch, oid string) error {
+	if _, ok := f.refs[branch]; ok {
+		return errors.New("already exists")
+	}
+	f.refs[branch] = oid
+	if f.loseBranch {
+		f.loseBranch = false
+		return errors.New("response lost")
+	}
+	return nil
+}
+func (f *setupPRFake) CreatePullRequest(_ context.Context, title, body, head, base string) (githubauth4datatug.GitHubPullRequest, error) {
+	f.next++
+	p := githubauth4datatug.GitHubPullRequest{Number: int64(f.next), URL: fmt.Sprintf("https://github.com/owner/repo/pull/%d", f.next), State: "open", HeadBranch: head, HeadSHA: f.refs[head], HeadRepositoryID: 91, BaseBranch: base, BaseRepositoryID: 91, Body: body}
+	f.prs[p.Number] = p
+	if f.losePR {
+		f.losePR = false
+		return githubauth4datatug.GitHubPullRequest{}, errors.New("response lost")
+	}
+	return p, nil
+}
+func (f *setupPRFake) FindPullRequest(_ context.Context, head, base, marker string) (githubauth4datatug.GitHubPullRequest, error) {
+	for _, p := range f.prs {
+		if p.HeadBranch == head && p.BaseBranch == base && strings.Contains(p.Body, marker) {
+			return p, nil
+		}
+	}
+	return githubauth4datatug.GitHubPullRequest{}, nil
+}
+func (f *setupPRFake) GetPullRequest(_ context.Context, n int64, head, base string) (githubauth4datatug.GitHubPullRequest, error) {
+	p, ok := f.prs[n]
+	if !ok || p.HeadBranch != head || p.BaseBranch != base {
+		return githubauth4datatug.GitHubPullRequest{}, errors.New("missing PR")
+	}
+	return p, nil
+}
+
+func TestCreateSetupPullRequestUsesOwnBranchAndRecoversLostResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		loseBranch, loseCommit, losePR bool
+		ci                             bool
+	}{{"first create", false, false, false, true}, {"lost branch response", true, false, false, true}, {"lost commit response", false, true, false, true}, {"lost PR response", false, false, true, true}, {"CI disabled", false, false, false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetupPRFake()
+			f.loseBranch = tc.loseBranch
+			f.loseCommit = tc.loseCommit
+			f.losePR = tc.losePR
+			repo := &createRepository{client: f}
+			scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+			template := map[string][]byte{"demo/datatug-project.json": []byte("{}\n")}
+			pr, files, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", strings.Repeat("a", 40), "op-1", "marker-1", tc.ci, template)
+			if err != nil {
+				t.Fatalf("CreateSetupPullRequest: %v", err)
+			}
+			if pr.Number == 0 || pr.HeadBranch == "main" || pr.BaseBranch != "main" || pr.Commit == strings.Repeat("a", 40) {
+				t.Fatalf("unexpected PR: %+v", pr)
+			}
+			if string(f.files["README.md"]) != "Existing introduction.\n\n\n## DataTug projects\n\nProjects configured with [DataTug](https://datatug.app).\n\n- [demo](demo/) <!-- datatug:setup:marker-1 -->\n" {
+				t.Fatalf("README changed unexpectedly: %q", f.files["README.md"])
+			}
+			workflow := files[setupWorkflowPath("demo")]
+			if tc.ci && (!strings.Contains(string(workflow), "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683") || !strings.Contains(string(workflow), "datatug/datatug-action@06e8462c8c2534d91badbcce548869c06f752cd8")) {
+				t.Fatalf("workflow not pinned or checked out: %s", workflow)
+			}
+			if !tc.ci && len(workflow) > 0 {
+				t.Fatal("CI-off unexpectedly generated workflow")
+			}
+			if err := repo.VerifySetupFiles(context.Background(), pr.Commit, files); err != nil {
+				t.Fatalf("verify setup files: %v", err)
+			}
+		})
+	}
+}
+
+func TestSetupWorkflowFolderGlobIsQuotedAndPermissionIsReadOnly(t *testing.T) {
+	got := setupWorkflow("folder.with-dash/subdir", "main")
+	if !strings.Contains(got, "\"folder.with-dash/subdir/**\"") || !strings.Contains(got, "permissions:\n  contents: read") || strings.Contains(got, "contents: write") {
+		t.Fatalf("workflow unsafe or broad: %s", got)
+	}
+}
+
+func TestSetupWorkflowRejectsExpressionInBaseBranch(t *testing.T) {
+	f := newSetupPRFake()
+	repo := &createRepository{client: f}
+	_, err := repo.RequiresWorkflowMutation(context.Background(), "${{ github.ref }}", "demo")
+	if err == nil {
+		t.Fatal("expression-bearing base branch accepted")
+	}
+	_ = models4datatug.GitHubProjectSetupPR{}
+}
+
+func TestVerifySetupFilesAllowsConcurrentUnrelatedREADMEChanges(t *testing.T) {
+	f := newSetupPRFake()
+	repo := &createRepository{client: f}
+	scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+	pr, files, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", strings.Repeat("a", 40), "op-1", "marker-1", true, map[string][]byte{"demo/datatug-project.json": []byte("{}\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.files["README.md"] = append(f.files["README.md"], []byte("\nUnrelated contribution.\n")...)
+	merge := strings.Repeat("c", 40)
+	f.addCommit("merge", merge, "merge", []string{pr.Commit})
+	if err := repo.VerifySetupFiles(context.Background(), merge, files); err != nil {
+		t.Fatalf("unrelated README edit should not invalidate setup proof: %v", err)
+	}
+	f.files["demo/datatug-project.json"] = []byte("tampered\n")
+	tampered := strings.Repeat("d", 40)
+	f.addCommit("tampered", tampered, "tampered", []string{merge})
+	if err := repo.VerifySetupFiles(context.Background(), tampered, files); err == nil {
+		t.Fatal("modified project manifest passed merge proof")
+	}
+}
+
+func TestSetupProofDoesNotPersistLargeREADMEContents(t *testing.T) {
+	f := newSetupPRFake()
+	f.files["README.md"] = []byte("Introduction.\n" + strings.Repeat("unrelated documentation ", 60_000))
+	repo := &createRepository{client: f}
+	scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+	pr, proof, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", strings.Repeat("a", 40), "op-1", "marker-large", false, map[string][]byte{"demo/datatug-project.json": []byte("{}\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(proof["README.md"]), "unrelated documentation") || string(proof["README.md"]) != "datatug-readme-marker:marker-large" {
+		t.Fatalf("README proof persisted source content: %d bytes", len(proof["README.md"]))
+	}
+	if err := repo.VerifySetupFiles(context.Background(), pr.Commit, proof); err != nil {
+		t.Fatalf("verify setup proof: %v", err)
+	}
+}
