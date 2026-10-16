@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
+	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
 
 const detectiveRunLease = 4 * time.Minute
@@ -108,6 +111,12 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 	if err != nil {
 		return response, ErrDetectiveInvalid
 	}
+	if request.sessionNative != nil {
+		if err := request.sessionNative.validateAction(actor, request); err != nil {
+			return response, err
+		}
+		digest = request.sessionNative.pin.Dispatch.NativeRequestDigest
+	}
 	runID := detectiveRunID(actor, request.OperationID)
 	var catalog detective.Catalog
 	var snapshotResult apicontract.Result
@@ -144,6 +153,11 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		acceptRecord, acceptance := models4datatug.NewDetectiveRunAcceptanceRecord(request.SpaceID, request.Project, actor, request.OperationID)
 		if err := tx.Get(txCtx, acceptRecord); err != nil && !record.IsNotFound(err) {
 			return err
+		}
+		if acceptRecord.Exists() && request.sessionNative != nil {
+			if err := request.sessionNative.matchesAcceptance(acceptance); err != nil {
+				return err
+			}
 		}
 		if receiptRecord.Exists() {
 			if !receipt.MatchesReplay(request.SpaceID, request.Project, actor, request.OperationID, request.Type, digest) || !acceptRecord.Exists() || acceptance.Version != 1 || acceptance.SpaceID != request.SpaceID || acceptance.ProjectID != request.Project || acceptance.ActorID != actor || acceptance.OperationID != request.OperationID || acceptance.RequestDigest != digest || acceptance.RunID != runID || !acceptance.Completed {
@@ -188,55 +202,76 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			if current.Status == "archived" {
 				return ErrDetectiveInvalid
 			}
+			if request.sessionNative != nil && (current.Status != "active" || current.Version != request.sessionNative.pin.Dispatch.CaseVersion) {
+				return ErrDetectiveConflict
+			}
 			caseContext = current.Context
 			acceptedCaseContextDigest, err = caseContextDigest(caseContext)
 			if err != nil {
 				return err
 			}
 		}
-		reader := detectiveCatalogReader{tx: tx, space: request.SpaceID, project: request.Project}
-		if request.Type == "run-check" {
-			catalog, err = detective.LoadCatalog(txCtx, request.CheckID, "", reader)
-		} else {
-			catalog, err = detective.LoadCatalog(txCtx, "", request.QueryID, reader)
-		}
-		if err != nil {
-			return detectorError(err)
-		}
-		acceptedQueries = make(map[string]models4datatug.DetectiveAcceptedQuery)
-		queryIDs := map[string]bool{}
-		if request.QueryID != "" {
-			queryIDs[request.QueryID] = true
-		}
-		for _, check := range catalog.Checks {
-			for _, step := range check.Steps {
-				if step.Kind == "query" {
-					queryIDs[step.QueryID] = true
-				}
-			}
-		}
-		acceptedBytes := 0
-		for queryID := range queryIDs {
-			folder, id, splitErr := splitDetectiveQueryID(queryID)
-			if splitErr != nil {
-				return splitErr
-			}
-			queryRecord, query := models4datatug.NewSharedProjectQueryRecord(request.SpaceID, request.Project, folder, id)
-			if err := tx.Get(txCtx, queryRecord); err != nil || query.Validate() != nil {
-				return ErrDetectiveUnavailable
-			}
-			encoded, encodeErr := json.Marshal(query.Query)
-			if encodeErr != nil || len(encoded) > maxHostedQueryBytes {
-				return ErrDetectiveCapacity
-			}
-			if err := admittedHostedQuerySource(runAccess, request.Environment, encoded); err != nil {
+		if request.sessionNative != nil {
+			reader, err := request.sessionNative.repo.ReaderInTransaction(tx)
+			if err != nil {
 				return err
 			}
-			acceptedBytes += len(encoded)
-			if acceptedBytes > maxAcceptedCatalogBytes {
-				return ErrDetectiveCapacity
+			if err := request.sessionNative.owner.CheckFenceWithReader(request.sessionNative.fenceContext(txCtx), request.sessionNative.principal, request.sessionNative.fence, reader); err != nil {
+				return err
 			}
-			acceptedQueries[queryID] = models4datatug.DetectiveAcceptedQuery{Revision: query.Revision, JSON: encoded}
+			catalog, acceptedQueries, err = request.sessionNative.catalog(txCtx)
+			if err != nil {
+				return err
+			}
+			effectiveInputs = request.Inputs
+			if currentDigest, err := caseContextDigest(caseContext); err != nil || request.CaseID != "" && currentDigest != request.sessionNative.pin.Dispatch.CaseContextDigest {
+				return ErrDetectiveConflict
+			}
+		} else {
+			reader := detectiveCatalogReader{tx: tx, space: request.SpaceID, project: request.Project}
+			if request.Type == "run-check" {
+				catalog, err = detective.LoadCatalog(txCtx, request.CheckID, "", reader)
+			} else {
+				catalog, err = detective.LoadCatalog(txCtx, "", request.QueryID, reader)
+			}
+			if err != nil {
+				return detectorError(err)
+			}
+			acceptedQueries = make(map[string]models4datatug.DetectiveAcceptedQuery)
+			queryIDs := map[string]bool{}
+			if request.QueryID != "" {
+				queryIDs[request.QueryID] = true
+			}
+			for _, check := range catalog.Checks {
+				for _, step := range check.Steps {
+					if step.Kind == "query" {
+						queryIDs[step.QueryID] = true
+					}
+				}
+			}
+			acceptedBytes := 0
+			for queryID := range queryIDs {
+				folder, id, splitErr := splitDetectiveQueryID(queryID)
+				if splitErr != nil {
+					return splitErr
+				}
+				queryRecord, query := models4datatug.NewSharedProjectQueryRecord(request.SpaceID, request.Project, folder, id)
+				if err := tx.Get(txCtx, queryRecord); err != nil || query.Validate() != nil {
+					return ErrDetectiveUnavailable
+				}
+				encoded, encodeErr := json.Marshal(query.Query)
+				if encodeErr != nil || len(encoded) > maxHostedQueryBytes {
+					return ErrDetectiveCapacity
+				}
+				if err := admittedHostedQuerySource(runAccess, request.Environment, encoded); err != nil {
+					return err
+				}
+				acceptedBytes += len(encoded)
+				if acceptedBytes > maxAcceptedCatalogBytes {
+					return ErrDetectiveCapacity
+				}
+				acceptedQueries[queryID] = models4datatug.DetectiveAcceptedQuery{Revision: query.Revision, JSON: encoded}
+			}
 		}
 		if request.Type == "run-check" {
 			effectiveInputs, err = caseBoundCheckInputs(catalog.Checks[request.CheckID].Inputs, request.Inputs, caseContext)
@@ -266,6 +301,16 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		}
 		if !acceptRecord.Exists() {
 			*acceptance = models4datatug.DetectiveRunAcceptance{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, RequestDigest: digest, CaseContextDigest: acceptedCaseContextDigest, AcceptedQueries: acceptedQueries, RunID: runID, Generation: 1, LeaseUntil: at.Add(detectiveRunLease)}
+			if request.sessionNative != nil {
+				fence := request.sessionNative.fence
+				pin := request.sessionNative.pin
+				acceptance.AcceptedQueries = nil
+				acceptance.SessionFence = &fence
+				acceptance.SessionPin = &pin
+			}
+			if encoded, err := json.Marshal(acceptance); err != nil || len(encoded) > 800000 {
+				return ErrDetectiveCapacity
+			}
 			if err := tx.Insert(txCtx, acceptRecord); err != nil {
 				return err
 			}
@@ -314,6 +359,9 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		return nil
 	})
 	if err != nil || !accepted {
+		if err != nil && request.sessionNative != nil {
+			return response, fmt.Errorf("native acceptance: %w", err)
+		}
 		return response, err
 	}
 
@@ -324,8 +372,22 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		receipts[request.Execution.ExecutionID] = HostedSavedQueryResult{Revision: snapshotRevision, Fingerprint: snapshotFingerprint}
 	}
 	var receiptsMu sync.Mutex
+	var nativeSourceMu sync.Mutex
+	var producedBudget sessionProducedBudget
 	runner := func(runCtx context.Context, queryID, environment string, params map[string]apicontract.TypedValueOrSet) (apicontract.Result, error) {
+		// Serialize this bounded native profile so no later source starts after
+		// a prior result exhausts the durable checkpoint budget.
+		if request.sessionNative != nil {
+			nativeSourceMu.Lock()
+			defer nativeSourceMu.Unlock()
+		}
 		var zero apicontract.Result
+		receiptsMu.Lock()
+		exhausted := request.sessionNative != nil && producedBudget.exhausted
+		receiptsMu.Unlock()
+		if exhausted {
+			return zero, &detective.QueryFailure{Code: "produced_checkpoint_capacity"}
+		}
 		if environment != request.Environment {
 			return zero, &detective.QueryFailure{Code: "environment_mismatch"}
 		}
@@ -336,6 +398,11 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		query, revision := acceptedQuery.JSON, acceptedQuery.Revision
 		if admittedHostedQuerySource(runAccess, environment, query) != nil {
 			return zero, &detective.QueryFailure{Code: "query_unavailable"}
+		}
+		if request.sessionNative != nil {
+			if err := request.sessionNative.owner.CheckFence(runCtx, request.sessionNative.principal, request.sessionNative.fence); err != nil {
+				return zero, &detective.QueryFailure{Code: "session_fenced"}
+			}
 		}
 		result, err := s.execute.ExecuteSavedQuery(runCtx, HostedSavedQueryExecution{ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, QueryID: queryID, Revision: revision, Environment: environment, QueryJSON: query, Inputs: params})
 		if err != nil {
@@ -364,7 +431,15 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		}
 		receiptsMu.Lock()
 		receipts[id] = HostedSavedQueryResult{Revision: revision, Fingerprint: hex.EncodeToString(fingerprint[:])}
-		nodeSnapshots = append(nodeSnapshots, hostedRunNodeSnapshot{id: id, data: models4datatug.DetectiveQuerySnapshot{Version: 1, ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, QueryID: queryID, Environment: environment, Revision: revision, Fingerprint: hex.EncodeToString(fingerprint[:]), Result: encoded, Inputs: persistedInputs, CreatedAt: at, ExpiresAt: at.Add(hostedSnapshotTTL)}})
+		node := hostedRunNodeSnapshot{id: id, data: models4datatug.DetectiveQuerySnapshot{Version: 1, ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, QueryID: queryID, Environment: environment, Revision: revision, Fingerprint: hex.EncodeToString(fingerprint[:]), Result: encoded, Inputs: persistedInputs, CreatedAt: at, ExpiresAt: at.Add(hostedSnapshotTTL)}}
+		if request.sessionNative != nil {
+			payload, encodeErr := json.Marshal(node.data)
+			if encodeErr != nil || !producedBudget.reserve(len(payload)) {
+				receiptsMu.Unlock()
+				return apicontract.Result{}, &detective.QueryFailure{Code: "produced_checkpoint_capacity"}
+			}
+		}
+		nodeSnapshots = append(nodeSnapshots, node)
 		receiptsMu.Unlock()
 		return zero, nil
 	}
@@ -388,6 +463,11 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		inputs = snapshotInputs
 	}
 	runRequest := detective.RunRequest{ID: runID, CheckID: request.CheckID, QueryID: request.QueryID, CaseID: request.CaseID, Environment: request.Environment, Actor: actor, Inputs: inputs}
+	if request.sessionNative != nil {
+		runRequest.InputReference = request.InputReference
+		runRequest.ExpectedDefinitionDigest = request.sessionNative.pin.Dispatch.DefinitionDigest
+		runRequest.ExpectedCaseContextDigest = request.sessionNative.pin.Dispatch.CaseContextDigest
+	}
 	var run detective.CheckRun
 	if request.Type == "run-check" {
 		run, err = detective.EvaluateCheck(ctx, runRequest, catalog, runner, metadata)
@@ -402,8 +482,19 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			run.Kind = "query-validators"
 		}
 	}
+	if request.sessionNative != nil {
+		if encoded, encodeErr := json.Marshal(run); encodeErr != nil || len(encoded) > maxSessionProducedRunBytes {
+			run = detective.CheckRun{ID: runID, Kind: "check", CheckID: request.CheckID, CaseID: request.CaseID, Environment: request.Environment, Actor: actor, InputReference: request.InputReference, ExecutionStatus: "error", Outcome: "unknown", StartedAt: s.now().UTC(), Steps: []detective.StepResult{{StepID: "checkpoint", Kind: "check", ExecutionStatus: "error", Outcome: "unknown", ErrorCode: "produced_checkpoint_capacity"}}}
+		}
+		if err := s.persistSessionProduced(ctx, actor, request, digest, generation, run, nodeSnapshots); err != nil {
+			return HostedDetectiveResponse{}, fmt.Errorf("native produced checkpoint: %w", err)
+		}
+	}
 	caseLinkStatus, finalError := s.finalizeRun(ctx, actor, request, digest, generation, run, nodeSnapshots)
 	if finalError != nil {
+		if request.sessionNative != nil {
+			return HostedDetectiveResponse{}, fmt.Errorf("native finalization: %w", finalError)
+		}
 		return HostedDetectiveResponse{}, finalError
 	}
 	response = HostedDetectiveResponse{ActionResponse: detective.ActionResponse{Run: &run}, Revision: 2, Receipt: request.OperationID, CaseLinkStatus: caseLinkStatus}
@@ -411,6 +502,11 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 }
 
 func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, request HostedDetectiveAction, digest string, generation int64, run detective.CheckRun, snapshots []hostedRunNodeSnapshot) (string, error) {
+	if request.sessionNative != nil {
+		if err := validateSessionProducedBudget(run, snapshots); err != nil {
+			return "", err
+		}
+	}
 	var caseLinkStatus string
 	err := s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		caseLinkStatus = ""
@@ -422,8 +518,31 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		if err := tx.Get(txCtx, acceptRecord); err != nil {
 			return err
 		}
-		if acceptance.Version != 1 || acceptance.ActorID != actor || acceptance.RequestDigest != digest || acceptance.Generation != generation || acceptance.Completed || !s.now().UTC().Before(acceptance.LeaseUntil) {
+		if acceptance.Version != 1 || acceptance.ActorID != actor || acceptance.RequestDigest != digest || acceptance.Generation != generation || acceptance.Completed || (request.sessionNative == nil || acceptance.ProducedRun == "") && !s.now().UTC().Before(acceptance.LeaseUntil) {
 			return ErrDetectiveConflict
+		}
+		sessionFenced := false
+		if request.sessionNative != nil {
+			if err := request.sessionNative.matchesAcceptance(acceptance); err != nil {
+				return err
+			}
+			reader, err := request.sessionNative.repo.ReaderInTransaction(tx)
+			if err != nil {
+				return err
+			}
+			if err = request.sessionNative.owner.CheckFenceWithReader(request.sessionNative.fenceContext(txCtx), request.sessionNative.principal, request.sessionNative.fence, reader); err != nil {
+				if !errors.Is(err, sessioncontext.ErrReadOnly) && !errors.Is(err, sessioncontext.ErrForbidden) {
+					return err
+				}
+				sessionFenced = true
+			}
+		}
+		if request.sessionNative != nil {
+			for _, query := range request.sessionNative.pin.Definition.Queries {
+				if err := admittedHostedQuerySource(access, request.Environment, query.DefinitionJSON); err != nil {
+					return err
+				}
+			}
 		}
 		for _, query := range acceptance.AcceptedQueries {
 			if err := admittedHostedQuerySource(access, request.Environment, query.JSON); err != nil {
@@ -449,8 +568,21 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		pendingSnapshots := make([]pendingSnapshot, 0, len(snapshots))
 		for _, snapshot := range snapshots {
 			snapshotRecord, snapshotDoc, err := readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveQuerySnapshotsCollection, snapshot.id)
-			if err != nil || snapshotRecord.Exists() {
-				return ErrDetectiveConflict
+			if err != nil {
+				if request.sessionNative == nil {
+					return ErrDetectiveConflict
+				}
+				return err
+			}
+			if snapshotRecord.Exists() {
+				if request.sessionNative == nil {
+					return ErrDetectiveConflict
+				}
+				encoded, _ := json.Marshal(snapshot.data)
+				if !reflect.DeepEqual(snapshotDoc.Payload, encoded) {
+					return ErrDetectiveConflict
+				}
+				continue
 			}
 			pendingSnapshots = append(pendingSnapshots, pendingSnapshot{snapshotRecord, snapshotDoc, snapshot})
 		}
@@ -459,7 +591,9 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		var old, next detective.Case
 		var linkRecord record.Record
 		var linkDoc *models4datatug.DetectiveDocument
-		if request.CaseID != "" && !access.CanSave {
+		if request.CaseID != "" && sessionFenced {
+			caseLinkStatus = "link-unavailable"
+		} else if request.CaseID != "" && !access.CanSave {
 			// A viewer may execute an admitted Check, but linking its evidence
 			// changes the Case. Check current save authority at finalization so a
 			// role downgrade during execution cannot mutate it either.

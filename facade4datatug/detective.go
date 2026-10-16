@@ -44,6 +44,7 @@ type HostedDetectiveAction struct {
 	IfMatch     int64  `json:"ifMatch,omitempty"`
 	detective.ActionRequest
 	aiConfirmation *aiRunConfirmation
+	sessionNative  *sessionNativeExecution
 }
 
 type HostedDetectiveResponse struct {

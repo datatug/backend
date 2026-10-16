@@ -29,10 +29,21 @@ type SessionContextProject struct {
 	Storage, Project, Branch, SpaceID, ProjectID string
 }
 type SessionContextEnvironment struct {
-	EnvironmentID  string                  `json:"environmentId"`
-	IdentityDomain string                  `json:"identityDomain"`
-	Title          string                  `json:"title,omitempty"`
-	Subjects       []SessionContextSubject `json:"subjects,omitempty"`
+	EnvironmentID  string                      `json:"environmentId"`
+	IdentityDomain string                      `json:"identityDomain"`
+	Title          string                      `json:"title,omitempty"`
+	Subjects       []SessionContextSubject     `json:"subjects,omitempty"`
+	QuerySources   []SessionContextQuerySource `json:"querySources,omitempty"`
+}
+
+// SessionContextQuerySource describes an admitted concrete source; it grants no access.
+type SessionContextQuerySource struct {
+	Kind            string `json:"kind"`
+	ConnectionID    string `json:"connectionId,omitempty"`
+	Origin          string `json:"origin,omitempty"`
+	DatabaseID      string `json:"databaseId"`
+	FixtureSHA256   string `json:"fixtureSha256"`
+	CatalogRevision string `json:"catalogRevision,omitempty"`
 }
 type SessionContextSubject struct {
 	ID      string                 `json:"id"`
@@ -43,19 +54,22 @@ type SessionContextSubject struct {
 	Scope   sessioncontext.Scope   `json:"scope"`
 }
 type SessionContextCapabilities struct {
-	ActorID       string                      `json:"actorId"`
-	SchemaVersion int                         `json:"schemaVersion"`
-	DatabaseID    string                      `json:"databaseId"`
-	ProjectID     string                      `json:"projectId"`
-	Environments  []SessionContextEnvironment `json:"environments"`
-	Actions       []string                    `json:"actions"`
-	Subjects      []SessionContextSubject     `json:"subjects,omitempty"`
+	OperationScope  *facade4datatug.SessionOperationScope `json:"operationScope,omitempty"`
+	NativeDetective bool                                  `json:"nativeDetective"`
+	ActorID         string                                `json:"actorId"`
+	SchemaVersion   int                                   `json:"schemaVersion"`
+	DatabaseID      string                                `json:"databaseId"`
+	ProjectID       string                                `json:"projectId"`
+	Environments    []SessionContextEnvironment           `json:"environments"`
+	Actions         []string                              `json:"actions"`
+	Subjects        []SessionContextSubject               `json:"subjects,omitempty"`
 }
 
 // Catalog must return verified environments for this admitted source. An empty
 // catalog fails closed; clients cannot turn arbitrary environment names into grants.
 type SessionContextCatalog func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error)
 type SessionContextRouteOptions struct {
+	Native  *facade4datatug.HostedSessionDetectiveService
 	Resolve func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)
 }
 
@@ -156,6 +170,11 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 			return nil
 		})
 		caps = SessionContextCapabilities{ActorID: principal.Actor, SchemaVersion: 1, DatabaseID: principal.DatabaseID, ProjectID: principal.ProjectID, Environments: environments, Actions: []string{"createSession", "createBag", "putEntry", "applyContext", "clearBag", "transitionSession", "pinInput", "reportDashboard", "reportClientRun", "recordRunExecution", "renameSession", "renameBag", "importLegacy"}}
+		operationScope, err := facade4datatug.SessionOperationScopeFor(mounted, selected.Storage, selected.Project, selected.SpaceID, selected.ProjectID)
+		if err != nil {
+			return nil, sessioncontext.Principal{}, caps, err
+		}
+		caps.OperationScope = &operationScope
 		for _, env := range environments {
 			for _, subject := range env.Subjects {
 				subject.Scope = sessioncontext.Scope{EnvironmentID: env.EnvironmentID, IdentityDomain: env.IdentityDomain}
@@ -167,6 +186,7 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 }
 
 func registerSessionContextRoutes(handle extension.HTTPHandleFunc, options SessionContextRouteOptions) {
+	registerSessionDetectiveRoutes(handle, options)
 	const prefix = "/v0/datatug/session-context"
 	for _, path := range []string{"/capabilities", "/sessions", "/sessions/:id", "/operations/:id", "/inputs/:id", "/runs/:id", "/sessions/:id/runs", "/sessions/:id/messages", "/sessions/:id/entries/:entryId/revisions", "/sessions/:id/entries/:entryId/revisions/:revisionId"} {
 		handle(http.MethodGet, prefix+path, sessionContextHandler(options, prefix))
@@ -396,7 +416,16 @@ func privateDemoSessionEnvironments(ctx context.Context, shared *facade4datatug.
 	if err != nil || !admittedChinookCatalog(catalog) {
 		return nil, sessioncontext.ErrUnavailable
 	}
-	return admittedDemoSessionEnvironments(selected, admitted), nil
+	environments := admittedDemoSessionEnvironments(selected, admitted)
+	for _, environment := range admitted {
+		scope, subject, err := facade4datatug.EmbeddedDemoSessionScope(selected.SpaceID, selected.ProjectID, environment)
+		if err != nil {
+			return nil, sessioncontext.ErrUnavailable
+		}
+		environments = append(environments, SessionContextEnvironment{EnvironmentID: scope.EnvironmentID, IdentityDomain: scope.IdentityDomain, Title: "Embedded demo invoices", Subjects: []SessionContextSubject{{ID: "embedded-demo-invoice-id", Label: "Embedded demo invoice", Type: apicontract.ValueTypeInteger, Shape: "scalar", Scope: scope, Subject: subject}}})
+		environments[len(environments)-1].QuerySources = []SessionContextQuerySource{{Kind: "hosted-embedded", Origin: facade4datatug.HostedEmbeddedDemoOrigin, DatabaseID: "invoices-db", FixtureSHA256: "5723af1dacdb00392e96d04945b99a96f9a9a764cf9410b5a42d2775c9bec320", CatalogRevision: subject.ModelRevision}}
+	}
+	return environments, nil
 }
 
 func sharedSessionEnvironments(ctx context.Context, shared *facade4datatug.SharedProjectService, actor string, selected SessionContextProject, catalog SessionContextCatalog) ([]SessionContextEnvironment, error) {
@@ -414,7 +443,8 @@ func admittedDemoSessionEnvironments(selected SessionContextProject, admitted []
 	for _, id := range admitted {
 		digest := sha256.Sum256([]byte(selected.Storage + "\x00" + selected.SpaceID + "\x00" + selected.ProjectID + "\x00" + id + "\x00" + template4datatug.DemoProjectCommit))
 		scope := sessioncontext.Scope{EnvironmentID: id, IdentityDomain: "source-" + hex.EncodeToString(digest[:16])}
-		environments = append(environments, SessionContextEnvironment{EnvironmentID: id, IdentityDomain: scope.IdentityDomain, Title: id, Subjects: []SessionContextSubject{chinookInvoiceSubject(scope)}})
+		environments = append(environments, SessionContextEnvironment{EnvironmentID: id, IdentityDomain: scope.IdentityDomain, Title: "Chinook invoices", Subjects: []SessionContextSubject{chinookInvoiceSubject(scope)}})
+		environments[len(environments)-1].QuerySources = []SessionContextQuerySource{{Kind: "public-sqlite", ConnectionID: "chinook-sqlite", DatabaseID: "chinook", FixtureSHA256: "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15"}}
 	}
 	return environments
 }

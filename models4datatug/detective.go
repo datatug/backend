@@ -9,6 +9,7 @@ import (
 
 	"github.com/dal-go/record"
 	"github.com/datatug/datatug-core/pkg/detective"
+	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
 
 // Detective records are private descendants of one Space-owned project. The
@@ -21,6 +22,7 @@ const (
 	DetectiveCasesCollection            = "detectiveCases"
 	DetectiveScenariosCollection        = "detectiveScenarios"
 	DetectiveRunsCollection             = "detectiveRuns"
+	DetectiveProducedRunsCollection     = "detectiveProducedRuns"
 	DetectiveQuerySnapshotsCollection   = "detectiveQuerySnapshots"
 	DetectiveQueryAcceptancesCollection = "detectiveQueryAcceptances"
 	DetectiveRunAcceptancesCollection   = "detectiveRunAcceptances"
@@ -160,9 +162,17 @@ type DetectiveDemoAdmission struct {
 }
 
 // RunAcceptance is the durable lease around external execution. It has no
-// input values; exact retries re-send the digest-bound request. A stale worker
+// input values for ordinary runs. Trusted session runs additionally retain the
+// immutable private pin; public receipts and audit remain metadata-only. A stale worker
 // cannot finalize after another accepted generation takes over.
 type DetectiveRunAcceptance struct {
+	// SessionFence is trusted native ownership, never decoded from an action.
+	SessionFence       *sessioncontext.DetectiveFence    `json:"sessionFence,omitempty" firestore:"sessionFence"`
+	SessionPinRedacted bool                              `json:"sessionPinRedacted,omitempty" firestore:"sessionPinRedacted"`
+	SessionPin         *sessioncontext.DetectiveInputPin `json:"sessionPin,omitempty" firestore:"sessionPin"`
+	ProducedRun        string                            `json:"producedRun,omitempty" firestore:"producedRun"`
+	ProducedSnapshots  []string                          `json:"producedSnapshots,omitempty" firestore:"producedSnapshots"`
+
 	Version           int                               `json:"v" firestore:"v"`
 	SpaceID           string                            `json:"spaceID" firestore:"spaceID"`
 	ProjectID         string                            `json:"projectID" firestore:"projectID"`
