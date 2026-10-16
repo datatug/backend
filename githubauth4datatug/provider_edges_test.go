@@ -15,6 +15,30 @@ import (
 
 func TestProviderConstructionAndRepositoryBoundReconnectFailClosed(t *testing.T) {
 	ctx := context.Background()
+	var unconfigured *Provider
+	if _, err := unconfigured.BeginAuthorization(ctx, "actor"); !errors.Is(err, ErrGitHubAppNotConfigured) {
+		t.Fatalf("nil provider authorization = %v", err)
+	}
+	if _, err := unconfigured.ListRepositories(ctx, "actor"); !errors.Is(err, ErrGitHubAppNotConfigured) {
+		t.Fatalf("nil provider repository list = %v", err)
+	}
+	if _, err := unconfigured.ResolveRepositoryByName(ctx, "actor", "owner", "repo"); !errors.Is(err, ErrGitHubAppNotConfigured) {
+		t.Fatalf("nil provider repository resolution = %v", err)
+	}
+	if _, err := unconfigured.AuthorizeRepository(ctx, "actor", RepositoryRef{ID: 1, Owner: "owner", Name: "repo"}, RepositoryRead); !errors.Is(err, ErrGitHubAppNotConfigured) {
+		t.Fatalf("nil provider repository authorization = %v", err)
+	}
+	var noWriteClient *AuthorizedGitHubRepository
+	if _, err := noWriteClient.CreateCommitOnBranch(ctx, "main", "head", "message", nil); !errors.Is(err, ErrGitHubPermissionDenied) {
+		t.Fatalf("nil repository create permission = %v", err)
+	}
+	if err := noWriteClient.UpdateRefs(ctx, nil); !errors.Is(err, ErrGitHubPermissionDenied) {
+		t.Fatalf("nil repository ref update permission = %v", err)
+	}
+	boundRead := &AuthorizedGitHubRepository{firebaseUID: "actor", actor: GitHubActor{ID: 101, Login: "alice"}, repository: GitHubRepository{ID: 55, Owner: "acme", Name: "private"}, permission: RepositoryRead}
+	if got := boundRead.Scope(); got.FirebaseUID != "actor" || got.Actor.ID != 101 || got.Repository.ID != 55 || got.Permission != RepositoryRead {
+		t.Fatalf("authorized repository scope snapshot = %+v", got)
+	}
 	if provider, err := NewProvider(nil, GitHubAppConfig{}, nil, nil, ProviderOptions{}); provider != nil || !errors.Is(err, ErrGitHubAppNotConfigured) {
 		t.Fatalf("NewProvider() with empty config = (%v, %v)", provider, err)
 	}
