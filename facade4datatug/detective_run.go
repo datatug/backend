@@ -44,7 +44,7 @@ func caseBoundCheckInputs(schema []detective.Input, supplied, context map[string
 			}
 		}
 	}
-	merged := make(map[string]detective.InputValue, len(supplied)+len(context))
+	merged := make(map[string]detective.InputValue, len(supplied))
 	for name, value := range supplied {
 		merged[name] = value
 	}

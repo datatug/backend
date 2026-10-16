@@ -9,6 +9,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
@@ -159,4 +163,159 @@ func cloneSessionQuery(query url.Values) url.Values {
 		out[key] = append([]string(nil), values...)
 	}
 	return out
+}
+
+func TestHostedSessionDetectiveWiringKeepsCapabilityProofGated(t *testing.T) {
+	ctx := context.Background()
+	mounted := sessionContextUnitMount{db: sneatcoretesting.NewMemoryDB(), engine: "firestore", id: "datatug-sessions"}
+	active := func(context.Context, string) error { return nil }
+	if _, err := WithHostedSessionDetective(SessionContextRouteOptions{}, mounted, &facade4datatug.DetectiveService{}, active, true); err == nil {
+		t.Fatal("missing content resolver accepted")
+	}
+	selected := SessionContextProject{Storage: "firestore", Project: "source", SpaceID: "space", ProjectID: "project"}
+	scope, err := facade4datatug.SessionOperationScopeFor(mounted, selected.Storage, selected.Project, selected.SpaceID, selected.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolveErr := error(nil)
+	resolve := func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error) {
+		return nil, sessioncontext.Principal{}, SessionContextCapabilities{NativeDetective: true, OperationScope: &scope}, resolveErr
+	}
+	if _, err := WithHostedSessionDetective(SessionContextRouteOptions{Resolve: resolve}, mounted, nil, active, true); err == nil {
+		t.Fatal("missing native owner accepted")
+	}
+	for _, enabled := range []bool{false, true} {
+		wired, err := WithHostedSessionDetective(SessionContextRouteOptions{Resolve: resolve}, mounted, &facade4datatug.DetectiveService{}, active, enabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, caps, err := wired.Resolve(ctx, "actor", selected)
+		if err != nil || caps.NativeDetective {
+			t.Fatal("absent executable provider enabled capability")
+		}
+		resolveErr = errors.New("resolver unavailable")
+		_, _, caps, err = wired.Resolve(ctx, "actor", selected)
+		if !errors.Is(err, resolveErr) || caps.NativeDetective {
+			t.Fatal("failed resolver enabled capability")
+		}
+		resolveErr = nil
+	}
+}
+
+func TestSessionDetectiveRouteFailuresStaySanitizedBeforeContentAccess(t *testing.T) {
+	verifySharedQueryActor(t)
+	mounted := sessionContextUnitMount{db: sneatcoretesting.NewMemoryDB(), engine: "firestore", id: "datatug-sessions"}
+	native, err := facade4datatug.NewHostedSessionDetectiveService(facade4datatug.HostedSessionDetectiveOptions{Mounted: mounted, Detective: &facade4datatug.DetectiveService{}, ActiveAccount: func(context.Context, string) error { return nil }, AuthorizeContent: func(context.Context, string, facade4datatug.SessionOperationScope, *sessioncontext.Scope) error {
+		t.Fatal("invalid transport accessed content")
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := "?storage=firestore&project=source&spaceID=space&databaseId=datatug-sessions&projectId=project&namespaceId=wrong"
+	for _, tc := range []struct {
+		mode, path, body string
+		status           int
+	}{
+		{"status", "/bad?invalid=%zz", "", 400},
+		{"status", "/bad", "", 400},
+		{"status", "/bad" + query, "", 400},
+		{"status", "/v0/datatug/session-context/detective/operations/" + query, "", 400},
+		{"status", "/v0/datatug/session-context/detective/operations/bad/path" + query, "", 400},
+		{"status", "/v0/datatug/session-context/detective/operations/missing" + query, "", 403},
+		{"dispatch", "/dispatch" + query, `{}`, 503},
+		{"dispatch", "/dispatch" + query, `{`, 400},
+		{"reconcile", "/reconcile" + query, `{`, 400},
+		{"reconcile", "/reconcile" + query, `{"operationId":"missing"}`, 403},
+		{"unknown", "/unknown" + query, `{}`, 400},
+	} {
+		t.Run(tc.mode+tc.path+tc.body, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			sessionDetectiveHandler(SessionContextRouteOptions{Native: native}, tc.mode)(w, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+			if w.Code != tc.status {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+	for _, err := range []error{sessioncontext.ErrInvalid, sessioncontext.ErrReadOnly, facade4datatug.ErrDetectiveCapacity} {
+		w := httptest.NewRecorder()
+		sessionDetectiveError(w, err)
+		if w.Code == 503 {
+			t.Fatalf("classified error lost: %v", err)
+		}
+	}
+}
+
+type neverSessionQueryExecutor struct{}
+
+func (neverSessionQueryExecutor) ExecuteSavedQuery(context.Context, facade4datatug.HostedSavedQueryExecution) (facade4datatug.HostedSavedQueryResult, error) {
+	return facade4datatug.HostedSavedQueryResult{}, errors.New("source must not execute")
+}
+
+func TestHostedSessionDetectiveWiringRequiresMatchingContentProfile(t *testing.T) {
+	mounted := sessionContextUnitMount{db: sneatcoretesting.NewMemoryDB(), engine: "firestore", id: "datatug-sessions"}
+	ports := deniedSessionContactPorts{}
+	project, err := facade4datatug.NewDetectiveSharedProjectService(mounted.db, fakeIDs{}, time.Now, &facade4datatug.PaidProjectOwnerLinksOptions{Roles: facade4datatug.ProjectRoleCatalog{Version: "test", Roles: []string{"owner"}, OwnerRole: "owner"}, Owner: ports, Contacts: ports})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detective, err := facade4datatug.NewDetectiveService(project, neverSessionQueryExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := facade4datatug.SessionOperationScopeFor(mounted, "firestore", "source", "space", "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contextScope, subject, err := facade4datatug.EmbeddedDemoSessionScope("space", "project", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := SessionContextEnvironment{EnvironmentID: "demo", IdentityDomain: contextScope.IdentityDomain, Subjects: []SessionContextSubject{{Scope: contextScope, Subject: subject}}, QuerySources: []SessionContextQuerySource{{Kind: "hosted-embedded", Origin: facade4datatug.HostedEmbeddedDemoOrigin, DatabaseID: "invoices-db", FixtureSHA256: "5723af1dacdb00392e96d04945b99a96f9a9a764cf9410b5a42d2775c9bec320", CatalogRevision: subject.ModelRevision}}}
+	caps := SessionContextCapabilities{OperationScope: &scope, Environments: []SessionContextEnvironment{env}}
+	resolveErr := error(nil)
+	options, err := WithHostedSessionDetective(SessionContextRouteOptions{Resolve: func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error) {
+		return nil, sessioncontext.Principal{}, caps, resolveErr
+	}}, mounted, detective, func(context.Context, string) error { return nil }, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, got, err := options.Resolve(context.Background(), "actor", SessionContextProject{})
+	if err != nil || !got.NativeDetective {
+		t.Fatal("verified profile not enabled")
+	}
+	request := facade4datatug.SessionDetectiveRequest{OpID: "op", SessionID: "missing", Scope: contextScope, CheckID: "check"}
+	for _, kind := range []string{"resolver", "namespace", "profile", "valid"} {
+		switch kind {
+		case "resolver":
+			resolveErr = errors.New("catalog down")
+		case "namespace":
+			resolveErr = nil
+			caps.OperationScope = nil
+		case "profile":
+			caps.OperationScope = &scope
+			caps.Environments = nil
+		case "valid":
+			caps.Environments = []SessionContextEnvironment{env}
+		}
+		_, err := options.Native.Dispatch(context.Background(), "actor", scope, request)
+		if err == nil {
+			t.Fatal("missing session dispatched")
+		}
+		if kind == "resolver" && !errors.Is(err, resolveErr) {
+			t.Fatalf("resolver failure hidden: %v", err)
+		}
+		if (kind == "namespace" || kind == "profile") && !errors.Is(err, sessioncontext.ErrForbidden) {
+			t.Fatalf("foreign %s admitted: %v", kind, err)
+		}
+	}
+}
+
+type deniedSessionContactPorts struct{}
+
+func (deniedSessionContactPorts) ResolveProjectOwnerContact(context.Context, dal.ReadTransaction, facade4datatug.SharedProjectCreateBinding) (contract4linkage.RelationshipEntityRef, error) {
+	return contract4linkage.RelationshipEntityRef{}, errors.New("contact unavailable")
+}
+func (deniedSessionContactPorts) ReadCurrentProjectContact(context.Context, dal.ReadTransaction, contract4linkage.RelationshipEntityRef) (facade4datatug.ProjectContactState, error) {
+	return facade4datatug.ProjectContactState{}, errors.New("contact unavailable")
 }
