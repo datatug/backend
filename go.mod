@@ -8,7 +8,7 @@ require (
 	github.com/dal-go/dalgo v0.94.1
 	github.com/dal-go/dalgo2firestore v0.10.37
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-core v0.53.0
+	github.com/datatug/datatug-core v0.57.1
 	github.com/openvaultdb/openvaultdb-go v0.25.0
 	github.com/sneat-co/paymentus/backend v0.49.0
 	github.com/sneat-co/sneat-core-modules v0.98.0

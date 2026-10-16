@@ -155,6 +155,10 @@ func TestHostedSessionContextPrivateDemoUsesOnlyPinnedChinookAndDeclaredScopes(t
 		t.Fatalf("scopes=%+v", environments)
 	}
 	subject := environments[0].Subjects[0]
+	wantSource := SessionContextQuerySource{Kind: "public-sqlite", ConnectionID: "chinook-sqlite", DatabaseID: "chinook", FixtureSHA256: "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15"}
+	if !reflect.DeepEqual(environments[0].QuerySources, []SessionContextQuerySource{wantSource}) {
+		t.Fatalf("concrete source=%+v", environments[0].QuerySources)
+	}
 	if subject.Subject.FieldID != "InvoiceId" || subject.Scope.EnvironmentID != "demo" || subject.Scope.IdentityDomain != environments[0].IdentityDomain {
 		t.Fatalf("subject=%+v", subject)
 	}

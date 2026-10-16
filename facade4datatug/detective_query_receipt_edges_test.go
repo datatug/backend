@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -285,5 +286,20 @@ func TestHostedOrdinaryQueryNeverTurnsFailedExecutionIntoEvidence(t *testing.T) 
 				t.Fatalf("failed execution retried within lease or completed: calls=%d err=%v", executor.calls-before, err)
 			}
 		})
+	}
+}
+
+func TestCaseBoundCheckInputsMergesDefaultsWithoutMutatingCaller(t *testing.T) {
+	manual := apicontract.NewStringValue("manual")
+	bound := apicontract.NewIntegerValue("7")
+	supplied := map[string]detective.InputValue{"note": {Scalar: &manual}}
+	contextValues := map[string]detective.InputValue{"invoice_id": {Scalar: &bound}, "irrelevant": {Scalar: &manual}}
+	merged, err := caseBoundCheckInputs([]detective.Input{{Name: "invoice_id", Type: "integer", Cardinality: "scalar"}}, supplied, contextValues)
+	if err != nil || len(merged) != 2 || !reflect.DeepEqual(merged["invoice_id"], contextValues["invoice_id"]) || !reflect.DeepEqual(merged["note"], supplied["note"]) {
+		t.Fatalf("Case default and manual input were not preserved: %+v %v", merged, err)
+	}
+	delete(merged, "note")
+	if len(supplied) != 1 || len(contextValues) != 2 {
+		t.Fatal("merged map aliases caller-owned inputs")
 	}
 }
