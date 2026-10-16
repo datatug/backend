@@ -109,6 +109,22 @@ class CredentialScopeTests(unittest.TestCase):
         self.assertNotIn("secrets.", untrusted_scan_job)
         self.assertNotIn("permission-contents: write", untrusted_scan_job)
 
+    def test_gosec_sha1_exception_is_limited_to_git_oid_helper(self):
+        workflow = SECURITY_WORKFLOW.read_text()
+        self.assertIn("(^|/)githubstore4datatug/project_create_repository[.]go$:G505", workflow)
+        source = (Path(__file__).resolve().parents[2] / "githubstore4datatug/project_create_repository.go").read_text()
+        blocklisted_imports = {
+            '"crypto/md5"', '"crypto/des"', '"crypto/rc4"', '"crypto/sha1"',
+            '"golang.org/x/crypto/md4"', '"golang.org/x/crypto/ripemd160"',
+        }
+        imported_blocklisted = blocklisted_imports.intersection(line.strip() for line in source.splitlines())
+        self.assertEqual(imported_blocklisted, {'"crypto/sha1"'})
+
+    def test_backend_ci_runs_for_locked_emulator_and_security_workflow_changes(self):
+        workflow = WORKFLOW.read_text()
+        self.assertEqual(workflow.count("- .github/tools/firestore-emulator/**"), 2)
+        self.assertEqual(workflow.count("- .github/workflows/security.yml"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

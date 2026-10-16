@@ -129,7 +129,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/backend-security-reports"
           # G505's import-level blocklist cannot honor #nosec on the import spec.
           # Keep this exception limited to the Git SHA-1 compatibility helper.
-          "${GOBIN}/gosec" --exclude-rules='githubstore4datatug/project_create_repository\.go:G505' \
+          "${GOBIN}/gosec" --exclude-rules='(^|/)githubstore4datatug/project_create_repository[.]go$:G505' \
             -fmt=json -out "${RUNNER_TEMP}/backend-security-reports/gosec.json" ./...
           if [ ! -f "${RUNNER_TEMP}/backend-security-reports/gosec.json" ]; then
             printf '{"Issues":[]}\n' > "${RUNNER_TEMP}/backend-security-reports/gosec.json"
@@ -151,7 +151,8 @@ jobs:
               text = vuln_path.read_text()
               decoder = json.JSONDecoder()
               pos = 0
-              advisories = set()
+              reachable = set()
+              package_only = set()
               try:
                   while pos < len(text):
                       while pos < len(text) and text[pos].isspace():
@@ -161,11 +162,22 @@ jobs:
                       item, pos = decoder.raw_decode(text, pos)
                       finding = item.get("finding")
                       if finding:
-                          advisories.add(finding.get("osv", "unknown"))
-                  summary.append(f"- govulncheck: {len(advisories)} unique reachable advisories" +
-                                 (f" ({', '.join(sorted(advisories))})" if advisories else ""))
+                          advisory = finding.get("osv", "unknown")
+                          trace = finding.get("trace", [])
+                          if any(frame.get("function") for frame in trace):
+                              reachable.add(advisory)
+                          else:
+                              package_only.add(advisory)
               except json.JSONDecodeError:
                   summary.append("- govulncheck: report could not be parsed; see artifact")
+              else:
+                  package_only.difference_update(reachable)
+                  summary.append(
+                      f"- govulncheck: {len(reachable)} unique reachable advisories" +
+                      (f" ({', '.join(sorted(reachable))})" if reachable else "") +
+                      f"; {len(package_only)} module/package-only advisories without a reachable function trace" +
+                      (f" ({', '.join(sorted(package_only))})" if package_only else "")
+                  )
           else:
               summary.append("- govulncheck: report not produced")
 

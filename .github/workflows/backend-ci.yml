@@ -14,6 +14,8 @@ on:
       - testdata/contract/**
       - spec/features/plans-and-ai-metering/**
       - .github/workflows/backend-ci.yml
+      - .github/workflows/security.yml
+      - .github/tools/firestore-emulator/**
       - .github/tests/test_backend_credentials.py
   pull_request:
     paths:
@@ -23,6 +25,8 @@ on:
       - testdata/contract/**
       - spec/features/plans-and-ai-metering/**
       - .github/workflows/backend-ci.yml
+      - .github/workflows/security.yml
+      - .github/tools/firestore-emulator/**
       - .github/tests/test_backend_credentials.py
 
 concurrency:
