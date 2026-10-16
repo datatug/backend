@@ -912,6 +912,61 @@ func TestClosedSetupCleanupRollsBackEachFinalizationWriteAndRetries(t *testing.T
 	}
 }
 
+func TestMergedSetupActivationRollsBackEveryStatusWriteAndRetries(t *testing.T) {
+	for failAt := 1; failAt <= 3; failAt++ {
+		t.Run(fmt.Sprintf("write-%d", failAt), func(t *testing.T) {
+			db, service, _ := paidCreateFixture(t)
+			repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+			command := githubCommand()
+			command.Source.CIEnabled = false
+			created, err := service.CreateGitHubProject(context.Background(), command, repo)
+			if err != nil || created.Status != models4datatug.GitHubProjectPendingMerge {
+				t.Fatalf("pending setup=%+v err=%v", created, err)
+			}
+			repo.merged, repo.mergeSHA = true, createNewHead
+			service.db = githubSetupUpdateFaultDB{DB: db, err: errors.New("injected activation update failure"), failAt: failAt}
+			if _, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo); err == nil {
+				t.Fatalf("activation update %d failure was hidden", failAt)
+			}
+			service.db = db
+			if quota := paidQuota(t, db); quota.Allocated != 1 {
+				t.Fatalf("failed activation update %d changed quota: %+v", failAt, quota)
+			}
+			for label, status := range map[string]func() string{
+				"operation": func() string {
+					item, value := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+					if err := db.Get(context.Background(), item); err != nil {
+						t.Fatalf("read operation: %v", err)
+					}
+					return value.Status
+				},
+				"project": func() string {
+					item, value := models4datatug.NewSharedLinkedProjectRecord("space", created.SharedProjectID)
+					if err := db.Get(context.Background(), item); err != nil {
+						t.Fatalf("read project: %v", err)
+					}
+					return value.Status
+				},
+				"locator": func() string {
+					item, value := models4datatug.NewGitHubProjectLocatorRecord(123, "datatug")
+					if err := db.Get(context.Background(), item); err != nil {
+						t.Fatalf("read locator: %v", err)
+					}
+					return value.Status
+				},
+			} {
+				if got := status(); got != models4datatug.GitHubProjectPendingMerge {
+					t.Fatalf("failed activation update %d partially marked %s ready: %q", failAt, label, got)
+				}
+			}
+			ready, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+			if err != nil || ready.Status != GitHubProjectCreateMergedReady || ready.ProjectID != created.SharedProjectID || paidQuota(t, db).Allocated != 1 {
+				t.Fatalf("activation retry after write %d: status=%+v err=%v quota=%+v", failAt, ready, err, paidQuota(t, db))
+			}
+		})
+	}
+}
+
 func TestEditedOpenSetupPRNeedsReviewThenClosedReleasesQuota(t *testing.T) {
 	db, service, _ := paidCreateFixture(t)
 	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}

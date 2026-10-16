@@ -13,6 +13,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/backend/template4datatug"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 const (
@@ -20,6 +21,47 @@ const (
 	createCommittedHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	createTreeOID       = "cccccccccccccccccccccccccccccccccccccccc"
 )
+
+func TestGitHubRepositoryAuthorizationHelpersFailClosedWithoutCredential(t *testing.T) {
+	ctx := context.Background()
+	if _, err := AuthorizeCreateRepositoryWithScopes(ctx, nil, "actor", 123, "owner", "repo", []string{"repo"}); !errors.Is(err, githubauth4datatug.ErrGitHubAppNotConfigured) {
+		t.Fatalf("nil create provider error=%v", err)
+	}
+	if _, err := AuthorizeProjectStatusRepository(ctx, nil, "actor", 123, "owner", "repo"); !errors.Is(err, githubauth4datatug.ErrGitHubAppNotConfigured) {
+		t.Fatalf("nil status provider error=%v", err)
+	}
+	if _, err := AuthorizeQueryRepository(ctx, nil, "actor", 123, "owner", "repo"); !errors.Is(err, githubauth4datatug.ErrGitHubAppNotConfigured) {
+		t.Fatalf("nil query provider error=%v", err)
+	}
+	provider, err := githubauth4datatug.NewOAuthAppProvider(
+		sneatcoretesting.NewMemoryDB(),
+		githubauth4datatug.GitHubOAuthAppConfig{ClientID: "oauth-client", ClientSecret: "secret", CallbackURL: "https://datatug.app/github/callback"},
+		[]byte("12345678901234567890123456789012"), githubauth4datatug.ProviderOptions{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, authorize := range map[string]func() error{
+		"write create": func() error {
+			_, err := AuthorizeCreateRepositoryWithScopes(ctx, provider, "actor", 123, "owner", "repo", []string{"repo"})
+			return err
+		},
+		"read status": func() error {
+			_, err := AuthorizeProjectStatusRepository(ctx, provider, "actor", 123, "owner", "repo")
+			return err
+		},
+		"query save": func() error {
+			_, err := AuthorizeQueryRepository(ctx, provider, "actor", 123, "owner", "repo")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := authorize(); !errors.Is(err, githubauth4datatug.ErrCredentialMissing) {
+				t.Fatalf("authorization without connected actor error=%v", err)
+			}
+		})
+	}
+}
 
 type scopedCreateFake struct {
 	head      string

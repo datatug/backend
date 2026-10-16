@@ -260,6 +260,50 @@ func TestOAuthRepositoriesPaginatesAndRejectsUnsafeInventory(t *testing.T) {
 	}
 }
 
+func TestOAuthRepositoriesRejectsPartialAndMalformedProviderResponses(t *testing.T) {
+	tooMany := make([]string, 101)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf(`{"id":%d,"node_id":"N%d","name":"repo-%d","full_name":"owner/repo-%d","default_branch":"main","owner":{"login":"owner"},"permissions":{"pull":true,"push":false,"admin":false}}`, i+1, i+1, i+1, i+1)
+	}
+	duplicateID := `[{"id":1,"node_id":"N1","name":"first","full_name":"owner/first","default_branch":"main","owner":{"login":"owner"},"permissions":{"pull":true,"push":false,"admin":false}},{"id":1,"node_id":"N2","name":"second","full_name":"owner/second","default_branch":"main","owner":{"login":"owner"},"permissions":{"pull":true,"push":false,"admin":false}}]`
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       string
+		transport  error
+	}{
+		{name: "transport failure", transport: errors.New("network failure")},
+		{name: "server response", statusCode: http.StatusServiceUnavailable, body: `{"message":"unavailable"}`},
+		{name: "redirect response", statusCode: http.StatusFound, body: `[]`},
+		{name: "malformed JSON", statusCode: http.StatusOK, body: `[`},
+		{name: "null inventory", statusCode: http.StatusOK, body: `null`},
+		{name: "oversized page", statusCode: http.StatusOK, body: `[` + strings.Join(tooMany, ",") + `]`},
+		{name: "duplicate repository ID", statusCode: http.StatusOK, body: duplicateID},
+		{name: "missing permissions", statusCode: http.StatusOK, body: `[{"id":1,"node_id":"N1","name":"repo","full_name":"owner/repo","default_branch":"main","owner":{"login":"owner"},"permissions":{"pull":true,"push":false}}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &githubUserClient{accessToken: "private-token", client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				if tc.transport != nil {
+					return nil, tc.transport
+				}
+				response := jsonResponse(tc.body)
+				response.StatusCode = tc.statusCode
+				return response, nil
+			})}}
+			if repositories, err := client.OAuthRepositories(context.Background()); !errors.Is(err, ErrGitHubRepositoryDenied) || repositories != nil {
+				t.Fatalf("OAuthRepositories() = (%d, %v), want denied without partial results", len(repositories), err)
+			}
+		})
+	}
+
+	client := &githubUserClient{accessToken: "private-token", client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return jsonResponse(`[{"id":1,"node_id":"N1","name":"repo","full_name":"owner/repo","default_branch":"main","owner":{"login":"owner"},"permissions":{"pull":false,"push":true,"admin":false}}]`), nil
+	})}}
+	if repositories, err := client.OAuthRepositories(context.Background()); err != nil || repositories == nil || len(repositories) != 0 {
+		t.Fatalf("repository without pull access was returned: repos=%+v err=%v", repositories, err)
+	}
+}
+
 func TestGitHubOAuthAppClientFailsClosedOnConfigurationAndScopeBinding(t *testing.T) {
 	for _, config := range []GitHubOAuthAppConfig{
 		{},

@@ -12,6 +12,7 @@ import (
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestGitHubProjectProviderAdapterFailsClosedWithoutProvider(t *testing.T) {
@@ -28,6 +29,32 @@ func TestGitHubProjectProviderAdapterFailsClosedWithoutProvider(t *testing.T) {
 	}
 	if _, err := (githubProjectProviderAdapter{provider: nil}).selectProvider(ctx, "uid"); err == nil {
 		t.Fatal("selectProvider succeeded without an app provider")
+	}
+}
+
+func TestOAuthOnlyProjectProviderAndQueryRepositoryFailClosedWithoutConnection(t *testing.T) {
+	ctx := context.Background()
+	provider, err := githubauth4datatug.NewOAuthAppProvider(
+		sneatcoretesting.NewMemoryDB(),
+		githubauth4datatug.GitHubOAuthAppConfig{ClientID: "oauth-client", ClientSecret: "secret", CallbackURL: "https://datatug.app/github/callback"},
+		[]byte("12345678901234567890123456789012"), githubauth4datatug.ProviderOptions{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := GitHubProjectRouteOptions{ProviderSet: githubauth4datatug.ProviderSet{OAuthApp: provider}}
+	selected := options.provider()
+	if selected == nil {
+		t.Fatal("OAuth-only route options did not expose the configured actor-bound provider")
+	}
+	if _, err := selected.ListRepositories(ctx, "firebase-actor"); !errors.Is(err, githubauth4datatug.ErrCredentialMissing) {
+		t.Fatalf("unconnected OAuth repository listing error=%v", err)
+	}
+	if _, err := options.queryRepository(ctx, "firebase-actor", 91, "owner", "repo"); !errors.Is(err, githubauth4datatug.ErrCredentialMissing) {
+		t.Fatalf("unconnected OAuth query repository error=%v", err)
+	}
+	if _, err := (GitHubProjectRouteOptions{}).queryRepository(ctx, "firebase-actor", 91, "owner", "repo"); !errors.Is(err, githubauth4datatug.ErrGitHubAppNotConfigured) {
+		t.Fatalf("missing provider query repository error=%v", err)
 	}
 }
 
