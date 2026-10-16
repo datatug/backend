@@ -1,0 +1,462 @@
+package githubstore4datatug
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/datatug/backend/githubauth4datatug"
+)
+
+func addSnapshotFile(t *testing.T, fake *snapshotFake, name, body string) {
+	t.Helper()
+	if !strings.HasPrefix(name, "demo-project-1/") {
+		name = "demo-project-1/" + name
+	}
+	content := []byte(body)
+	oid := testGitBlobOID(content)
+	fake.files[oid] = content
+	fake.tree = append(fake.tree, githubauth4datatug.GitHubTreeEntry{Path: name, Type: "blob", OID: oid, Mode: "100644", Size: int64(len(content))})
+}
+
+func openAssetSnapshot(t *testing.T) (*snapshotFake, *ProjectSnapshot) {
+	t.Helper()
+	fake := newSnapshotFake(t)
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fake, snapshot
+}
+
+func TestSnapshotProjectAssetsSupportCurrentNestedLayouts(t *testing.T) {
+	fake, snapshot := openAssetSnapshot(t)
+	boards, err := snapshot.Boards(context.Background())
+	if err != nil || len(boards) == 0 || boards[0].ID != "board1" {
+		t.Fatalf("boards=%+v err=%v", boards, err)
+	}
+	board, err := snapshot.Board(context.Background(), "board1")
+	if err != nil || board.ID != "board1" || board.Title == "" {
+		t.Fatalf("board=%+v err=%v", board, err)
+	}
+	entities, err := snapshot.Entities(context.Background())
+	if err != nil || len(entities) == 0 || entities[0].ID == "" {
+		t.Fatalf("entities=%+v err=%v", entities, err)
+	}
+	entity, err := snapshot.Entity(context.Background(), entities[0].ID)
+	var entityDocument map[string]any
+	if err != nil || json.Unmarshal(entity, &entityDocument) != nil || entityDocument["id"] != entities[0].ID {
+		t.Fatalf("entity=%+v err=%v", entity, err)
+	}
+	environments, err := snapshot.SafeEnvironments(context.Background())
+	if err != nil || len(environments) == 0 {
+		t.Fatalf("environments=%+v err=%v", environments, err)
+	}
+	if fake.refReads != 1 {
+		t.Fatalf("ref reads=%d, want one immutable head", fake.refReads)
+	}
+}
+
+func TestSnapshotSafeEnvironmentProjectionPreservesPresentationOnly(t *testing.T) {
+	fake := newSnapshotFake(t)
+	addSnapshotFile(t, fake, "environments/staging/staging.env.json", `{"id":"staging","title":"Staging","userIds":["private-user"],"access":"private","dbServers":[{"driver":"sqlite3","password":"sensitive"}],"editionConnections":["secret"],"vars":{"TOKEN":"secret"},"connections":{"primary":{"host":"secret"}},"presentation":{"label":" Preview ","icon":"flask-outline","tone":"warning","extra":"discard"}}`)
+	addSnapshotFile(t, fake, "environments/staging/environment-summary.json", `{"id":"staging","title":"Legacy summary","dbServers":[{"driver":"different"}]}`)
+	addSnapshotFile(t, fake, "environments/qa/catalogs/source.json", `{"tables":[]}`)
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	environments, err := snapshot.SafeEnvironments(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var staging *SafeEnvironment
+	for i := range environments {
+		if environments[i].ID == "staging" {
+			staging = &environments[i]
+		}
+	}
+	if staging == nil || staging.Presentation == nil || staging.Presentation.Label != "Preview" || staging.Presentation.Icon != "flask-outline" || staging.Presentation.Tone != "warning" {
+		t.Fatalf("staging projection=%+v", staging)
+	}
+	var qa *SafeEnvironment
+	for i := range environments {
+		if environments[i].ID == "qa" {
+			qa = &environments[i]
+		}
+	}
+	if qa == nil || qa.Title != "qa" || qa.Presentation != nil {
+		t.Fatalf("metadata-free environment folder projection=%+v", qa)
+	}
+	encoded, _ := json.Marshal(staging)
+	for _, secret := range []string{"private-user", "sensitive", "secret", "TOKEN", "dbServers", "editionConnections", "connections", "vars", "access", "userIds"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("safe projection leaked %q: %s", secret, encoded)
+		}
+	}
+}
+
+func TestSnapshotProjectAssetsRejectMalformedIDsAndMissingFiles(t *testing.T) {
+	_, snapshot := openAssetSnapshot(t)
+	for _, id := range []string{"", "../x", "nested/id", "bad\\id", ".", ".."} {
+		if _, err := snapshot.Board(context.Background(), id); err != ErrInvalidProjectSnapshot {
+			t.Errorf("Board(%q) error=%v", id, err)
+		}
+	}
+	if _, err := snapshot.Board(context.Background(), "missing"); err != ErrProjectFileMissing {
+		t.Fatalf("missing board error=%v", err)
+	}
+	if _, err := snapshot.Entity(context.Background(), "missing"); err != ErrProjectFileMissing {
+		t.Fatalf("missing entity error=%v", err)
+	}
+}
+
+func TestSnapshotProjectAssetCountAndFileBounds(t *testing.T) {
+	fake := newSnapshotFake(t)
+	for i := 0; i <= maxProjectAssets; i++ {
+		addSnapshotFile(t, fake, "entities/extra"+strconv.Itoa(i)+".entity.json", `{"id":"extra`+strconv.Itoa(i)+`"}`)
+	}
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Entities(context.Background()); err != ErrInvalidProjectSnapshot {
+		t.Fatalf("over count error=%v", err)
+	}
+}
+
+func TestSnapshotProjectAssetsReconcileFlatAndNestedLayouts(t *testing.T) {
+	fake := newSnapshotFake(t)
+	copyFile := func(source, target string) []byte {
+		t.Helper()
+		for _, entry := range fake.tree {
+			if entry.Path == "demo-project-1/"+source {
+				content := fake.files[entry.OID]
+				addSnapshotFile(t, fake, target, string(content))
+				return content
+			}
+		}
+		t.Fatalf("missing source asset %s", source)
+		return nil
+	}
+	copyFile("boards/board1/board.json", "boards/board1.board.json")
+	copyFile("entities/Artist/Artist.entity.json", "entities/Artist.entity.json")
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Boards(context.Background()); err != nil {
+		t.Fatalf("matching dual board layout: %v", err)
+	}
+	if _, err := snapshot.Entities(context.Background()); err != nil {
+		t.Fatalf("matching dual entity layout: %v", err)
+	}
+
+	fake = newSnapshotFake(t)
+	addSnapshotFile(t, fake, "boards/board1.board.json", `{"title":"different copy"}`)
+	snapshot, err = OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Boards(context.Background()); err != ErrInvalidProjectSnapshot {
+		t.Fatalf("conflicting dual board layout error=%v", err)
+	}
+}
+
+func TestSnapshotBoardDetailRejectsInvalidModelAndConflictingLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		flat string
+		nest string
+	}{
+		{name: "invalid model", nest: `{"id":"board-check","title":""}`},
+		{name: "mismatched stored id", nest: `{"id":"other","title":"Board"}`},
+		{name: "conflicting layouts", flat: `{"id":"board-check","title":"Flat"}`, nest: `{"id":"board-check","title":"Nested"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newSnapshotFake(t)
+			if tc.flat != "" {
+				addSnapshotFile(t, fake, "boards/board-check.board.json", tc.flat)
+			}
+			addSnapshotFile(t, fake, "boards/board-check/board.json", tc.nest)
+			snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := snapshot.Board(context.Background(), "board-check"); err != ErrInvalidProjectSnapshot {
+				t.Fatalf("invalid board detail error=%v", err)
+			}
+		})
+	}
+}
+
+func TestSnapshotProjectAssetRejectsOversizedAsset(t *testing.T) {
+	fake := newSnapshotFake(t)
+	addSnapshotFile(t, fake, "boards/oversized.board.json", `{"title":"`+strings.Repeat("x", maxProjectAssetBytes)+`"}`)
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Board(context.Background(), "oversized"); err != ErrInvalidProjectSnapshot {
+		t.Fatalf("oversized asset error=%v", err)
+	}
+}
+
+func TestSnapshotProjectAssetsRejectInvalidIDsAndMalformedDocuments(t *testing.T) {
+	t.Run("invalid board id in tree", func(t *testing.T) {
+		fake := newSnapshotFake(t)
+		addSnapshotFile(t, fake, "boards/bad@id.board.json", `{"id":"bad@id","title":"Bad"}`)
+		snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.Boards(context.Background()); err != ErrInvalidProjectSnapshot {
+			t.Fatalf("invalid board id error=%v", err)
+		}
+	})
+	t.Run("invalid entity id in nested tree", func(t *testing.T) {
+		fake := newSnapshotFake(t)
+		addSnapshotFile(t, fake, "entities/bad@id/bad@id.entity.json", `{"id":"bad@id","fields":[]}`)
+		snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.Entities(context.Background()); err != ErrInvalidProjectSnapshot {
+			t.Fatalf("invalid nested entity id error=%v", err)
+		}
+	})
+	t.Run("valid JSON with invalid board model", func(t *testing.T) {
+		fake := newSnapshotFake(t)
+		addSnapshotFile(t, fake, "boards/incomplete.board.json", `{"id":"incomplete","title":""}`)
+		snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.Boards(context.Background()); err != ErrInvalidProjectSnapshot {
+			t.Fatalf("invalid board model error=%v", err)
+		}
+	})
+	t.Run("invalid entity web metadata", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"extends":               `{"fields":[],"extends":{"def":"  "}}`,
+			"source of record":      `{"fields":[],"sourceOfRecord":{"db":"chinook","objType":"view","objName":"Country"}}`,
+			"options":               `{"fields":[],"options":{"sources":[{"contentType":"yaml","url":"https://example.test/data","source":"data"}]}}`,
+			"empty mapping key":     `{"fields":[],"options":{"sources":[{"contentType":"json","url":"https://example.test/data","source":"data","mapping":{" ":"Name"}}]}}`,
+			"field check":           `{"fields":[{"id":"Name","type":"string","checks":[{"type":"unknown","value":"x"}]}]}`,
+			"name pattern":          `{"fields":[{"id":"Name","type":"string","namePattern":{"unknown":"x"}}]}`,
+			"empty regexp pattern":  `{"fields":[{"id":"Name","type":"string","namePattern":{"regexp":" "}}]}`,
+			"malformed core fields": `{"fields":"not-an-array"}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake := newSnapshotFake(t)
+				addSnapshotFile(t, fake, "entities/Entity/Entity.entity.json", body)
+				snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := snapshot.Entity(context.Background(), "Entity"); err != ErrInvalidProjectSnapshot {
+					t.Fatalf("invalid metadata error=%v", err)
+				}
+			})
+		}
+	})
+	t.Run("malformed blob JSON", func(t *testing.T) {
+		fake := newSnapshotFake(t)
+		addSnapshotFile(t, fake, "boards/malformed.board.json", `{"id":`)
+		snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.Boards(context.Background()); err != ErrInvalidProjectSnapshot {
+			t.Fatalf("malformed board error=%v", err)
+		}
+	})
+}
+
+func TestSnapshotSafeEnvironmentLegacyFileAndMalformedMetadata(t *testing.T) {
+	fake := newSnapshotFake(t)
+	addSnapshotFile(t, fake, "environments/legacy/environment-summary.json", `{"id":"legacy","title":"Legacy title","presentation":{"label":"Legacy","tone":"success"}}`)
+	addSnapshotFile(t, fake, "environments/no-presentation/no-presentation.env.json", `{"id":"no-presentation","title":"No presentation","presentation":{"label":7}}`)
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	environments, err := snapshot.SafeEnvironments(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy *SafeEnvironment
+	for i := range environments {
+		if environments[i].ID == "legacy" {
+			legacy = &environments[i]
+		}
+	}
+	if legacy == nil || legacy.Title != "Legacy title" || legacy.Presentation == nil || legacy.Presentation.Label != "Legacy" {
+		t.Fatalf("legacy environment projection=%+v", legacy)
+	}
+	for _, env := range environments {
+		if env.ID == "no-presentation" && env.Presentation != nil {
+			t.Fatalf("malformed presentation was exposed: %+v", env)
+		}
+	}
+
+	fake = newSnapshotFake(t)
+	addSnapshotFile(t, fake, "environments/bad@id/data.json", `{}`)
+	snapshot, err = OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.SafeEnvironments(context.Background()); err != ErrInvalidProjectSnapshot {
+		t.Fatalf("invalid environment folder id error=%v", err)
+	}
+
+	fake = newSnapshotFake(t)
+	addSnapshotFile(t, fake, "environments/project-only/project-only.env.json", `{"id":"wrong","title":"Local"}`)
+	snapshot, err = OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.SafeEnvironments(context.Background()); err != ErrInvalidProjectSnapshot {
+		t.Fatalf("mismatched environment id error=%v", err)
+	}
+
+	fake = newSnapshotFake(t)
+	addSnapshotFile(t, fake, "environments/broken/broken.env.json", `{"id":"broken","title":"Broken","dbServers":[{"driver":"unsupported"}]}`)
+	snapshot, err = OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.SafeEnvironments(context.Background()); err != ErrInvalidProjectSnapshot {
+		t.Fatalf("invalid environment model error=%v", err)
+	}
+}
+
+func TestSnapshotEntitiesRejectInvalidModelsAndFullLayoutDisagreement(t *testing.T) {
+	t.Run("invalid model", func(t *testing.T) {
+		fake := newSnapshotFake(t)
+		addSnapshotFile(t, fake, "entities/Broken.entity.json", `{"fields":[{"id":"","type":"string"}]}`)
+		snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.Entities(context.Background()); err != ErrInvalidProjectSnapshot {
+			t.Fatalf("invalid entity model error=%v", err)
+		}
+	})
+	t.Run("web-only metadata differs across layouts", func(t *testing.T) {
+		fake := newSnapshotFake(t)
+		addSnapshotFile(t, fake, "entities/Artist.entity.json", `{"id":"Artist","title":"Artist","fields":[],"extends":{"def":"https://example.test/artist.json"}}`)
+		snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.Entities(context.Background()); err != ErrInvalidProjectSnapshot {
+			t.Fatalf("full entity document mismatch error=%v", err)
+		}
+	})
+}
+
+func TestSnapshotEntityMetadataSourceAndMappingLimits(t *testing.T) {
+	sources := make([]map[string]any, maxProjectAssets+1)
+	for i := range sources {
+		sources[i] = map[string]any{"contentType": "json", "url": "https://example.test/data", "source": "data"}
+	}
+	tooManySources, err := json.Marshal(map[string]any{"fields": []any{}, "options": map[string]any{"sources": sources}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := make(map[string]string, 1001)
+	for i := 0; i <= 1000; i++ {
+		mapping["source"+strconv.Itoa(i)] = "field"
+	}
+	tooManyMappings, err := json.Marshal(map[string]any{"fields": []any{}, "options": map[string]any{"sources": []any{map[string]any{"contentType": "json", "url": "https://example.test/data", "source": "data", "mapping": mapping}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{"too many sources": tooManySources, "too many mappings": tooManyMappings} {
+		t.Run(name, func(t *testing.T) {
+			fake := newSnapshotFake(t)
+			addSnapshotFile(t, fake, "entities/Entity/Entity.entity.json", string(body))
+			snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := snapshot.Entity(context.Background(), "Entity"); err != ErrInvalidProjectSnapshot {
+				t.Fatalf("metadata boundary error=%v", err)
+			}
+		})
+	}
+}
+
+func TestSnapshotEntityDetailPreservesValidatedWebMetadata(t *testing.T) {
+	fake := newSnapshotFake(t)
+	body := `{"id":"CountryWeb","extends":{"def":"https://example.test/country.json"},"fields":[{"id":"Code","type":"string","namePatterns":[{"type":"exact","value":"Code"}],"namePattern":{"wildcard":"*_CODE"},"isKeyField":true,"checks":[{"type":"regexp","value":"^[A-Z]+$"},{"type":"enum","value":["US","IE"]},{"type":"ref","value":"country-code"}]}],"sourceOfRecord":{"db":"chinook","objType":"table","objName":"Country"},"options":{"sources":[{"contentType":"json","url":"https://example.test/countries.json","source":"countries","mapping":{"country_code":"Code"}}]}}`
+	addSnapshotFile(t, fake, "entities/CountryWeb/CountryWeb.entity.json", body)
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := snapshot.Entity(context.Background(), "CountryWeb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(document, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"extends", "sourceOfRecord", "options"} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("entity response stripped %q: %s", key, document)
+		}
+	}
+	field := got["fields"].([]any)[0].(map[string]any)
+	if _, ok := field["isKeyField"]; !ok {
+		t.Errorf("entity response stripped isKeyField: %s", document)
+	}
+	checks := field["checks"].([]any)
+	if len(checks) != 3 {
+		t.Fatalf("field checks=%v; response=%s", checks, document)
+	}
+}
+
+func TestSnapshotEntityDualLayoutComparesFullDocumentAndValidatesID(t *testing.T) {
+	fake := newSnapshotFake(t)
+	addSnapshotFile(t, fake, "entities/CountryWeb/CountryWeb.entity.json", `{"id":"CountryWeb","extends":{"def":"https://example.test/a"},"fields":[{"id":"Name","type":"string"}]}`)
+	addSnapshotFile(t, fake, "entities/CountryWeb.entity.json", `{"id":"CountryWeb","extends":{"def":"https://example.test/b"},"fields":[{"id":"Name","type":"string"}]}`)
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Entity(context.Background(), "CountryWeb"); err != ErrInvalidProjectSnapshot {
+		t.Fatalf("dual full-document mismatch error=%v", err)
+	}
+
+	for _, body := range []string{`{"id":42,"fields":[]}`, `{"id":"Other","fields":[]}`} {
+		fake = newSnapshotFake(t)
+		addSnapshotFile(t, fake, "entities/CountryWeb/CountryWeb.entity.json", body)
+		snapshot, err = OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.Entity(context.Background(), "CountryWeb"); err != ErrInvalidProjectSnapshot {
+			t.Errorf("invalid id body %s error=%v", body, err)
+		}
+	}
+
+	fake = newSnapshotFake(t)
+	addSnapshotFile(t, fake, "entities/CountryWeb/CountryWeb.entity.json", `{"fields":[{"id":"Name","type":"string"}]}`)
+	snapshot, err = OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := snapshot.Entity(context.Background(), "CountryWeb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var canonical map[string]any
+	if json.Unmarshal(document, &canonical) != nil || canonical["id"] != "CountryWeb" {
+		t.Fatalf("canonical identity missing: %s", document)
+	}
+}
