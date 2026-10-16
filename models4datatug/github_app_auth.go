@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	GithubAppCredentialsCollection = "datatug_github_app_credentials"
+	GithubAppCredentialsCollection = "datatug_github_app_credentials" // #nosec G101 -- private record collection name, not a credential value.
 	GithubOAuthStatesCollection    = "datatug_github_oauth_states"
 )
 

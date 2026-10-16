@@ -309,6 +309,21 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 	}
 }
 
+func TestHostedIncidentStoreRejectsOutOfRangePersistedSequenceValues(t *testing.T) {
+	store := &HostedIncidentStore{}
+	scope := hostedIncidentScope{actor: "actor", project: "project"}
+	for _, seq := range []uint64{hostedIncidentMaxEvents + 1, ^uint64(0)} {
+		saved := hostedIncidentMutationReceipt{Kind: "append", MutationID: "mutation", Actor: scope.actor, IncidentID: "incident", EventSeq: seq}
+		if err := store.verifyReceipt(scope, saved, "append", "mutation", "digest"); err != incidents.ErrMutationConflict {
+			t.Fatalf("verifyReceipt(EventSeq=%d) error = %v, want mutation conflict", seq, err)
+		}
+		projection := incidents.Incident{LastSeq: seq}
+		if err := store.writeEventAndProjection(context.Background(), nil, scope, incidents.Event{}, projection, time.Time{}); err != ErrDetectiveCapacity {
+			t.Fatalf("writeEventAndProjection(LastSeq=%d) error = %v, want capacity error", seq, err)
+		}
+	}
+}
+
 func TestHostedIncidentStoreUsesCurrentPaidProjectAuthority(t *testing.T) {
 	_, project := sharedProjectQueryServiceFixture(t)
 	ctx := context.Background()

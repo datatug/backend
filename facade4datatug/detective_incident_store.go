@@ -134,7 +134,7 @@ func (s *HostedIncidentStore) writeReceipt(ctx context.Context, tx dal.Readwrite
 }
 
 func (s *HostedIncidentStore) verifyReceipt(scope hostedIncidentScope, saved hostedIncidentMutationReceipt, kind, mutationID, digest string) error {
-	if saved.Kind != kind || saved.MutationID != mutationID || saved.Actor != scope.actor || saved.IncidentID == "" || saved.EventSeq == 0 {
+	if saved.Kind != kind || saved.MutationID != mutationID || saved.Actor != scope.actor || saved.IncidentID == "" || saved.EventSeq == 0 || saved.EventSeq > hostedIncidentMaxEvents {
 		return incidents.ErrMutationConflict
 	}
 	savedCore := detective.OperationReceipt{ID: mutationID, Project: scope.project, Actor: saved.Actor, Action: "incident:" + kind, ResourceID: mutationID, ResourceVersion: int64(saved.EventSeq), PayloadDigest: saved.Digest, At: saved.At}
@@ -186,6 +186,9 @@ func (s *HostedIncidentStore) foldThrough(ctx context.Context, tx dal.ReadTransa
 }
 
 func (s *HostedIncidentStore) writeEventAndProjection(ctx context.Context, tx dal.ReadwriteTransaction, scope hostedIncidentScope, event incidents.Event, projection incidents.Incident, at time.Time) error {
+	if projection.LastSeq == 0 || projection.LastSeq > hostedIncidentMaxEvents {
+		return ErrDetectiveCapacity
+	}
 	p, pd, err := readDetectiveDocument(ctx, tx, scope.space, scope.project, models4datatug.DetectiveIncidentRecordsCollection, projection.Ref.IncidentID)
 	if err != nil {
 		return err

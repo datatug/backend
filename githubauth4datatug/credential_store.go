@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	credentialCipherPurpose = "datatug/github-app-user-credentials/v1"
+	credentialCipherPurpose = "datatug/github-app-user-credentials/v1" // #nosec G101 -- domain-separation purpose string, not a credential.
 	stateCipherPurpose      = "datatug/github-app-oauth-state/v1"
 	refreshStateIdle        = "idle"
 	refreshStatePending     = "pending"
@@ -421,6 +421,7 @@ func (s *CredentialStore) sealTokens(userID string, tokens OAuthTokens) (sealedV
 	if err := tokens.validate(); err != nil {
 		return sealedValue{}, err
 	}
+	// #nosec G117 -- token fields are marshaled in memory immediately before authenticated encryption.
 	plaintext, err := json.Marshal(tokenEnvelope{
 		AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken,
 		AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt,
