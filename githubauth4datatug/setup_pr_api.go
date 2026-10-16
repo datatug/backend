@@ -89,9 +89,17 @@ func (r *AuthorizedGitHubRepository) GetPullRequest(ctx context.Context, number 
 }
 
 func (r *AuthorizedGitHubRepository) DeleteBranchIfHead(ctx context.Context, branch, expected string) error {
-	if r==nil || r.permission!=RepositoryWrite || !validBranchName(branch) || !validOID(expected) { return ErrGitHubPermissionDenied }
-	ref,err:=r.getRef(ctx,branch); if err!=nil { return err }; if ref.OID!=expected { return ErrGitHubRepositoryDenied }
-	return r.githubJSON(ctx,http.MethodDelete,"/git/refs/heads/"+branch,nil,nil,http.StatusNoContent)
+	if r == nil || r.permission != RepositoryWrite || !validBranchName(branch) || !validOID(expected) {
+		return ErrGitHubPermissionDenied
+	}
+	ref, err := r.getRef(ctx, branch)
+	if err != nil {
+		return err
+	}
+	if ref.OID != expected {
+		return ErrGitHubRepositoryDenied
+	}
+	return r.githubJSON(ctx, http.MethodDelete, "/git/refs/heads/"+branch, nil, nil, http.StatusNoContent)
 }
 
 type githubPullRequestWire struct {
