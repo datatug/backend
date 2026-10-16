@@ -26,6 +26,22 @@ func TestGitHubCreateRequestRefusesUnknownNestedFields(t *testing.T) {
 	}
 }
 
+func TestGitHubCreateRequestAcceptsLegacyOperationIdAliasButRejectsAmbiguity(t *testing.T) {
+	base := `{"title":"Queries","spaceID":"space","github":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	for key := range map[string]bool{"operationID": true, "operationId": true} {
+		body := strings.Replace(base, `"title":"Queries"`, `"title":"Queries","`+key+`":"op"`, 1)
+		var req CreateGitHubProjectRequest
+		if err := json.Unmarshal([]byte(body), &req); err != nil || req.OperationID != "op" {
+			t.Fatalf("accepted field %s not decoded: %+v %v", key, req, err)
+		}
+	}
+	ambiguous := strings.Replace(base, `"title":"Queries"`, `"title":"Queries","operationID":"one","operationId":"two"`, 1)
+	var req CreateGitHubProjectRequest
+	if err := json.Unmarshal([]byte(ambiguous), &req); err == nil {
+		t.Fatal("accepted ambiguous operationID aliases")
+	}
+}
+
 func TestGitHubCreateRouteFailsClosedWithoutHostBindings(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/v0/datatug/projects/create_project?store=github.com", strings.NewReader(`{}`))
 	response := httptest.NewRecorder()

@@ -162,12 +162,13 @@ func githubRepo() *fakeGitHubCreateRepo {
 
 type fakeGitHubSetupPRRepo struct {
 	*fakeGitHubCreateRepo
-	state      string
-	merged     bool
-	mergeSHA   string
-	verifyErr  error
-	repairErr  error
-	repairHead string
+	state        string
+	merged       bool
+	headModified bool
+	mergeSHA     string
+	verifyErr    error
+	repairErr    error
+	repairHead   string
 }
 
 func (f *fakeGitHubSetupPRRepo) RequiresWorkflowMutation(context.Context, string, string) (bool, error) {
@@ -179,7 +180,11 @@ func (f *fakeGitHubSetupPRRepo) CreateSetupPullRequest(_ context.Context, scope 
 	return setup, files, nil
 }
 func (f *fakeGitHubSetupPRRepo) ReadSetupPullRequest(context.Context, models4datatug.GitHubProjectSetupPR) (string, bool, string, error) {
-	return f.state, f.merged, f.mergeSHA, nil
+	state := f.state
+	if f.headModified {
+		state += "_modified"
+	}
+	return state, f.merged, f.mergeSHA, nil
 }
 func (f *fakeGitHubSetupPRRepo) VerifySetupFiles(_ context.Context, _ string, files map[string][]byte) error {
 	if f.verifyErr != nil {
@@ -335,6 +340,26 @@ func TestClosedUnmergedSetupReleasesAllocationAndAllowsFreshOperation(t *testing
 	second, err := service.CreateGitHubProject(context.Background(), command, repo)
 	if err != nil || second.Status != models4datatug.GitHubProjectPendingMerge || paidQuota(t, db).Allocated != 1 {
 		t.Fatalf("fresh operation %+v: %v quota=%+v", second, err, paidQuota(t, db))
+	}
+}
+
+func TestEditedOpenSetupPRNeedsReviewThenClosedReleasesQuota(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	if _, err := service.CreateGitHubProject(context.Background(), command, repo); err != nil {
+		t.Fatal(err)
+	}
+	repo.headModified = true
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectNeedsReview {
+		t.Fatalf("edited open status=%+v err=%v", status, err)
+	}
+	repo.state = "closed"
+	status, err = service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectClosedUnmerged || paidQuota(t, db).Allocated != 0 {
+		t.Fatalf("edited closed status=%+v err=%v quota=%+v", status, err, paidQuota(t, db))
 	}
 }
 
