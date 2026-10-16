@@ -109,7 +109,7 @@ jobs:
           GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
             GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
-            GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1= \
+            GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='' \
             git -C "$RUNNER_TEMP" ls-remote --exit-code https://github.com/datatug/datatug-core.git HEAD >/dev/null
       - name: Configure ephemeral exact-repository credential helper
         shell: bash
