@@ -1,6 +1,7 @@
 name: Security
 
-# Local equivalents: govulncheck ./..., gosec ./..., zizmor --offline .github/workflows/,
+# Local equivalents: govulncheck ./..., gosec with the exact Git SHA-1 exception below,
+# zizmor --offline .github/workflows/,
 # and gitleaks git --redact. PRs scan commits after their base; main, schedule,
 # and manual runs scan the checked-out branch history. Reports stay in private
 # Actions artifacts for seven days; no hosted scanner receives repository data.
@@ -99,7 +100,8 @@ jobs:
           mkdir -p "$tool_dir"
           echo "GOBIN=$tool_dir" >> "$GITHUB_ENV"
           GOBIN="$tool_dir" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          GOBIN="$tool_dir" go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
+          # Upstream revision 7b1b5ce updates Gosec for Go 1.27.2 export data.
+          GOBIN="$tool_dir" go install github.com/securego/gosec/v2/cmd/gosec@v2.29.1-0.20261009120814-7b1b5cebe007
       - name: Download exact reviewed private module dependencies
         env:
           GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
@@ -128,8 +130,9 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/backend-security-reports"
           # G505's import-level blocklist cannot honor #nosec on the import spec.
-          # Keep this exception limited to the Git SHA-1 compatibility helper.
-          "${GOBIN}/gosec" --exclude-rules='(^|/)githubstore4datatug/project_create_repository[.]go$:G505' \
+          # Bind the exception to this exact workspace file: it uses SHA-1 only for Git object IDs.
+          gosec_exception_path="$(python3 -c 'import os, re; print(re.escape(os.path.join(os.environ["GITHUB_WORKSPACE"], "githubstore4datatug", "project_create_repository.go")))')"
+          "${GOBIN}/gosec" --exclude-rules="^${gosec_exception_path}$:G505" \
             -fmt=json -out "${RUNNER_TEMP}/backend-security-reports/gosec.json" ./...
           if [ ! -f "${RUNNER_TEMP}/backend-security-reports/gosec.json" ]; then
             printf '{"Issues":[]}\n' > "${RUNNER_TEMP}/backend-security-reports/gosec.json"
@@ -184,13 +187,19 @@ jobs:
           gosec_path = root / "gosec.json"
           if gosec_path.exists():
               try:
-                  issues = json.loads(gosec_path.read_text()).get("Issues", [])
+                  report = json.loads(gosec_path.read_text())
+                  issues = report.get("Issues", [])
+                  analyzer_errors = report.get("Golang errors", {})
+                  error_count = sum(len(problems) for problems in analyzer_errors.values())
                   counts = {}
                   for issue in issues:
                       rule = issue.get("rule_id", "unknown")
                       counts[rule] = counts.get(rule, 0) + 1
                   rules = ", ".join(f"{rule} ×{counts[rule]}" for rule in sorted(counts))
-                  summary.append(f"- gosec: {len(issues)} findings" + (f" ({rules})" if rules else ""))
+                  summary.append(
+                      f"- gosec: {len(issues)} findings, {error_count} analysis errors" +
+                      (f" ({rules})" if rules else "")
+                  )
               except (json.JSONDecodeError, AttributeError):
                   summary.append("- gosec: report could not be parsed; see artifact")
           else:

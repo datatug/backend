@@ -1,6 +1,7 @@
 """Execute the workflow credential helper with synthetic tokens, never live keys."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -111,7 +112,15 @@ class CredentialScopeTests(unittest.TestCase):
 
     def test_gosec_sha1_exception_is_limited_to_git_oid_helper(self):
         workflow = SECURITY_WORKFLOW.read_text()
-        self.assertIn("(^|/)githubstore4datatug/project_create_repository[.]go$:G505", workflow)
+        self.assertIn('os.environ["GITHUB_WORKSPACE"]', workflow)
+        self.assertIn('"^${gosec_exception_path}$:G505"', workflow)
+        workspace = str(Path(__file__).resolve().parents[2])
+        exception = re.escape(str(Path(workspace) / "githubstore4datatug/project_create_repository.go"))
+        self.assertRegex(str(Path(workspace) / "githubstore4datatug/project_create_repository.go"), f"^{exception}$")
+        self.assertNotRegex(
+            str(Path(workspace) / "nested/githubstore4datatug/project_create_repository.go"),
+            f"^{exception}$",
+        )
         source = (Path(__file__).resolve().parents[2] / "githubstore4datatug/project_create_repository.go").read_text()
         blocklisted_imports = {
             '"crypto/md5"', '"crypto/des"', '"crypto/rc4"', '"crypto/sha1"',
@@ -119,6 +128,21 @@ class CredentialScopeTests(unittest.TestCase):
         }
         imported_blocklisted = blocklisted_imports.intersection(line.strip() for line in source.splitlines())
         self.assertEqual(imported_blocklisted, {'"crypto/sha1"'})
+
+    def test_gosec_summary_surfaces_analysis_errors_even_without_findings(self):
+        workflow = SECURITY_WORKFLOW.read_text()
+        step = workflow.split("      - name: Summarize Go scanner findings\n", 1)[1]
+        script = textwrap.dedent(step.split("          python3 - <<'PY'\n", 1)[1].split("          PY\n", 1)[0])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            report_dir = Path(temp_dir) / "reports"
+            report_dir.mkdir()
+            (report_dir / "gosec.json").write_text('{"Issues": [], "Golang errors": {"pkg": ["decoder failure"]}}')
+            summary_path = Path(temp_dir) / "summary.md"
+            env = os.environ.copy()
+            env.update(SECURITY_REPORT_DIR=str(report_dir), GITHUB_STEP_SUMMARY=str(summary_path))
+            result = subprocess.run(["python3", "-c", script], text=True, capture_output=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0 findings, 1 analysis errors", summary_path.read_text())
 
     def test_backend_ci_runs_for_locked_emulator_and_security_workflow_changes(self):
         workflow = WORKFLOW.read_text()

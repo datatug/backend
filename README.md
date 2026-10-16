@@ -90,9 +90,18 @@ reports are retained as private Actions artifacts for seven days. These checks
 do not replace CodeQL or prove the absence of vulnerabilities; govulncheck
 blocks known issues reachable through analyzed code and also reports
 module-level advisories without call traces, while gosec uses static rules that
-require human triage. The workflow pins govulncheck v1.9.0, gosec
-v2.29.0, zizmor v1.31.1, and Gitleaks CLI v8.30.1. Local equivalents are
-`govulncheck ./...`, `gosec --exclude-rules='(^|/)githubstore4datatug/project_create_repository[.]go$:G505' ./...`, `zizmor --offline .github/workflows/`, and
-`gitleaks git --redact`. Runs use GitHub Actions runner time and do not send
+require human triage. The workflow pins govulncheck v1.9.0, gosec at the exact
+upstream revision `7b1b5cebe007d62fb58eacb90fc571112939ec30` (Go 1.27.2
+export-data support), zizmor v1.31.1, and Gitleaks CLI v8.30.1. Local equivalents are
+`govulncheck ./...`, `zizmor --offline .github/workflows/`, and
+`gitleaks git --redact`. Run gosec from the repository root with the same exact-file
+exception used by CI:
+
+```sh
+gosec_exception_path="$(python3 -c 'import os, re; print(re.escape(os.path.join(os.getcwd(), "githubstore4datatug", "project_create_repository.go")))')"
+gosec --exclude-rules="^${gosec_exception_path}$:G505" ./...
+```
+
+Runs use GitHub Actions runner time and do not send
 source to a hosted scanner; zizmor runs offline, so it skips audits that need
 GitHub API access.
