@@ -1,0 +1,88 @@
+"""Execute the workflow credential helper with synthetic tokens, never live keys."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/backend-ci.yml"
+
+
+def helper_source():
+    workflow = WORKFLOW.read_text()
+    return textwrap.dedent(workflow.split("<<'CREDENTIAL_HELPER'\n", 1)[1].split("          CREDENTIAL_HELPER", 1)[0])
+
+
+class CredentialScopeTests(unittest.TestCase):
+    def invoke(self, path, protocol="https", host="github.com", operation="get", tokens=True):
+        env = os.environ.copy()
+        env.pop("PRIVATE_MODULE_READ_TOKEN", None)
+        env.pop("DATATUG_MODULE_READ_TOKEN", None)
+        if tokens:
+            env.update(PRIVATE_MODULE_READ_TOKEN="synthetic-sneat", DATATUG_MODULE_READ_TOKEN="synthetic-datatug")
+        return subprocess.run(["bash", "-c", helper_source(), "helper", operation],
+                              input=f"protocol={protocol}\nhost={host}\npath={path}\n\n",
+                              text=True, capture_output=True, env=env, check=False)
+
+    def test_exact_repositories_select_only_their_installation_token(self):
+        for path, token in [("sneat-co/sneat-core-modules", "synthetic-sneat"),
+                            ("sneat-co/paymentus", "synthetic-sneat"),
+                            ("datatug/datatug-core", "synthetic-datatug")]:
+            for suffix in ("", ".git"):
+                with self.subTest(path=path + suffix):
+                    result = self.invoke(path + suffix)
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, f"username=x-access-token\npassword={token}\n")
+
+    def test_foreign_and_prefix_aliases_never_receive_credentials(self):
+        for path in ("datatug/backend", "datatug/go-models", "datatug/project-validator",
+                     "datatug/datatug-core-extra", "datatug/datatug-core/", "DataTug/datatug-core",
+                     "sneat-co/paymentus/child", "other/datatug-core", "", "../datatug/datatug-core"):
+            with self.subTest(path=path):
+                result = self.invoke(path, tokens=False)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_protocol_host_and_non_get_operations_fail_closed(self):
+        for kwargs in ({"protocol": "http"}, {"host": "github.com.evil"}, {"operation": "store"}, {"operation": "erase"}):
+            with self.subTest(kwargs=kwargs):
+                result = self.invoke("datatug/datatug-core", **kwargs)
+                self.assertEqual((result.returncode, result.stdout), (0, ""))
+
+    def test_missing_selected_token_fails_instead_of_using_other_installation(self):
+        for path in ("datatug/datatug-core", "sneat-co/paymentus"):
+            result = self.invoke(path, tokens=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+    def test_authentication_proof_is_mandatory_and_propagates_failures(self):
+        workflow = WORKFLOW.read_text()
+        block = workflow.split("      - name: Prove Core installation and authenticated Git access\n", 1)[1]
+        script = textwrap.dedent(block.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
+        self.assertNotIn("continue-on-error", block.split("      - name:", 1)[0])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Synthetic CLI doubles validate proof ordering, exit propagation,
+            # and header isolation. Real GitHub access is proved only by CI.
+            (root / "gh").write_text('#!/bin/bash\ncase "$FAKE_INSTALLATION" in\n  yes) echo datatug/datatug-core ;;\n  extra) printf \'datatug/datatug-core\\ndatatug/backend\\n\' ;;\n  duplicate) printf \'datatug/datatug-core\\ndatatug/datatug-core\\n\' ;;\n  *) exit 1 ;;\nesac\n')
+            (root / "git").write_text('''#!/bin/bash
+[ "$FAKE_GIT" = yes ] || exit 42
+[ "$1" = -C ] && [ "$2" = "$RUNNER_TEMP" ] || exit 43
+[ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ "$GIT_CONFIG_NOSYSTEM" = 1 ] || exit 44
+[ "$GIT_CONFIG_COUNT" = 2 ] && [ "$GIT_CONFIG_KEY_0" = http.https://github.com/.extraheader ] || exit 45
+[ "$GIT_CONFIG_VALUE_0" = "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46c3ludGhldGlj" ] || exit 46
+[ "$GIT_CONFIG_KEY_1" = credential.helper ] && [ -z "$GIT_CONFIG_VALUE_1" ] || exit 47
+''')
+            for name in ("gh", "git"):
+                (root / name).chmod(0o700)
+            for installation, git, succeeds in (("yes", "yes", True), ("no", "yes", False), ("extra", "yes", False), ("duplicate", "yes", False), ("yes", "no", False)):
+                env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], GH_TOKEN="synthetic",
+                           RUNNER_TEMP=directory, FAKE_INSTALLATION=installation, FAKE_GIT=git)
+                result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                expected_mask = "::add-mask::eC1hY2Nlc3MtdG9rZW46c3ludGhldGlj\n" if installation == "yes" else ""
+                self.assertEqual(result.stdout, expected_mask)
+
+
+if __name__ == "__main__":
+    unittest.main()

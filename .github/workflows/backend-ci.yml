@@ -14,6 +14,7 @@ on:
       - testdata/contract/**
       - spec/features/plans-and-ai-metering/**
       - .github/workflows/backend-ci.yml
+      - .github/tests/test_backend_credentials.py
   pull_request:
     paths:
       - '**/*.go'
@@ -22,6 +23,7 @@ on:
       - testdata/contract/**
       - spec/features/plans-and-ai-metering/**
       - .github/workflows/backend-ci.yml
+      - .github/tests/test_backend_credentials.py
 
 concurrency:
   group: backend-ci-${{ github.ref }}
@@ -29,7 +31,7 @@ concurrency:
 
 jobs:
   backend:
-    uses: strongo/cicd/.github/workflows/workflow.yml@main
+    uses: strongo/cicd/.github/workflows/workflow.yml@686765a7cb84ca84c3cef799f960c730663c182b # v1.22.0
     permissions:
       contents: write
     secrets:
@@ -41,10 +43,12 @@ jobs:
       min_test_coverage_percent: 88
       # Existing Sneat Releaser App; private-module tokens request read-only
       # access to these exact repositories. Checkout/release still use GITHUB_TOKEN.
-      GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus
+      GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
       goprivate_github_app_client_id: Iv23li26w131Kv6u3IdM
       goprivate_github_app_owner: sneat-co
       goprivate_github_app_repositories: sneat-core-modules,paymentus
+      goprivate_github_app_secondary_owner: datatug
+      goprivate_github_app_secondary_repositories: datatug-core
 
   paid_shared_project_firestore:
     name: Paid project and private session Firestore roundtrips
@@ -54,6 +58,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -66,7 +72,9 @@ jobs:
           java-version: '21'
       - name: Install pinned emulator CLI
         run: npm install --global firebase-tools@15.22.4
-      - name: Mint read-only private Core and Paymentus module token
+      - name: Verify exact credential routing and mandatory proof failures
+        run: python3 .github/tests/test_backend_credentials.py
+      - name: Mint read-only Sneat Core and Paymentus module token
         id: private-module-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
@@ -76,6 +84,34 @@ jobs:
           repositories: sneat-core-modules,paymentus
           permission-contents: read
           skip-token-revoke: false
+      - name: Mint read-only DataTug Core installation token
+        id: datatug-module-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li26w131Kv6u3IdM
+          private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
+          owner: datatug
+          repositories: datatug-core
+          permission-contents: read
+          skip-token-revoke: false
+      - name: Prove Core installation and authenticated Git access
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          test -n "${GH_TOKEN:?missing DataTug installation token}"
+          gh api --paginate /installation/repositories --jq '.repositories[].full_name' | \
+            awk '{ count++; if ($0 != "datatug/datatug-core") invalid = 1 } END { exit (invalid || count != 1) }'
+          # An explicit auth header makes an invalid token fail even while Core
+          # is public. Run outside checkout to exclude local checkout headers.
+          authorization="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          printf '::add-mask::%s\n' "$authorization"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
+            GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='' \
+            git -C "$RUNNER_TEMP" ls-remote --exit-code https://github.com/datatug/datatug-core.git HEAD >/dev/null
       - name: Configure ephemeral exact-repository credential helper
         shell: bash
         run: |
@@ -101,6 +137,9 @@ jobs:
             sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git)
               printf 'username=x-access-token\npassword=%s\n' "${PRIVATE_MODULE_READ_TOKEN:?missing private module token}"
               ;;
+            datatug/datatug-core|datatug/datatug-core.git)
+              printf 'username=x-access-token\npassword=%s\n' "${DATATUG_MODULE_READ_TOKEN:?missing DataTug module token}"
+              ;;
           esac
           CREDENTIAL_HELPER
           chmod 700 "$helper"
@@ -110,11 +149,13 @@ jobs:
           echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
       - name: Download exact reviewed private module dependencies
         env:
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
           PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
+          DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
           go mod download github.com/sneat-co/sneat-core-modules
           go mod download github.com/sneat-co/paymentus/backend
+          go mod download github.com/datatug/datatug-core
       - name: Remove module credentials before running repository tests
         shell: bash
         run: |
@@ -124,7 +165,7 @@ jobs:
         env:
           GOWORK: 'off'
           GCLOUD_PROJECT: demo-datatug-paid-create
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
         run: |
           firebase emulators:exec --only firestore --project demo-datatug-paid-create \
             --config facade4datatug/testdata/firestore-emulator.json \
