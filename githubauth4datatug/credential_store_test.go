@@ -347,13 +347,17 @@ func (f *fakeInstallation) AuthorizeDataTugAppRepository(_ context.Context, repo
 }
 
 type fakeOAuthApp struct {
-	actor          GitHubActor
-	repositories   []GitHubRepository
-	refreshEntered chan struct{}
-	refreshRelease chan struct{}
-	rotated        OAuthTokens
-	refreshCalls   int
-	mu             sync.Mutex
+	actor           GitHubActor
+	repositories    []GitHubRepository
+	refreshEntered  chan struct{}
+	refreshRelease  chan struct{}
+	rotated         OAuthTokens
+	refreshErr      error
+	exchangeErr     error
+	currentUserErr  error
+	repositoriesErr error
+	refreshCalls    int
+	mu              sync.Mutex
 }
 
 func (f *fakeOAuthApp) AuthorizationURL(state, challenge string, repositoryID int64) (string, error) {
@@ -364,7 +368,7 @@ func (f *fakeOAuthApp) AuthorizationURL(state, challenge string, repositoryID in
 	return "https://github.com/login/oauth/authorize?" + query.Encode(), nil
 }
 func (f *fakeOAuthApp) Exchange(context.Context, string, string) (OAuthTokens, error) {
-	return testTokens(time.Now().Add(time.Hour), time.Now().Add(24*time.Hour)), nil
+	return testTokens(time.Now().Add(time.Hour), time.Now().Add(24*time.Hour)), f.exchangeErr
 }
 func (f *fakeOAuthApp) Refresh(context.Context, string) (OAuthTokens, error) {
 	f.mu.Lock()
@@ -374,7 +378,7 @@ func (f *fakeOAuthApp) Refresh(context.Context, string) (OAuthTokens, error) {
 		f.refreshEntered <- struct{}{}
 		<-f.refreshRelease
 	}
-	return f.rotated, nil
+	return f.rotated, f.refreshErr
 }
 func (f *fakeOAuthApp) UserClient(OAuthTokens) repositoryUserClient { return fakeUserClient{app: f} }
 func (f *fakeOAuthApp) ScopedHTTPClient(OAuthTokens, RepositoryRef, string, RepositoryOperation) *http.Client {
@@ -383,7 +387,9 @@ func (f *fakeOAuthApp) ScopedHTTPClient(OAuthTokens, RepositoryRef, string, Repo
 
 type fakeUserClient struct{ app *fakeOAuthApp }
 
-func (f fakeUserClient) CurrentUser(context.Context) (GitHubActor, error) { return f.app.actor, nil }
+func (f fakeUserClient) CurrentUser(context.Context) (GitHubActor, error) {
+	return f.app.actor, f.app.currentUserErr
+}
 func (f fakeUserClient) Repository(_ context.Context, ref RepositoryRef) (GitHubRepository, error) {
 	for _, repo := range f.app.repositories {
 		if repo.ID == ref.ID && strings.EqualFold(repo.Owner, ref.Owner) && strings.EqualFold(repo.Name, ref.Name) {
@@ -401,6 +407,9 @@ func (f fakeUserClient) RepositoryByName(_ context.Context, owner, name string) 
 	return GitHubRepository{}, ErrGitHubRepositoryDenied
 }
 func (f fakeUserClient) DataTugRepositories(context.Context) ([]GitHubRepository, error) {
+	if f.app.repositoriesErr != nil {
+		return nil, f.app.repositoriesErr
+	}
 	repositories := append([]GitHubRepository(nil), f.app.repositories...)
 	for i := range repositories {
 		if repositories[i].EffectivePermission == "" && repositories[i].Permissions.Pull {

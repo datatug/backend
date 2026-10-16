@@ -119,7 +119,18 @@ func TestSharedProjectHTTPDisabledAndAuthenticationFailure(t *testing.T) {
 func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 	routes := map[string]http.HandlerFunc{}
 	RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, fakeIDs{}, RouteOptions{})
-	if len(routes) != 49 {
+	for _, path := range []string{
+		"GET /v0/datatug/boards/all_boards",
+		"GET /v0/datatug/boards/board",
+		"GET /v0/datatug/entities/all_entities",
+		"GET /v0/datatug/entities/entity",
+		"GET /v0/datatug/environments/all_environments",
+	} {
+		if routes[path] == nil {
+			t.Errorf("missing qualified asset read route %s", path)
+		}
+	}
+	if len(routes) != 54 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status"} {

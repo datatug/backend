@@ -1,0 +1,311 @@
+name: Security
+
+# Local equivalents: govulncheck ./..., gosec with the exact Git SHA-1 exception below,
+# zizmor --offline .github/workflows/,
+# and gitleaks git --redact. PRs scan commits after their base; main, schedule,
+# and manual runs scan the checked-out branch history. Reports stay in private
+# Actions artifacts for seven days; no hosted scanner receives repository data.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-security:
+    name: Go vulnerability and source scans
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mint read-only Sneat Core and Paymentus module token
+        id: private-module-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li26w131Kv6u3IdM
+          private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
+          owner: sneat-co
+          repositories: sneat-core-modules,paymentus
+          permission-contents: read
+          skip-token-revoke: false
+      - name: Mint read-only DataTug Core installation token
+        id: datatug-module-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li26w131Kv6u3IdM
+          private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
+          owner: datatug
+          repositories: datatug-core
+          permission-contents: read
+          skip-token-revoke: false
+      - name: Configure ephemeral exact-repository credential helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="${RUNNER_TEMP}/datatug-security-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig"
+          helper="${RUNNER_TEMP}/datatug-security-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+          : > "$config"
+          cat > "$helper" <<'CREDENTIAL_HELPER'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [ "${1:-}" = get ] || exit 0
+          protocol= host= path=
+          while IFS='=' read -r key value; do
+            case "$key" in
+              protocol) protocol="$value" ;;
+              host) host="$value" ;;
+              path) path="$value" ;;
+            esac
+          done
+          [ "$protocol" = https ] && [ "$host" = github.com ] || exit 0
+          case "$path" in
+            sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git)
+              printf 'username=x-access-token\npassword=%s\n' "${PRIVATE_MODULE_READ_TOKEN:?missing private module token}"
+              ;;
+            datatug/datatug-core|datatug/datatug-core.git)
+              printf 'username=x-access-token\npassword=%s\n' "${DATATUG_MODULE_READ_TOKEN:?missing DataTug module token}"
+              ;;
+          esac
+          CREDENTIAL_HELPER
+          chmod 700 "$helper"
+          git config --file "$config" credential.https://github.com.useHttpPath true
+          git config --file "$config" credential.helper ""
+          git config --file "$config" --add credential.helper "$helper"
+          echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
+      - name: Set up Go after private-module authentication is ready
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install pinned scanners in runner temporary storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool_dir="${RUNNER_TEMP}/backend-security-tools"
+          mkdir -p "$tool_dir"
+          echo "GOBIN=$tool_dir" >> "$GITHUB_ENV"
+          GOBIN="$tool_dir" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          # Upstream revision 7b1b5ce updates Gosec for Go 1.27.2 export data.
+          GOBIN="$tool_dir" go install github.com/securego/gosec/v2/cmd/gosec@v2.29.1-0.20261009120814-7b1b5cebe007
+      - name: Download exact reviewed private module dependencies
+        env:
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
+          PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
+          DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
+        run: |
+          go mod download github.com/sneat-co/sneat-core-modules
+          go mod download github.com/sneat-co/paymentus/backend
+          go mod download github.com/datatug/datatug-core
+          go mod download
+      - name: Remove module credentials before running scanners
+        shell: bash
+        run: |
+          rm -f -- "${RUNNER_TEMP}/datatug-security-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
+            "${RUNNER_TEMP}/datatug-security-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+      - name: Scan reachable Go vulnerabilities
+        run: |
+          mkdir -p "${RUNNER_TEMP}/backend-security-reports"
+          "${GOBIN}/govulncheck" ./... > "${RUNNER_TEMP}/backend-security-reports/govulncheck.txt"
+      - name: Save structured Go vulnerability report
+        if: always()
+        run: |
+          mkdir -p "${RUNNER_TEMP}/backend-security-reports"
+          "${GOBIN}/govulncheck" -json ./... > "${RUNNER_TEMP}/backend-security-reports/govulncheck.json"
+      - name: Scan Go source security patterns
+        run: |
+          mkdir -p "${RUNNER_TEMP}/backend-security-reports"
+          # G505's import-level blocklist cannot honor #nosec on the import spec.
+          # Bind the exception to this exact workspace file: it uses SHA-1 only for Git object IDs.
+          gosec_exception_path="$(python3 -c 'import os, re; print(re.escape(os.path.join(os.environ["GITHUB_WORKSPACE"], "githubstore4datatug", "project_create_repository.go")))')"
+          "${GOBIN}/gosec" --exclude-rules="^${gosec_exception_path}$:G505" \
+            -fmt=json -out "${RUNNER_TEMP}/backend-security-reports/gosec.json" ./...
+          if [ ! -f "${RUNNER_TEMP}/backend-security-reports/gosec.json" ]; then
+            printf '{"Issues":[]}\n' > "${RUNNER_TEMP}/backend-security-reports/gosec.json"
+          fi
+      - name: Summarize Go scanner findings
+        if: always()
+        env:
+          SECURITY_REPORT_DIR: ${{ runner.temp }}/backend-security-reports
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["SECURITY_REPORT_DIR"])
+          summary = []
+          vuln_path = root / "govulncheck.json"
+          if vuln_path.exists():
+              text = vuln_path.read_text()
+              decoder = json.JSONDecoder()
+              pos = 0
+              reachable = set()
+              package_only = set()
+              try:
+                  while pos < len(text):
+                      while pos < len(text) and text[pos].isspace():
+                          pos += 1
+                      if pos == len(text):
+                          break
+                      item, pos = decoder.raw_decode(text, pos)
+                      finding = item.get("finding")
+                      if finding:
+                          advisory = finding.get("osv", "unknown")
+                          trace = finding.get("trace", [])
+                          if any(frame.get("function") for frame in trace):
+                              reachable.add(advisory)
+                          else:
+                              package_only.add(advisory)
+              except json.JSONDecodeError:
+                  summary.append("- govulncheck: report could not be parsed; see artifact")
+              else:
+                  package_only.difference_update(reachable)
+                  summary.append(
+                      f"- govulncheck: {len(reachable)} unique reachable advisories" +
+                      (f" ({', '.join(sorted(reachable))})" if reachable else "") +
+                      f"; {len(package_only)} module/package-only advisories without a reachable function trace" +
+                      (f" ({', '.join(sorted(package_only))})" if package_only else "")
+                  )
+          else:
+              summary.append("- govulncheck: report not produced")
+
+          gosec_path = root / "gosec.json"
+          if gosec_path.exists():
+              try:
+                  report = json.loads(gosec_path.read_text())
+                  issues = report.get("Issues", [])
+                  analyzer_errors = report.get("Golang errors", {})
+                  error_count = sum(len(problems) for problems in analyzer_errors.values())
+                  counts = {}
+                  for issue in issues:
+                      rule = issue.get("rule_id", "unknown")
+                      counts[rule] = counts.get(rule, 0) + 1
+                  rules = ", ".join(f"{rule} ×{counts[rule]}" for rule in sorted(counts))
+                  summary.append(
+                      f"- gosec: {len(issues)} findings, {error_count} analysis errors" +
+                      (f" ({rules})" if rules else "")
+                  )
+              except (json.JSONDecodeError, AttributeError):
+                  summary.append("- gosec: report could not be parsed; see artifact")
+          else:
+              summary.append("- gosec: report not produced")
+
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
+              output.write("## Go security scans\n\n" + "\n".join(summary) + "\n")
+          PY
+      - name: Upload Go scanner reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-go-security-${{ github.run_id }}
+          path: ${{ runner.temp }}/backend-security-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Remove ephemeral module credential configuration
+        if: always()
+        shell: bash
+        run: |
+          rm -f -- "${RUNNER_TEMP}/datatug-security-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
+            "${RUNNER_TEMP}/datatug-security-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+
+  workflow-and-secret-security:
+    name: Workflow and secret scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned Gitleaks in runner temporary storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool_dir="${RUNNER_TEMP}/backend-security-tools"
+          mkdir -p "$tool_dir"
+          archive="${RUNNER_TEMP}/gitleaks_8.30.1_linux_x64.tar.gz"
+          checksums="${RUNNER_TEMP}/gitleaks_8.30.1_checksums.txt"
+          curl --fail --location --silent --show-error \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$archive"
+          curl --fail --location --silent --show-error \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt \
+            --output "$checksums"
+          expected="$(awk '$2 == "gitleaks_8.30.1_linux_x64.tar.gz" { print $1 }' "$checksums")"
+          test -n "$expected"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --status
+          tar -xzf "$archive" -C "$tool_dir" gitleaks
+          chmod 700 "${tool_dir}/gitleaks"
+      - name: Install pinned zizmor in a temporary virtual environment
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/backend-zizmor"
+          "${RUNNER_TEMP}/backend-zizmor/bin/pip" install --disable-pip-version-check zizmor==1.31.1
+      - name: Audit GitHub Actions workflows with zizmor
+        run: |
+          mkdir -p "${RUNNER_TEMP}/backend-security-reports"
+          "${RUNNER_TEMP}/backend-zizmor/bin/zizmor" --offline --format=json .github/workflows/ \
+            > "${RUNNER_TEMP}/backend-security-reports/zizmor.json"
+      - name: Scan PR changes or full checked-out history with Gitleaks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/backend-security-reports"
+          args=(git --no-banner --redact --report-format json --report-path "${RUNNER_TEMP}/backend-security-reports/gitleaks.json")
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            args+=(--log-opts="${BASE_SHA}..HEAD")
+          fi
+          "${RUNNER_TEMP}/backend-security-tools/gitleaks" "${args[@]}" .
+      - name: Summarize workflow and secret findings
+        if: always()
+        env:
+          SECURITY_REPORT_DIR: ${{ runner.temp }}/backend-security-reports
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["SECURITY_REPORT_DIR"])
+          summary = []
+          for name, filename in (("zizmor", "zizmor.json"), ("Gitleaks", "gitleaks.json")):
+              path = root / filename
+              if not path.exists():
+                  summary.append(f"- {name}: report not produced")
+                  continue
+              try:
+                  findings = json.loads(path.read_text())
+                  summary.append(f"- {name}: {len(findings)} findings")
+              except json.JSONDecodeError:
+                  summary.append(f"- {name}: report could not be parsed; see artifact")
+
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
+              output.write("## Workflow and secret scans\n\n" + "\n".join(summary) + "\n")
+          PY
+      - name: Upload workflow and secret scanner reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-workflow-secret-security-${{ github.run_id }}
+          path: ${{ runner.temp }}/backend-security-reports/
+          if-no-files-found: ignore
+          retention-days: 7

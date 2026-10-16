@@ -80,3 +80,28 @@ go vet ./...
 `.github/workflows/backend-ci.yml` runs strongo's Standard Go CI (lint · test ·
 build) on pushes and PRs touching Go sources, and auto-tags the next `vX.Y.Z` on
 push to `main` from conventional-commit messages.
+
+`.github/workflows/security.yml` runs govulncheck for reachable known Go
+vulnerabilities and gosec for source-level security patterns on `main`, weekly,
+manual runs, and same-repository PRs. zizmor audits the GitHub Actions
+workflows, while Gitleaks scans PR commits or the checked-out branch history.
+Fork PRs receive only the credential-free workflow and secret scans. Scanner
+reports are retained as private Actions artifacts for seven days. These checks
+do not replace CodeQL or prove the absence of vulnerabilities; govulncheck
+blocks known issues reachable through analyzed code and also reports
+module-level advisories without call traces, while gosec uses static rules that
+require human triage. The workflow pins govulncheck v1.9.0, gosec at the exact
+upstream revision `7b1b5cebe007d62fb58eacb90fc571112939ec30` (Go 1.27.2
+export-data support), zizmor v1.31.1, and Gitleaks CLI v8.30.1. Local equivalents are
+`govulncheck ./...`, `zizmor --offline .github/workflows/`, and
+`gitleaks git --redact`. Run gosec from the repository root with the same exact-file
+exception used by CI:
+
+```sh
+gosec_exception_path="$(python3 -c 'import os, re; print(re.escape(os.path.join(os.getcwd(), "githubstore4datatug", "project_create_repository.go")))')"
+gosec --exclude-rules="^${gosec_exception_path}$:G505" ./...
+```
+
+Runs use GitHub Actions runner time and do not send
+source to a hosted scanner; zizmor runs offline, so it skips audits that need
+GitHub API access.

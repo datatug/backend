@@ -12,6 +12,7 @@ import (
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
+	"github.com/datatug/backend/template4datatug"
 )
 
 const (
@@ -21,17 +22,23 @@ const (
 )
 
 type scopedCreateFake struct {
-	head    string
-	commit  githubauth4datatug.GitHubCommit
-	tree    []githubauth4datatug.GitHubTreeEntry
-	created int
+	head      string
+	refName   string
+	commit    githubauth4datatug.GitHubCommit
+	tree      []githubauth4datatug.GitHubTreeEntry
+	created   int
+	createErr error
 }
 
 func (*scopedCreateFake) Scope() githubauth4datatug.RepositoryScope {
 	return githubauth4datatug.RepositoryScope{FirebaseUID: "actor", Repository: githubauth4datatug.GitHubRepository{ID: 123, Owner: "owner", Name: "repo"}, Permission: githubauth4datatug.RepositoryWrite}
 }
 func (f *scopedCreateFake) GetRef(_ context.Context, branch string) (githubauth4datatug.GitHubRef, error) {
-	return githubauth4datatug.GitHubRef{Name: branch, OID: f.head}, nil
+	name := f.refName
+	if name == "" {
+		name = branch
+	}
+	return githubauth4datatug.GitHubRef{Name: name, OID: f.head}, nil
 }
 func (f *scopedCreateFake) GetCommit(_ context.Context, oid string) (githubauth4datatug.GitHubCommit, error) {
 	if oid == f.commit.OID {
@@ -46,6 +53,9 @@ func (f *scopedCreateFake) GetTree(_ context.Context, oid string) ([]githubauth4
 	return f.tree, nil
 }
 func (f *scopedCreateFake) CreateCommitOnBranch(_ context.Context, _, head, message string, changes []githubauth4datatug.GitHubFileChange) (githubauth4datatug.GitHubCommit, error) {
+	if f.createErr != nil {
+		return githubauth4datatug.GitHubCommit{}, f.createErr
+	}
 	if head != createExpectedHead || len(changes) != 2 {
 		return githubauth4datatug.GitHubCommit{}, errors.New("wrong CAS or file pair")
 	}
@@ -173,15 +183,65 @@ func TestCreateRepositoryRejectsEmptyCommitAndStaleHead(t *testing.T) {
 	if _, err := repo.CreateFilesCommit(context.Background(), "work", createExpectedHead, "message", nil); !errors.Is(err, ErrGitHubCreateProof) {
 		t.Fatalf("empty commit: %v", err)
 	}
+	tooManyFiles := make(map[string][]byte, template4datatug.DemoProjectFileCount+1)
+	for i := 0; i <= template4datatug.DemoProjectFileCount+2; i++ {
+		tooManyFiles[fmt.Sprintf("datatug/%d.json", i)] = []byte("{}")
+	}
+	if _, err := repo.CreateFilesCommit(context.Background(), "work", createExpectedHead, "message", tooManyFiles); !errors.Is(err, ErrGitHubCreateProof) {
+		t.Fatalf("oversized commit accepted: %v", err)
+	}
+	fake.createErr = errors.New("GitHub refused the commit")
+	if _, err := repo.CreateFilesCommit(context.Background(), "work", createExpectedHead, "message", map[string][]byte{"datatug/a": {}, "datatug/b": {}}); !errors.Is(err, fake.createErr) {
+		t.Fatalf("commit API error was not preserved: %v", err)
+	}
+	fake.createErr = nil
 	if err := repo.EnsureFolderEmpty(context.Background(), "wrong-head", "datatug"); !errors.Is(err, ErrGitHubCreateProof) {
 		t.Fatalf("wrong head preflight: %v", err)
 	}
 	if _, err := repo.CurrentHead(context.Background(), "work"); err != nil {
 		t.Fatal(err)
 	}
+	fake.refName = "different-branch"
+	if _, err := repo.CurrentHead(context.Background(), "work"); !errors.Is(err, ErrGitHubCreateProof) {
+		t.Fatalf("mismatched branch ref accepted: %v", err)
+	}
 	fake.head = ""
 	if _, err := repo.CurrentHead(context.Background(), "work"); !errors.Is(err, ErrGitHubCreateProof) {
 		t.Fatalf("missing head accepted: %v", err)
+	}
+}
+
+func TestCreateRepositoryRejectsMalformedOrUnboundedCommitProof(t *testing.T) {
+	repo := &createRepository{client: testCreateRepo(map[string][]byte{"datatug/a": []byte("a"), "datatug/b": []byte("b")}, "marker")}
+	if got := repo.Scope(); got.ActorID != "actor" || got.RepositoryID != 123 || got.Permission != "write" {
+		t.Fatalf("repository scope was not preserved: %+v", got)
+	}
+	if err := repo.verifyCommitFiles(context.Background(), githubauth4datatug.GitHubCommit{TreeOID: createTreeOID}, nil); !errors.Is(err, ErrGitHubCreateProof) {
+		t.Fatalf("empty expected file set passed proof: %v", err)
+	}
+	if err := repo.verifyCommitFiles(context.Background(), githubauth4datatug.GitHubCommit{TreeOID: createTreeOID}, map[string][]byte{"manifest.json": []byte("{}")}); !errors.Is(err, ErrGitHubCreateProof) {
+		t.Fatalf("path without a selected directory passed proof: %v", err)
+	}
+	files := map[string][]byte{"datatug/a": []byte("a"), "datatug/missing": []byte("missing")}
+	oversized := make(map[string][]byte, template4datatug.DemoProjectFileCount+1)
+	for i := 0; i <= template4datatug.DemoProjectFileCount; i++ {
+		oversized[fmt.Sprintf("datatug/%d.json", i)] = []byte("{}")
+	}
+	if err := repo.verifyCommitFiles(context.Background(), githubauth4datatug.GitHubCommit{TreeOID: createTreeOID}, oversized); !errors.Is(err, ErrGitHubCreateProof) {
+		t.Fatalf("oversized expected file set passed proof: %v", err)
+	}
+	if err := repo.verifyCommitFiles(context.Background(), githubauth4datatug.GitHubCommit{TreeOID: createTreeOID}, files); !errors.Is(err, ErrGitHubCreateProof) {
+		t.Fatalf("missing file proof passed: %v", err)
+	}
+	fake := repo.client.(*scopedCreateFake)
+	fake.commit.TreeOID = "unknown-tree"
+	if err := repo.EnsureFolderEmpty(context.Background(), createCommittedHead, "datatug"); !errors.Is(err, ErrGitHubCreateProof) {
+		t.Fatalf("unavailable tree passed folder preflight: %v", err)
+	}
+	fake.commit.TreeOID = createTreeOID
+	fake.refName = "different-branch"
+	if _, err := repo.FindCommitByMarker(context.Background(), "work", createExpectedHead, "marker", files); !errors.Is(err, ErrGitHubCreateProof) {
+		t.Fatalf("marker lookup accepted a mismatched branch ref: %v", err)
 	}
 }
 

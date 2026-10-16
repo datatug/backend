@@ -17,6 +17,9 @@ import (
 
 func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) {
 	db, project := sharedProjectQueryServiceFixture(t)
+	if _, err := NewHostedIncidentStore(nil, "detective-incidents"); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("nil project store configuration = %v", err)
+	}
 	store, err := NewHostedIncidentStore(project, "detective-incidents")
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +71,14 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 		t.Fatal(err)
 	}
 	scoped := withHostedIncidentScope(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo")
+	if _, err := store.Create(ctx, mut); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("unscoped incident create = %v", err)
+	}
+	invalidMutation := mut
+	invalidMutation.Reporter.ID = "another-actor"
+	if _, err := store.Create(scoped, invalidMutation); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("incident create with mismatched reporter = %v", err)
+	}
 	projection, err := reopened.Projection(scoped, incidentRef, nil)
 	if err != nil || projection.Title != request.Title || projection.LastSeq != 1 {
 		t.Fatalf("reload %+v: %v", projection, err)
@@ -94,6 +105,11 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 	payload, _ := json.Marshal(incidents.NoteAddedPayload{Body: "Review invoice lines"})
 	sequence := uint64(1)
 	mutation := incidents.Mutation{MutationID: "note-1", Incident: incidentRef, ExpectedSeq: &sequence, Event: incidents.EventDraft{At: time.Now().UTC(), Actor: incidents.Actor{Kind: incidents.ActorHuman, ID: "actor", Via: incidents.ActorViaWeb}, Type: incidents.EventNoteAdded, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Payload: payload}}
+	invalidAppend := mutation
+	invalidAppend.Event.Actor.ID = "another-actor"
+	if _, err := reopened.Append(scoped, invalidAppend); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("incident append with mismatched actor = %v", err)
+	}
 	appended, err := reopened.Append(scoped, mutation)
 	if err != nil || appended.Projection.LastSeq != 2 || len(appended.Projection.Notes) != 1 {
 		t.Fatalf("append %+v: %v", appended, err)
@@ -306,6 +322,24 @@ func TestHostedIncidentStorePersistsEventsAndEnforcesProjectScope(t *testing.T) 
 	appendedAfterSkew, err := reopened.Append(scoped, clockMutation)
 	if err != nil || appendedAfterSkew.Event.VisibleAt.Before(events[1].VisibleAt) || appendedAfterSkew.Projection.LastSeq != 3 {
 		t.Fatalf("skewed clock broke visible ordering: %+v %v", appendedAfterSkew, err)
+	}
+}
+
+func TestHostedIncidentStoreRejectsOutOfRangePersistedSequenceValues(t *testing.T) {
+	store := &HostedIncidentStore{}
+	scope := hostedIncidentScope{actor: "actor", project: "project"}
+	for _, seq := range []uint64{0, hostedIncidentMaxEvents + 1, ^uint64(0)} {
+		saved := hostedIncidentMutationReceipt{Kind: "append", MutationID: "mutation", Actor: scope.actor, IncidentID: "incident", EventSeq: seq}
+		if err := store.verifyReceipt(scope, saved, "append", "mutation", "digest"); err != incidents.ErrMutationConflict {
+			t.Fatalf("verifyReceipt(EventSeq=%d) error = %v, want mutation conflict", seq, err)
+		}
+		projection := incidents.Incident{LastSeq: seq}
+		if err := store.writeEventAndProjection(context.Background(), nil, scope, incidents.Event{}, projection, time.Time{}); err != ErrDetectiveCapacity {
+			t.Fatalf("writeEventAndProjection(LastSeq=%d) error = %v, want capacity error", seq, err)
+		}
+		if _, err := store.foldThrough(context.Background(), nil, scope, incidents.IncidentRef{}, seq, nil); err != ErrDetectiveCapacity {
+			t.Fatalf("foldThrough(Seq=%d) error = %v, want capacity error", seq, err)
+		}
 	}
 }
 

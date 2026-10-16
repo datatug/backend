@@ -2,6 +2,7 @@ package facade4datatug
 
 import (
 	"context"
+	"errors"
 	"math"
 
 	"github.com/dal-go/dalgo/dal"
@@ -58,7 +59,7 @@ func (s *SharedProjectService) GetGitHubProjectCreateStatus(ctx context.Context,
 		result.SetupPR = &setup
 		return result, nil
 	}
-	if op.Status != models4datatug.GitHubProjectPendingMerge || op.SetupPR.Validate() != nil {
+	if (op.Status != models4datatug.GitHubProjectPendingMerge && op.Status != models4datatug.GitHubProjectNeedsReview) || op.SetupPR.Validate() != nil {
 		result.Status = op.Status
 		return result, nil
 	}
@@ -71,11 +72,45 @@ func (s *SharedProjectService) GetGitHubProjectCreateStatus(ctx context.Context,
 		return result, err
 	}
 	if merged {
+		activationHead := mergeSHA
 		if githubSetupFilesDigest(op.SetupFiles) == "" || githubSetupFilesDigest(op.SetupFiles) != op.SetupDigest {
-			return result, ErrGitHubOutcomeUncertain
+			if err := s.markGitHubCreateNeedsReview(ctx, *op); err != nil {
+				return result, err
+			}
+			result.Status = models4datatug.GitHubProjectNeedsReview
+			setup := op.SetupPR
+			result.SetupPR = &setup
+			return result, nil
 		}
 		if err := prRepo.VerifySetupFiles(ctx, mergeSHA, op.SetupFiles); err != nil {
-			return result, ErrGitHubOutcomeUncertain
+			if !errors.Is(err, ErrGitHubSetupFilesMismatch) {
+				return result, ErrGitHubOutcomeUncertain
+			}
+			repairRepo, supportsRepair := repo.(GitHubSetupRepairRepository)
+			if supportsRepair {
+				repairedHead, repairErr := repairRepo.VerifySetupFilesOnBranch(ctx, op.SetupPR.BaseBranch, mergeSHA, op.SetupFiles)
+				if repairErr == nil {
+					activationHead = repairedHead
+				} else if !errors.Is(repairErr, ErrGitHubSetupFilesMismatch) {
+					return result, ErrGitHubOutcomeUncertain
+				} else {
+					if err := s.markGitHubCreateNeedsReview(ctx, *op); err != nil {
+						return result, err
+					}
+					result.Status = models4datatug.GitHubProjectNeedsReview
+					setup := op.SetupPR
+					result.SetupPR = &setup
+					return result, nil
+				}
+			} else {
+				if err := s.markGitHubCreateNeedsReview(ctx, *op); err != nil {
+					return result, err
+				}
+				result.Status = models4datatug.GitHubProjectNeedsReview
+				setup := op.SetupPR
+				result.SetupPR = &setup
+				return result, nil
+			}
 		}
 		receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(op.SpaceID, op.OperationID)
 		if err := s.db.Get(ctx, receiptRecord); err != nil || receipt.Validate() != nil || receipt.GitHub == nil {
@@ -83,7 +118,7 @@ func (s *SharedProjectService) GetGitHubProjectCreateStatus(ctx context.Context,
 		}
 		command := GitHubProjectCreateCommand{ActorID: actorID, SpaceID: op.SpaceID, OperationID: op.OperationID, Title: receipt.Title, Source: *receipt.GitHub}
 		binding := SharedProjectCreateBinding{ActorID: actorID, SpaceID: op.SpaceID, CommandID: op.OperationID, RequestDigest: op.RequestDigest, PayerID: receipt.PayerID, Mode: receipt.Mode, Product: receipt.Product}
-		if err := s.finishGitHubCreate(ctx, command, binding, op.ProjectID, mergeSHA); err != nil {
+		if err := s.finishGitHubCreate(ctx, command, binding, op.ProjectID, activationHead); err != nil {
 			return result, err
 		}
 		result.Status = GitHubProjectCreateMergedReady
@@ -92,7 +127,14 @@ func (s *SharedProjectService) GetGitHubProjectCreateStatus(ctx context.Context,
 		result.SetupPR = &setup
 		return result, nil
 	}
-	if prState == "closed" {
+	if prState == "open_modified" {
+		if op.Status != models4datatug.GitHubProjectNeedsReview {
+			if err := s.markGitHubCreateNeedsReview(ctx, *op); err != nil {
+				return result, err
+			}
+		}
+		result.Status = models4datatug.GitHubProjectNeedsReview
+	} else if prState == "closed" || prState == "closed_modified" {
 		if err := s.markGitHubCreateClosed(ctx, *op); err != nil {
 			return result, err
 		}
@@ -105,10 +147,23 @@ func (s *SharedProjectService) GetGitHubProjectCreateStatus(ctx context.Context,
 	return result, nil
 }
 
+func (s *SharedProjectService) markGitHubCreateNeedsReview(ctx context.Context, operation models4datatug.GitHubProjectCreateOperation) error {
+	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord(operation.ActorID, operation.OperationID)
+		if err := tx.Get(txCtx, opRecord); err != nil || (op.Status != models4datatug.GitHubProjectPendingMerge && op.Status != models4datatug.GitHubProjectNeedsReview) || op.SetupPR != operation.SetupPR {
+			return ErrGitHubProjectConflict
+		}
+		if op.Status == models4datatug.GitHubProjectNeedsReview {
+			return nil
+		}
+		return tx.Update(txCtx, opRecord.Key(), []update.Update{update.ByFieldPath([]string{"status"}, models4datatug.GitHubProjectNeedsReview)})
+	})
+}
+
 func (s *SharedProjectService) markGitHubCreateClosed(ctx context.Context, operation models4datatug.GitHubProjectCreateOperation) error {
 	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord(operation.ActorID, operation.OperationID)
-		if err := tx.Get(txCtx, opRecord); err != nil || op.Status != models4datatug.GitHubProjectPendingMerge || op.SetupPR != operation.SetupPR {
+		if err := tx.Get(txCtx, opRecord); err != nil || (op.Status != models4datatug.GitHubProjectPendingMerge && op.Status != models4datatug.GitHubProjectNeedsReview) || op.SetupPR != operation.SetupPR {
 			return ErrGitHubProjectConflict
 		}
 		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(op.SpaceID, op.ProjectID)

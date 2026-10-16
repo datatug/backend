@@ -64,6 +64,7 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 	if folder == "" {
 		return empty, nil, ErrGitHubCreateProof
 	}
+	var workflowProof []byte
 	if ciEnabled {
 		path := setupWorkflowPath(folder)
 		want := []byte(setupWorkflow(folder, base))
@@ -76,6 +77,7 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 		} else if string(actual) != string(want) {
 			return empty, nil, facade4datatug.ErrGitHubProjectConflict
 		}
+		workflowProof = want
 	}
 	readme, err := r.readFileAtHead(ctx, expectedHead, "README.md")
 	if err != nil {
@@ -89,8 +91,8 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 		readme = append(readme, []byte(section+fmt.Sprintf("\n- [%s](%s/) <!-- datatug:setup:%s -->\n", folder, folder, marker))...)
 	}
 	files["README.md"] = readme
-	// Operation records live in Firestore; cap the proof payload before any
-	// branch or commit mutation so a large template/README cannot strand quota.
+	// The facade preflights template proof bytes before reservation. Keep the
+	// adapter-side bound too so alternate callers cannot persist oversized proof.
 	var proofBytes int
 	for path, data := range files {
 		if path != "README.md" {
@@ -145,7 +147,16 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 			if refHead != expectedHead {
 				return empty, nil, facade4datatug.ErrGitHubProjectConflict
 			}
-			return empty, nil, ErrGitHubCreateProof
+			// The operation may have stopped after creating its deterministic
+			// empty branch but before submitting the first commit. Its exact
+			// expected base proves ownership; safely continue on that branch.
+			commit, err = r.CreateFilesCommit(ctx, branch, expectedHead, commitMessage, files)
+			if err != nil {
+				commit, _ = r.FindCommitByMarker(ctx, branch, expectedHead, marker, files)
+			}
+			if commit == "" {
+				return empty, nil, ErrGitHubCreateProof
+			}
 		}
 	}
 	pr, err := api.FindPullRequest(ctx, branch, base, marker)
@@ -153,7 +164,11 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 		return empty, nil, err
 	}
 	if pr.Number == 0 {
-		body := "DataTug project setup. This pull request adds the project files and verification workflow.\n\nDataTug-Setup: " + marker
+		what := "project files"
+		if ciEnabled {
+			what += " and verification workflow"
+		}
+		body := "DataTug project setup. This pull request adds the " + what + ".\n\nDataTug-Setup: " + marker
 		pr, err = api.CreatePullRequest(ctx, "Set up DataTug project", body, branch, base)
 		if err != nil {
 			pr, err = api.FindPullRequest(ctx, branch, base, marker)
@@ -167,7 +182,10 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 	}
 	setup := models4datatug.GitHubProjectSetupPR{Number: pr.Number, URL: pr.URL, HeadBranch: branch, BaseBranch: base, Commit: commit, RepositoryID: scope.RepositoryID}
 	proof := cloneProjectFiles(files)
-	proof["README.md"] = []byte("datatug-readme-marker:" + marker)
+	proof["README.md"] = []byte("datatug-readme-entry:" + readmeSetupEntry(folder, marker))
+	if ciEnabled {
+		proof[setupWorkflowPath(folder)] = workflowProof
+	}
 	return setup, proof, nil
 }
 
@@ -177,10 +195,14 @@ func (r *createRepository) ReadSetupPullRequest(ctx context.Context, setup model
 		return "", false, "", ErrGitHubCreateProof
 	}
 	pr, err := api.GetPullRequest(ctx, setup.Number, setup.HeadBranch, setup.BaseBranch)
-	if err != nil || pr.Number != setup.Number || pr.HeadSHA != setup.Commit || pr.URL != setup.URL {
+	if err != nil || pr.Number != setup.Number || pr.HeadSHA == "" || pr.HeadBranch != setup.HeadBranch || pr.BaseBranch != setup.BaseBranch || pr.HeadRepositoryID != setup.RepositoryID || pr.BaseRepositoryID != setup.RepositoryID || pr.URL != setup.URL {
 		return "", false, "", ErrGitHubCreateProof
 	}
-	return pr.State, pr.Merged, pr.MergeCommitSHA, nil
+	state := pr.State
+	if pr.HeadSHA != setup.Commit {
+		state += "_modified"
+	}
+	return state, pr.Merged, pr.MergeCommitSHA, nil
 }
 
 func (r *createRepository) VerifySetupFiles(ctx context.Context, commitOID string, files map[string][]byte) error {
@@ -188,12 +210,15 @@ func (r *createRepository) VerifySetupFiles(ctx context.Context, commitOID strin
 		return ErrGitHubCreateProof
 	}
 	commit, err := r.client.GetCommit(ctx, commitOID)
-	if err != nil || commit.OID != commitOID {
-		return ErrGitHubCreateProof
+	if err != nil {
+		return facade4datatug.ErrGitHubSetupVerificationUnavailable
+	}
+	if commit.OID != commitOID {
+		return facade4datatug.ErrGitHubSetupFilesMismatch
 	}
 	tree, err := r.client.GetTree(ctx, commit.TreeOID)
 	if err != nil {
-		return ErrGitHubCreateProof
+		return facade4datatug.ErrGitHubSetupVerificationUnavailable
 	}
 	entries := make(map[string]githubauth4datatug.GitHubTreeEntry, len(tree))
 	for _, entry := range tree {
@@ -201,51 +226,84 @@ func (r *createRepository) VerifySetupFiles(ctx context.Context, commitOID strin
 	}
 	reader, ok := r.client.(blobReadClient)
 	if !ok {
-		return ErrGitHubCreateProof
+		return facade4datatug.ErrGitHubSetupVerificationUnavailable
 	}
 	for path, expected := range files {
 		entry, exists := entries[path]
 		if !exists || entry.Type != "blob" || entry.Mode != "100644" || path != "README.md" && (entry.Size != int64(len(expected)) || !gitBlobOIDMatches(entry.OID, expected)) {
-			return ErrGitHubCreateProof
+			return facade4datatug.ErrGitHubSetupFilesMismatch
 		}
 		actual, err := reader.GetBlob(ctx, entry.OID)
 		if err != nil {
-			return ErrGitHubCreateProof
+			return facade4datatug.ErrGitHubSetupVerificationUnavailable
 		}
 		if path == "README.md" {
 			// README is shared with other repository changes. Prove our
 			// managed section and operation entry survived without requiring
 			// unrelated concurrent edits to match the old whole-file bytes.
-			marker := readmeSetupMarker(expected)
-			if marker == "" || !bytes.Contains(actual, []byte("<!-- datatug:setup:"+marker+" -->")) || !bytes.Contains(actual, []byte("## DataTug projects")) {
-				return ErrGitHubCreateProof
+			entryProof := readmeSetupEntryProof(expected)
+			if entryProof == "" || !bytes.Contains(actual, []byte(entryProof)) || !bytes.Contains(actual, []byte("## DataTug projects")) {
+				return facade4datatug.ErrGitHubSetupFilesMismatch
 			}
 			continue
 		}
 		if string(actual) != string(expected) {
-			return ErrGitHubCreateProof
+			return facade4datatug.ErrGitHubSetupFilesMismatch
 		}
 	}
 	return nil
 }
 
-func readmeSetupMarker(readme []byte) string {
-	const proofPrefix = "datatug-readme-marker:"
+func (r *createRepository) VerifySetupFilesOnBranch(ctx context.Context, branch, mergedCommit string, files map[string][]byte) (string, error) {
+	if !validProjectOID(mergedCommit) {
+		return "", facade4datatug.ErrGitHubSetupFilesMismatch
+	}
+	head, err := r.CurrentHead(ctx, branch)
+	if err != nil {
+		return "", facade4datatug.ErrGitHubSetupVerificationUnavailable
+	}
+	queue := []string{head}
+	seen := map[string]bool{}
+	found := false
+	for len(queue) > 0 && len(seen) < 512 {
+		oid := queue[0]
+		queue = queue[1:]
+		if seen[oid] {
+			continue
+		}
+		seen[oid] = true
+		if oid == mergedCommit {
+			found = true
+			break
+		}
+		commit, err := r.client.GetCommit(ctx, oid)
+		if err != nil {
+			return "", facade4datatug.ErrGitHubSetupVerificationUnavailable
+		}
+		if commit.OID != oid {
+			return "", facade4datatug.ErrGitHubSetupVerificationUnavailable
+		}
+		queue = append(queue, commit.ParentOIDs...)
+	}
+	if !found {
+		return "", facade4datatug.ErrGitHubSetupFilesMismatch
+	}
+	if err := r.VerifySetupFiles(ctx, head, files); err != nil {
+		return "", err
+	}
+	return head, nil
+}
+
+func readmeSetupEntry(folder, marker string) string {
+	return fmt.Sprintf("- [%s](%s/) <!-- datatug:setup:%s -->", folder, folder, marker)
+}
+
+func readmeSetupEntryProof(readme []byte) string {
+	const proofPrefix = "datatug-readme-entry:"
 	if strings.HasPrefix(string(readme), proofPrefix) {
 		return strings.TrimPrefix(string(readme), proofPrefix)
 	}
-	const prefix, suffix = "<!-- datatug:setup:", " -->"
-	s := string(readme)
-	i := strings.Index(s, prefix)
-	if i < 0 {
-		return ""
-	}
-	i += len(prefix)
-	j := strings.Index(s[i:], suffix)
-	if j <= 0 {
-		return ""
-	}
-	return s[i : i+j]
+	return ""
 }
 
 func (r *createRepository) readFileAtHead(ctx context.Context, head, path string) ([]byte, error) {
@@ -261,7 +319,10 @@ func (r *createRepository) readFileAtHead(ctx context.Context, head, path string
 		return nil, ErrGitHubCreateProof
 	}
 	for _, entry := range tree {
-		if entry.Path == path && entry.Type == "blob" {
+		if entry.Path == path {
+			if entry.Type != "blob" || entry.Mode != "100644" {
+				return nil, facade4datatug.ErrGitHubProjectConflict
+			}
 			reader, ok := r.client.(blobReadClient)
 			if !ok {
 				return nil, ErrGitHubCreateProof

@@ -1,5 +1,6 @@
 package githubstore4datatug
 
+// #nosec G505 -- The SHA-1 import is used only for interoperable Git blob object IDs.
 import (
 	"context"
 	"crypto/sha1"
@@ -215,7 +216,7 @@ func (r *createRepository) verifyCommitFiles(ctx context.Context, commit githuba
 func gitBlobOIDMatches(oid string, content []byte) bool {
 	header := []byte(fmt.Sprintf("blob %d\x00", len(content)))
 	if len(oid) == 40 {
-		h := sha1.New()
+		h := sha1.New() // #nosec G401 -- required to calculate canonical SHA-1 Git blob object IDs.
 		_, _ = h.Write(header)
 		_, _ = h.Write(content)
 		return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), oid)

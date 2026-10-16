@@ -162,9 +162,12 @@ func githubRepo() *fakeGitHubCreateRepo {
 
 type fakeGitHubSetupPRRepo struct {
 	*fakeGitHubCreateRepo
-	state    string
-	merged   bool
-	mergeSHA string
+	state      string
+	merged     bool
+	mergeSHA   string
+	verifyErr  error
+	repairErr  error
+	repairHead string
 }
 
 func (f *fakeGitHubSetupPRRepo) RequiresWorkflowMutation(context.Context, string, string) (bool, error) {
@@ -179,10 +182,92 @@ func (f *fakeGitHubSetupPRRepo) ReadSetupPullRequest(context.Context, models4dat
 	return f.state, f.merged, f.mergeSHA, nil
 }
 func (f *fakeGitHubSetupPRRepo) VerifySetupFiles(_ context.Context, _ string, files map[string][]byte) error {
+	if f.verifyErr != nil {
+		return f.verifyErr
+	}
 	if len(files) == 0 {
 		return errors.New("missing files")
 	}
 	return nil
+}
+func (f *fakeGitHubSetupPRRepo) VerifySetupFilesOnBranch(_ context.Context, _, _ string, files map[string][]byte) (string, error) {
+	if f.repairErr != nil {
+		return "", f.repairErr
+	}
+	if len(files) == 0 || f.repairHead == "" {
+		return "", ErrGitHubSetupFilesMismatch
+	}
+	return f.repairHead, nil
+}
+
+func TestMergedModifiedSetupFilesBecomeNeedsReview(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "closed"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	created, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.merged, repo.mergeSHA, repo.verifyErr = true, createNewHead, ErrGitHubSetupFilesMismatch
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectNeedsReview || status.ProjectID != "" {
+		t.Fatalf("status=%+v err=%v", status, err)
+	}
+	opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := db.Get(context.Background(), opRecord); err != nil || op.Status != models4datatug.GitHubProjectNeedsReview {
+		t.Fatalf("needs-review state not persisted: %+v %v", op, err)
+	}
+	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord("space", created.SharedProjectID)
+	if err := db.Get(context.Background(), projectRecord); err != nil || project.Status != models4datatug.GitHubProjectPendingMerge {
+		t.Fatalf("modified project became active: %+v %v", project, err)
+	}
+}
+
+func TestTransientMergedSetupVerificationCanRetry(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "closed"}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	created, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.merged, repo.mergeSHA, repo.verifyErr = true, createNewHead, ErrGitHubSetupVerificationUnavailable
+	if _, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo); !errors.Is(err, ErrGitHubOutcomeUncertain) {
+		t.Fatalf("transient proof failure=%v", err)
+	}
+	opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
+	if err := db.Get(context.Background(), opRecord); err != nil || op.Status != models4datatug.GitHubProjectPendingMerge {
+		t.Fatalf("transient error terminalized operation: %+v %v", op, err)
+	}
+	repo.verifyErr = nil
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != GitHubProjectCreateMergedReady || status.ProjectID != created.SharedProjectID {
+		t.Fatalf("retry status=%+v err=%v", status, err)
+	}
+}
+
+func TestNeedsReviewCanRecoverAfterOwnedFilesAreRepairedOnBase(t *testing.T) {
+	_, service, _ := paidCreateFixture(t)
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "closed", repairErr: ErrGitHubSetupFilesMismatch}
+	command := githubCommand()
+	command.Source.CIEnabled = false
+	created, err := service.CreateGitHubProject(context.Background(), command, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.merged, repo.mergeSHA, repo.verifyErr = true, createNewHead, ErrGitHubSetupFilesMismatch
+	status, err := service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != models4datatug.GitHubProjectNeedsReview {
+		t.Fatalf("initial bad merge status=%+v err=%v", status, err)
+	}
+	repo.verifyErr = nil
+	repo.repairErr, repo.repairHead = nil, strings.Repeat("f", 40)
+	status, err = service.GetGitHubProjectCreateStatus(context.Background(), "actor", "op", repo)
+	if err != nil || status.Status != GitHubProjectCreateMergedReady || status.ProjectID != created.SharedProjectID {
+		t.Fatalf("repaired base status=%+v err=%v", status, err)
+	}
 }
 
 func TestGitHubSetupPRWaitsForVerifiedMergeBeforeReady(t *testing.T) {

@@ -20,10 +20,12 @@ import (
 )
 
 var (
-	ErrGitHubProjectConflict  = errors.New("GitHub project create conflict")
-	ErrGitHubOutcomeUncertain = errors.New("GitHub project create outcome uncertain")
-	ErrGitHubProjectInvalid   = errors.New("invalid GitHub project create command")
-	gitHubCommitOID           = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
+	ErrGitHubProjectConflict              = errors.New("GitHub project create conflict")
+	ErrGitHubOutcomeUncertain             = errors.New("GitHub project create outcome uncertain")
+	ErrGitHubSetupFilesMismatch           = errors.New("GitHub setup files do not match the approved project")
+	ErrGitHubSetupVerificationUnavailable = errors.New("GitHub setup verification is temporarily unavailable")
+	ErrGitHubProjectInvalid               = errors.New("invalid GitHub project create command")
+	gitHubCommitOID                       = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
 )
 
 // GitHubCreateRepository is implemented by a per-request, actor-bound adapter
@@ -44,6 +46,10 @@ type GitHubSetupPullRequestRepository interface {
 	CreateSetupPullRequest(context.Context, GitHubCreateRepositoryScope, string, string, string, string, bool, map[string][]byte) (models4datatug.GitHubProjectSetupPR, map[string][]byte, error)
 	ReadSetupPullRequest(context.Context, models4datatug.GitHubProjectSetupPR) (string, bool, string, error)
 	VerifySetupFiles(context.Context, string, map[string][]byte) error
+}
+
+type GitHubSetupRepairRepository interface {
+	VerifySetupFilesOnBranch(context.Context, string, string, map[string][]byte) (string, error)
 }
 
 type GitHubCreateRepositoryScope struct {
@@ -158,6 +164,22 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	}
 	if activationCtx == nil {
 		activationCtx = preparedActivationCtx
+	}
+	if _, usesSetupPR := repo.(GitHubSetupPullRequestRepository); usesSetupPR {
+		// Bound the future Firestore proof record before paid capacity is
+		// reserved. Use a maximum-length valid ID so actual materialization
+		// cannot exceed this estimate because of the generated project ID.
+		preflight, err := template4datatug.CloneDemoProject(binding.Folder, strings.Repeat("p", 64), command.Title, observedAt)
+		if err != nil {
+			return zero, err
+		}
+		size := 0
+		for _, content := range preflight {
+			size += len(content)
+		}
+		if size > 500*1024 {
+			return zero, ErrGitHubProjectInvalid
+		}
 	}
 	reserved, err := s.reserveGitHubCreate(ctx, activationCtx, command, createBinding, prepared, observedAt)
 	if err != nil {
@@ -484,7 +506,8 @@ func (s *SharedProjectService) finishGitHubCreate(ctx context.Context, command G
 			}
 			return nil
 		}
-		if (op.Status != models4datatug.GitHubProjectInitializing && op.Status != models4datatug.GitHubProjectPendingMerge) || project.Status != op.Status || locator.Status != op.Status || op.CommittedHead != "" {
+		stateMatches := op.Status == models4datatug.GitHubProjectInitializing && project.Status == models4datatug.GitHubProjectInitializing && locator.Status == models4datatug.GitHubProjectInitializing || (op.Status == models4datatug.GitHubProjectPendingMerge || op.Status == models4datatug.GitHubProjectNeedsReview) && project.Status == models4datatug.GitHubProjectPendingMerge && locator.Status == models4datatug.GitHubProjectPendingMerge
+		if !stateMatches || op.CommittedHead != "" {
 			return fmt.Errorf("final state mismatch op=%s project=%s locator=%s head=%q: %w", op.Status, project.Status, locator.Status, op.CommittedHead, ErrGitHubProjectConflict)
 		}
 		if err := tx.Update(txCtx, opRecord.Key(), []update.Update{

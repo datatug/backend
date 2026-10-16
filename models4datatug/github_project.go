@@ -18,6 +18,7 @@ const (
 	GitHubProjectReady          = "ready"
 	GitHubProjectPendingMerge   = "pending_merge"
 	GitHubProjectClosedUnmerged = "closed_unmerged"
+	GitHubProjectNeedsReview    = "needs_review"
 )
 
 var (
@@ -111,13 +112,13 @@ func (o GitHubProjectCreateOperation) Validate() error {
 	if o.Version != 1 || o.ActorID == "" || len(o.ActorID) > 128 || o.OperationID == "" || len(o.OperationID) > 128 || ValidateSharedProjectIdentifier(o.SpaceID) != nil || ValidateSharedProjectIdentifier(o.ProjectID) != nil || o.RequestDigest == "" || o.ExpectedHead == "" || o.TemplateID == "" || o.TemplateCommit == "" || o.CreatedAt.IsZero() || o.CreatedAt.Location() != time.UTC || o.Binding.Validate() != nil {
 		return ErrInvalidGitHubBinding
 	}
-	if o.Status != GitHubProjectInitializing && o.Status != GitHubProjectReady && o.Status != GitHubProjectPendingMerge && o.Status != GitHubProjectClosedUnmerged {
+	if o.Status != GitHubProjectInitializing && o.Status != GitHubProjectReady && o.Status != GitHubProjectPendingMerge && o.Status != GitHubProjectClosedUnmerged && o.Status != GitHubProjectNeedsReview {
 		return ErrInvalidGitHubBinding
 	}
 	if o.Status == GitHubProjectReady && o.CommittedHead == "" {
 		return ErrInvalidGitHubBinding
 	}
-	if (o.Status == GitHubProjectPendingMerge || o.Status == GitHubProjectClosedUnmerged || o.Status == GitHubProjectReady && o.SetupPR.Number > 0) && (o.SetupPR.Validate() != nil || o.SetupPR.RepositoryID != o.Binding.RepositoryID || o.SetupPR.BaseBranch != o.Binding.Branch || len(o.SetupFiles) == 0 || o.SetupDigest == "") {
+	if (o.Status == GitHubProjectPendingMerge || o.Status == GitHubProjectClosedUnmerged || o.Status == GitHubProjectNeedsReview || o.Status == GitHubProjectReady && o.SetupPR.Number > 0) && (o.SetupPR.Validate() != nil || o.SetupPR.RepositoryID != o.Binding.RepositoryID || o.SetupPR.BaseBranch != o.Binding.Branch || len(o.SetupFiles) == 0 || o.SetupDigest == "") {
 		return ErrInvalidGitHubBinding
 	}
 	return nil

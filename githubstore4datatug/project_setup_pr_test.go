@@ -1,8 +1,10 @@
 package githubstore4datatug
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -153,6 +155,9 @@ func TestCreateSetupPullRequestUsesOwnBranchAndRecoversLostResponses(t *testing.
 			if pr.Number == 0 || pr.HeadBranch == "main" || pr.BaseBranch != "main" || pr.Commit == strings.Repeat("a", 40) {
 				t.Fatalf("unexpected PR: %+v", pr)
 			}
+			if !tc.ci && strings.Contains(f.prs[pr.Number].Body, "workflow") {
+				t.Fatalf("CI-off PR claims to add a workflow: %q", f.prs[pr.Number].Body)
+			}
 			if string(f.files["README.md"]) != "Existing introduction.\n\n\n## DataTug projects\n\nProjects configured with [DataTug](https://datatug.app).\n\n- [demo](demo/) <!-- datatug:setup:marker-1 -->\n" {
 				t.Fatalf("README changed unexpectedly: %q", f.files["README.md"])
 			}
@@ -201,6 +206,12 @@ func TestVerifySetupFilesAllowsConcurrentUnrelatedREADMEChanges(t *testing.T) {
 	if err := repo.VerifySetupFiles(context.Background(), merge, files); err != nil {
 		t.Fatalf("unrelated README edit should not invalidate setup proof: %v", err)
 	}
+	f.files["README.md"] = []byte(strings.Replace(string(f.files["README.md"]), "[demo](demo/)", "[other](other/)", 1))
+	badReadme := strings.Repeat("e", 40)
+	f.addCommit("bad-readme", badReadme, "bad README", []string{merge})
+	if err := repo.VerifySetupFiles(context.Background(), badReadme, files); !errors.Is(err, facade4datatug.ErrGitHubSetupFilesMismatch) {
+		t.Fatalf("modified managed README entry passed proof: %v", err)
+	}
 	f.files["demo/datatug-project.json"] = []byte("tampered\n")
 	tampered := strings.Repeat("d", 40)
 	f.addCommit("tampered", tampered, "tampered", []string{merge})
@@ -218,10 +229,86 @@ func TestSetupProofDoesNotPersistLargeREADMEContents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(proof["README.md"]), "unrelated documentation") || string(proof["README.md"]) != "datatug-readme-marker:marker-large" {
+	if strings.Contains(string(proof["README.md"]), "unrelated documentation") || string(proof["README.md"]) != "datatug-readme-entry:- [demo](demo/) <!-- datatug:setup:marker-large -->" {
 		t.Fatalf("README proof persisted source content: %d bytes", len(proof["README.md"]))
 	}
 	if err := repo.VerifySetupFiles(context.Background(), pr.Commit, proof); err != nil {
 		t.Fatalf("verify setup proof: %v", err)
+	}
+}
+
+func TestCreateSetupPullRequestResumesAfterEmptyBranchCreation(t *testing.T) {
+	f := newSetupPRFake()
+	marker := "marker-interrupted"
+	branchSum := sha256.Sum256([]byte("datatug-setup/1\x00" + marker))
+	branch := "datatug/setup-" + hex.EncodeToString(branchSum[:12])
+	f.refs[branch] = strings.Repeat("a", 40) // Branch created; process stopped before commit.
+	repo := &createRepository{client: f}
+	scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+	pr, _, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", strings.Repeat("a", 40), "op-interrupted", marker, false, map[string][]byte{"demo/datatug-project.json": []byte("{}\n")})
+	if err != nil {
+		t.Fatalf("resume empty owned branch: %v", err)
+	}
+	if pr.Number == 0 || f.refs[branch] == strings.Repeat("a", 40) {
+		t.Fatalf("branch recovery did not create setup commit: %+v", pr)
+	}
+}
+
+func TestReadSetupPullRequestKeepsIdentityWhenHeadWasEdited(t *testing.T) {
+	f := newSetupPRFake()
+	repo := &createRepository{client: f}
+	scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+	pr, _, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", strings.Repeat("a", 40), "op-1", "marker-edit", false, map[string][]byte{"demo/datatug-project.json": []byte("{}\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := f.prs[pr.Number]
+	changed.HeadSHA = strings.Repeat("e", 40)
+	changed.State = "closed"
+	f.prs[pr.Number] = changed
+	state, merged, _, err := repo.ReadSetupPullRequest(context.Background(), pr)
+	if err != nil || state != "closed_modified" || merged {
+		t.Fatalf("edited closed PR was not authoritatively readable: state=%s merged=%v err=%v", state, merged, err)
+	}
+}
+
+func TestSetupReadRejectsSymlinkREADME(t *testing.T) {
+	f := newSetupPRFake()
+	commit := f.commits[strings.Repeat("a", 40)]
+	for i := range f.trees[commit.TreeOID] {
+		if f.trees[commit.TreeOID][i].Path == "README.md" {
+			f.trees[commit.TreeOID][i].Mode = "120000"
+		}
+	}
+	repo := &createRepository{client: f}
+	if _, err := repo.readFileAtHead(context.Background(), strings.Repeat("a", 40), "README.md"); !errors.Is(err, facade4datatug.ErrGitHubProjectConflict) {
+		t.Fatalf("symlink README accepted: %v", err)
+	}
+}
+
+func TestReusedWorkflowRemainsPartOfMergeProofWithoutBeingRewritten(t *testing.T) {
+	f := newSetupPRFake()
+	folder := "demo"
+	workflowPath := setupWorkflowPath(folder)
+	f.files[workflowPath] = []byte(setupWorkflow(folder, "main"))
+	base := strings.Repeat("f", 40)
+	f.addCommit("main", base, "existing compatible workflow", []string{strings.Repeat("a", 40)})
+	repo := &createRepository{client: f}
+	scope := facade4datatug.GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 91, Owner: "owner", Name: "repo", Permission: "write"}
+	pr, proof, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", base, "op-1", "marker-reuse", true, map[string][]byte{"demo/datatug-project.json": []byte("{}\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proof[workflowPath] == nil || !bytes.Equal(proof[workflowPath], f.files[workflowPath]) {
+		t.Fatal("compatible workflow omitted from persisted proof")
+	}
+	if err := repo.VerifySetupFiles(context.Background(), pr.Commit, proof); err != nil {
+		t.Fatalf("reused workflow proof: %v", err)
+	}
+	delete(f.files, workflowPath)
+	changed := strings.Repeat("e", 40)
+	f.addCommit("merge-with-workflow-removed", changed, "workflow removed before merge", []string{pr.Commit})
+	if err := repo.VerifySetupFiles(context.Background(), changed, proof); !errors.Is(err, facade4datatug.ErrGitHubSetupFilesMismatch) {
+		t.Fatalf("removed compatible workflow passed proof: %v", err)
 	}
 }

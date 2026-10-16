@@ -16,7 +16,7 @@ import (
 
 const (
 	githubOAuthAuthorizeURL = "https://github.com/login/oauth/authorize"
-	githubOAuthTokenURL     = "https://github.com/login/oauth/access_token"
+	githubOAuthTokenURL     = "https://github.com/login/oauth/access_token" // #nosec G101 -- public OAuth endpoint URL, not a credential.
 	githubAPIURL            = "https://api.github.com"
 	githubAPIVersion        = "2022-11-28"
 	maxGitHubResponseBytes  = 2 << 20

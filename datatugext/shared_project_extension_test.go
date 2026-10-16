@@ -12,7 +12,7 @@ import (
 
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 49})
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 54})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -26,6 +26,11 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		method string
 		path   string
 	}{
+		{method: http.MethodGet, path: "/v0/datatug/boards/all_boards"},
+		{method: http.MethodGet, path: "/v0/datatug/boards/board"},
+		{method: http.MethodGet, path: "/v0/datatug/entities/all_entities"},
+		{method: http.MethodGet, path: "/v0/datatug/entities/entity"},
+		{method: http.MethodGet, path: "/v0/datatug/environments/all_environments"},
 		{method: http.MethodGet, path: "/v0/datatug/projects/query_activity_context"},
 		{method: http.MethodPost, path: "/v0/datatug/projects/query_activity_report"},
 		{method: http.MethodGet, path: "/v0/datatug/detective/state"},
