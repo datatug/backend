@@ -166,11 +166,6 @@ func (e *sessionNativeExecution) catalog(ctx context.Context) (detective.Catalog
 	return catalog, queries, err
 }
 
-type sessionProducedSnapshot struct {
-	ID   string                                `json:"id"`
-	Data models4datatug.DetectiveQuerySnapshot `json:"data"`
-}
-
 func (s *DetectiveService) persistSessionProduced(ctx context.Context, actor string, request HostedDetectiveAction, digest string, generation int64, run detective.CheckRun, snapshots []hostedRunNodeSnapshot) error {
 	if len(snapshots) > 100 {
 		return ErrDetectiveCapacity

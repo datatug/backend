@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"sort"
 
 	"github.com/dal-go/record"
@@ -308,4 +307,3 @@ func sortSessionAttachments(refs []sessioncontext.EntryRef) {
 
 // Keep binding comparators typed so a forged same-generation native operation
 // cannot borrow another session's finalization fence.
-func sameNativeIdentity(a, b sessioncontext.DetectiveIdentity) bool { return reflect.DeepEqual(a, b) }

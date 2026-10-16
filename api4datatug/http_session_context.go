@@ -169,6 +169,9 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 			}
 			return nil
 		})
+		if err != nil {
+			return nil, sessioncontext.Principal{}, caps, err
+		}
 		caps = SessionContextCapabilities{ActorID: principal.Actor, SchemaVersion: 1, DatabaseID: principal.DatabaseID, ProjectID: principal.ProjectID, Environments: environments, Actions: []string{"createSession", "createBag", "putEntry", "applyContext", "clearBag", "transitionSession", "pinInput", "reportDashboard", "reportClientRun", "recordRunExecution", "renameSession", "renameBag", "importLegacy"}}
 		operationScope, err := facade4datatug.SessionOperationScopeFor(mounted, selected.Storage, selected.Project, selected.SpaceID, selected.ProjectID)
 		if err != nil {
