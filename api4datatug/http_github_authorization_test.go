@@ -82,6 +82,169 @@ func TestGitHubAuthorizationRoutesConnectThenListRepositories(t *testing.T) {
 	}
 }
 
+func TestGitHubOAuthProjectRoutesBindUIDScopesAndNoStoreResponses(t *testing.T) {
+	originalDecode := verifyAuthenticatedRequestAndDecodeBody
+	originalVerify := verifyAuthenticatedRequest
+	t.Cleanup(func() {
+		verifyAuthenticatedRequestAndDecodeBody = originalDecode
+		verifyAuthenticatedRequest = originalVerify
+	})
+	verifyAuthenticatedRequestAndDecodeBody = func(w http.ResponseWriter, r *http.Request, _ verify.RequestOptions, request facade.Request) (facade.ContextWithUser, error) {
+		if err := json.NewDecoder(r.Body).Decode(request); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return nil, err
+		}
+		if err := request.Validate(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return nil, err
+		}
+		return githubTestUserContext(r), nil
+	}
+	verifyAuthenticatedRequest = func(_ http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+		return githubTestUserContext(r), nil
+	}
+	service := &fakeGitHubOAuthAuthorizationService{
+		authorizationURL: "https://github.com/login/oauth/authorize?state=opaque",
+		actor:            githubauth4datatug.GitHubActor{ID: 91, Login: "octo"}, scopes: []string{"repo", "workflow"},
+		repository:   githubauth4datatug.GitHubRepository{ID: 99, Owner: "acme", Name: "demo", DefaultBranch: "main", EffectivePermission: githubauth4datatug.RepositoryWrite},
+		repositories: []githubauth4datatug.GitHubRepository{{ID: 99, Owner: "acme", Name: "demo", DefaultBranch: "main", EffectivePermission: githubauth4datatug.RepositoryWrite}},
+	}
+	options := GitHubAuthorizationRouteOptions{OAuthAppProvider: service}
+	start := httptest.NewRecorder()
+	httpPostStartGitHubOAuth(options)(start, httptest.NewRequest(http.MethodPost, "/oauth/start", strings.NewReader(`{"operationID":"op-1","owner":"acme","repository":"demo","requiredScopes":["repo","workflow"]}`)))
+	if start.Code != http.StatusOK || start.Header().Get("Cache-Control") != "no-store" || service.uid != "firebase-actor" || service.operationID != "op-1" || strings.Join(service.requestedScopes, ",") != "repo,workflow" {
+		t.Fatalf("start status=%d headers=%v calls=%+v body=%s", start.Code, start.Header(), service, start.Body.String())
+	}
+	complete := httptest.NewRecorder()
+	httpPostCompleteGitHubOAuth(options)(complete, httptest.NewRequest(http.MethodPost, "/oauth/complete", strings.NewReader(`{"operationID":"op-1","code":"secret-code","state":"one-time-state"}`)))
+	if complete.Code != http.StatusOK || complete.Header().Get("Cache-Control") != "no-store" || strings.Contains(complete.Body.String(), "secret-code") || service.code != "secret-code" || service.state != "one-time-state" || service.scopeCalls != 1 {
+		t.Fatalf("complete status=%d calls=%+v body=%s", complete.Code, service, complete.Body.String())
+	}
+	resolve := httptest.NewRecorder()
+	httpPostResolveGitHubOAuthRepository(options)(resolve, httptest.NewRequest(http.MethodPost, "/oauth/repo", strings.NewReader(`{"owner":"acme","repository":"demo"}`)))
+	if resolve.Code != http.StatusOK || service.resolveOwner != "acme" || service.resolveName != "demo" {
+		t.Fatalf("resolve status=%d calls=%+v body=%s", resolve.Code, service, resolve.Body.String())
+	}
+	list := httptest.NewRecorder()
+	httpGetGitHubOAuthRepositories(options)(list, httptest.NewRequest(http.MethodGet, "/oauth/repositories", nil))
+	if list.Code != http.StatusOK || list.Header().Get("Cache-Control") != "no-store" || !strings.Contains(list.Body.String(), `"defaultBranch":"main"`) {
+		t.Fatalf("list status=%d headers=%v body=%s", list.Code, list.Header(), list.Body.String())
+	}
+
+	service.scopeErr = errors.New("private provider detail")
+	failed := httptest.NewRecorder()
+	httpPostCompleteGitHubOAuth(options)(failed, httptest.NewRequest(http.MethodPost, "/oauth/complete", strings.NewReader(`{"operationID":"op-1","code":"secret-code","state":"one-time-state"}`)))
+	if failed.Code != http.StatusServiceUnavailable || strings.Contains(failed.Body.String(), "private provider detail") {
+		t.Fatalf("scope verification failure escaped: status=%d body=%s", failed.Code, failed.Body.String())
+	}
+}
+
+func TestGitHubOAuthRequestValidationAndRepositoryNameValidation(t *testing.T) {
+	for _, request := range []facade.Request{
+		StartGitHubOAuthRequest{},
+		StartGitHubOAuthRequest{OperationID: "op", RequiredScopes: []string{"admin"}},
+		StartGitHubOAuthRequest{OperationID: "op", Owner: "../acme", RequiredScopes: []string{"repo"}},
+		CompleteGitHubOAuthRequest{OperationID: "op", Code: "code"},
+		ResolveGitHubOAuthRepositoryRequest{Owner: "acme", Repository: ".."},
+	} {
+		if err := request.Validate(); err == nil {
+			t.Fatalf("invalid OAuth request accepted: %#v", request)
+		}
+	}
+	for _, test := range []struct {
+		name string
+		ok   bool
+	}{{"owner", true}, {"repo.name-1", true}, {"", false}, {".", false}, {"..", false}, {"owner/name", false}, {"$HOME", false}} {
+		if got := validGitHubOwnerRepoName(test.name); got != test.ok {
+			t.Errorf("validGitHubOwnerRepoName(%q) = %t, want %t", test.name, got, test.ok)
+		}
+	}
+}
+
+type fakeGitHubOAuthAuthorizationService struct {
+	authorizationURL                           string
+	uid, operationID, code, state              string
+	beginErr, completeErr, resolveErr, listErr error
+	requestedScopes                            []string
+	actor                                      githubauth4datatug.GitHubActor
+	scopes                                     []string
+	scopeErr                                   error
+	scopeCalls                                 int
+	resolveOwner, resolveName                  string
+	repository                                 githubauth4datatug.GitHubRepository
+	repositories                               []githubauth4datatug.GitHubRepository
+}
+
+func (f *fakeGitHubOAuthAuthorizationService) BeginProjectAuthorization(_ context.Context, uid, operationID string, scopes []string) (string, error) {
+	f.uid, f.operationID, f.requestedScopes = uid, operationID, append([]string(nil), scopes...)
+	return f.authorizationURL, f.beginErr
+}
+func (f *fakeGitHubOAuthAuthorizationService) CompleteProjectAuthorization(_ context.Context, uid, state, code, operationID string) error {
+	f.uid, f.state, f.code, f.operationID = uid, state, code, operationID
+	return f.completeErr
+}
+func (f *fakeGitHubOAuthAuthorizationService) CurrentActorScopes(context.Context, string) (githubauth4datatug.GitHubActor, []string, error) {
+	f.scopeCalls++
+	return f.actor, f.scopes, f.scopeErr
+}
+func (f *fakeGitHubOAuthAuthorizationService) ResolveRepositoryByName(_ context.Context, uid, owner, name string) (githubauth4datatug.GitHubRepository, error) {
+	f.uid, f.resolveOwner, f.resolveName = uid, owner, name
+	return f.repository, f.resolveErr
+}
+func (f *fakeGitHubOAuthAuthorizationService) ListRepositories(_ context.Context, uid string) ([]githubauth4datatug.GitHubRepository, error) {
+	f.uid = uid
+	return f.repositories, f.listErr
+}
+
+func TestGitHubOAuthProjectRoutesMapProviderFailuresWithoutLeakingDetails(t *testing.T) {
+	originalDecode := verifyAuthenticatedRequestAndDecodeBody
+	originalVerify := verifyAuthenticatedRequest
+	t.Cleanup(func() {
+		verifyAuthenticatedRequestAndDecodeBody = originalDecode
+		verifyAuthenticatedRequest = originalVerify
+	})
+	verifyAuthenticatedRequestAndDecodeBody = func(w http.ResponseWriter, r *http.Request, _ verify.RequestOptions, request facade.Request) (facade.ContextWithUser, error) {
+		if err := json.NewDecoder(r.Body).Decode(request); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return nil, err
+		}
+		if err := request.Validate(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return nil, err
+		}
+		return githubTestUserContext(r), nil
+	}
+	verifyAuthenticatedRequest = func(_ http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+		return githubTestUserContext(r), nil
+	}
+	service := &fakeGitHubOAuthAuthorizationService{}
+	options := GitHubAuthorizationRouteOptions{OAuthAppProvider: service}
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		request *http.Request
+		setErr  func()
+		status  int
+	}{
+		{"start provider unavailable", httpPostStartGitHubOAuth(options), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"operationID":"op","requiredScopes":["repo"]}`)), func() { service.beginErr = errors.New("private detail") }, http.StatusServiceUnavailable},
+		{"start invalid scope", httpPostStartGitHubOAuth(options), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"operationID":"op","requiredScopes":["admin"]}`)), func() { service.beginErr = nil }, http.StatusBadRequest},
+		{"complete invalid state", httpPostCompleteGitHubOAuth(options), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"operationID":"op","code":"code","state":"state"}`)), func() { service.completeErr = githubauth4datatug.ErrOAuthStateInvalid }, http.StatusBadRequest},
+		{"resolve repository denied", httpPostResolveGitHubOAuthRepository(options), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"owner":"acme","repository":"repo"}`)), func() { service.resolveErr = githubauth4datatug.ErrGitHubRepositoryDenied }, http.StatusForbidden},
+		{"list reconnect required", httpGetGitHubOAuthRepositories(options), httptest.NewRequest(http.MethodGet, "/", nil), func() { service.listErr = githubauth4datatug.ErrCredentialMissing }, http.StatusConflict},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			service.beginErr, service.completeErr, service.resolveErr, service.listErr = nil, nil, nil, nil
+			test.setErr()
+			response := httptest.NewRecorder()
+			test.handler(response, test.request)
+			if response.Code != test.status || strings.Contains(response.Body.String(), "private detail") {
+				t.Fatalf("status=%d body=%q; want %d and no provider details", response.Code, response.Body.String(), test.status)
+			}
+		})
+	}
+}
+
 func TestGitHubAuthorizationRoutesFailClosedWithoutProvider(t *testing.T) {
 	options := GitHubAuthorizationRouteOptions{}
 	for _, handler := range []http.HandlerFunc{

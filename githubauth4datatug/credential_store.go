@@ -56,6 +56,14 @@ func newOAuthTokens(accessToken, refreshToken string, accessExpiresAt, refreshEx
 	return tokens, nil
 }
 
+func newOAuthAppTokens(accessToken, refreshToken string, accessExpiresAt, refreshExpiresAt time.Time) (OAuthTokens, error) {
+	tokens := OAuthTokens{accessToken: accessToken, refreshToken: refreshToken, accessExpiresAt: accessExpiresAt, refreshExpiresAt: refreshExpiresAt}
+	if err := tokens.validateOAuthApp(); err != nil {
+		return OAuthTokens{}, err
+	}
+	return tokens, nil
+}
+
 func (OAuthTokens) String() string   { return "GitHub OAuth tokens [redacted]" }
 func (OAuthTokens) GoString() string { return "GitHub OAuth tokens [redacted]" }
 func (OAuthTokens) MarshalJSON() ([]byte, error) {
@@ -72,11 +80,29 @@ func (t OAuthTokens) validate() error {
 	return nil
 }
 
+func (t OAuthTokens) validateOAuthApp() error {
+	if strings.TrimSpace(t.accessToken) == "" {
+		return errors.New("GitHub OAuth App returned no access token")
+	}
+	if (t.refreshToken == "") != t.refreshExpiresAt.IsZero() {
+		return errors.New("GitHub OAuth App refresh token metadata is incomplete")
+	}
+	if t.refreshToken != "" && (t.accessExpiresAt.IsZero() || !t.refreshExpiresAt.After(t.accessExpiresAt)) {
+		return errors.New("GitHub OAuth App token expiry metadata is invalid")
+	}
+	if t.refreshToken == "" && !t.accessExpiresAt.IsZero() {
+		return errors.New("GitHub OAuth App access expiry has no refresh token")
+	}
+	return nil
+}
+
 type tokenEnvelope struct {
 	AccessToken      string    `json:"access_token"`
 	RefreshToken     string    `json:"refresh_token"`
 	AccessExpiresAt  time.Time `json:"access_expires_at"`
 	RefreshExpiresAt time.Time `json:"refresh_expires_at"`
+	ProviderMode     string    `json:"provider_mode,omitempty"`
+	ClientID         string    `json:"client_id,omitempty"`
 }
 
 type sealedValue struct {
@@ -85,6 +111,8 @@ type sealedValue struct {
 }
 
 type credentialRecord struct {
+	ProviderMode     string      `json:"provider_mode,omitempty" firestore:"provider_mode,omitempty"`
+	ClientID         string      `json:"client_id,omitempty" firestore:"client_id,omitempty"`
 	ActorID          int64       `json:"actor_id" firestore:"actor_id"`
 	ActorLogin       string      `json:"actor_login" firestore:"actor_login"`
 	Token            sealedValue `json:"token" firestore:"token"`
@@ -97,9 +125,13 @@ type credentialRecord struct {
 }
 
 type oauthStateRecord struct {
-	Verifier   sealedValue   `json:"verifier" firestore:"verifier"`
-	Repository RepositoryRef `json:"repository" firestore:"repository"`
-	ExpiresAt  time.Time     `json:"expires_at" firestore:"expires_at"`
+	ProviderMode string        `json:"provider_mode" firestore:"provider_mode"`
+	ClientID     string        `json:"client_id" firestore:"client_id"`
+	Scopes       []string      `json:"scopes,omitempty" firestore:"scopes,omitempty"`
+	OperationID  string        `json:"operation_id,omitempty" firestore:"operation_id,omitempty"`
+	Verifier     sealedValue   `json:"verifier" firestore:"verifier"`
+	Repository   RepositoryRef `json:"repository" firestore:"repository"`
+	ExpiresAt    time.Time     `json:"expires_at" firestore:"expires_at"`
 }
 
 type credentialSnapshot struct {
@@ -137,6 +169,10 @@ func newCredentialCipher(platformCryptoRoot []byte, purpose string) (*credential
 }
 
 func (c *credentialCipher) seal(userID string, plaintext []byte) (sealedValue, error) {
+	return c.sealBound(userID, "", plaintext)
+}
+
+func (c *credentialCipher) sealBound(userID, binding string, plaintext []byte) (sealedValue, error) {
 	if userID == "" || len(plaintext) == 0 {
 		return sealedValue{}, errors.New("cannot encrypt empty GitHub credential data")
 	}
@@ -146,23 +182,31 @@ func (c *credentialCipher) seal(userID string, plaintext []byte) (sealedValue, e
 	}
 	return sealedValue{
 		Nonce:      nonce,
-		Ciphertext: c.aead.Seal(nil, nonce, plaintext, credentialAAD(c.purpose, userID)),
+		Ciphertext: c.aead.Seal(nil, nonce, plaintext, credentialAAD(c.purpose, userID, binding)),
 	}, nil
 }
 
 func (c *credentialCipher) open(userID string, value sealedValue) ([]byte, error) {
+	return c.openBound(userID, "", value)
+}
+
+func (c *credentialCipher) openBound(userID, binding string, value sealedValue) ([]byte, error) {
 	if userID == "" || len(value.Nonce) != c.aead.NonceSize() || len(value.Ciphertext) == 0 {
 		return nil, ErrReauthorizationRequired
 	}
-	plaintext, err := c.aead.Open(nil, value.Nonce, value.Ciphertext, credentialAAD(c.purpose, userID))
+	plaintext, err := c.aead.Open(nil, value.Nonce, value.Ciphertext, credentialAAD(c.purpose, userID, binding))
 	if err != nil {
 		return nil, ErrReauthorizationRequired
 	}
 	return plaintext, nil
 }
 
-func credentialAAD(purpose, userID string) []byte {
-	return []byte(purpose + "\x00" + userID)
+func credentialAAD(purpose, userID string, binding ...string) []byte {
+	value := purpose + "\x00" + userID
+	if len(binding) > 0 {
+		value += "\x00" + binding[0]
+	}
+	return []byte(value)
 }
 
 // CredentialStore persists only purpose-encrypted GitHub tokens. Refresh state
@@ -198,23 +242,32 @@ func NewCredentialStore(db dal.DB, platformCryptoRoot []byte, now func() time.Ti
 }
 
 func (s *CredentialStore) saveOAuthState(ctx context.Context, userID, state, verifier string, repo RepositoryRef, expiresAt time.Time) error {
-	if userID == "" || state == "" || verifier == "" || !expiresAt.After(s.now()) {
+	return s.saveOAuthStateMode(ctx, userID, state, verifier, repo, expiresAt, providerModeGitHubApp, "", nil, "")
+}
+
+func (s *CredentialStore) saveOAuthStateMode(ctx context.Context, userID, state, verifier string, repo RepositoryRef, expiresAt time.Time, mode, clientID string, scopes []string, operationID string) error {
+	if userID == "" || state == "" || verifier == "" || !expiresAt.After(s.now()) || (mode != providerModeGitHubApp && mode != providerModeOAuthApp) {
 		return ErrOAuthStateInvalid
 	}
-	sealed, err := s.stateCipher.seal(userID, []byte(verifier))
+	sealed, err := s.stateCipher.sealBound(userID, oauthStateBinding(mode, clientID, operationID, scopes), []byte(verifier))
 	if err != nil {
 		return err
 	}
 	key := models4datatug.NewGithubOAuthStateKey(userID, stateDigest(state))
-	value := &oauthStateRecord{Verifier: sealed, Repository: repo, ExpiresAt: expiresAt}
+	value := &oauthStateRecord{Verifier: sealed, Repository: repo, ExpiresAt: expiresAt, ProviderMode: mode, ClientID: clientID, Scopes: append([]string(nil), scopes...), OperationID: operationID}
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Insert(ctx, record.NewRecordWithData(key, value))
 	})
 }
 
 func (s *CredentialStore) consumeOAuthState(ctx context.Context, userID, state string) (repo RepositoryRef, verifier string, err error) {
+	repo, verifier, _, _, err = s.consumeOAuthStateMode(ctx, userID, state, providerModeGitHubApp, "")
+	return repo, verifier, err
+}
+
+func (s *CredentialStore) consumeOAuthStateMode(ctx context.Context, userID, state, mode, clientID string) (repo RepositoryRef, verifier string, scopes []string, operationID string, err error) {
 	if userID == "" || state == "" {
-		return RepositoryRef{}, "", ErrOAuthStateInvalid
+		return RepositoryRef{}, "", nil, "", ErrOAuthStateInvalid
 	}
 	key := models4datatug.NewGithubOAuthStateKey(userID, stateDigest(state))
 	var expired bool
@@ -224,13 +277,13 @@ func (s *CredentialStore) consumeOAuthState(ctx context.Context, userID, state s
 		if getErr := tx.Get(ctx, rec); getErr != nil {
 			return ErrOAuthStateInvalid
 		}
-		if !value.ExpiresAt.After(s.now()) {
+		if !value.ExpiresAt.After(s.now()) || value.ProviderMode != mode || value.ClientID != clientID {
 			expired = true
 		}
 		var plaintext []byte
 		if !expired {
 			var openErr error
-			plaintext, openErr = s.stateCipher.open(userID, value.Verifier)
+			plaintext, openErr = s.stateCipher.openBound(userID, oauthStateBinding(value.ProviderMode, value.ClientID, value.OperationID, value.Scopes), value.Verifier)
 			if openErr != nil {
 				return ErrOAuthStateInvalid
 			}
@@ -240,26 +293,40 @@ func (s *CredentialStore) consumeOAuthState(ctx context.Context, userID, state s
 		}
 		repo = value.Repository
 		verifier = string(plaintext)
+		scopes = append([]string(nil), value.Scopes...)
+		operationID = value.OperationID
 		return nil
 	})
 	if err != nil || expired {
-		return RepositoryRef{}, "", ErrOAuthStateInvalid
+		return RepositoryRef{}, "", nil, "", ErrOAuthStateInvalid
 	}
-	return repo, verifier, nil
+	return repo, verifier, scopes, operationID, nil
+}
+
+func oauthStateBinding(mode, clientID, operationID string, scopes []string) string {
+	return mode + "\x00" + clientID + "\x00" + operationID + "\x00" + strings.Join(scopes, " ")
 }
 
 func (s *CredentialStore) saveOAuthTokens(ctx context.Context, userID string, actor GitHubActor, tokens OAuthTokens) error {
+	return s.saveOAuthTokensMode(ctx, userID, actor, tokens, providerModeGitHubApp, "")
+}
+
+func (s *CredentialStore) saveOAuthTokensMode(ctx context.Context, userID string, actor GitHubActor, tokens OAuthTokens, mode, clientID string) error {
 	if userID == "" || actor.ID <= 0 || strings.TrimSpace(actor.Login) == "" {
 		return ErrGitHubActorMismatch
 	}
-	if err := tokens.validate(); err != nil {
+	if mode == providerModeOAuthApp {
+		if err := tokens.validateOAuthApp(); err != nil {
+			return err
+		}
+	} else if err := tokens.validate(); err != nil {
 		return err
 	}
-	sealed, err := s.sealTokens(userID, tokens)
+	sealed, err := s.sealTokensModeBound(userID, tokens, mode, clientID)
 	if err != nil {
 		return err
 	}
-	key := models4datatug.NewGithubAppCredentialKey(userID)
+	key := credentialKeyFor(userID, mode)
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		value := new(credentialRecord)
 		err := tx.Get(ctx, record.NewRecordWithData(key, value))
@@ -273,6 +340,8 @@ func (s *CredentialStore) saveOAuthTokens(ctx context.Context, userID string, ac
 		}
 		value.ActorID = actor.ID
 		value.ActorLogin = actor.Login
+		value.ProviderMode = mode
+		value.ClientID = clientID
 		value.Token = sealed
 		value.AccessExpiresAt = tokens.accessExpiresAt
 		value.RefreshExpiresAt = tokens.refreshExpiresAt
@@ -284,11 +353,15 @@ func (s *CredentialStore) saveOAuthTokens(ctx context.Context, userID string, ac
 }
 
 func (s *CredentialStore) loadCredentials(ctx context.Context, userID string) (credentialSnapshot, error) {
+	return s.loadCredentialsMode(ctx, userID, providerModeGitHubApp, "")
+}
+
+func (s *CredentialStore) loadCredentialsMode(ctx context.Context, userID, mode, clientID string) (credentialSnapshot, error) {
 	if userID == "" {
 		return credentialSnapshot{}, ErrCredentialMissing
 	}
 	value := new(credentialRecord)
-	key := models4datatug.NewGithubAppCredentialKey(userID)
+	key := credentialKeyFor(userID, mode)
 	if err := s.db.Get(ctx, record.NewRecordWithData(key, value)); err != nil {
 		if errors.Is(err, record.ErrRecordNotFound) {
 			return credentialSnapshot{}, ErrCredentialMissing
@@ -298,7 +371,20 @@ func (s *CredentialStore) loadCredentials(ctx context.Context, userID string) (c
 	if value.RefreshState == refreshStateReconnect {
 		return credentialSnapshot{}, ErrReauthorizationRequired
 	}
-	plaintext, err := s.tokenCipher.open(userID, value.Token)
+	if value.ProviderMode == "" {
+		if mode != providerModeGitHubApp {
+			return credentialSnapshot{}, ErrReauthorizationRequired
+		}
+	} else if value.ProviderMode != mode || value.ClientID != clientID {
+		return credentialSnapshot{}, ErrReauthorizationRequired
+	}
+	binding := mode + "\x00" + clientID
+	plaintext, err := s.tokenCipher.openBound(userID, binding, value.Token)
+	legacyEnvelope := false
+	if err != nil && mode == providerModeGitHubApp {
+		plaintext, err = s.tokenCipher.open(userID, value.Token)
+		legacyEnvelope = err == nil
+	}
 	if err != nil {
 		return credentialSnapshot{}, ErrReauthorizationRequired
 	}
@@ -306,7 +392,15 @@ func (s *CredentialStore) loadCredentials(ctx context.Context, userID string) (c
 	if json.Unmarshal(plaintext, &envelope) != nil {
 		return credentialSnapshot{}, ErrReauthorizationRequired
 	}
-	tokens, err := newOAuthTokens(envelope.AccessToken, envelope.RefreshToken, envelope.AccessExpiresAt, envelope.RefreshExpiresAt)
+	if (!legacyEnvelope && (envelope.ProviderMode != mode || envelope.ClientID != clientID)) || (legacyEnvelope && mode != providerModeGitHubApp) {
+		return credentialSnapshot{}, ErrReauthorizationRequired
+	}
+	var tokens OAuthTokens
+	if mode == providerModeOAuthApp {
+		tokens, err = newOAuthAppTokens(envelope.AccessToken, envelope.RefreshToken, envelope.AccessExpiresAt, envelope.RefreshExpiresAt)
+	} else {
+		tokens, err = newOAuthTokens(envelope.AccessToken, envelope.RefreshToken, envelope.AccessExpiresAt, envelope.RefreshExpiresAt)
+	}
 	if err != nil {
 		return credentialSnapshot{}, ErrReauthorizationRequired
 	}
@@ -317,11 +411,22 @@ func (s *CredentialStore) loadCredentials(ctx context.Context, userID string) (c
 	}, nil
 }
 
+func credentialKeyFor(userID, mode string) *record.Key {
+	if mode == providerModeOAuthApp {
+		return models4datatug.NewGithubOAuthAppCredentialKey(userID)
+	}
+	return models4datatug.NewGithubAppCredentialKey(userID)
+}
+
 func (s *CredentialStore) beginRefresh(ctx context.Context, userID string, revision int64, attemptID string) (bool, error) {
+	return s.beginRefreshMode(ctx, userID, revision, attemptID, providerModeGitHubApp)
+}
+
+func (s *CredentialStore) beginRefreshMode(ctx context.Context, userID string, revision int64, attemptID, mode string) (bool, error) {
 	if userID == "" || attemptID == "" {
 		return false, ErrCredentialMissing
 	}
-	key := models4datatug.NewGithubAppCredentialKey(userID)
+	key := credentialKeyFor(userID, mode)
 	var busy, changed, reconnect bool
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		value := new(credentialRecord)
@@ -374,14 +479,22 @@ func (s *CredentialStore) beginRefresh(ctx context.Context, userID string, revis
 }
 
 func (s *CredentialStore) completeRefresh(ctx context.Context, userID, attemptID string, revision int64, tokens OAuthTokens) error {
-	if err := tokens.validate(); err != nil {
+	return s.completeRefreshMode(ctx, userID, attemptID, revision, tokens, providerModeGitHubApp, "")
+}
+
+func (s *CredentialStore) completeRefreshMode(ctx context.Context, userID, attemptID string, revision int64, tokens OAuthTokens, mode, clientID string) error {
+	if mode == providerModeOAuthApp {
+		if err := tokens.validateOAuthApp(); err != nil {
+			return err
+		}
+	} else if err := tokens.validate(); err != nil {
 		return err
 	}
-	sealed, err := s.sealTokens(userID, tokens)
+	sealed, err := s.sealTokensModeBound(userID, tokens, mode, clientID)
 	if err != nil {
 		return err
 	}
-	key := models4datatug.NewGithubAppCredentialKey(userID)
+	key := credentialKeyFor(userID, mode)
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		value := new(credentialRecord)
 		if err := tx.Get(ctx, record.NewRecordWithData(key, value)); err != nil {
@@ -391,6 +504,7 @@ func (s *CredentialStore) completeRefresh(ctx context.Context, userID, attemptID
 			return ErrCredentialChanged
 		}
 		value.Token = sealed
+		value.ProviderMode = mode
 		value.AccessExpiresAt = tokens.accessExpiresAt
 		value.RefreshExpiresAt = tokens.refreshExpiresAt
 		value.Revision++
@@ -402,7 +516,11 @@ func (s *CredentialStore) completeRefresh(ctx context.Context, userID, attemptID
 }
 
 func (s *CredentialStore) requireReconnect(ctx context.Context, userID, attemptID string, revision int64) {
-	key := models4datatug.NewGithubAppCredentialKey(userID)
+	s.requireReconnectMode(ctx, userID, attemptID, revision, providerModeGitHubApp)
+}
+
+func (s *CredentialStore) requireReconnectMode(ctx context.Context, userID, attemptID string, revision int64, mode string) {
+	key := credentialKeyFor(userID, mode)
 	_ = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		value := new(credentialRecord)
 		if err := tx.Get(ctx, record.NewRecordWithData(key, value)); err != nil {
@@ -417,19 +535,27 @@ func (s *CredentialStore) requireReconnect(ctx context.Context, userID, attemptI
 	})
 }
 
-func (s *CredentialStore) sealTokens(userID string, tokens OAuthTokens) (sealedValue, error) {
+func (s *CredentialStore) sealTokensModeBound(userID string, tokens OAuthTokens, mode, clientID string) (sealedValue, error) {
+	if mode == providerModeOAuthApp {
+		if err := tokens.validateOAuthApp(); err != nil {
+			return sealedValue{}, err
+		}
+		// #nosec G117 -- token fields are marshaled in memory immediately before authenticated encryption.
+		plaintext, err := json.Marshal(tokenEnvelope{AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken, AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt, ProviderMode: mode, ClientID: clientID})
+		if err != nil {
+			return sealedValue{}, errors.New("cannot encode GitHub credentials")
+		}
+		return s.tokenCipher.sealBound(userID, mode+"\x00"+clientID, plaintext)
+	}
 	if err := tokens.validate(); err != nil {
 		return sealedValue{}, err
 	}
 	// #nosec G117 -- token fields are marshaled in memory immediately before authenticated encryption.
-	plaintext, err := json.Marshal(tokenEnvelope{
-		AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken,
-		AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt,
-	})
+	plaintext, err := json.Marshal(tokenEnvelope{AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken, AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt, ProviderMode: mode, ClientID: clientID})
 	if err != nil {
 		return sealedValue{}, errors.New("cannot encode GitHub credentials")
 	}
-	return s.tokenCipher.seal(userID, plaintext)
+	return s.tokenCipher.sealBound(userID, mode+"\x00"+clientID, plaintext)
 }
 
 func stateDigest(state string) string {

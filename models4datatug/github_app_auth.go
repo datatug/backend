@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	GithubAppCredentialsCollection = "datatug_github_app_credentials" // #nosec G101 -- private record collection name, not a credential value.
-	GithubOAuthStatesCollection    = "datatug_github_oauth_states"
+	GithubAppCredentialsCollection      = "datatug_github_app_credentials"       // #nosec G101 -- private record collection name, not a credential value.
+	GithubOAuthAppCredentialsCollection = "datatug_github_oauth_app_credentials" // #nosec G101 -- private record collection name, not a credential value.
+	GithubOAuthStatesCollection         = "datatug_github_oauth_states"
 )
 
 // NewGithubAppCredentialKey addresses a private root-collection record for one
@@ -17,6 +18,12 @@ const (
 // client-read rule would otherwise expose even encrypted credential metadata.
 func NewGithubAppCredentialKey(userID string) *record.Key {
 	return record.NewKeyWithID(GithubAppCredentialsCollection, userRecordID(userID))
+}
+
+// NewGithubOAuthAppCredentialKey keeps classic OAuth App credentials isolated
+// from legacy GitHub App user credentials.
+func NewGithubOAuthAppCredentialKey(userID string) *record.Key {
+	return record.NewKeyWithID(GithubOAuthAppCredentialsCollection, userRecordID(userID))
 }
 
 // NewGithubOAuthStateKey addresses a single-use state in the private root

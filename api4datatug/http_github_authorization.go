@@ -18,7 +18,17 @@ import (
 // GitHubAuthorizationRouteOptions opts the host into actor-bound GitHub App
 // OAuth routes. A nil provider keeps the routes fail-closed with 503.
 type GitHubAuthorizationRouteOptions struct {
-	Provider GitHubAuthorizationService
+	Provider         GitHubAuthorizationService
+	OAuthAppProvider GitHubOAuthAuthorizationService
+	ProviderSet      githubauth4datatug.ProviderSet
+}
+
+type GitHubOAuthAuthorizationService interface {
+	BeginProjectAuthorization(context.Context, string, string, []string) (string, error)
+	CompleteProjectAuthorization(context.Context, string, string, string, string) error
+	CurrentActorScopes(context.Context, string) (githubauth4datatug.GitHubActor, []string, error)
+	ResolveRepositoryByName(context.Context, string, string, string) (githubauth4datatug.GitHubRepository, error)
+	ListRepositories(context.Context, string) ([]githubauth4datatug.GitHubRepository, error)
 }
 
 // GitHubAuthorizationService is the API layer's narrow host-composition port.
@@ -36,6 +46,192 @@ func (startGitHubAuthorizationRequest) Validate() error { return nil }
 
 type StartGitHubAuthorizationResponse struct {
 	AuthorizationURL string `json:"authorizationURL"`
+}
+
+type StartGitHubOAuthRequest struct {
+	OperationID    string   `json:"operationID"`
+	Owner          string   `json:"owner,omitempty"`
+	Repository     string   `json:"repository,omitempty"`
+	RequiredScopes []string `json:"requiredScopes"`
+}
+
+func (r StartGitHubOAuthRequest) Validate() error {
+	if r.OperationID == "" || len(r.OperationID) > 128 {
+		return errors.New("operationID is required")
+	}
+	if (r.Owner != "" && !validGitHubOwnerRepoName(r.Owner)) || (r.Repository != "" && !validGitHubOwnerRepoName(r.Repository)) {
+		return errors.New("owner and repository must be simple GitHub names")
+	}
+	if len(r.RequiredScopes) == 0 || len(r.RequiredScopes) > 2 {
+		return errors.New("requiredScopes is required")
+	}
+	for _, scope := range r.RequiredScopes {
+		if scope != "repo" && scope != "workflow" {
+			return errors.New("unsupported OAuth scope")
+		}
+	}
+	return nil
+}
+
+type CompleteGitHubOAuthRequest struct {
+	OperationID string `json:"operationID"`
+	Code        string `json:"code"`
+	State       string `json:"state"`
+}
+
+func (r CompleteGitHubOAuthRequest) Validate() error {
+	if r.OperationID == "" || r.Code == "" || r.State == "" {
+		return validation.NewErrRequestIsMissingRequiredField("operationID/code/state")
+	}
+	return nil
+}
+
+type ResolveGitHubOAuthRepositoryRequest struct {
+	Owner      string `json:"owner"`
+	Repository string `json:"repository"`
+}
+
+func (r ResolveGitHubOAuthRepositoryRequest) Validate() error {
+	if !validGitHubOwnerRepoName(r.Owner) || !validGitHubOwnerRepoName(r.Repository) {
+		return validation.NewErrRequestIsMissingRequiredField("owner/repository")
+	}
+	return nil
+}
+
+type CompleteGitHubOAuthResponse struct {
+	Connected bool     `json:"connected"`
+	ActorID   int64    `json:"actorID"`
+	Login     string   `json:"login"`
+	Scopes    []string `json:"scopes"`
+}
+type ResolveGitHubOAuthRepositoryResponse = GitHubRepositoryOption
+
+func httpPostStartGitHubOAuth(options GitHubAuthorizationRouteOptions) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if options.OAuthAppProvider == nil {
+			githubAuthorizationError(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		var request StartGitHubOAuthRequest
+		ctx, err := verifyAndDecodeGitHubAuthorizationRequest(w, r, &request)
+		if err != nil {
+			return
+		}
+		uid, err := verifiedFirebaseUID(ctx)
+		if err != nil {
+			githubAuthorizationError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		url, err := options.OAuthAppProvider.BeginProjectAuthorization(ctx, uid, request.OperationID, request.RequiredScopes)
+		if err != nil {
+			status, code := githubAuthorizationStatus(err)
+			githubAuthorizationError(w, status, code)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, StartGitHubAuthorizationResponse{AuthorizationURL: url})
+	}
+}
+
+func httpPostCompleteGitHubOAuth(options GitHubAuthorizationRouteOptions) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if options.OAuthAppProvider == nil {
+			githubAuthorizationError(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		var request CompleteGitHubOAuthRequest
+		ctx, err := verifyAndDecodeGitHubAuthorizationRequest(w, r, &request)
+		if err != nil {
+			return
+		}
+		uid, err := verifiedFirebaseUID(ctx)
+		if err != nil {
+			githubAuthorizationError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if err = options.OAuthAppProvider.CompleteProjectAuthorization(ctx, uid, request.State, request.Code, request.OperationID); err != nil {
+			status, code := githubAuthorizationStatus(err)
+			githubAuthorizationError(w, status, code)
+			return
+		}
+		actor, scopes, err := options.OAuthAppProvider.CurrentActorScopes(ctx, uid)
+		if err != nil {
+			status, code := githubAuthorizationStatus(err)
+			githubAuthorizationError(w, status, code)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, CompleteGitHubOAuthResponse{Connected: true, ActorID: actor.ID, Login: actor.Login, Scopes: scopes})
+	}
+}
+
+func httpPostResolveGitHubOAuthRepository(options GitHubAuthorizationRouteOptions) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if options.OAuthAppProvider == nil {
+			githubAuthorizationError(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		var request ResolveGitHubOAuthRepositoryRequest
+		ctx, err := verifyAndDecodeGitHubAuthorizationRequest(w, r, &request)
+		if err != nil {
+			return
+		}
+		uid, err := verifiedFirebaseUID(ctx)
+		if err != nil {
+			githubAuthorizationError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		repo, err := options.OAuthAppProvider.ResolveRepositoryByName(ctx, uid, request.Owner, request.Repository)
+		if err != nil {
+			status, code := githubAuthorizationStatus(err)
+			githubAuthorizationError(w, status, code)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, GitHubRepositoryOption{ID: repo.ID, Owner: repo.Owner, Name: repo.Name, DefaultBranch: repo.DefaultBranch, Permission: string(repo.EffectivePermission)})
+	}
+}
+
+func httpGetGitHubOAuthRepositories(options GitHubAuthorizationRouteOptions) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if options.OAuthAppProvider == nil {
+			githubAuthorizationError(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		ctx, err := verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+		if err != nil {
+			return
+		}
+		uid, err := verifiedFirebaseUID(ctx)
+		if err != nil {
+			githubAuthorizationError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		repositories, err := options.OAuthAppProvider.ListRepositories(ctx, uid)
+		if err != nil {
+			status, code := githubAuthorizationStatus(err)
+			githubAuthorizationError(w, status, code)
+			return
+		}
+		response := ListGitHubRepositoriesResponse{Repositories: make([]GitHubRepositoryOption, 0, len(repositories))}
+		for _, repo := range repositories {
+			response.Repositories = append(response.Repositories, GitHubRepositoryOption{ID: repo.ID, Owner: repo.Owner, Name: repo.Name, DefaultBranch: repo.DefaultBranch, Permission: string(repo.EffectivePermission)})
+		}
+		writeGitHubJSON(w, http.StatusOK, response)
+	}
+}
+
+func validGitHubOwnerRepoName(value string) bool {
+	if value == "" || value == "." || value == ".." {
+		return false
+	}
+	for _, r := range value {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' && r != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 type CompleteGitHubAuthorizationRequest struct {
@@ -196,6 +392,8 @@ func verifiedFirebaseUID(ctx facade.ContextWithUser) (string, error) {
 
 func githubAuthorizationStatus(err error) (int, string) {
 	switch {
+	case errors.Is(err, githubauth4datatug.ErrGitHubScopesDenied):
+		return http.StatusConflict, "workflow_scope_required"
 	case errors.Is(err, githubauth4datatug.ErrOAuthStateInvalid):
 		return http.StatusBadRequest, "invalid_state"
 	case errors.Is(err, githubauth4datatug.ErrGitHubActorMismatch):

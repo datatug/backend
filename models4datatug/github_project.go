@@ -14,8 +14,12 @@ import (
 )
 
 const (
-	GitHubProjectInitializing = "initializing"
-	GitHubProjectReady        = "ready"
+	GitHubProjectCreateOperationsCollection = "datatugGithubProjectCreateOperations"
+	GitHubProjectInitializing               = "initializing"
+	GitHubProjectReady                      = "ready"
+	GitHubProjectPendingMerge               = "pending_merge"
+	GitHubProjectClosedUnmerged             = "closed_unmerged"
+	GitHubProjectNeedsReview                = "needs_review"
 )
 
 var (
@@ -63,7 +67,7 @@ type GitHubProjectLocator struct {
 }
 
 func (l GitHubProjectLocator) Validate() error {
-	if l.Version != 1 || l.RepositoryID < 1 || ValidateSharedProjectIdentifier(l.SpaceID) != nil || ValidateSharedProjectIdentifier(l.ProjectID) != nil || (l.Status != GitHubProjectInitializing && l.Status != GitHubProjectReady) || l.CreatedAt.IsZero() || l.CreatedAt.Location() != time.UTC {
+	if l.Version != 1 || l.RepositoryID < 1 || ValidateSharedProjectIdentifier(l.SpaceID) != nil || ValidateSharedProjectIdentifier(l.ProjectID) != nil || (l.Status != GitHubProjectInitializing && l.Status != GitHubProjectPendingMerge && l.Status != GitHubProjectReady) || l.CreatedAt.IsZero() || l.CreatedAt.Location() != time.UTC {
 		return ErrInvalidGitHubBinding
 	}
 	b := GitHubProjectBinding{RepositoryID: l.RepositoryID, Owner: "owner", Name: "repo", Folder: l.Folder, Branch: "branch"}
@@ -98,6 +102,9 @@ type GitHubProjectCreateOperation struct {
 	CommittedHead  string               `firestore:"committedHead,omitempty"`
 	TemplateID     string               `firestore:"templateID"`
 	TemplateCommit string               `firestore:"templateCommit"`
+	SetupPR        GitHubProjectSetupPR `firestore:"setupPR,omitempty"`
+	SetupFiles     map[string][]byte    `firestore:"setupFiles,omitempty"`
+	SetupDigest    string               `firestore:"setupDigest,omitempty"`
 	Status         string               `firestore:"status"`
 	CreatedAt      time.Time            `firestore:"createdAt"`
 }
@@ -106,11 +113,35 @@ func (o GitHubProjectCreateOperation) Validate() error {
 	if o.Version != 1 || o.ActorID == "" || len(o.ActorID) > 128 || o.OperationID == "" || len(o.OperationID) > 128 || ValidateSharedProjectIdentifier(o.SpaceID) != nil || ValidateSharedProjectIdentifier(o.ProjectID) != nil || o.RequestDigest == "" || o.ExpectedHead == "" || o.TemplateID == "" || o.TemplateCommit == "" || o.CreatedAt.IsZero() || o.CreatedAt.Location() != time.UTC || o.Binding.Validate() != nil {
 		return ErrInvalidGitHubBinding
 	}
-	if o.Status != GitHubProjectInitializing && o.Status != GitHubProjectReady {
+	if o.Status != GitHubProjectInitializing && o.Status != GitHubProjectReady && o.Status != GitHubProjectPendingMerge && o.Status != GitHubProjectClosedUnmerged && o.Status != GitHubProjectNeedsReview {
 		return ErrInvalidGitHubBinding
 	}
 	if o.Status == GitHubProjectReady && o.CommittedHead == "" {
 		return ErrInvalidGitHubBinding
+	}
+	if (o.Status == GitHubProjectPendingMerge || o.Status == GitHubProjectClosedUnmerged || o.Status == GitHubProjectNeedsReview || o.Status == GitHubProjectReady && o.SetupPR.Number > 0) && (o.SetupPR.Validate() != nil || o.SetupPR.RepositoryID != o.Binding.RepositoryID || o.SetupPR.BaseBranch != o.Binding.Branch || len(o.SetupFiles) == 0 || o.SetupDigest == "") {
+		return ErrInvalidGitHubBinding
+	}
+	return nil
+}
+
+type GitHubProjectSetupPR struct {
+	Number       int64  `firestore:"number" json:"number"`
+	URL          string `firestore:"url" json:"url"`
+	HeadBranch   string `firestore:"headBranch" json:"headBranch"`
+	BaseBranch   string `firestore:"baseBranch" json:"baseBranch"`
+	Commit       string `firestore:"commit" json:"commit"`
+	RepositoryID int64  `firestore:"repositoryID" json:"repositoryID"`
+}
+
+func (p GitHubProjectSetupPR) Validate() error {
+	if p.Number <= 0 || p.RepositoryID <= 0 || p.URL == "" || p.HeadBranch == "" || p.BaseBranch == "" || len(p.Commit) != 40 {
+		return ErrInvalidGitHubBinding
+	}
+	for _, c := range p.Commit {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return ErrInvalidGitHubBinding
+		}
 	}
 	return nil
 }
@@ -120,7 +151,7 @@ func (o GitHubProjectCreateOperation) Validate() error {
 func NewGitHubProjectCreateOperationRecord(actorID, operationID string) (record.Record, *GitHubProjectCreateOperation) {
 	data, _ := json.Marshal([3]string{"github-project-create-operation/1", actorID, operationID})
 	sum := sha256.Sum256(data)
-	key := record.NewKeyWithID("datatugGithubProjectCreateOperations", hex.EncodeToString(sum[:]))
+	key := record.NewKeyWithID(GitHubProjectCreateOperationsCollection, hex.EncodeToString(sum[:]))
 	value := new(GitHubProjectCreateOperation)
 	return record.NewRecordWithData(key, value), value
 }

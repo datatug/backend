@@ -1,10 +1,39 @@
 package models4datatug
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestGitHubSharedProjectDigestRemainsCompatibleWithLegacyCIOffReceipts(t *testing.T) {
+	// This is the serialized v1 receipt source from before ciEnabled existed.
+	// Keep the fixture literal so this assertion cannot mirror the new struct's
+	// JSON encoding by recomputing expected data through production code.
+	legacySource := []byte(`{"kind":"github-shared-project-create/1","actorID":"actor","spaceID":"space","commandID":"op","title":"Queries","payer":"payer","mode":"live","product":"datatug","source":{"binding":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"feature/work"},"expectedHead":"abc","templateID":"demo-project-1","templateCommit":"template-commit"}}`)
+	digestBytes := sha256.Sum256(legacySource)
+	legacyDigest := hex.EncodeToString(digestBytes[:])
+	source := GitHubCreateSource{
+		Binding:      GitHubProjectBinding{RepositoryID: 123, Owner: "owner", Name: "repo", Folder: "datatug", Branch: "feature/work"},
+		ExpectedHead: "abc", TemplateID: "demo-project-1", TemplateCommit: "template-commit",
+	}
+	if got := GitHubSharedProjectCreateDigest("actor", "space", "op", "Queries", "payer", "live", "datatug", source); got != legacyDigest {
+		t.Fatalf("CI-off digest changed for an existing serialized receipt: got %s, want %s", got, legacyDigest)
+	}
+	receipt := SharedProjectCreateReceipt{
+		Version: 2, ActorID: "actor", SpaceID: "space", CommandID: "op", Title: "Queries", ProjectID: "project",
+		PayerID: "payer", Mode: "live", Product: "datatug", GitHub: &source, RequestDigest: legacyDigest,
+		CreatedAt: time.Date(2026, 10, 7, 14, 0, 0, 0, time.UTC),
+	}
+	if err := receipt.Validate(); err != nil {
+		t.Fatalf("legacy CI-off receipt failed validation: %v", err)
+	}
+	if got := GitHubSharedProjectCreateDigest("actor", "space", "op", "Queries", "payer", "live", "datatug", GitHubCreateSource{Binding: source.Binding, ExpectedHead: source.ExpectedHead, TemplateID: source.TemplateID, TemplateCommit: source.TemplateCommit, CIEnabled: true}); got == legacyDigest {
+		t.Fatal("CI-enabled digest was not distinguished from the legacy CI-off receipt")
+	}
+}
 
 func TestGitHubLocatorIsUniqueByImmutableRepositoryAndFolder(t *testing.T) {
 	a, _ := NewGitHubProjectLocatorRecord(123, "team/datatug")
@@ -76,6 +105,30 @@ func TestGitHubBindingAndLocatorRejectAmbiguousPaths(t *testing.T) {
 	locator.CreatedAt = time.Now().In(time.FixedZone("not UTC", 3600))
 	if err := locator.Validate(); err == nil {
 		t.Fatal("non-UTC locator timestamp accepted")
+	}
+}
+
+func TestGitHubProjectSetupPRDescriptorRequiresValidIdentityAndCommit(t *testing.T) {
+	setup := GitHubProjectSetupPR{Number: 12, RepositoryID: 123, URL: "https://github.com/owner/repo/pull/12", HeadBranch: "datatug/setup-op", BaseBranch: "main", Commit: strings.Repeat("a", 40)}
+	if err := setup.Validate(); err != nil {
+		t.Fatalf("valid setup PR descriptor rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*GitHubProjectSetupPR){
+		"missing PR number":           func(p *GitHubProjectSetupPR) { p.Number = 0 },
+		"missing repository identity": func(p *GitHubProjectSetupPR) { p.RepositoryID = 0 },
+		"missing URL":                 func(p *GitHubProjectSetupPR) { p.URL = "" },
+		"missing head":                func(p *GitHubProjectSetupPR) { p.HeadBranch = "" },
+		"missing base":                func(p *GitHubProjectSetupPR) { p.BaseBranch = "" },
+		"short commit":                func(p *GitHubProjectSetupPR) { p.Commit = strings.Repeat("a", 39) },
+		"non-hex commit":              func(p *GitHubProjectSetupPR) { p.Commit = strings.Repeat("g", 40) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := setup
+			mutate(&invalid)
+			if err := invalid.Validate(); err == nil {
+				t.Fatal("invalid setup PR descriptor accepted")
+			}
+		})
 	}
 }
 

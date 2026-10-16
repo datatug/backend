@@ -49,6 +49,8 @@ type RouteOptions struct {
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
 	registerSessionContextRoutes(handle, options.SessionContext)
 	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects)
+	handle(http.MethodGet, "/v0/datatug/projects/create_project/status", httpGetGitHubProjectCreateStatus(options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/github/projects/pending-setups", httpGetPendingGitHubProjectSetups(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/query_activity_context", httpGetQueryActivityContext(options.QueryActivity))
 	handle(http.MethodPost, "/v0/datatug/projects/query_activity_report", httpPostQueryActivityReport(options.QueryActivity))
 	handle(http.MethodPost, "/v0/datatug/projects/create_shared_project", httpPostCreateSharedProject(options.SharedProjects))
@@ -81,4 +83,8 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodPost, "/v0/datatug/github/authorization/start", httpPostStartGitHubAuthorization(options.GitHubAuthorization))
 	handle(http.MethodPost, "/v0/datatug/github/authorization/complete", httpPostCompleteGitHubAuthorization(options.GitHubAuthorization))
 	handle(http.MethodGet, "/v0/datatug/github/repositories", httpGetGitHubRepositories(options.GitHubAuthorization))
+	handle(http.MethodPost, "/v0/datatug/github/oauth/start", httpPostStartGitHubOAuth(options.GitHubAuthorization))
+	handle(http.MethodPost, "/v0/datatug/github/oauth/complete", httpPostCompleteGitHubOAuth(options.GitHubAuthorization))
+	handle(http.MethodPost, "/v0/datatug/github/oauth/resolve-repository", httpPostResolveGitHubOAuthRepository(options.GitHubAuthorization))
+	handle(http.MethodGet, "/v0/datatug/github/oauth/repositories", httpGetGitHubOAuthRepositories(options.GitHubAuthorization))
 }
