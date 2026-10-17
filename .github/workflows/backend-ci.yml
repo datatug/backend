@@ -48,10 +48,10 @@ jobs:
       go_version: '1.27.2'
       # Existing Sneat Releaser App; private-module tokens request read-only
       # access to these exact repositories. Checkout/release still use GITHUB_TOKEN.
-      GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
+      GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
       goprivate_github_app_client_id: Iv23li26w131Kv6u3IdM
       goprivate_github_app_owner: sneat-co
-      goprivate_github_app_repositories: sneat-core-modules,paymentus
+      goprivate_github_app_repositories: sneat-core-modules,paymentus,sneat-go-host,contactus
       goprivate_github_app_secondary_owner: datatug
       goprivate_github_app_secondary_repositories: datatug-core
 
@@ -81,14 +81,14 @@ jobs:
           echo "${GITHUB_WORKSPACE}/.github/tools/firestore-emulator/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Verify exact credential routing and mandatory proof failures
         run: python3 .github/tests/test_backend_credentials.py
-      - name: Mint read-only Sneat Core and Paymentus module token
+      - name: Mint read-only Sneat Core, Paymentus, Sneat Go Host and Contactus module token
         id: private-module-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: Iv23li26w131Kv6u3IdM
           private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
           owner: sneat-co
-          repositories: sneat-core-modules,paymentus
+          repositories: sneat-core-modules,paymentus,sneat-go-host,contactus
           permission-contents: read
           skip-token-revoke: false
       - name: Mint read-only DataTug Core installation token
@@ -141,7 +141,7 @@ jobs:
           done
           [ "$protocol" = https ] && [ "$host" = github.com ] || exit 0
           case "$path" in
-            sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git)
+            sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git|sneat-co/sneat-go-host|sneat-co/sneat-go-host.git|sneat-co/contactus|sneat-co/contactus.git)
               printf 'username=x-access-token\npassword=%s\n' "${PRIVATE_MODULE_READ_TOKEN:?missing private module token}"
               ;;
             datatug/datatug-core|datatug/datatug-core.git)
@@ -156,12 +156,14 @@ jobs:
           echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
       - name: Download exact reviewed private module dependencies
         env:
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
           PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
           DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
           go mod download github.com/sneat-co/sneat-core-modules
           go mod download github.com/sneat-co/paymentus/backend
+          go mod download github.com/sneat-co/sneat-go-host
+          go mod download github.com/sneat-co/contactus/backend
           go mod download github.com/datatug/datatug-core
       - name: Remove module credentials before running repository tests
         shell: bash
@@ -172,7 +174,7 @@ jobs:
         env:
           GOWORK: 'off'
           GCLOUD_PROJECT: demo-datatug-paid-create
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
         run: |
           firebase emulators:exec --only firestore --project demo-datatug-paid-create \
             --config facade4datatug/testdata/firestore-emulator.json \
@@ -185,3 +187,116 @@ jobs:
           rm -f -- "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
             "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
         # create-github-app-token's post action also revokes on job failure.
+
+  new_packages_zero_uncovered:
+    name: checkout4datatug and host4datatug have no uncovered statement
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Mint read-only Sneat Core, Paymentus, Sneat Go Host and Contactus module token
+        id: private-module-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li26w131Kv6u3IdM
+          private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
+          owner: sneat-co
+          repositories: sneat-core-modules,paymentus,sneat-go-host,contactus
+          permission-contents: read
+          skip-token-revoke: false
+      - name: Mint read-only DataTug Core installation token
+        id: datatug-module-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li26w131Kv6u3IdM
+          private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
+          owner: datatug
+          repositories: datatug-core
+          permission-contents: read
+          skip-token-revoke: false
+      - name: Prove Core installation and authenticated Git access
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          test -n "${GH_TOKEN:?missing DataTug installation token}"
+          gh api --paginate /installation/repositories --jq '.repositories[].full_name' | \
+            awk '{ count++; if ($0 != "datatug/datatug-core") invalid = 1 } END { exit (invalid || count != 1) }'
+          # An explicit auth header makes an invalid token fail even while Core
+          # is public. Run outside checkout to exclude local checkout headers.
+          authorization="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          printf '::add-mask::%s\n' "$authorization"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
+            GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='' \
+            git -C "$RUNNER_TEMP" ls-remote --exit-code https://github.com/datatug/datatug-core.git HEAD >/dev/null
+      - name: Configure ephemeral exact-repository credential helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig"
+          helper="${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+          : > "$config"
+          cat > "$helper" <<'CREDENTIAL_HELPER'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [ "${1:-}" = get ] || exit 0
+          protocol= host= path=
+          while IFS='=' read -r key value; do
+            case "$key" in
+              protocol) protocol="$value" ;;
+              host) host="$value" ;;
+              path) path="$value" ;;
+            esac
+          done
+          [ "$protocol" = https ] && [ "$host" = github.com ] || exit 0
+          case "$path" in
+            sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git|sneat-co/sneat-go-host|sneat-co/sneat-go-host.git|sneat-co/contactus|sneat-co/contactus.git)
+              printf 'username=x-access-token\npassword=%s\n' "${PRIVATE_MODULE_READ_TOKEN:?missing private module token}"
+              ;;
+            datatug/datatug-core|datatug/datatug-core.git)
+              printf 'username=x-access-token\npassword=%s\n' "${DATATUG_MODULE_READ_TOKEN:?missing DataTug module token}"
+              ;;
+          esac
+          CREDENTIAL_HELPER
+          chmod 700 "$helper"
+          git config --file "$config" credential.https://github.com.useHttpPath true
+          git config --file "$config" credential.helper ""
+          git config --file "$config" --add credential.helper "$helper"
+          echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
+      - name: Download exact reviewed private module dependencies
+        env:
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
+          PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
+          DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
+        run: |
+          go mod download github.com/sneat-co/sneat-core-modules
+          go mod download github.com/sneat-co/paymentus/backend
+          go mod download github.com/sneat-co/sneat-go-host
+          go mod download github.com/sneat-co/contactus/backend
+          go mod download github.com/datatug/datatug-core
+      - name: Remove module credentials before running repository tests
+        shell: bash
+        run: |
+          rm -f -- "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
+            "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+      - name: Test the new packages and fail on any statement with zero hits
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          go test ./checkout4datatug/... ./host4datatug/... -count=1 -coverprofile=cover.out
+          go tool cover -func=cover.out | tail -n 1
+          # Same zero-hit check as strongo/cicd workflow.yml: a block with
+          # statements and no hits in any run fails the build.
+          awk 'NR>1 && NF>=3 { b=$1; if (!(b in order)) { order[b]=++n; blocks[n]=b }; stmts[b]=$(NF-1)+0; hits[b]+=($NF+0) } END { for (i=1; i<=n; i++) { b=blocks[i]; if (stmts[b]>0 && hits[b]==0) { print b, stmts[b], 0; bad=1 } } if (bad) { print "new packages require zero uncovered statements"; exit 1 } }' cover.out

@@ -32,14 +32,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Mint read-only Sneat Core and Paymentus module token
+      - name: Mint read-only Sneat Core, Paymentus, Sneat Go Host and Contactus module token
         id: private-module-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: Iv23li26w131Kv6u3IdM
           private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
           owner: sneat-co
-          repositories: sneat-core-modules,paymentus
+          repositories: sneat-core-modules,paymentus,sneat-go-host,contactus
           permission-contents: read
           skip-token-revoke: false
       - name: Mint read-only DataTug Core installation token
@@ -74,7 +74,7 @@ jobs:
           done
           [ "$protocol" = https ] && [ "$host" = github.com ] || exit 0
           case "$path" in
-            sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git)
+            sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git|sneat-co/sneat-go-host|sneat-co/sneat-go-host.git|sneat-co/contactus|sneat-co/contactus.git)
               printf 'username=x-access-token\npassword=%s\n' "${PRIVATE_MODULE_READ_TOKEN:?missing private module token}"
               ;;
             datatug/datatug-core|datatug/datatug-core.git)
@@ -104,12 +104,14 @@ jobs:
           GOBIN="$tool_dir" go install github.com/securego/gosec/v2/cmd/gosec@v2.29.1-0.20261009120814-7b1b5cebe007
       - name: Download exact reviewed private module dependencies
         env:
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/datatug/datatug-core
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
           PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
           DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
           go mod download github.com/sneat-co/sneat-core-modules
           go mod download github.com/sneat-co/paymentus/backend
+          go mod download github.com/sneat-co/sneat-go-host
+          go mod download github.com/sneat-co/contactus/backend
           go mod download github.com/datatug/datatug-core
           go mod download
       - name: Remove module credentials before running scanners
