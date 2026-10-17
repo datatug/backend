@@ -1,0 +1,140 @@
+// Copyright 2026 Sneat.co
+package checkout4datatug
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
+)
+
+// clearReaderEnv puts the process in the state of a host that armed nothing.
+func clearReaderEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		BusinessLiveCheckoutEnabledEnv, BusinessLiveAccountEnv, BusinessLiveCouponEnv,
+		TestPreviewEnv, BusinessTestArmEnv, BusinessTestAccountEnv, BusinessTestCouponEnv,
+		subscriptions.EnvSecretKeyLive, subscriptions.EnvSecretKeyTest,
+		subscriptions.EnvPublishableKeyLive, subscriptions.EnvPublishableKeyTest,
+		subscriptions.EnvWebhookSecretLive, subscriptions.EnvWebhookSecretTest,
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestBusinessReaderConfigFromEnvSelectsOneArmedModeAndNeedsOnlyTheSecretKey(t *testing.T) {
+	clearReaderEnv(t)
+	if cfg, armed, err := BusinessReaderConfigFromEnv(); err != nil || armed || cfg != (BusinessReaderConfig{}) {
+		t.Fatalf("unarmed host: %+v armed=%v err=%v", cfg, armed, err)
+	}
+
+	// LIVE needs the arm, the secret key, the account and the coupon: no
+	// publishable key and no webhook secret.
+	t.Setenv(BusinessLiveCheckoutEnabledEnv, "1")
+	t.Setenv(subscriptions.EnvSecretKeyLive, "sk_live_reader")
+	t.Setenv(BusinessLiveAccountEnv, "acct_live_reader")
+	t.Setenv(BusinessLiveCouponEnv, "coupon-live-reader")
+	cfg, armed, err := BusinessReaderConfigFromEnv()
+	want := BusinessReaderConfig{Mode: subscriptions.ModeLive, SecretKey: "sk_live_reader", AccountID: "acct_live_reader", CouponID: "coupon-live-reader"}
+	if err != nil || !armed || cfg != want {
+		t.Fatalf("LIVE config: %+v armed=%v err=%v", cfg, armed, err)
+	}
+
+	t.Setenv(BusinessLiveCheckoutEnabledEnv, "")
+	t.Setenv(TestPreviewEnv, "1")
+	t.Setenv(BusinessTestArmEnv, "1")
+	t.Setenv(subscriptions.EnvSecretKeyTest, "sk_test_reader")
+	t.Setenv(BusinessTestAccountEnv, "acct_test_reader")
+	t.Setenv(BusinessTestCouponEnv, "coupon-test-reader")
+	cfg, armed, err = BusinessReaderConfigFromEnv()
+	want = BusinessReaderConfig{Mode: subscriptions.ModeTest, SecretKey: "sk_test_reader", AccountID: "acct_test_reader", CouponID: "coupon-test-reader"}
+	if err != nil || !armed || cfg != want {
+		t.Fatalf("TEST config: %+v armed=%v err=%v", cfg, armed, err)
+	}
+
+	// Two armed modes, or a malformed arm, never select a mode silently.
+	t.Setenv(BusinessLiveCheckoutEnabledEnv, "1")
+	if cfg, armed, err := BusinessReaderConfigFromEnv(); !errors.Is(err, errBusinessReaderConfig) || armed || cfg != (BusinessReaderConfig{}) {
+		t.Fatalf("both modes armed: %+v armed=%v err=%v", cfg, armed, err)
+	}
+	t.Setenv(BusinessLiveCheckoutEnabledEnv, "yes")
+	if cfg, armed, err := BusinessReaderConfigFromEnv(); !errors.Is(err, errBusinessLiveCheckoutConfig) || armed || cfg != (BusinessReaderConfig{}) {
+		t.Fatalf("malformed arm: %+v armed=%v err=%v", cfg, armed, err)
+	}
+}
+
+func TestNewBusinessCurrentSubscriptionReaderBindsOneModeWithoutCheckoutKeys(t *testing.T) {
+	clearReaderEnv(t)
+	db := sneatcoretesting.NewMemoryDB()
+	live := BusinessReaderConfig{Mode: subscriptions.ModeLive, SecretKey: "sk_live_reader", AccountID: "acct_live_reader", CouponID: "coupon-live-reader"}
+	reader, err := NewBusinessCurrentSubscriptionReader(db, live)
+	if err != nil || reader == nil || reader.Mode() != subscriptions.ModeLive {
+		t.Fatalf("LIVE reader=%v err=%v", reader, err)
+	}
+	test := BusinessReaderConfig{Mode: subscriptions.ModeTest, SecretKey: "sk_test_reader", AccountID: "acct_test_reader", CouponID: "coupon-test-reader"}
+	reader, err = NewBusinessCurrentSubscriptionReader(db, test)
+	if err != nil || reader == nil || reader.Mode() != subscriptions.ModeTest {
+		t.Fatalf("TEST reader=%v err=%v", reader, err)
+	}
+
+	withMode := func(base BusinessReaderConfig, edit func(*BusinessReaderConfig)) BusinessReaderConfig {
+		edit(&base)
+		return base
+	}
+	for name, bad := range map[string]struct {
+		db  dal.DB
+		cfg BusinessReaderConfig
+	}{
+		"no database":              {nil, live},
+		"unknown mode":             {db, withMode(live, func(c *BusinessReaderConfig) { c.Mode = "other" })},
+		"LIVE with TEST secret":    {db, withMode(live, func(c *BusinessReaderConfig) { c.SecretKey = "sk_test_reader" })},
+		"LIVE bare prefix":         {db, withMode(live, func(c *BusinessReaderConfig) { c.SecretKey = "sk_live_" })},
+		"LIVE account not acct":    {db, withMode(live, func(c *BusinessReaderConfig) { c.AccountID = "cus_live_reader" })},
+		"LIVE coupon with spaces":  {db, withMode(live, func(c *BusinessReaderConfig) { c.CouponID = "bad coupon" })},
+		"TEST with LIVE secret":    {db, withMode(test, func(c *BusinessReaderConfig) { c.SecretKey = "sk_live_reader" })},
+		"TEST bare prefix":         {db, withMode(test, func(c *BusinessReaderConfig) { c.SecretKey = "sk_test_" })},
+		"TEST account not acct":    {db, withMode(test, func(c *BusinessReaderConfig) { c.AccountID = "cus_test_reader" })},
+		"TEST account invalid":     {db, withMode(test, func(c *BusinessReaderConfig) { c.AccountID = "" })},
+		"TEST coupon is the offer": {db, withMode(test, func(c *BusinessReaderConfig) { c.CouponID = businessOfferID })},
+		"TEST coupon missing":      {db, withMode(test, func(c *BusinessReaderConfig) { c.CouponID = "" })},
+	} {
+		if reader, err := NewBusinessCurrentSubscriptionReader(bad.db, bad.cfg); err == nil || reader != nil {
+			t.Fatalf("%s: reader=%v err=%v", name, reader, err)
+		}
+	}
+}
+
+func TestNewBusinessCurrentSubscriptionReaderReportsConstructionFaults(t *testing.T) {
+	clearReaderEnv(t)
+	db := sneatcoretesting.NewMemoryDB()
+	live := BusinessReaderConfig{Mode: subscriptions.ModeLive, SecretKey: "sk_live_reader", AccountID: "acct_live_reader", CouponID: "coupon-live-reader"}
+	test := BusinessReaderConfig{Mode: subscriptions.ModeTest, SecretKey: "sk_test_reader", AccountID: "acct_test_reader", CouponID: "coupon-test-reader"}
+
+	previousAuthority := newCurrentSpaceServiceAuthorityFunc
+	previousAccounts := newBusinessPurchaseAccountsFunc
+	t.Cleanup(func() {
+		newCurrentSpaceServiceAuthorityFunc = previousAuthority
+		newBusinessPurchaseAccountsFunc = previousAccounts
+	})
+
+	authorityFault := errors.New("authority fault")
+	newCurrentSpaceServiceAuthorityFunc = func(dal.DB, subscriptions.CurrentSpaceServiceGateway, subscriptions.CurrentSpaceServiceConfig) (*subscriptions.CurrentSpaceServiceAuthority, error) {
+		return nil, authorityFault
+	}
+	for _, cfg := range []BusinessReaderConfig{live, test} {
+		if reader, err := NewBusinessCurrentSubscriptionReader(db, cfg); !errors.Is(err, authorityFault) || reader != nil {
+			t.Fatalf("%s authority fault: reader=%v err=%v", cfg.Mode, reader, err)
+		}
+	}
+	newCurrentSpaceServiceAuthorityFunc = previousAuthority
+
+	accountsFault := errors.New("purchase accounts fault")
+	newBusinessPurchaseAccountsFunc = func(dal.DB, subscriptions.Mode, *subscriptions.CurrentSpaceServiceAuthority, string) (*subscriptions.PurchaseAccounts, *subscriptions.PurchaseSpaceReader, error) {
+		return nil, nil, accountsFault
+	}
+	if reader, err := NewBusinessCurrentSubscriptionReader(db, live); !errors.Is(err, accountsFault) || reader != nil {
+		t.Fatalf("purchase accounts fault: reader=%v err=%v", reader, err)
+	}
+}
