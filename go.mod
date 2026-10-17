@@ -12,7 +12,7 @@ require (
 	github.com/datatug/datatug-core v0.57.1
 	github.com/openvaultdb/openvaultdb-go v0.25.0
 	github.com/sneat-co/contactus/backend v0.6.1
-	github.com/sneat-co/paymentus/backend v0.54.2
+	github.com/sneat-co/paymentus/backend v0.55.1-0.20261017174340-6a5dd4650c64
 	github.com/sneat-co/sneat-core-modules v0.98.3
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
 	github.com/sneat-co/sneat-go-core v0.71.6
