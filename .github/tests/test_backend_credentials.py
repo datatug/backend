@@ -31,6 +31,8 @@ class CredentialScopeTests(unittest.TestCase):
     def test_exact_repositories_select_only_their_installation_token(self):
         for path, token in [("sneat-co/sneat-core-modules", "synthetic-sneat"),
                             ("sneat-co/paymentus", "synthetic-sneat"),
+                            ("sneat-co/sneat-go-host", "synthetic-sneat"),
+                            ("sneat-co/contactus", "synthetic-sneat"),
                             ("datatug/datatug-core", "synthetic-datatug")]:
             for suffix in ("", ".git"):
                 with self.subTest(path=path + suffix):
@@ -41,7 +43,7 @@ class CredentialScopeTests(unittest.TestCase):
     def test_foreign_and_prefix_aliases_never_receive_credentials(self):
         for path in ("datatug/backend", "datatug/go-models", "datatug/project-validator",
                      "datatug/datatug-core-extra", "datatug/datatug-core/", "DataTug/datatug-core",
-                     "sneat-co/paymentus/child", "other/datatug-core", "", "../datatug/datatug-core"):
+                     "sneat-co/paymentus/child", "sneat-co/sneat-go-host/child", "sneat-co/contactus-extra", "other/datatug-core", "", "../datatug/datatug-core"):
             with self.subTest(path=path):
                 result = self.invoke(path, tokens=False)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
@@ -89,6 +91,8 @@ class CredentialScopeTests(unittest.TestCase):
     def test_security_workflow_credential_helper_is_exact_repository_scoped(self):
         for path, token in [("sneat-co/sneat-core-modules", "synthetic-sneat"),
                             ("sneat-co/paymentus", "synthetic-sneat"),
+                            ("sneat-co/sneat-go-host", "synthetic-sneat"),
+                            ("sneat-co/contactus", "synthetic-sneat"),
                             ("datatug/datatug-core", "synthetic-datatug")]:
             for suffix in ("", ".git"):
                 with self.subTest(path=path + suffix):
