@@ -67,6 +67,12 @@ func businessScope(spaceID string) subscriptions.ServicePurchaseScope {
 // with the secret-key-only reader datatug-cloud uses. This is the comparison
 // TestBusinessCurrentSubscriptionReaderReadsLikeTheCheckoutHostReader cannot
 // make: that test runs on an empty database, so both readers fail closed.
+//
+// Scope: the fixture seeds the account-checkout chain (billing account, purchase
+// slot, accepted effect), which PurchaseSpaceReader reads first. It does not seed
+// the space-service chain that CurrentSpaceServiceAuthority reads as the
+// fallback, so this test does not cover fallback-only configuration such as the
+// coupon ID or the legacy plan IDs.
 func TestPaidBusinessSubscriptionReadsTheSameThroughBothReaders(t *testing.T) {
 	fixture := paymentustest.New()
 	db := fixture.DB()
@@ -123,14 +129,22 @@ func TestBothReadersRefuseWhatIsNotAPaidBusinessSubscriptionForTheSpace(t *testi
 		"another Space with no subscription": {businessScope("space-other"), subscriptions.ErrCurrentSpaceServiceUnavailable},
 		"paid term over":                     {businessScope("space-expired"), subscriptions.ErrNoPaidService},
 		"stale evidence":                     {businessScope("space-stale"), subscriptions.ErrReconcileStale},
-		"LIVE scope of a TEST subscription":  {wrongMode, subscriptions.ErrUntrustedFact},
+		// Shows the reader-mode guard (scope mode != reader mode). That a
+		// LIVE-bound reader cannot see a TEST fact is covered by paymentustest's
+		// TestSeededSubscriptionIsInvisibleToLive.
+		"LIVE scope of a TEST subscription": {wrongMode, subscriptions.ErrUntrustedFact},
 	} {
 		t.Run(name, func(t *testing.T) {
+			messages := map[string]string{}
 			for reader, r := range map[string]subscriptions.CurrentSpaceServiceReader{"checkout host": host, "secret-key-only": readOnly} {
 				access, err := readAccess(t, db, r, tc.scope)
 				if !errors.Is(err, tc.want) || access != (subscriptions.CurrentSpaceServiceAccess{}) {
 					t.Fatalf("%s reader: access=%+v err=%v, want refusal %v", reader, access, err, tc.want)
 				}
+				messages[reader] = err.Error()
+			}
+			if messages["checkout host"] != messages["secret-key-only"] {
+				t.Fatalf("readers refuse differently: %v", messages)
 			}
 		})
 	}
