@@ -136,3 +136,41 @@ func TestBusinessTestPurchaseUsesSharedFoundingPolicyWithIsolatedCoupon(t *testi
 		}
 	}
 }
+
+type markerPlanSink struct{}
+
+func (markerPlanSink) ApplyAccountPlan(context.Context, subscriptions.AccountPlanEffect) error {
+	return nil
+}
+
+func TestBusinessTestAccountCheckoutArmsPurchaseAccountsPlansAndSink(t *testing.T) {
+	setBusinessTestHostEnvironment(t)
+	t.Setenv(BusinessLiveCheckoutEnabledEnv, "")
+	db := sneatcoretesting.NewMemoryDB()
+	scope := TestPreviewSignedEventScope(TestPreviewBuyerUID())
+	cfg := subscriptions.ConfigFromEnv()
+	cfg.SignedEventScope = &scope
+	cfg.AccountReconciliation = &subscriptions.AccountReconciliationConfig{PlanSink: markerPlanSink{}}
+	if err := configureBusinessAccountCheckout(db, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.AccountCheckoutEnabled || cfg.PurchaseAccounts == nil {
+		t.Fatalf("Business TEST account checkout was not armed: enabled=%v accounts=%v", cfg.AccountCheckoutEnabled, cfg.PurchaseAccounts)
+	}
+	for _, planID := range TestPreviewBusinessPlanIDs() {
+		if !cfg.EnabledAccountPlans[planID] {
+			t.Fatalf("Business plan %q is not enabled: %v", planID, cfg.EnabledAccountPlans)
+		}
+		if !slices.Contains(cfg.SignedEventScope.PlanIDs, planID) {
+			t.Fatalf("Business plan %q is missing from the signed-event scope: %v", planID, cfg.SignedEventScope.PlanIDs)
+		}
+	}
+	offers := cfg.AccountProductOffers[subscriptions.ModeTest]["datatug-business-usage"]
+	if offers.CouponID != "datatug-business-launch-30" || len(cfg.AccountProductOffers[subscriptions.ModeLive]) != 0 {
+		t.Fatalf("Business offer is not isolated to TEST: %+v", cfg.AccountProductOffers)
+	}
+	router, ok := cfg.AccountReconciliation.PlanSink.(subscriptions.AccountPlanRouter)
+	if !ok || router[subscriptions.AccountKindPersonal] != (markerPlanSink{}) || router[subscriptions.AccountKindOrganisation] != cfg.PurchaseAccounts {
+		t.Fatalf("plan sink is not routed by account kind: %T %v", cfg.AccountReconciliation.PlanSink, router)
+	}
+}

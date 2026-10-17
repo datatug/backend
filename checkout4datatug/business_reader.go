@@ -38,7 +38,8 @@ var errBusinessReaderConfig = errors.New("DataTug Business current subscription 
 //	      STRIPE_SECRET_KEY_TEST, DATATUG_BUSINESS_STRIPE_TEST_ACCOUNT_ID,
 //	      DATATUG_BUSINESS_STRIPE_TEST_COUPON_ID
 //
-// Arming both modes is a configuration error. The values themselves are
+// Arming both modes, or the LIVE arm inside the isolated TEST preview profile,
+// is a configuration error. The values themselves are
 // validated by NewBusinessCurrentSubscriptionReader.
 func BusinessReaderConfigFromEnv() (cfg BusinessReaderConfig, armed bool, err error) {
 	live, err := BusinessLiveCheckoutEnabled()
@@ -47,7 +48,9 @@ func BusinessReaderConfigFromEnv() (cfg BusinessReaderConfig, armed bool, err er
 	}
 	test := BusinessTestCheckoutEnabled()
 	switch {
-	case live && test:
+	case live && (test || TestPreviewEnabled()):
+		// A process on the isolated TEST preview profile never reads LIVE, even
+		// when the TEST Business arm is unset.
 		return cfg, false, errBusinessReaderConfig
 	case test:
 		return BusinessReaderConfig{

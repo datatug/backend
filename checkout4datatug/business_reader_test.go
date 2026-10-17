@@ -2,6 +2,7 @@
 package checkout4datatug
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -58,6 +59,12 @@ func TestBusinessReaderConfigFromEnvSelectsOneArmedModeAndNeedsOnlyTheSecretKey(
 	t.Setenv(BusinessLiveCheckoutEnabledEnv, "1")
 	if cfg, armed, err := BusinessReaderConfigFromEnv(); !errors.Is(err, errBusinessReaderConfig) || armed || cfg != (BusinessReaderConfig{}) {
 		t.Fatalf("both modes armed: %+v armed=%v err=%v", cfg, armed, err)
+	}
+	// The LIVE arm inside the TEST preview profile is refused even without the
+	// TEST Business arm.
+	t.Setenv(BusinessTestArmEnv, "")
+	if cfg, armed, err := BusinessReaderConfigFromEnv(); !errors.Is(err, errBusinessReaderConfig) || armed || cfg != (BusinessReaderConfig{}) {
+		t.Fatalf("LIVE arm in the preview profile: %+v armed=%v err=%v", cfg, armed, err)
 	}
 	t.Setenv(BusinessLiveCheckoutEnabledEnv, "yes")
 	if cfg, armed, err := BusinessReaderConfigFromEnv(); !errors.Is(err, errBusinessLiveCheckoutConfig) || armed || cfg != (BusinessReaderConfig{}) {
@@ -136,5 +143,51 @@ func TestNewBusinessCurrentSubscriptionReaderReportsConstructionFaults(t *testin
 	}
 	if reader, err := NewBusinessCurrentSubscriptionReader(db, live); !errors.Is(err, accountsFault) || reader != nil {
 		t.Fatalf("purchase accounts fault: reader=%v err=%v", reader, err)
+	}
+}
+
+func TestBusinessCurrentSubscriptionReaderReadsLikeTheCheckoutHostReader(t *testing.T) {
+	clearReaderEnv(t)
+	registerContactusForPersonalAccountTests()
+	db := sneatcoretesting.NewMemoryDB()
+	scope := subscriptions.ServicePurchaseScope{Mode: subscriptions.ModeLive, SpaceID: "space-without-owner", ServiceID: "datatug"}
+
+	// LIVE: the reader built from the secret key alone and the checkout host's
+	// reader (built from all three keys) answer the same read-only question
+	// with the same result.
+	setBusinessLiveHostEnvironment(t)
+	hostOptions, err := BusinessProjectAccessOptions(db)
+	if err != nil || hostOptions.ServiceReader == nil {
+		t.Fatalf("checkout host reader=%v err=%v", hostOptions.ServiceReader, err)
+	}
+	cfg, armed, err := BusinessReaderConfigFromEnv()
+	if err != nil || !armed {
+		t.Fatalf("reader config: %+v armed=%v err=%v", cfg, armed, err)
+	}
+	reader, err := NewBusinessCurrentSubscriptionReader(db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(r interface {
+		ReadCurrentSpaceServiceAccess(context.Context, dal.ReadTransaction, subscriptions.ServicePurchaseScope) (subscriptions.CurrentSpaceServiceAccess, error)
+	}, scope subscriptions.ServicePurchaseScope) error {
+		return db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+			_, err := r.ReadCurrentSpaceServiceAccess(ctx, tx, scope)
+			return err
+		})
+	}
+	want := read(hostOptions.ServiceReader, scope)
+	// A fresh database holds no provider namespace, so both readers fail closed
+	// instead of inventing access. A paid subscription cannot be seeded from
+	// outside Paymentus: its signed-provenance proof chain is internal.
+	if !errors.Is(want, subscriptions.ErrCurrentSpaceServiceUnavailable) {
+		t.Fatalf("checkout host reader on an empty database: %v", want)
+	}
+	if got := read(reader, scope); !errors.Is(got, want) {
+		t.Fatalf("secret-key-only reader answered %v, the checkout host reader %v", got, want)
+	}
+	// A scope of another mode is never answered by this reader.
+	if err := read(reader, subscriptions.ServicePurchaseScope{Mode: subscriptions.ModeTest, SpaceID: "space-without-owner", ServiceID: "datatug"}); !errors.Is(err, subscriptions.ErrUntrustedFact) {
+		t.Fatalf("TEST scope on a LIVE reader: %v", err)
 	}
 }

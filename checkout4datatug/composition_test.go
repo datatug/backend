@@ -120,7 +120,9 @@ func TestBusinessAccountsCoverage(t *testing.T) {
 		},
 		SignedEventScope: &subscriptions.SignedEventScope{},
 	}
-	_ = configureBusinessAccountCheckout(db, cfgTest)
+	if err := configureBusinessAccountCheckout(db, cfgTest); err == nil || !strings.Contains(err.Error(), "distinct configured TEST coupon") || cfgTest.AccountCheckoutEnabled || cfgTest.PurchaseAccounts != nil {
+		t.Fatalf("armed TEST checkout without a configured coupon was wired: err=%v enabled=%v", err, cfgTest.AccountCheckoutEnabled)
+	}
 
 	// 9. configureBusinessAccountCheckout error from newBusinessPurchaseAccountsFunc (line 114)
 	t.Setenv(BusinessLiveCheckoutEnabledEnv, "1")
@@ -328,7 +330,9 @@ func TestDatatugSweepCoverage(t *testing.T) {
 	t.Setenv(subscriptions.EnvSecretKeyLive, "sk_live_fixed")
 	t.Setenv(subscriptions.EnvPublishableKeyLive, "pk_live_fixed")
 	t.Setenv(subscriptions.EnvWebhookSecretLive, "whsec_fixed")
-	_, _ = sweepForTest(ctx, time.Now().UTC())
+	if result, err := sweepForTest(ctx, time.Now().UTC()); !errors.Is(err, subscriptions.ErrServiceEventUnavailable) || result != nil {
+		t.Fatalf("LIVE sweep without a receipt-capable money channel: result=%v err=%v", result, err)
+	}
 }
 
 func TestBusinessUsageCoverage(t *testing.T) {
@@ -563,7 +567,9 @@ func TestBusinessLiveAndTestCheckoutFullCoverage(t *testing.T) {
 	if !BusinessTestAdmissionIssuerReady() {
 		t.Fatal("configured admission issuer is not ready")
 	}
-	_ = IssueBusinessTestAdmission(ctx)
+	if err := IssueBusinessTestAdmission(ctx); !errors.Is(err, subscriptions.ErrTestServiceAdmission) {
+		t.Fatalf("admission without proved inventory evidence was issued: %v", err)
+	}
 	SetBusinessTestAdmissionIssuer(nil)
 	if BusinessTestAdmissionIssuerReady() {
 		t.Fatal("cleared admission issuer is still ready")
@@ -684,13 +690,17 @@ func TestDatatugSweepFullCoverage(t *testing.T) {
 	getSneatDB = func(ctx context.Context) (dal.DB, error) { return db, nil }
 	defer func() { getSneatDB = prevDB }()
 
-	// Sweep: configuredBusinessCurrentAuthority error (line 140)
+	// Sweep: the TEST arm without the preview profile stays closed
 	t.Setenv(BusinessLiveCheckoutEnabledEnv, "")
 	t.Setenv(BusinessTestArmEnv, "1")
 	t.Setenv(BusinessTestAccountEnv, "invalid")
-	_, _ = sweepForTest(ctx, time.Now())
+	if result, err := sweepForTest(ctx, time.Now()); err != nil {
+		t.Fatalf("TEST arm without the preview profile must stay closed: %v", err)
+	} else if report, ok := result.(AccountSweepReport); !ok || report.ConfiguredModes != 0 || report.Attempted != 0 || report.BusinessUsage != nil {
+		t.Fatalf("closed TEST arm swept: %+v", result)
+	}
 
-	// Sweep: authority != nil and BusinessUsageRuntime != nil (lines 142-147, 153-156)
+	// Sweep: an armed TEST profile cannot attach signed events without a money channel
 	t.Setenv(BusinessTestAccountEnv, "acct_test_fixed")
 	t.Setenv(BusinessTestCouponEnv, "coupon_test_distinct")
 	t.Setenv(TestBuyerEnv, "buyer-fixed")
@@ -699,11 +709,15 @@ func TestDatatugSweepFullCoverage(t *testing.T) {
 	t.Setenv(subscriptions.EnvPublishableKeyTest, "pk_test_fake")
 	t.Setenv(subscriptions.EnvWebhookSecretTest, "whsec_fake")
 	t.Setenv(BusinessUsageEnabledEnv, "1")
-	_, _ = sweepForTest(ctx, time.Now())
+	if result, err := sweepForTest(ctx, time.Now()); !errors.Is(err, subscriptions.ErrServiceEventUnavailable) || result != nil {
+		t.Fatalf("TEST sweep without a receipt-capable money channel: result=%v err=%v", result, err)
+	}
 
-	// Sweep: BusinessUsageRuntime error (line 150)
+	// Sweep: a malformed usage arm fails the composition
 	t.Setenv(BusinessUsageEnabledEnv, "invalid")
-	_, _ = sweepForTest(ctx, time.Now())
+	if result, err := sweepForTest(ctx, time.Now()); err == nil || !strings.Contains(err.Error(), "business usage activation must be empty") || result != nil {
+		t.Fatalf("malformed usage arm was swept: result=%v err=%v", result, err)
+	}
 }
 
 func TestReviewedCheckoutSettingsReasonCoverage(t *testing.T) {
