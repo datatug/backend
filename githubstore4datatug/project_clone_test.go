@@ -3,6 +3,7 @@ package githubstore4datatug
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/datatug/backend/models4datatug"
 	"os"
 	"path/filepath"
@@ -41,6 +42,7 @@ func TestCloneRejectsCredentialsAndWorkflows(t *testing.T) {
 	for _, test := range []struct{ name, content string }{
 		{"connections/prod.json", `{"password":"literal"}`},
 		{"environments/prod.yaml", `"password": "live-password"`},
+		{"environments/prod.yaml", "safe: true\n---\n\"password\": \"live-password\""},
 		{"environments/prod.yaml", "nested:\n  \"api_key\": literal"},
 		{"connections/prod.json", `{"nested":{"api_key":"literal"}}`},
 		{"connections/prod.json", `{"token":{"secret":"literal"}}`},
@@ -127,5 +129,18 @@ func TestCloneCurrentProjectCheckout(t *testing.T) {
 	t.Logf("current checkout: files=%d serialized proof=%d", len(files), len(proof))
 	if len(proof) > 500*1024 {
 		t.Fatal("proof exceeds bound")
+	}
+}
+
+func TestPrivateCloneBoundsBeforeBlobReads(t *testing.T) {
+	client := newSnapshotFake(t)
+	snapshot, err := OpenProjectSnapshotAtHead(context.Background(), client, "demo-project-1", "main", createCommittedHead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Removing blobs proves an oversized snapshot is rejected before any fetch.
+	client.files = nil
+	if _, err = snapshot.PrivateCloneFiles(context.Background(), createTreeOID); !errors.Is(err, ErrCloneSourceTooLarge) {
+		t.Fatalf("oversized private source: %v", err)
 	}
 }

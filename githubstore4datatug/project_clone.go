@@ -1,14 +1,31 @@
 package githubstore4datatug
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gopkg.in/yaml.v3"
+	"io"
 	"path"
 	"regexp"
 	"strings"
 )
+
+// PrivateCloneFiles bounds the per-blob provider reader to 32 source files.
+// Large public demo projects use a single archive request instead.
+func (s *ProjectSnapshot) PrivateCloneFiles(ctx context.Context, tree string) (map[string][]byte, error) {
+	if s == nil {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	if len(s.files) > 32 {
+		return nil, ErrCloneSourceTooLarge
+	}
+	return s.CloneFiles(ctx, tree)
+}
+
+var ErrCloneSourceTooLarge = errors.New("GitHub source project exceeds 32 files; private archive cloning is required")
 
 // CloneFiles exports only declarative project content from the pinned tree.
 // Provider workflows, executables, credentials and arbitrary repository files
@@ -46,7 +63,12 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 		}
 		if ext == ".yaml" {
 			var value any
-			if yaml.Unmarshal(content, &value) != nil {
+			decoder := yaml.NewDecoder(bytes.NewReader(content))
+			if decoder.Decode(&value) != nil {
+				return nil, ErrInvalidProjectSnapshot
+			}
+			var extra any
+			if err := decoder.Decode(&extra); err != io.EOF {
 				return nil, ErrInvalidProjectSnapshot
 			}
 			normalized, err := json.Marshal(value)
@@ -69,8 +91,9 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 		}
 		result[name] = content
 	}
-	if _, err := s.ProjectSummary(ctx); err != nil {
-		return nil, err
+	var manifest struct{ ID, Title, Access string }
+	if json.Unmarshal(result["datatug-project.json"], &manifest) != nil || manifest.ID == "" || manifest.Title == "" || manifest.Access == "" {
+		return nil, ErrInvalidProjectSnapshot
 	}
 	return result, nil
 }

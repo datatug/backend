@@ -12,6 +12,13 @@ import (
 
 func TestCloneSourceReadAuthorityIndependentOfDestination(t *testing.T) {
 	repo := newRouteRepo(t, githubauth4datatug.RepositoryRead)
+	filtered := repo.tree[:0]
+	for _, entry := range repo.tree {
+		if entry.Path == "datatug/datatug-project.json" {
+			filtered = append(filtered, entry)
+		}
+	}
+	repo.tree = filtered
 	repo.tree = append(repo.tree, githubauth4datatug.GitHubTreeEntry{Path: "datatug", Type: "tree", OID: routeTree})
 	provider := &routeProvider{repo: repo}
 	service := &routeService{}

@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path"
 	"time"
 
@@ -55,3 +56,5 @@ type githubProjectCreateProof struct {
 	ActorID, SpaceID, OperationID string
 	Source                        models4datatug.GitHubCreateSource
 }
+
+var ErrGitHubSourceTooLarge = errors.New("private GitHub clone source exceeds 32 files")

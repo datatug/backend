@@ -2,6 +2,7 @@ package api4datatug
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/datatug/backend/facade4datatug"
@@ -40,7 +41,10 @@ func (o GitHubProjectRouteOptions) readCloneSource(ctx context.Context, actor st
 	if err != nil {
 		return nil, facade4datatug.ErrGitHubProjectInvalid
 	}
-	files, err := snapshot.CloneFiles(ctx, source.Tree)
+	files, err := snapshot.PrivateCloneFiles(ctx, source.Tree)
+	if errors.Is(err, githubstore4datatug.ErrCloneSourceTooLarge) {
+		return nil, facade4datatug.ErrGitHubSourceTooLarge
+	}
 	if err != nil {
 		return nil, facade4datatug.ErrGitHubProjectInvalid
 	}

@@ -289,6 +289,8 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 		if err != nil {
 			status, code := http.StatusServiceUnavailable, "github_unavailable"
 			switch {
+			case errors.Is(err, facade4datatug.ErrGitHubSourceTooLarge):
+				status, code = http.StatusRequestEntityTooLarge, "source_too_large"
 			case errors.Is(err, facade4datatug.ErrGitHubProjectInvalid):
 				status, code = http.StatusBadRequest, "invalid"
 			case errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized):
