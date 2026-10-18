@@ -30,22 +30,23 @@ const maxPendingGitHubProjectSetups = 50
 // actor. It intentionally excludes the server-side setup file proof and all
 // credential/state material.
 type PendingGitHubProjectSetup struct {
-	OperationID    string                               `json:"operationID"`
-	Status         string                               `json:"status"`
-	SpaceID        string                               `json:"spaceID"`
-	ProjectID      string                               `json:"projectID"`
-	Title          string                               `json:"title"`
-	RepositoryID   int64                                `json:"repositoryID"`
-	Owner          string                               `json:"owner"`
-	Name           string                               `json:"name"`
-	Folder         string                               `json:"folder"`
-	Branch         string                               `json:"branch"`
-	CIEnabled      bool                                 `json:"ciEnabled"`
-	BillingIntent  SharedProjectBillingIntent           `json:"billingIntent,omitempty"`
-	ExpectedHead   string                               `json:"expectedHead"`
-	TemplateID     string                               `json:"templateID"`
-	TemplateCommit string                               `json:"templateCommit"`
-	SetupPR        *models4datatug.GitHubProjectSetupPR `json:"setupPR,omitempty"`
+	Source         *models4datatug.GitHubProjectCloneSource `json:"source,omitempty"`
+	OperationID    string                                   `json:"operationID"`
+	Status         string                                   `json:"status"`
+	SpaceID        string                                   `json:"spaceID"`
+	ProjectID      string                                   `json:"projectID"`
+	Title          string                                   `json:"title"`
+	RepositoryID   int64                                    `json:"repositoryID"`
+	Owner          string                                   `json:"owner"`
+	Name           string                                   `json:"name"`
+	Folder         string                                   `json:"folder"`
+	Branch         string                                   `json:"branch"`
+	CIEnabled      bool                                     `json:"ciEnabled"`
+	BillingIntent  SharedProjectBillingIntent               `json:"billingIntent,omitempty"`
+	ExpectedHead   string                                   `json:"expectedHead"`
+	TemplateID     string                                   `json:"templateID"`
+	TemplateCommit string                                   `json:"templateCommit"`
+	SetupPR        *models4datatug.GitHubProjectSetupPR     `json:"setupPR,omitempty"`
 }
 
 type PendingGitHubProjectSetups struct {
@@ -100,7 +101,7 @@ func (s *SharedProjectService) ListPendingGitHubProjectSetups(ctx context.Contex
 			Title: receipt.Title, RepositoryID: op.Binding.RepositoryID, Owner: op.Binding.Owner,
 			Name: op.Binding.Name, Folder: op.Binding.Folder, Branch: op.Binding.Branch,
 			CIEnabled: receipt.GitHub.CIEnabled, ExpectedHead: receipt.GitHub.ExpectedHead,
-			TemplateID: receipt.GitHub.TemplateID, TemplateCommit: receipt.GitHub.TemplateCommit,
+			TemplateID: receipt.GitHub.TemplateID, TemplateCommit: receipt.GitHub.TemplateCommit, Source: receipt.GitHub.Project,
 		}
 		switch receipt.Product {
 		case BusinessProjectProductID:
