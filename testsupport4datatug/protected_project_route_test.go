@@ -64,9 +64,12 @@ func mutateRoles(t *testing.T, fixture *testsupport4datatug.ProtectedProject, re
 }
 
 // refusedByPolicy reports whether the DataTug policy, and not Core's missing
-// registry check, refused the mutation.
+// registry check (a 401), refused the mutation. Core surfaces the policy's
+// ErrSharedProjectUnauthorized as an HTTP 500 carrying this exact message; that
+// refusal-as-500 is existing behaviour, asserted here precisely.
 func refusedByPolicy(response *httptest.ResponseRecorder) bool {
-	return response.Code == http.StatusInternalServerError && strings.Contains(response.Body.String(), "unauthorized")
+	return response.Code == http.StatusInternalServerError &&
+		strings.Contains(response.Body.String(), `"message":"failed to execute space worker: shared project creation is unauthorized"`)
 }
 
 // storedRoles reads the roles the project stores for a contact.
@@ -93,6 +96,17 @@ func TestProjectRolesAreChangedOnlyByAnAdminThroughCoreLinkageEndpoint(t *testin
 	policies, err := host4datatug.ProjectRelationshipMutationPolicies(fixture.DB, fixture.Business)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// A Space member with no role at all on the project cannot change it. This
+	// runs first, while only the owner is linked, so the member is truly role-less.
+	for _, contact := range []string{testsupport4datatug.TargetContactID, testsupport4datatug.MemberContactID} {
+		if response := mutateRoles(t, fixture, policies, testsupport4datatug.TargetUID, contact, "owner"); !refusedByPolicy(response) {
+			t.Fatalf("role-less member granting owner to %s: %d %s", contact, response.Code, response.Body.String())
+		}
+		if roles := storedRoles(t, fixture, contact); len(roles) != 0 {
+			t.Fatalf("a refused role-less mutation changed the roles of %s: %v", contact, roles)
+		}
 	}
 
 	// The project owner (an admin of the project) can still manage roles.
@@ -123,11 +137,6 @@ func TestProjectRolesAreChangedOnlyByAnAdminThroughCoreLinkageEndpoint(t *testin
 	}
 	if roles := storedRoles(t, fixture, testsupport4datatug.MemberContactID); len(roles) != 1 || !roles["viewer"] {
 		t.Fatalf("a refused mutation changed the member roles: %v", roles)
-	}
-
-	// A space member with no role on the project cannot change it either.
-	if response := mutateRoles(t, fixture, policies, testsupport4datatug.TargetUID, testsupport4datatug.TargetContactID, "owner"); !refusedByPolicy(response) {
-		t.Fatalf("unlinked member granting a role: %d %s", response.Code, response.Body.String())
 	}
 
 	// Positive control for the refusal: once the policy registry is left unbound
