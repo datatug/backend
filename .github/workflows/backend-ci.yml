@@ -189,7 +189,7 @@ jobs:
         # create-github-app-token's post action also revokes on job failure.
 
   new_packages_zero_uncovered:
-    name: checkout4datatug and host4datatug have no uncovered statement
+    name: checkout4datatug, host4datatug and testsupport4datatug have no uncovered statement
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -295,7 +295,7 @@ jobs:
           GOWORK: 'off'
         run: |
           set -euo pipefail
-          go test ./checkout4datatug/... ./host4datatug/... -count=1 -coverprofile=cover.out
+          go test ./checkout4datatug/... ./host4datatug/... ./testsupport4datatug/... -count=1 -coverprofile=cover.out
           go tool cover -func=cover.out | tail -n 1
           # Same zero-hit check as strongo/cicd workflow.yml: a block with
           # statements and no hits in any run fails the build.
