@@ -12,7 +12,6 @@ import (
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
-	"github.com/datatug/backend/template4datatug"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
@@ -225,8 +224,8 @@ func TestCreateRepositoryRejectsEmptyCommitAndStaleHead(t *testing.T) {
 	if _, err := repo.CreateFilesCommit(context.Background(), "work", createExpectedHead, "message", nil); !errors.Is(err, ErrGitHubCreateProof) {
 		t.Fatalf("empty commit: %v", err)
 	}
-	tooManyFiles := make(map[string][]byte, template4datatug.DemoProjectFileCount+1)
-	for i := 0; i <= template4datatug.DemoProjectFileCount+2; i++ {
+	tooManyFiles := make(map[string][]byte, maxProjectTreeFiles+3)
+	for i := 0; i <= maxProjectTreeFiles+2; i++ {
 		tooManyFiles[fmt.Sprintf("datatug/%d.json", i)] = []byte("{}")
 	}
 	if _, err := repo.CreateFilesCommit(context.Background(), "work", createExpectedHead, "message", tooManyFiles); !errors.Is(err, ErrGitHubCreateProof) {
@@ -265,8 +264,8 @@ func TestCreateRepositoryRejectsMalformedOrUnboundedCommitProof(t *testing.T) {
 		t.Fatalf("path without a selected directory passed proof: %v", err)
 	}
 	files := map[string][]byte{"datatug/a": []byte("a"), "datatug/missing": []byte("missing")}
-	oversized := make(map[string][]byte, template4datatug.DemoProjectFileCount+1)
-	for i := 0; i <= template4datatug.DemoProjectFileCount; i++ {
+	oversized := make(map[string][]byte, maxProjectTreeFiles+3)
+	for i := 0; i <= maxProjectTreeFiles+2; i++ {
 		oversized[fmt.Sprintf("datatug/%d.json", i)] = []byte("{}")
 	}
 	if err := repo.verifyCommitFiles(context.Background(), githubauth4datatug.GitHubCommit{TreeOID: createTreeOID}, oversized); !errors.Is(err, ErrGitHubCreateProof) {

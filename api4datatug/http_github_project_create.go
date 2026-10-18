@@ -147,6 +147,7 @@ func httpPostCreateProjectByStore(ids facade4datatug.IDGenerator, github GitHubP
 }
 
 type CreateGitHubProjectRequest struct {
+	Source        *models4datatug.GitHubProjectCloneSource  `json:"source,omitempty"`
 	Title         string                                    `json:"title"`
 	SpaceID       string                                    `json:"spaceID"`
 	OperationID   string                                    `json:"operationID"`
@@ -197,7 +198,7 @@ func (v *CreateGitHubProjectRequest) UnmarshalJSON(data []byte) error {
 }
 
 func (v CreateGitHubProjectRequest) Validate() error {
-	if v.BillingIntent.Validate() != nil || models4datatug.ValidateSharedProjectTitle(v.Title) != nil || models4datatug.ValidateSharedProjectIdentifier(v.SpaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(v.OperationID) != nil || v.GitHub.RepositoryID < 1 || v.GitHub.Owner == "" || v.GitHub.Name == "" || template4datatug.ValidateFolder(v.GitHub.Folder) != nil || v.GitHub.Branch == "" || v.GitHub.ExpectedBranchHead == "" || v.Template.ID != template4datatug.DemoProjectID || v.Template.Commit != template4datatug.DemoProjectCommit {
+	if v.BillingIntent.Validate() != nil || models4datatug.ValidateSharedProjectTitle(v.Title) != nil || models4datatug.ValidateSharedProjectIdentifier(v.SpaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(v.OperationID) != nil || v.GitHub.RepositoryID < 1 || v.GitHub.Owner == "" || v.GitHub.Name == "" || template4datatug.ValidateFolder(v.GitHub.Folder) != nil || v.GitHub.Branch == "" || v.GitHub.ExpectedBranchHead == "" || (v.Source == nil && (v.Template.ID != template4datatug.DemoProjectID || v.Template.Commit != template4datatug.DemoProjectCommit)) || (v.Source != nil && (v.Source.Kind != "github-project" || v.Template.ID != "" || v.Template.Commit != "")) {
 		return validation.NewErrBadRequestFieldValue("body", "invalid GitHub project create request")
 	}
 	return nil
@@ -275,10 +276,21 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 				CIEnabled: ciEnabled,
 			},
 		}
+
+		if request.Source != nil {
+			source := *request.Source
+			command.Source.Project = &source
+			command.Source.TemplateID, command.Source.TemplateCommit = "github-project", source.Commit
+			command.ReadSource = func(readCtx context.Context) (map[string][]byte, error) {
+				return options.readCloneSource(readCtx, actorID, source)
+			}
+		}
 		response, err := options.service().CreateGitHubProject(ctx, command, repo)
 		if err != nil {
 			status, code := http.StatusServiceUnavailable, "github_unavailable"
 			switch {
+			case errors.Is(err, facade4datatug.ErrGitHubSourceTooLarge):
+				status, code = http.StatusRequestEntityTooLarge, "source_too_large"
 			case errors.Is(err, facade4datatug.ErrGitHubProjectInvalid):
 				status, code = http.StatusBadRequest, "invalid"
 			case errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized):

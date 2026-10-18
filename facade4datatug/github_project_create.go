@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -61,10 +62,11 @@ type GitHubProjectCreateCommand struct {
 	ActorID, SpaceID, OperationID, Title string
 	BillingIntent                        SharedProjectBillingIntent
 	Source                               models4datatug.GitHubCreateSource
+	ReadSource                           func(context.Context) (map[string][]byte, error)
 }
 
 func (c GitHubProjectCreateCommand) Validate() error {
-	if (SharedProjectCreateCommand{ActorID: c.ActorID, SpaceID: c.SpaceID, CommandID: c.OperationID, Title: c.Title, BillingIntent: c.BillingIntent}).Validate() != nil || c.Source.Binding.Validate() != nil || !gitHubCommitOID.MatchString(c.Source.ExpectedHead) || c.Source.TemplateID != template4datatug.DemoProjectID || c.Source.TemplateCommit != template4datatug.DemoProjectCommit {
+	if (SharedProjectCreateCommand{ActorID: c.ActorID, SpaceID: c.SpaceID, CommandID: c.OperationID, Title: c.Title, BillingIntent: c.BillingIntent}).Validate() != nil || c.Source.Binding.Validate() != nil || !gitHubCommitOID.MatchString(c.Source.ExpectedHead) || !c.validSource() {
 		return ErrGitHubProjectInvalid
 	}
 	if template4datatug.ValidateFolder(c.Source.Binding.Folder) != nil {
@@ -165,11 +167,26 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	if activationCtx == nil {
 		activationCtx = preparedActivationCtx
 	}
+	// Materialize the source only after destination scope, payer and prepared
+	// creation authority pass. Replays still reauthorize the source each attempt.
+	if command.Source.Project != nil {
+		sourceFiles, err := command.ReadSource(ctx)
+		if err != nil {
+			return zero, err
+		}
+		command.ReadSource = func(context.Context) (map[string][]byte, error) {
+			copyFiles := make(map[string][]byte, len(sourceFiles))
+			for name, content := range sourceFiles {
+				copyFiles[name] = append([]byte(nil), content...)
+			}
+			return copyFiles, nil
+		}
+	}
 	if _, usesSetupPR := repo.(GitHubSetupPullRequestRepository); usesSetupPR {
 		// Bound the future Firestore proof record before paid capacity is
 		// reserved. Use a maximum-length valid ID so actual materialization
 		// cannot exceed this estimate because of the generated project ID.
-		preflight, err := template4datatug.CloneDemoProject(binding.Folder, strings.Repeat("p", 64), command.Title, observedAt)
+		preflight, err := command.cloneFiles(ctx, strings.Repeat("p", 64), observedAt)
 		if err != nil {
 			return zero, err
 		}
@@ -193,7 +210,7 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 		result.Status = models4datatug.GitHubProjectClosedUnmerged
 		return result, nil
 	}
-	files, err := template4datatug.CloneDemoProject(binding.Folder, reserved.projectID, command.Title, reserved.createdAt)
+	files, err := command.cloneFiles(ctx, reserved.projectID, reserved.createdAt)
 	if err != nil {
 		return zero, err
 	}
@@ -340,7 +357,7 @@ func (s *SharedProjectService) reserveGitHubCreate(ctx context.Context, activati
 				}
 			}
 			rr, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(command.SpaceID, command.OperationID)
-			if err := tx.Get(txCtx, rr); err != nil || receipt.Validate() != nil || receipt.Version != 2 || receipt.RequestDigest != binding.RequestDigest || receipt.ProjectID != op.ProjectID || receipt.GitHub == nil || *receipt.GitHub != command.Source {
+			if err := tx.Get(txCtx, rr); err != nil || receipt.Validate() != nil || receipt.Version != 2 || receipt.RequestDigest != binding.RequestDigest || receipt.ProjectID != op.ProjectID || receipt.GitHub == nil || !reflect.DeepEqual(*receipt.GitHub, command.Source) {
 				return ErrGitHubProjectConflict
 			}
 			pr, project := models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, op.ProjectID)
@@ -459,6 +476,12 @@ func (s *SharedProjectService) markGitHubCreatePending(ctx context.Context, comm
 		}
 		if op.Status != models4datatug.GitHubProjectInitializing || setupPR.Validate() != nil {
 			return fmt.Errorf("receipt mismatch during finalization: %w", ErrGitHubProjectConflict)
+		}
+		proofOperation := *op
+		proofOperation.SetupFiles, proofOperation.SetupPR = setupFiles, setupPR
+		serialized, serializeErr := json.Marshal(proofOperation)
+		if serializeErr != nil || len(serialized) > 768*1024 {
+			return ErrGitHubProjectInvalid
 		}
 		setupDigest := githubSetupFilesDigest(setupFiles)
 		if setupDigest == "" {

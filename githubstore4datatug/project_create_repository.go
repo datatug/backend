@@ -1,6 +1,6 @@
 package githubstore4datatug
 
-// #nosec G505 -- The SHA-1 import is used only for interoperable Git blob object IDs.
+// #nosec G505 -- The SHA-1 import is used only for interoperable Git object IDs.
 import (
 	"context"
 	"crypto/sha1"
@@ -13,7 +13,6 @@ import (
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
-	"github.com/datatug/backend/template4datatug"
 )
 
 const maxCreateAncestry = 64
@@ -99,7 +98,7 @@ func (r *createRepository) EnsureFolderEmpty(ctx context.Context, head, folder s
 }
 
 func (r *createRepository) CreateFilesCommit(ctx context.Context, branch, expectedHead, message string, files map[string][]byte) (string, error) {
-	if len(files) == 0 || len(files) > template4datatug.DemoProjectFileCount+2 {
+	if len(files) == 0 || len(files) > maxProjectTreeFiles+2 {
 		return "", ErrGitHubCreateProof
 	}
 	paths := make([]string, 0, len(files))
@@ -158,10 +157,8 @@ func (r *createRepository) FindCommitByMarker(ctx context.Context, branch, expec
 }
 
 func (r *createRepository) verifyCommitFiles(ctx context.Context, commit githubauth4datatug.GitHubCommit, files map[string][]byte) error {
-	// The pinned template is fixed at 637 files. A project-create commit may
-	// additionally include its root README and, for CI-enabled setups, one
-	// managed workflow; both extras are included in the verified proof map.
-	if len(files) == 0 || len(files) > template4datatug.DemoProjectFileCount+2 {
+	// A bounded source project may include the generated root README and workflow.
+	if len(files) == 0 || len(files) > maxProjectTreeFiles+2 {
 		return ErrGitHubCreateProof
 	}
 	tree, err := r.client.GetTree(ctx, commit.TreeOID)
@@ -219,10 +216,7 @@ func (r *createRepository) verifyCommitFiles(ctx context.Context, commit githuba
 func gitBlobOIDMatches(oid string, content []byte) bool {
 	header := []byte(fmt.Sprintf("blob %d\x00", len(content)))
 	if len(oid) == 40 {
-		h := sha1.New() // #nosec G401 -- required to calculate canonical SHA-1 Git blob object IDs.
-		_, _ = h.Write(header)
-		_, _ = h.Write(content)
-		return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), oid)
+		return strings.EqualFold(gitObjectSHA1OID("blob", content), oid)
 	}
 	if len(oid) == 64 {
 		h := sha256.New()
@@ -231,4 +225,13 @@ func gitBlobOIDMatches(oid string, content []byte) bool {
 		return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), oid)
 	}
 	return false
+}
+
+// gitObjectSHA1OID implements Git's object format, never password hashing,
+// signatures or authentication. Both blob and tree IDs require SHA-1 here.
+func gitObjectSHA1OID(kind string, content []byte) string {
+	h := sha1.New() // #nosec G401 -- canonical SHA-1 is required by Git's object addressing format.
+	_, _ = fmt.Fprintf(h, "%s %d\x00", kind, len(content))
+	_, _ = h.Write(content)
+	return hex.EncodeToString(h.Sum(nil))
 }

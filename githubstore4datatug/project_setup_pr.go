@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -96,7 +97,8 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 			proofBytes += len(data)
 		}
 	}
-	if proofBytes > 512*1024 {
+	serializedProof, marshalErr := json.Marshal(files)
+	if marshalErr != nil || len(serializedProof) > 700*1024 || proofBytes > 512*1024 {
 		return empty, nil, facade4datatug.ErrGitHubProjectConflict
 	}
 	branchHash := sha256.Sum256([]byte("datatug-setup/1\x00" + marker))
