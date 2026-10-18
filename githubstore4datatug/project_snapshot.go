@@ -35,6 +35,7 @@ type ProjectSnapshot struct {
 	Folder   string
 	Branch   string
 	Head     string
+	tree     string
 	files    map[string]githubauth4datatug.GitHubTreeEntry
 	allFiles map[string]githubauth4datatug.GitHubTreeEntry
 }
@@ -69,6 +70,9 @@ func OpenProjectSnapshotAtHead(ctx context.Context, client scopedReadClient, fol
 	prefix := folder + "/"
 	for _, entry := range tree {
 		if entry.Type == "tree" {
+			if entry.Path == folder {
+				snapshot.tree = entry.OID
+			}
 			continue
 		}
 		if entry.Path == "" || path.Clean(entry.Path) != entry.Path || strings.HasPrefix(entry.Path, "../") || strings.HasPrefix(entry.Path, "/") {

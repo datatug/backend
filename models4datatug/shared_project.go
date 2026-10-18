@@ -95,13 +95,25 @@ type SharedProjectCreateReceipt struct {
 
 // GitHubCreateSource fixes the selected repository, branch head and pinned
 // template in the admission receipt. Provider credentials are never included.
+type GitHubProjectCloneSource struct {
+	Kind         string `json:"kind" firestore:"kind"`
+	RepositoryID int64  `json:"repositoryID" firestore:"repositoryID"`
+	Owner        string `json:"owner" firestore:"owner"`
+	Name         string `json:"name" firestore:"name"`
+	Folder       string `json:"folder" firestore:"folder"`
+	Branch       string `json:"branch" firestore:"branch"`
+	Commit       string `json:"commit" firestore:"commit"`
+	Tree         string `json:"tree" firestore:"tree"`
+}
+
 type GitHubCreateSource struct {
-	Binding        GitHubProjectBinding `json:"binding" firestore:"binding"`
-	ExpectedHead   string               `json:"expectedHead" firestore:"expectedHead"`
-	TemplateID     string               `json:"templateID" firestore:"templateID"`
-	TemplateCommit string               `json:"templateCommit" firestore:"templateCommit"`
-	CIEnabled      bool                 `json:"ciEnabled,omitempty" firestore:"ciEnabled,omitempty"`
-	SetupDigest    string               `json:"setupDigest,omitempty" firestore:"setupDigest,omitempty"`
+	Project        *GitHubProjectCloneSource `json:"project,omitempty" firestore:"project,omitempty"`
+	Binding        GitHubProjectBinding      `json:"binding" firestore:"binding"`
+	ExpectedHead   string                    `json:"expectedHead" firestore:"expectedHead"`
+	TemplateID     string                    `json:"templateID" firestore:"templateID"`
+	TemplateCommit string                    `json:"templateCommit" firestore:"templateCommit"`
+	CIEnabled      bool                      `json:"ciEnabled,omitempty" firestore:"ciEnabled,omitempty"`
+	SetupDigest    string                    `json:"setupDigest,omitempty" firestore:"setupDigest,omitempty"`
 }
 
 func GitHubSharedProjectCreateDigest(actorID, spaceID, commandID, title, payer, mode, product string, source GitHubCreateSource) string {
