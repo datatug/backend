@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -106,19 +105,13 @@ func clonePublicDemoArchive(ctx context.Context, compressed []byte, commit, tree
 	memory := &cloneMemoryClient{files: map[string][]byte{}}
 	snapshot := &ProjectSnapshot{client: memory, Folder: "demo-project-1", Branch: "main", Head: commit, tree: tree, files: map[string]githubauth4datatug.GitHubTreeEntry{}}
 	for name, content := range files {
-		oid := cloneGitObject("blob", content)
+		oid := gitObjectSHA1OID("blob", content)
 		memory.files[oid] = content
 		snapshot.files[name] = githubauth4datatug.GitHubTreeEntry{Path: name, Type: "blob", Mode: "100644", Size: int64(len(content)), OID: oid}
 	}
 	return snapshot.CloneFiles(ctx, tree)
 }
 
-func cloneGitObject(kind string, content []byte) string {
-	h := sha1.New()
-	_, _ = fmt.Fprintf(h, "%s %d\x00", kind, len(content))
-	_, _ = h.Write(content)
-	return hex.EncodeToString(h.Sum(nil))
-}
 func cloneGitTree(files map[string][]byte) string {
 	blobs := map[string]string{}
 	folders := map[string]map[string][]byte{}
@@ -130,7 +123,7 @@ func cloneGitTree(files map[string][]byte) string {
 			}
 			folders[head][tail] = content
 		} else {
-			blobs[head] = cloneGitObject("blob", content)
+			blobs[head] = gitObjectSHA1OID("blob", content)
 		}
 	}
 	names := make([]string, 0, len(blobs)+len(folders))
@@ -152,7 +145,7 @@ func cloneGitTree(files map[string][]byte) string {
 		raw, _ := hex.DecodeString(oid)
 		data.Write(raw)
 	}
-	return cloneGitObject("tree", data.Bytes())
+	return gitObjectSHA1OID("tree", data.Bytes())
 }
 
 type cloneMemoryClient struct{ files map[string][]byte }
