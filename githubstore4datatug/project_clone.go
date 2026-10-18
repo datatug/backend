@@ -50,7 +50,9 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 			return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 		}
 		for _, part := range strings.Split(name, "/") {
-			if (strings.HasPrefix(part, ".") && part != ".ingitdb" && part != ".vendored-from" && !(part == ".collection" && strings.HasPrefix(name, "data/")) && !(strings.HasSuffix(part, ".recordset.json") && (strings.HasPrefix(name, "recordsets/") || strings.HasPrefix(name, "data/")))) || strings.Contains(part, "\\") {
+			dataPath := strings.HasPrefix(name, "data/")
+			allowedMetadata := part == ".ingitdb" || part == ".vendored-from" || (part == ".collection" && dataPath) || (strings.HasSuffix(part, ".recordset.json") && (strings.HasPrefix(name, "recordsets/") || dataPath))
+			if (strings.HasPrefix(part, ".") && !allowedMetadata) || strings.Contains(part, "\\") {
 				return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 			}
 		}

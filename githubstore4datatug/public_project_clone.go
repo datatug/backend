@@ -38,7 +38,7 @@ func clonePublicDemoWithClient(ctx context.Context, client *http.Client, commit,
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return nil, ErrInvalidProjectSnapshot
 	}
@@ -62,7 +62,7 @@ func clonePublicDemoArchive(ctx context.Context, compressed []byte, commit, tree
 	if err != nil {
 		return nil, ErrInvalidProjectSnapshot
 	}
-	defer gzipReader.Close()
+	defer func() { _ = gzipReader.Close() }()
 	expanded, err := io.ReadAll(io.LimitReader(gzipReader, 32<<20))
 	if err != nil || len(expanded) >= 32<<20 {
 		return nil, ErrInvalidProjectSnapshot
