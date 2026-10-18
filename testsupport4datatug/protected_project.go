@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/host4datatug"
 	"github.com/datatug/backend/models4datatug"
-	"github.com/sneat-co/contactus/backend/contactusext"
 	"github.com/sneat-co/contactus/backend/dal4contactus"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 	"github.com/sneat-co/paymentus/backend/subscriptions"
@@ -79,8 +77,6 @@ func must(t testing.TB, err error) {
 		t.Fatal(err)
 	}
 }
-
-var contactusOnce sync.Once
 
 type fixedIDs struct{}
 
@@ -183,7 +179,6 @@ func spaceMemberRecords(now time.Time) []record.Record {
 // t.Setenv, so the test must not be parallel.
 func NewProtectedProject(t testing.TB) *ProtectedProject {
 	t.Helper()
-	contactusOnce.Do(func() { _ = contactusext.Extension() })
 	settings := planSettings()
 	value, err := json.Marshal(settings)
 	must(t, err)
