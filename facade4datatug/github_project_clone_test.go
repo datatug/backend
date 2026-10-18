@@ -81,3 +81,35 @@ func TestGitHubCloneManifestIdentityAndContentIDs(t *testing.T) {
 		t.Fatal("query content changed")
 	}
 }
+
+func TestGitHubCloneUnauthorizedNeverReadsSource(t *testing.T) {
+	for _, scenario := range []string{"destination-scope", "payer", "prepared-authority"} {
+		t.Run(scenario, func(t *testing.T) {
+			_, service, _ := paidCreateFixture(t)
+			command := cloneCommand()
+			repo := githubRepo()
+			reads := 0
+			command.ReadSource = func(context.Context) (map[string][]byte, error) {
+				reads++
+				return nil, errors.New("source read must not occur")
+			}
+			switch scenario {
+			case "destination-scope":
+				repo.scope.ActorID = "foreign"
+			case "payer":
+				command.ActorID = "foreign"
+				repo.scope.ActorID = "foreign"
+			case "prepared-authority":
+				service.authority = &sharedAuthority{prepare: func(SharedProjectCreateBinding) (PreparedSharedProjectCreate, error) {
+					return PreparedSharedProjectCreate{}, ErrSharedProjectUnauthorized
+				}}
+			}
+			if _, err := service.CreateGitHubProject(context.Background(), command, repo); !errors.Is(err, ErrSharedProjectUnauthorized) {
+				t.Fatalf("authority error=%v", err)
+			}
+			if reads != 0 {
+				t.Fatalf("unauthorized caller fetched source %d times", reads)
+			}
+		})
+	}
+}

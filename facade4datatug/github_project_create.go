@@ -109,19 +109,6 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	if s == nil || (s.paid == nil && s.business == nil) || s.ownerLinks == nil || sharedProjectPortAbsent(repo) || command.Validate() != nil {
 		return zero, ErrGitHubProjectInvalid
 	}
-	if command.Source.Project != nil {
-		sourceFiles, err := command.ReadSource(ctx)
-		if err != nil {
-			return zero, err
-		}
-		command.ReadSource = func(context.Context) (map[string][]byte, error) {
-			copyFiles := make(map[string][]byte, len(sourceFiles))
-			for name, content := range sourceFiles {
-				copyFiles[name] = append([]byte(nil), content...)
-			}
-			return copyFiles, nil
-		}
-	}
 	scope := repo.Scope()
 	binding := command.Source.Binding
 	if scope.ActorID != command.ActorID || scope.Permission != "write" || scope.RepositoryID != binding.RepositoryID || !strings.EqualFold(scope.Owner, binding.Owner) || !strings.EqualFold(scope.Name, binding.Name) {
@@ -179,6 +166,21 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	}
 	if activationCtx == nil {
 		activationCtx = preparedActivationCtx
+	}
+	// Materialize the source only after destination scope, payer and prepared
+	// creation authority pass. Replays still reauthorize the source each attempt.
+	if command.Source.Project != nil {
+		sourceFiles, err := command.ReadSource(ctx)
+		if err != nil {
+			return zero, err
+		}
+		command.ReadSource = func(context.Context) (map[string][]byte, error) {
+			copyFiles := make(map[string][]byte, len(sourceFiles))
+			for name, content := range sourceFiles {
+				copyFiles[name] = append([]byte(nil), content...)
+			}
+			return copyFiles, nil
+		}
 	}
 	if _, usesSetupPR := repo.(GitHubSetupPullRequestRepository); usesSetupPR {
 		// Bound the future Firestore proof record before paid capacity is
