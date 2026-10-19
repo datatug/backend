@@ -578,6 +578,58 @@ type cancelOnCloseReader struct {
 	cancel context.CancelFunc
 }
 
+type beforeTransactionDB struct {
+	dal.DB
+	once   sync.Once
+	change func()
+}
+
+func (d *beforeTransactionDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	d.once.Do(d.change)
+	return d.DB.RunReadwriteTransaction(ctx, worker, opts...)
+}
+
+func TestPendingCleanupCursorFaultsAndConcurrentAdvance(t *testing.T) {
+	ctx, r, _, _, _ := emulatorAdapters(t)
+	g := testGrant("cursor-fault", "alice", "cursor-fault-subject")
+	g.State, g.DisconnectAt = logs.Revoking, time.Now()
+	seedGrantRow(t, ctx, r, g, nil)
+	if err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return put(ctx, tx, cleanupCollection, cleanupID(fromGrant(g)), cleanupRow{GrantID: g.ID, Generation: g.Generation})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expectInjected(t, func() error {
+		_, err := faultyRegistry(r, "get", cleanupCursorCollection, 1).PendingCleanup(ctx, 1)
+		return err
+	}())
+	expectInjected(t, func() error {
+		_, err := faultyRegistry(r, "get", cleanupCursorCollection, 2).PendingCleanup(ctx, 1)
+		return err
+	}())
+	concurrent := *r
+	concurrent.db = &beforeTransactionDB{DB: r.db, change: func() {
+		if err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return put(ctx, tx, cleanupCursorCollection, "global", cleanupCursorRow{LastID: "newer-sweep"})
+		}); err != nil {
+			t.Error(err)
+		}
+	}}
+	if _, err := concurrent.PendingCleanup(ctx, 1); !errors.Is(err, logs.ErrUnavailable) {
+		t.Fatalf("lost cursor update: %v", err)
+	}
+	if err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return put(ctx, tx, cleanupCursorCollection, "global", cleanupCursorRow{LastID: "zzzzzzzzzzzzzz"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expectInjected(t, func() error { _, err := faultyRegistry(r, "query", "", 2).PendingCleanup(ctx, 1); return err }())
+	grants, err := r.PendingCleanup(ctx, 1)
+	if err != nil || len(grants) != 1 || grants[0].ID != g.ID {
+		t.Fatalf("wrapped cursor: %+v %v", grants, err)
+	}
+}
+
 func (r cancelOnCloseReader) Close() error { err := r.RecordsReader.Close(); r.cancel(); return err }
 func TestRegistryPurgeCancelsAfterQueryBeforeMutation(t *testing.T) {
 	ctx, r, _, _, _ := emulatorAdapters(t)
@@ -709,11 +761,23 @@ func TestReconcileQuiescedRejectsStaleOrFaultyState(t *testing.T) {
 		t.Fatalf("missing grant: %v", err)
 	}
 	seedGrantRow(t, ctx, r, g, nil)
+	setOperation(t, ctx, o, g, func(row *operationRow) { row.Generation = g.Generation; row.Closed = true })
 	expectInjected(t, faultyOperations(recovery, "get", grantCollection, 1).ReconcileQuiesced(ctx, g, evidence))
+	expectInjected(t, faultyOperations(recovery, "get", operationsCollection, 2).ReconcileQuiesced(ctx, g, evidence))
+	updateRow[grantRow](t, ctx, r, grantCollection, grantID(g.ID), func(row *grantRow) { row.State = logs.Active })
+	if err := recovery.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("grant resumed: %v", err)
+	}
+	updateRow[grantRow](t, ctx, r, grantCollection, grantID(g.ID), func(row *grantRow) { row.State = logs.Revoking })
 	stale := g
 	stale.Generation = "old-generation"
 	if err := recovery.ReconcileQuiesced(ctx, stale, evidence); !errors.Is(err, logs.ErrConflict) {
 		t.Fatalf("stale generation: %v", err)
+	}
+	if err := o.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(ctx, key(operationsCollection, operationID(g.ID, g.Generation)))
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if err := recovery.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrConflict) {
 		t.Fatalf("missing fence: %v", err)
@@ -763,5 +827,69 @@ func TestFailedReleaseRemainsFencedUntilVerifiedQuiescence(t *testing.T) {
 	}
 	if confirmed, err := o.Cleanup(ctx, g); err != nil || confirmed {
 		t.Fatalf("cleanup after verified stop: %v %v", confirmed, err)
+	}
+}
+
+func TestDelayedRecoveryCannotClearFreshRevoker(t *testing.T) {
+	ctx, r, _, o, _ := emulatorAdapters(t)
+	g := testGrant("recovery-version", "alice", "recovery-version-subject")
+	g.State = logs.Revoking
+	seedGrantRow(t, ctx, r, g, nil)
+	setOperation(t, ctx, o, g, func(row *operationRow) {
+		row.Generation, row.Closed, row.RevokingOwner = g.Generation, true, "dead-worker"
+	})
+	evidence := []byte("deployment-stopped")
+	entered, resume := make(chan struct{}), make(chan struct{})
+	deferredVerifier := QuiescenceVerifierFunc(func(context.Context, logs.Grant, []byte) error {
+		close(entered)
+		<-resume
+		return nil
+	})
+	delayed, err := NewRecoveryOperations(r.db, o.revoker, nil, deferredVerifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delayedResult := make(chan error, 1)
+	go func() { delayedResult <- delayed.ReconcileQuiesced(ctx, g, evidence) }()
+	<-entered // The stale operation version was read before this point.
+	immediate, err := NewRecoveryOperations(r.db, o.revoker, nil, QuiescenceVerifierFunc(func(context.Context, logs.Grant, []byte) error { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := immediate.ReconcileQuiesced(ctx, g, evidence); err != nil {
+		t.Fatal(err)
+	}
+	revokerEntered, finishRevoke := make(chan struct{}), make(chan struct{})
+	worker := *o
+	worker.revoker = RevokeFunc(func(context.Context, logs.Grant) (bool, error) {
+		close(revokerEntered)
+		<-finishRevoke
+		return true, nil
+	})
+	workerResult := make(chan error, 1)
+	go func() { _, err := worker.Cleanup(ctx, g); workerResult <- err }()
+	select {
+	case <-revokerEntered:
+	case <-time.After(3 * time.Second):
+		close(finishRevoke)
+		t.Fatal("fresh revoker did not claim")
+	}
+	claimed, _, err := get[operationRow](ctx, o.db, operationsCollection, operationID(g.ID, g.Generation))
+	if err != nil || claimed.RevokingOwner == "" {
+		t.Fatalf("missing new owner: %+v %v", claimed, err)
+	}
+	close(resume)
+	if err := <-delayedResult; !errors.Is(err, logs.ErrConflict) {
+		close(finishRevoke)
+		t.Fatalf("stale proof cleared fresh owner: %v", err)
+	}
+	still, _, err := get[operationRow](ctx, o.db, operationsCollection, operationID(g.ID, g.Generation))
+	if err != nil || still.RevokingOwner != claimed.RevokingOwner || still.Version != claimed.Version {
+		close(finishRevoke)
+		t.Fatalf("new revoker was changed: %+v %v", still, err)
+	}
+	close(finishRevoke)
+	if err := <-workerResult; err != nil {
+		t.Fatal(err)
 	}
 }

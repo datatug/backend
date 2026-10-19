@@ -187,3 +187,45 @@ func TestMemoryAdapterLifecycleAndFences(t *testing.T) {
 		t.Fatalf("retired index: %+v %v", listing, err)
 	}
 }
+
+func TestMemoryRecoveryKeepsOrphanFencedUntilVerified(t *testing.T) {
+	r, _, o, _ := memoryAdapters(t)
+	ctx := context.Background()
+	g := logs.Grant{ID: "memory-orphan", UID: "alice", OAuthProject: "isolated-oauth", Subject: "orphan-subject", Generation: "orphan-generation", State: logs.Active, Ciphertext: []byte("sealed"), CreatedAt: time.Now()}
+	if err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return put(ctx, tx, grantCollection, grantID(g.ID), fromGrant(g))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := o.Acquire(ctx, g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		g.State = logs.Revoking
+		return put(ctx, tx, grantCollection, grantID(g.ID), fromGrant(g))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	if _, err := o.Cleanup(short, g); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("orphan lease was ignored: %v", err)
+	}
+	verified, err := NewRecoveryOperations(r.db, o.revoker, nil, QuiescenceVerifierFunc(func(_ context.Context, got logs.Grant, evidence []byte) error {
+		if got.ID != g.ID || string(evidence) != "stopped" {
+			return logs.ErrUnauthorized
+		}
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verified.ReconcileQuiesced(ctx, g, []byte("stopped")); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := o.Cleanup(ctx, g); err != nil || !confirmed {
+		t.Fatalf("post-recovery cleanup: %v %v", confirmed, err)
+	}
+	release()
+}

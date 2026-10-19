@@ -225,3 +225,79 @@ func TestRegistryFirestoreExpiryAndConcurrentClaim(t *testing.T) {
 		t.Fatalf("expired pending: %v", err)
 	}
 }
+
+func TestCleanupPendingCursorPassesStrandedOldestGrant(t *testing.T) {
+	ctx, r1, r2, o1, o2 := emulatorAdapters(t)
+	now := time.Now()
+	for _, id := range []string{"orphan-oldest", "orphan-second", "healthy-later"} {
+		g := testGrant(id, "alice", "subject-"+id)
+		c := testCompletion(id, g)
+		if err := r1.SaveCompletion(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r2.ActivateCompletion(ctx, g.UID, c.ReceiptHash, c.FinishKeyHash, g.OAuthProject, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var releases []func()
+	for i, id := range []string{"orphan-oldest", "orphan-second"} {
+		orphan, err := r1.GetGrant(ctx, "alice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, release, err := o1.Acquire(ctx, orphan, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		releases = append(releases, release)
+		if _, err := r1.BeginDisconnect(ctx, "alice", id, now.Add(time.Duration(i-2)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r1.BeginDisconnect(ctx, "alice", "healthy-later", now); err != nil {
+		t.Fatal(err)
+	}
+	s, err := logs.New(logs.Config{OAuthProject: "isolated-oauth", RedirectURI: "https://api.example.test/callback", Registry: r2, OAuth: &serviceOAuth{}, Vault: serviceVault{}, Operations: o2, Reader: serviceReader{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"orphan-oldest", "orphan-second"} {
+		attempt, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		if err := s.CleanupPending(attempt, 1); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s must remain fenced: %v", id, err)
+		}
+		cancel()
+		if g, err := r2.GetGrant(ctx, "alice", id); err != nil || g.State != logs.Revoking {
+			t.Fatalf("%s state: %+v %v", id, g, err)
+		}
+		// A new service/client must resume the durable cursor after each failed sweep.
+		s, err = logs.New(logs.Config{OAuthProject: "isolated-oauth", RedirectURI: "https://api.example.test/callback", Registry: r1, OAuth: &serviceOAuth{}, Vault: serviceVault{}, Operations: o1, Reader: serviceReader{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	third, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if err := s.CleanupPending(third, 1); err != nil {
+		t.Fatalf("later grant starved: %v", err)
+	}
+	if g, err := r1.GetGrant(ctx, "alice", "healthy-later"); err != nil || g.State != logs.Retired {
+		t.Fatalf("later grant not retired: %+v %v", g, err)
+	}
+	for _, id := range []string{"orphan-oldest", "orphan-second"} {
+		if g, err := r1.GetGrant(ctx, "alice", id); err != nil || g.State != logs.Revoking {
+			t.Fatalf("%s reservation unlocked: %+v %v", id, g, err)
+		}
+	}
+	for _, release := range releases {
+		release()
+	}
+	for _, id := range []string{"orphan-oldest", "orphan-second"} {
+		if err := s.CleanupPending(ctx, 1); err != nil {
+			t.Fatalf("%s after release: %v", id, err)
+		}
+		if g, err := r1.GetGrant(ctx, "alice", id); err != nil || g.State != logs.Retired {
+			t.Fatalf("%s not retired: %+v %v", id, g, err)
+		}
+	}
+}

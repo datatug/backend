@@ -24,15 +24,16 @@ import (
 )
 
 const (
-	pendingCollection    = "datatugPersonalLogPending"
-	completionCollection = "datatugPersonalLogCompletions"
-	grantCollection      = "datatugPersonalLogGrants"
-	subjectCollection    = "datatugPersonalLogSubjects"
-	userCollection       = "datatugPersonalLogUsers"
-	terminalCollection   = "datatugPersonalLogTerminals"
-	cleanupCollection    = "datatugPersonalLogCleanup"
-	maxConnections       = 100
-	maxActiveGrants      = 100
+	pendingCollection       = "datatugPersonalLogPending"
+	completionCollection    = "datatugPersonalLogCompletions"
+	grantCollection         = "datatugPersonalLogGrants"
+	subjectCollection       = "datatugPersonalLogSubjects"
+	userCollection          = "datatugPersonalLogUsers"
+	terminalCollection      = "datatugPersonalLogTerminals"
+	cleanupCollection       = "datatugPersonalLogCleanup"
+	cleanupCursorCollection = "datatugPersonalLogCleanupCursor"
+	maxConnections          = 100
+	maxActiveGrants         = 100
 )
 
 type pendingRow struct {
@@ -65,6 +66,9 @@ type grantRow struct {
 type cleanupRow struct {
 	GrantID    string `firestore:"grantId"`
 	Generation string `firestore:"generation"`
+}
+type cleanupCursorRow struct {
+	LastID string `firestore:"lastId"`
 }
 
 func cleanupID(g grantRow) string {
@@ -515,10 +519,40 @@ func (r *Registry) PendingCleanup(ctx context.Context, limit int) ([]logs.Grant,
 	if limit < 1 || limit > 100 {
 		return nil, logs.ErrInvalid
 	}
-	q := dal.From(dal.NewRootCollectionRef(cleanupCollection, "")).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).Limit(limit).SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithIncompleteKey(cleanupCollection, reflect.String, new(cleanupRow))
+	cursor, _, err := get[cleanupCursorRow](ctx, r.db, cleanupCursorCollection, "global")
+	if err != nil {
+		return nil, err
+	}
+	query := func(after string) ([]record.Record, error) {
+		builder := dal.From(dal.NewRootCollectionRef(cleanupCollection, "")).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).Limit(limit)
+		if after != "" {
+			builder.StartAfter(dal.Cursor(after))
+		}
+		return dal.ExecuteQueryAndReadAllToRecords(ctx, builder.SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithIncompleteKey(cleanupCollection, reflect.String, new(cleanupRow))
+		}), r.db)
+	}
+	rows, err := query(cursor.LastID)
+	if err == nil && len(rows) == 0 && cursor.LastID != "" {
+		rows, err = query("")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	lastID := rows[len(rows)-1].Key().ID.(string)
+	err = r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		current, _, e := get[cleanupCursorRow](ctx, tx, cleanupCursorCollection, "global")
+		if e != nil {
+			return e
+		}
+		if current.LastID != cursor.LastID {
+			return logs.ErrUnavailable // Another sweep advanced; retry next sweep.
+		}
+		return put(ctx, tx, cleanupCursorCollection, "global", cleanupCursorRow{LastID: lastID})
 	})
-	rows, err := dal.ExecuteQueryAndReadAllToRecords(ctx, q, r.db)
 	if err != nil {
 		return nil, err
 	}

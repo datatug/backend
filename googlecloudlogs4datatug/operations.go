@@ -17,12 +17,18 @@ const pollInterval = 100 * time.Millisecond
 const revocationDeadline = 20 * time.Second
 
 type operationRow struct {
+	Version             int64                `firestore:"version"`
 	Generation          string               `firestore:"generation"`
 	Closed              bool                 `firestore:"closed"`
 	Leases              map[string]time.Time `firestore:"leases"`
 	RevocationConfirmed *bool                `firestore:"revocationConfirmed"`
 	RevokingOwner       string               `firestore:"revokingOwner"`
 	RevokingUntil       time.Time            `firestore:"revokingUntil"`
+}
+
+func putOperation(ctx context.Context, tx dal.ReadwriteTransaction, id string, row operationRow) error {
+	row.Version++
+	return put(ctx, tx, operationsCollection, id, row)
 }
 
 // QuiescenceVerifier is configured only on an administrative Operations
@@ -143,7 +149,7 @@ func (o *Operations) Acquire(ctx context.Context, g logs.Grant, c *logs.Connecti
 			row.Leases = make(map[string]time.Time)
 		}
 		row.Leases[id] = o.now().Add(logs.QueryTimeout)
-		return put(ctx, tx, operationsCollection, opID, row)
+		return putOperation(ctx, tx, opID, row)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -184,7 +190,7 @@ func (o *Operations) Acquire(ctx context.Context, g logs.Grant, c *logs.Connecti
 					return e
 				}
 				delete(row.Leases, id)
-				return put(ctx, tx, operationsCollection, opID, row)
+				return putOperation(ctx, tx, opID, row)
 			})
 		})
 	}
@@ -213,7 +219,7 @@ func (o *Operations) Cleanup(ctx context.Context, g logs.Grant) (bool, error) {
 		}
 		row.Generation = g.Generation
 		row.Closed = true
-		return put(ctx, tx, operationsCollection, id, row)
+		return putOperation(ctx, tx, id, row)
 	})
 	if err != nil {
 		return false, err
@@ -265,7 +271,7 @@ func (o *Operations) Cleanup(ctx context.Context, g logs.Grant) (bool, error) {
 		}
 		row.RevokingOwner = claim
 		row.RevokingUntil = o.now().Add(revocationDeadline + 5*time.Second)
-		return put(ctx, tx, operationsCollection, id, row)
+		return putOperation(ctx, tx, id, row)
 	})
 	if err != nil {
 		return false, err
@@ -301,7 +307,7 @@ func (o *Operations) Cleanup(ctx context.Context, g logs.Grant) (bool, error) {
 		row.RevocationConfirmed = &confirmed
 		row.RevokingOwner = ""
 		row.RevokingUntil = time.Time{}
-		return put(ctx, tx, operationsCollection, id, row)
+		return putOperation(ctx, tx, id, row)
 	})
 	if err != nil {
 		return false, err
@@ -320,6 +326,14 @@ func (o *Operations) ReconcileQuiesced(ctx context.Context, g logs.Grant, eviden
 	if o.recovery == nil || len(evidence) == 0 || g.ID == "" || g.UID == "" || g.Generation == "" || g.State != logs.Revoking {
 		return logs.ErrInvalid
 	}
+	id := operationID(g.ID, g.Generation)
+	snapshot, ok, err := get[operationRow](ctx, o.db, operationsCollection, id)
+	if err != nil {
+		return err
+	}
+	if !ok || !snapshot.Closed || snapshot.Generation != g.Generation || snapshot.RevocationConfirmed != nil {
+		return logs.ErrConflict
+	}
 	if err := o.recovery.VerifyQuiesced(ctx, g, evidence); err != nil {
 		return err
 	}
@@ -331,17 +345,16 @@ func (o *Operations) ReconcileQuiesced(ctx context.Context, g logs.Grant, eviden
 		if !ok || current.ID != g.ID || current.UID != g.UID || current.Generation != g.Generation || current.State != logs.Revoking {
 			return logs.ErrConflict
 		}
-		id := operationID(g.ID, g.Generation)
 		row, ok, err := get[operationRow](ctx, tx, operationsCollection, id)
 		if err != nil {
 			return err
 		}
-		if !ok || !row.Closed || row.Generation != g.Generation || row.RevocationConfirmed != nil {
+		if !ok || !row.Closed || row.Generation != g.Generation || row.RevocationConfirmed != nil || row.Version != snapshot.Version {
 			return logs.ErrConflict
 		}
 		row.Leases = nil
 		row.RevokingOwner = ""
 		row.RevokingUntil = time.Time{}
-		return put(ctx, tx, operationsCollection, id, row)
+		return putOperation(ctx, tx, id, row)
 	})
 }
