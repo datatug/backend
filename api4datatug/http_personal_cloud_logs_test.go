@@ -2,9 +2,11 @@ package api4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,7 @@ func (v *personalVerifierFake) VerifyPersonalCloudLogCaller(_ context.Context, _
 }
 
 type personalRegistryFake struct {
+	completion logs.Completion
 	logs.Registry
 	pending    logs.Pending
 	grant      logs.Grant
@@ -35,8 +38,8 @@ func (r *personalRegistryFake) SavePending(_ context.Context, p logs.Pending) er
 	r.pending = p
 	return nil
 }
-func (r *personalRegistryFake) ConsumePending(_ context.Context, hash, session string, now time.Time) (logs.Pending, error) {
-	if r.consumed || r.pending.StateHash != hash || r.pending.Session != session || !r.pending.ExpiresAt.After(now) {
+func (r *personalRegistryFake) ConsumePending(_ context.Context, hash string, now time.Time) (logs.Pending, error) {
+	if r.consumed || r.pending.StateHash != hash || !r.pending.ExpiresAt.After(now) {
 		return logs.Pending{}, logs.ErrUnauthorized
 	}
 	r.consumed = true
@@ -129,44 +132,48 @@ func personalRequest(t *testing.T, o PersonalCloudLogRouteOptions, action, metho
 	return w
 }
 
-func TestPersonalCloudRoutesOAuthCookieAndCallback(t *testing.T) {
+func TestPersonalCloudRoutesOAuthReceiptAndCallback(t *testing.T) {
 	o, registry, oauth := personalOptions(t)
 	w := personalRequest(t, o, "start", "POST", "{}")
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	cookies := w.Result().Cookies()
-	if len(cookies) != 1 {
-		t.Fatal("missing session cookie")
+	var start logs.AuthorizationStart
+	if err := json.Unmarshal(w.Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
 	}
-	cookie := cookies[0]
-	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" || cookie.Domain != "" || cookie.MaxAge != 600 {
-		t.Fatalf("unsafe cookie %#v", cookie)
+	if len(w.Result().Cookies()) != 0 || start.FinishKey == "" {
+		t.Fatal("cross-site cookie dependency or missing proof")
 	}
-	callback := func(c *http.Cookie) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("GET", "https://api.example.test/callback?state="+oauth.start.State+"&code=private-code", nil)
-		if c != nil {
-			r.AddCookie(c)
-		}
-		w := httptest.NewRecorder()
-		o.callback(w, r)
-		return w
+	r := httptest.NewRequest("GET", "https://api.example.test/callback?state="+oauth.start.State+"&code=private-code", nil)
+	w = httptest.NewRecorder()
+	o.callback(w, r)
+	location, err := url.Parse(w.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := callback(nil).Header().Get("Location"); got != "https://app.example.test/my/cloud-logs?googleLogs=failed" {
-		t.Fatal(got)
-	}
-	w = callback(cookie)
-	if w.Code != 303 || w.Header().Get("Location") != "https://app.example.test/my/cloud-logs?googleLogs=connected" {
+	receipt := location.Query().Get("receipt")
+	if w.Code != 303 || location.Query().Get("googleLogs") != "complete" || receipt == "" {
 		t.Fatal(w.Header())
 	}
-	if !registry.consumed || registry.grant.UID != "owner" {
-		t.Fatal("callback identity not bound")
+	if !registry.consumed || registry.grant.UID != "" {
+		t.Fatal("callback must not claim grant")
 	}
 	if strings.Contains(w.Body.String(), "private-") || strings.Contains(w.Header().Get("Location"), oauth.start.State) {
 		t.Fatal("callback disclosed code/state")
 	}
-	if got := callback(cookie).Header().Get("Location"); !strings.HasSuffix(got, "=failed") {
-		t.Fatal("replay accepted")
+	w = personalRequest(t, o, "finish", "POST", `{"receipt":"`+receipt+`","finishKey":"`+start.FinishKey+`"}`)
+	if w.Code != 200 || registry.grant.UID != "owner" {
+		t.Fatal(w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	o.callback(w, r)
+	if got := w.Header().Get("Location"); !strings.HasSuffix(got, "=failed") {
+		t.Fatal("state replay accepted")
+	}
+	w = personalRequest(t, o, "finish", "POST", `{"receipt":"`+receipt+`","finishKey":"`+start.FinishKey+`"}`)
+	if w.Code != 401 {
+		t.Fatal("receipt replay accepted")
 	}
 }
 
@@ -215,7 +222,7 @@ func TestPersonalCloudRoutesRoundtripAndRegistration(t *testing.T) {
 	registry.grant = logs.Grant{ID: "g", UID: "owner", State: logs.Active, Generation: "generation"}
 	routes := map[string]http.HandlerFunc{}
 	RegisterPersonalCloudLogRoutes(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, o)
-	if len(routes) != 7 || routes["POST "+PersonalCloudLogConnectionsPath+"/query"] == nil {
+	if len(routes) != 8 || routes["POST "+PersonalCloudLogConnectionsPath+"/query"] == nil {
 		t.Fatal("route contract changed")
 	}
 	if w := personalRequest(t, o, "list", "GET", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"grants":[]`) {
@@ -245,4 +252,17 @@ func TestPersonalCloudRoutesRoundtripAndRegistration(t *testing.T) {
 	if w.Code != 404 {
 		t.Fatal(w.Body.String())
 	}
+}
+
+func (r *personalRegistryFake) SaveCompletion(_ context.Context, c logs.Completion) error {
+	r.completion = c
+	return nil
+}
+func (r *personalRegistryFake) ConsumeCompletion(_ context.Context, uid, receipt, key string, now time.Time) (logs.Grant, error) {
+	c := r.completion
+	if c.ReceiptHash != receipt || c.FinishKeyHash != key || c.Grant.UID != uid || !c.ExpiresAt.After(now) {
+		return logs.Grant{}, logs.ErrUnauthorized
+	}
+	r.completion = logs.Completion{}
+	return c.Grant, nil
 }

@@ -32,19 +32,20 @@ const (
 )
 
 // Identity is constructed ONLY by the host after Firebase/active DataTug grant
-// verification. Session is a stable opaque browser-session binding, never a token.
+// verification. Browser is true only for a verified Firebase browser session.
 type Identity struct {
-	UID, Session string
-	Browser      bool
+	UID     string
+	Browser bool
 }
 
 type Pending struct {
-	StateHash, UID, Session, Verifier, Nonce string
-	ExpiresAt                                time.Time
+	StateHash, UID, FinishKeyHash, Verifier, Nonce string
+	ExpiresAt                                      time.Time
 }
 
 // Grant is server-only. Ciphertext must be envelope encrypted under a managed key
-// with UID, ID and Generation authenticated as associated data. Never JSON encode.
+// with UID, ID and Generation authenticated as associated data. Never serialize
+// into API responses. Server-only encrypted persistence may serialize this record.
 type Grant struct {
 	ID, UID, OAuthProject, Subject, Email, Generation, State string
 	Ciphertext                                               []byte
@@ -83,9 +84,16 @@ type Listing struct {
 // No method accepts log payloads, query filters, business IDs or query results.
 type Registry interface {
 	SavePending(context.Context, Pending) error
-	// ConsumePending atomically checks the session cookie binding and expiry and removes it once. UID/session
-	// come only from the verified start request, never callback parameters.
-	ConsumePending(context.Context, string, string, time.Time) (Pending, error)
+	// ConsumePending atomically checks expiry and removes state once. UID and
+	// browser binding come only from the authenticated start request.
+	ConsumePending(context.Context, string, time.Time) (Pending, error)
+	SaveCompletion(context.Context, Completion) error
+	// ConsumeCompletion checks UID, receipt hash, finish-key hash and expiry before
+	// removing the sealed pending grant once. Wrong callers must not consume it.
+	ConsumeCompletion(context.Context, string, string, string, time.Time) (Grant, error)
+	// PurgeExpired destroys expired pending states and sealed completions in a
+	// bounded batch. The durable host recovery worker invokes this repeatedly.
+	PurgeExpired(context.Context, time.Time, int) error
 	ClaimGrant(context.Context, Grant) error
 	GetGrant(context.Context, string, string) (Grant, error)
 	List(context.Context, string) (Listing, error)
@@ -173,4 +181,19 @@ type Config struct {
 	Vault                     Vault
 	Operations                Operations
 	Reader                    Reader
+}
+
+// AuthorizationStart contains no Google credential; FinishKey is the independent
+// browser proof kept only in sessionStorage until OAuth completion or failure.
+type AuthorizationStart struct {
+	AuthorizationURL string `json:"authorizationUrl"`
+	FinishKey        string `json:"finishKey"`
+}
+
+// Completion is a short-lived server-only sealed grant, not yet authorized for
+// reads. ReceiptHash and FinishKeyHash must never appear in registry lists.
+type Completion struct {
+	ReceiptHash, FinishKeyHash string
+	Grant                      Grant
+	ExpiresAt                  time.Time
 }

@@ -2,7 +2,9 @@ package personalcloudlogs4datatug
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +12,7 @@ import (
 )
 
 type registryFake struct {
+	completions map[string]Completion
 	mu          sync.Mutex
 	pending     map[string]Pending
 	grants      map[string]Grant
@@ -18,7 +21,7 @@ type registryFake struct {
 }
 
 func newRegistry() *registryFake {
-	return &registryFake{pending: map[string]Pending{}, grants: map[string]Grant{}, subjects: map[string]string{}, connections: map[string]Connection{}}
+	return &registryFake{completions: map[string]Completion{}, pending: map[string]Pending{}, grants: map[string]Grant{}, subjects: map[string]string{}, connections: map[string]Connection{}}
 }
 func (r *registryFake) SavePending(_ context.Context, p Pending) error {
 	r.mu.Lock()
@@ -26,11 +29,11 @@ func (r *registryFake) SavePending(_ context.Context, p Pending) error {
 	r.pending[p.StateHash] = p
 	return nil
 }
-func (r *registryFake) ConsumePending(_ context.Context, hash, session string, now time.Time) (Pending, error) {
+func (r *registryFake) ConsumePending(_ context.Context, hash string, now time.Time) (Pending, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p, ok := r.pending[hash]
-	if !ok || p.Session != session || !p.ExpiresAt.After(now) {
+	if !ok || !p.ExpiresAt.After(now) {
 		return Pending{}, ErrUnauthorized
 	}
 	delete(r.pending, hash)
@@ -222,18 +225,24 @@ func setup(t *testing.T) (*Service, *registryFake, *oauthFake, *operationsFake, 
 	}
 	return s, registry, oauth, ops, reader
 }
-func user(uid string) Identity { return Identity{UID: uid, Session: "cookie-" + uid, Browser: true} }
+func user(uid string) Identity { return Identity{UID: uid, Browser: true} }
 func connectGrant(t *testing.T, s *Service, o *oauthFake, id Identity) GrantInfo {
 	t.Helper()
-	if _, err := s.Begin(context.Background(), id); err != nil {
+	start, err := s.Begin(context.Background(), id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := s.Complete(context.Background(), o.starts[len(o.starts)-1].State, "code", id.Session)
+	receipt, err := s.Complete(context.Background(), o.starts[len(o.starts)-1].State, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := s.Finish(context.Background(), id, receipt, start.FinishKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return g
 }
+
 func queryNow() Query { now := time.Now().UTC(); return Query{From: now.Add(-time.Hour), To: now} }
 
 const view = "projects/my-project/locations/global/buckets/_Default/views/app"
@@ -243,25 +252,35 @@ func TestPersonalCloudOAuthStatePKCEAndConcurrentOwnership(t *testing.T) {
 	ctx := context.Background()
 	a := user("a")
 	b := user("b")
-	_, _ = s.Begin(ctx, a)
-	startA := oauth.starts[0]
-	_, _ = s.Begin(ctx, b)
-	startB := oauth.starts[1]
-	if _, err := s.Complete(ctx, startA.State, "code", b.Session); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("wrong session: %v", err)
+	startA, _ := s.Begin(ctx, a)
+	authA := oauth.starts[0]
+	startB, _ := s.Begin(ctx, b)
+	authB := oauth.starts[1]
+	receiptA, err := s.Complete(ctx, authA.State, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptB, err := s.Complete(ctx, authB.State, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(registry.grants) != 0 {
+		t.Fatal("grant claimed before authenticated finish")
+	}
+	if _, err = s.Finish(ctx, b, receiptA, startA.FinishKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("cross UID: %v", err)
+	}
+	if _, err = s.Finish(ctx, a, receiptA, startB.FinishKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("wrong binding: %v", err)
 	}
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for _, pair := range []struct {
-		state string
-		id    Identity
-	}{{startA.State, a}, {startB.State, b}} {
+		receipt, key string
+		id           Identity
+	}{{receiptA, startA.FinishKey, a}, {receiptB, startB.FinishKey, b}} {
 		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := s.Complete(ctx, pair.state, "code", pair.id.Session)
-			results <- err
-		}()
+		go func() { defer wg.Done(); _, err := s.Finish(ctx, pair.id, pair.receipt, pair.key); results <- err }()
 	}
 	wg.Wait()
 	close(results)
@@ -278,19 +297,17 @@ func TestPersonalCloudOAuthStatePKCEAndConcurrentOwnership(t *testing.T) {
 	if successes != 1 || conflicts != 1 {
 		t.Fatalf("success=%d conflict=%d", successes, conflicts)
 	}
-	if _, err := s.Complete(ctx, startA.State, "code", a.Session); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("replay: %v", err)
+	if _, err = s.Complete(ctx, authA.State, "code"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("state replay", err)
+	}
+	if _, err = s.Finish(ctx, a, receiptA, startA.FinishKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("receipt replay", err)
 	}
 	if oauth.exchange.Verifier == "" || oauth.exchange.Nonce == "" || oauth.exchange.RedirectURI != s.config.RedirectURI {
 		t.Fatal("exchange binding missing")
 	}
-	for _, p := range registry.pending {
-		if p.StateHash == startA.State {
-			t.Fatal("raw state persisted")
-		}
-	}
-	if startA.Challenge == "" || startA.Challenge == oauth.exchange.Verifier {
-		t.Fatal("PKCE challenge invalid")
+	if authB.Challenge != digest(oauth.exchange.Verifier) {
+		t.Fatal("PKCE challenge mismatch")
 	}
 }
 
@@ -360,8 +377,12 @@ func TestPersonalCloudDisconnectCleanupBarrierAndRelink(t *testing.T) {
 		t.Fatalf("disconnected: %v", err)
 	}
 	b := user("b")
-	_, _ = s.Begin(ctx, b)
-	if _, err = s.Complete(ctx, oauth.starts[1].State, "code", b.Session); !errors.Is(err, ErrConflict) {
+	pendingStart, _ := s.Begin(ctx, b)
+	pendingReceipt, completeErr := s.Complete(ctx, oauth.starts[1].State, "code")
+	if completeErr != nil {
+		t.Fatal(completeErr)
+	}
+	if _, err = s.Finish(ctx, b, pendingReceipt, pendingStart.FinishKey); !errors.Is(err, ErrConflict) {
 		t.Fatalf("pending cross UID relink: %v", err)
 	}
 	ops.cleanupErr = ErrUnavailable
@@ -431,7 +452,7 @@ func TestPersonalCloudValidationAndProviderFailures(t *testing.T) {
 	ctx := context.Background()
 	oauth.identity.RefreshToken = ""
 	_, _ = s.Begin(ctx, id)
-	if _, err := s.Complete(ctx, oauth.starts[0].State, "code", id.Session); !errors.Is(err, ErrExpired) {
+	if _, err := s.Complete(ctx, oauth.starts[0].State, "code"); !errors.Is(err, ErrExpired) {
 		t.Fatal(err)
 	}
 	oauth.identity.RefreshToken = "secret"
@@ -529,6 +550,8 @@ func TestPersonalCloudCleanupRecoveryAndDisconnectDuringRead(t *testing.T) {
 // Fault injection checks fail-closed behavior when persistence, key management,
 // cancellation or an invalid host adapter violates a port contract.
 type faultyRegistry struct {
+	completionErr, purgeErr error
+	consume                 func() (Grant, error)
 	*registryFake
 	saveErr, createErr, finishErr, scanErr error
 	getGrant                               func(string, string) (Grant, error)
@@ -574,7 +597,7 @@ func TestPersonalCloudFailClosedPersistenceAndCancellation(t *testing.T) {
 	id := user("a")
 	t.Run("OAuth failures", func(t *testing.T) {
 		s, registry, oauth, _, _ := setup(t)
-		if _, err := s.Begin(ctx, Identity{UID: "a", Browser: true}); !errors.Is(err, ErrUnauthorized) {
+		if _, err := s.Begin(ctx, Identity{UID: "a", Browser: false}); !errors.Is(err, ErrUnauthorized) {
 			t.Fatal(err)
 		}
 		oauth.err = ErrDenied
@@ -587,18 +610,18 @@ func TestPersonalCloudFailClosedPersistenceAndCancellation(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.config.Registry = registry
-		if _, err := s.Complete(ctx, "invalid", "code", id.Session); !errors.Is(err, ErrInvalid) {
+		if _, err := s.Complete(ctx, "invalid", "code"); !errors.Is(err, ErrInvalid) {
 			t.Fatal(err)
 		}
 		_, _ = s.Begin(ctx, id)
 		oauth.err = ErrDenied
-		if _, err := s.Complete(ctx, oauth.starts[len(oauth.starts)-1].State, "code", id.Session); !errors.Is(err, ErrUnavailable) {
+		if _, err := s.Complete(ctx, oauth.starts[len(oauth.starts)-1].State, "code"); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(err)
 		}
 		oauth.err = nil
 		_, _ = s.Begin(ctx, id)
 		s.config.Vault = vaultFake{err: ErrUnavailable}
-		if _, err := s.Complete(ctx, oauth.starts[len(oauth.starts)-1].State, "code", id.Session); !errors.Is(err, ErrUnavailable) {
+		if _, err := s.Complete(ctx, oauth.starts[len(oauth.starts)-1].State, "code"); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(err)
 		}
 	})
@@ -713,4 +736,166 @@ func TestPersonalCloudFailClosedPersistenceAndCancellation(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func (r *registryFake) SaveCompletion(_ context.Context, c Completion) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.completions[c.ReceiptHash] = c
+	return nil
+}
+func (r *registryFake) ConsumeCompletion(_ context.Context, uid, receiptHash, keyHash string, now time.Time) (Grant, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.completions[receiptHash]
+	if !ok || c.Grant.UID != uid || c.FinishKeyHash != keyHash || !c.ExpiresAt.After(now) {
+		return Grant{}, ErrUnauthorized
+	}
+	delete(r.completions, receiptHash)
+	return c.Grant, nil
+}
+func (r *registryFake) PurgeExpired(_ context.Context, now time.Time, limit int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	for key, p := range r.pending {
+		if !p.ExpiresAt.After(now) && count < limit {
+			delete(r.pending, key)
+			count++
+		}
+	}
+	for key, c := range r.completions {
+		if !c.ExpiresAt.After(now) && count < limit {
+			delete(r.completions, key)
+			count++
+		}
+	}
+	return nil
+}
+func TestPersonalCloudReceiptExpiryAndCallbackCrashRecovery(t *testing.T) {
+	s, registry, oauth, _, _ := setup(t)
+	ctx := context.Background()
+	id := user("a")
+	start, err := s.Begin(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := s.Complete(ctx, oauth.starts[0].State, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(registry.grants) != 0 || len(registry.completions) != 1 {
+		t.Fatal("callback granted access")
+	}
+	// A new process can finish with the original browser proof after callback.
+	restarted, err := New(s.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = restarted.Finish(ctx, id, receipt, start.FinishKey); err != nil {
+		t.Fatal(err)
+	}
+	start, err = s.Begin(ctx, user("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err = s.Complete(ctx, oauth.starts[1].State, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return time.Now().Add(11 * time.Minute) }
+	if _, err = s.Finish(ctx, user("b"), receipt, start.FinishKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("expired receipt accepted", err)
+	}
+	if err = s.CleanupPending(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if len(registry.completions) != 0 {
+		t.Fatal("expired ciphertext retained")
+	}
+	if _, err = s.Finish(ctx, Identity{}, receipt, start.FinishKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal(err)
+	}
+	if _, err = s.Finish(ctx, id, "invalid", start.FinishKey); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+func (r faultyRegistry) SaveCompletion(ctx context.Context, c Completion) error {
+	if r.completionErr != nil {
+		return r.completionErr
+	}
+	return r.registryFake.SaveCompletion(ctx, c)
+}
+func (r faultyRegistry) ConsumeCompletion(ctx context.Context, uid, receipt, key string, now time.Time) (Grant, error) {
+	if r.consume != nil {
+		return r.consume()
+	}
+	return r.registryFake.ConsumeCompletion(ctx, uid, receipt, key, now)
+}
+func (r faultyRegistry) PurgeExpired(ctx context.Context, now time.Time, limit int) error {
+	if r.purgeErr != nil {
+		return r.purgeErr
+	}
+	return r.registryFake.PurgeExpired(ctx, now, limit)
+}
+func TestPersonalCloudCompletionStorageFailsClosed(t *testing.T) {
+	s, registry, oauth, _, _ := setup(t)
+	ctx := context.Background()
+	id := user("a")
+	start, err := s.Begin(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.config.Registry = faultyRegistry{registryFake: registry, completionErr: ErrUnavailable}
+	if _, err = s.Complete(ctx, oauth.starts[0].State, "code"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	if len(registry.grants) != 0 || len(registry.completions) != 0 {
+		t.Fatal("failed storage persisted authorization")
+	}
+	s.config.Registry = faultyRegistry{registryFake: registry, consume: func() (Grant, error) { return Grant{UID: "other"}, nil }}
+	if _, err = s.Finish(ctx, id, testRandomID(), start.FinishKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("foreign completion accepted", err)
+	}
+	s.config.Registry = faultyRegistry{registryFake: registry, purgeErr: ErrUnavailable}
+	if err = s.CleanupPending(ctx, 100); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+}
+
+func testRandomID() string {
+	value, err := randomID(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+type brokenEntropy struct{}
+
+func (brokenEntropy) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func TestPersonalCloudEntropyFailureFailsClosed(t *testing.T) {
+	s, _, oauth, _, _ := setup(t)
+	ctx := context.Background()
+	id := user("a")
+	s.entropy = brokenEntropy{}
+	if _, err := s.Begin(ctx, id); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	s.entropy = rand.Reader
+	_, err := s.Begin(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.entropy = brokenEntropy{}
+	if _, err = s.Complete(ctx, oauth.starts[0].State, "code"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	s.entropy = rand.Reader
+	grant := connectGrant(t, s, oauth, id)
+	s.entropy = brokenEntropy{}
+	if _, err = s.Create(ctx, id, grant.ID, "my-project", view); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
 }

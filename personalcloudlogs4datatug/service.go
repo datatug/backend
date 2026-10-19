@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"regexp"
 	"strings"
@@ -14,8 +15,9 @@ import (
 )
 
 type Service struct {
-	config Config
-	now    func() time.Time
+	config  Config
+	now     func() time.Time
+	entropy io.Reader
 }
 
 func New(config Config) (*Service, error) {
@@ -23,11 +25,28 @@ func New(config Config) (*Service, error) {
 	if err != nil || redirect.Scheme != "https" || redirect.Host == "" || redirect.User != nil || redirect.RawQuery != "" || redirect.Fragment != "" || config.OAuthProject == "" || config.Registry == nil || config.OAuth == nil || config.Vault == nil || config.Operations == nil || config.Reader == nil {
 		return nil, ErrInvalid
 	}
-	return &Service{config: config, now: time.Now}, nil
+	return &Service{config: config, now: time.Now, entropy: rand.Reader}, nil
 }
 
-func randomID() string  { return base64.RawURLEncoding.EncodeToString(randBytes()) }
-func randBytes() []byte { b := make([]byte, 32); _, _ = rand.Read(b); return b }
+func randomID(reader io.Reader) (string, error) {
+	b := make([]byte, 32)
+	if _, err := io.ReadFull(reader, b); err != nil {
+		return "", ErrUnavailable
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+func (s *Service) newIDs(count int) ([]string, error) {
+	result := make([]string, count)
+	for i := range result {
+		value, err := randomID(s.entropy)
+		if err != nil {
+			return nil, err
+		}
+		result[i] = value
+	}
+	return result, nil
+}
+
 func digest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
@@ -41,49 +60,78 @@ func browser(id Identity) error {
 
 // Begin requests separate explicit consent for openid email logging.read with
 // offline access. OAuth must use exactly this configured redirect and S256 PKCE.
-func (s *Service) Begin(ctx context.Context, id Identity) (string, error) {
+func (s *Service) Begin(ctx context.Context, id Identity) (AuthorizationStart, error) {
 	if err := browser(id); err != nil {
-		return "", err
+		return AuthorizationStart{}, err
 	}
-	if id.Session == "" {
-		return "", ErrUnauthorized
+	ids, err := s.newIDs(4)
+	if err != nil {
+		return AuthorizationStart{}, err
 	}
-	state, verifier, nonce := randomID(), randomID(), randomID()
+	state, verifier, nonce, finishKey := ids[0], ids[1], ids[2], ids[3]
 	authorizationURL, err := s.config.OAuth.AuthorizationURL(Authorization{State: state, Nonce: nonce, Challenge: digest(verifier), RedirectURI: s.config.RedirectURI})
 	if err != nil {
-		return "", ErrUnavailable
+		return AuthorizationStart{}, ErrUnavailable
 	}
-	if err = s.config.Registry.SavePending(ctx, Pending{StateHash: digest(state), UID: id.UID, Session: id.Session, Verifier: verifier, Nonce: nonce, ExpiresAt: s.now().Add(10 * time.Minute)}); err != nil {
-		return "", ErrUnavailable
+	if err = s.config.Registry.SavePending(ctx, Pending{StateHash: digest(state), UID: id.UID, FinishKeyHash: digest(finishKey), Verifier: verifier, Nonce: nonce, ExpiresAt: s.now().Add(10 * time.Minute)}); err != nil {
+		return AuthorizationStart{}, ErrUnavailable
 	}
-	return authorizationURL, nil
+	return AuthorizationStart{AuthorizationURL: authorizationURL, FinishKey: finishKey}, nil
 }
 
-// Complete accepts only the server callback's code and unpredictable one-time
-// state. Its authenticated identity comes from the stored start record. The
-// browser must present the server-set HttpOnly SameSite=Lax session cookie.
-// State is stored hashed; no request-provided UID, session or redirect is used.
-func (s *Service) Complete(ctx context.Context, state, code, session string) (GrantInfo, error) {
+// Complete consumes server-owned OAuth state and seals a short-lived completion.
+// It does NOT claim a grant. The browser must finish with verified Firebase UID
+// and the independent secret retained in its sessionStorage before redirect.
+// This works across app/API sites without depending on third-party cookies.
+func (s *Service) Complete(ctx context.Context, state, code string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
-	if len(state) != 43 || session == "" || code == "" || len(code) > 8192 {
-		return GrantInfo{}, ErrInvalid
+	if len(state) != 43 || code == "" || len(code) > 8192 {
+		return "", ErrInvalid
 	}
-	pending, err := s.config.Registry.ConsumePending(ctx, digest(state), session, s.now())
-	if err != nil || pending.UID == "" || pending.Session != session || !pending.ExpiresAt.After(s.now()) {
-		return GrantInfo{}, ErrUnauthorized
+	pending, err := s.config.Registry.ConsumePending(ctx, digest(state), s.now())
+	if err != nil || pending.UID == "" || pending.FinishKeyHash == "" || !pending.ExpiresAt.After(s.now()) {
+		return "", ErrUnauthorized
 	}
 	identity, err := s.config.OAuth.Exchange(ctx, Exchange{Code: code, Verifier: pending.Verifier, Nonce: pending.Nonce, RedirectURI: s.config.RedirectURI})
 	if err != nil {
-		return GrantInfo{}, ErrUnavailable
+		return "", ErrUnavailable
 	}
 	if identity.Subject == "" || identity.RefreshToken == "" {
-		return GrantInfo{}, ErrExpired
+		return "", ErrExpired
 	}
-	grant := Grant{ID: randomID(), UID: pending.UID, OAuthProject: s.config.OAuthProject, Subject: identity.Subject, Email: identity.Email, Generation: randomID(), State: Active, CreatedAt: s.now()}
+	ids, err := s.newIDs(3)
+	if err != nil {
+		return "", err
+	}
+	grant := Grant{ID: ids[0], UID: pending.UID, OAuthProject: s.config.OAuthProject, Subject: identity.Subject, Email: identity.Email, Generation: ids[1], State: Active, CreatedAt: s.now()}
 	grant.Ciphertext, err = s.config.Vault.Seal(ctx, grant, identity.RefreshToken)
 	if err != nil || len(grant.Ciphertext) == 0 {
-		return GrantInfo{}, ErrUnavailable
+		return "", ErrUnavailable
+	}
+	receipt := ids[2]
+	if err = s.config.Registry.SaveCompletion(ctx, Completion{ReceiptHash: digest(receipt), FinishKeyHash: pending.FinishKeyHash, Grant: grant, ExpiresAt: s.now().Add(10 * time.Minute)}); err != nil {
+		return "", ErrUnavailable
+	}
+	return receipt, nil
+}
+
+// Finish atomically consumes a receipt bound to the original Firebase UID and
+// browser secret, then claims the Google subject globally. Claim failure never
+// revokes Google tokens because another owner may currently use that subject.
+func (s *Service) Finish(ctx context.Context, id Identity, receipt, finishKey string) (GrantInfo, error) {
+	if err := browser(id); err != nil {
+		return GrantInfo{}, err
+	}
+	if len(receipt) != 43 || len(finishKey) != 43 {
+		return GrantInfo{}, ErrInvalid
+	}
+	grant, err := s.config.Registry.ConsumeCompletion(ctx, id.UID, digest(receipt), digest(finishKey), s.now())
+	if err != nil {
+		return GrantInfo{}, err
+	}
+	if grant.UID != id.UID || grant.State != Active || grant.OAuthProject != s.config.OAuthProject {
+		return GrantInfo{}, ErrUnauthorized
 	}
 	if err = s.config.Registry.ClaimGrant(ctx, grant); err != nil {
 		return GrantInfo{}, err
@@ -129,7 +177,11 @@ func (s *Service) Create(ctx context.Context, id Identity, grantID, project, vie
 	if err != nil {
 		return Connection{}, err
 	}
-	conn := Connection{ID: randomID(), GrantID: grant.ID, UID: id.UID, Generation: grant.Generation, Project: project, View: view, Active: true}
+	ids, err := s.newIDs(1)
+	if err != nil {
+		return Connection{}, err
+	}
+	conn := Connection{ID: ids[0], GrantID: grant.ID, UID: id.UID, Generation: grant.Generation, Project: project, View: view, Active: true}
 	lease, release, err := s.config.Operations.Acquire(ctx, grant, nil)
 	if err != nil {
 		return Connection{}, err
@@ -292,6 +344,9 @@ func (s *Service) Cleanup(ctx context.Context, uid, grantID string) (bool, error
 func (s *Service) CleanupPending(ctx context.Context, limit int) error {
 	if limit < 1 || limit > 100 {
 		return ErrInvalid
+	}
+	if err := s.config.Registry.PurgeExpired(ctx, s.now(), limit); err != nil {
+		return err
 	}
 	grants, err := s.config.Registry.PendingCleanup(ctx, limit)
 	if err != nil {

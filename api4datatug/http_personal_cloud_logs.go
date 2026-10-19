@@ -2,8 +2,6 @@ package api4datatug
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,7 +15,6 @@ import (
 
 const PersonalCloudLogConnectionsPath = "/v0/datatug/me/log-connections"
 const PersonalCloudLogGrantPath = "/v0/datatug/me/google-log-grants"
-const personalCloudLogCookie = "__Host-datatug-google-logs"
 
 // PersonalCloudLogVerifier must verify Firebase identity for management, rejecting
 // DataTug OAuth/CLI credentials there. Query permits the active DataTug read grant.
@@ -38,6 +35,8 @@ type PersonalCloudLogRouteOptions struct {
 }
 
 type personalCloudLogRequest struct {
+	Receipt      string `json:"receipt,omitempty"`
+	FinishKey    string `json:"finishKey,omitempty"`
 	GrantID      string `json:"grantId,omitempty"`
 	ConnectionID string `json:"connectionId,omitempty"`
 	ProjectID    string `json:"projectId,omitempty"`
@@ -51,6 +50,7 @@ type personalCloudLogRequest struct {
 func RegisterPersonalCloudLogRoutes(handle extension.HTTPHandleFunc, options PersonalCloudLogRouteOptions) {
 	handle(http.MethodPost, PersonalCloudLogGrantPath+"/oauth/start", options.handler("start", true))
 	handle(http.MethodGet, PersonalCloudLogGrantPath+"/oauth/callback", options.callback)
+	handle(http.MethodPost, PersonalCloudLogGrantPath+"/oauth/finish", options.handler("finish", true))
 	handle(http.MethodGet, PersonalCloudLogConnectionsPath, options.handler("list", true))
 	handle(http.MethodPost, PersonalCloudLogConnectionsPath, options.handler("create", true))
 	handle(http.MethodPost, PersonalCloudLogConnectionsPath+"/remove", options.handler("remove", true))
@@ -130,15 +130,9 @@ func (o PersonalCloudLogRouteOptions) handler(action string, management bool) ht
 		var result any
 		switch action {
 		case "start":
-			session := make([]byte, 32)
-			_, _ = rand.Read(session)
-			id.Session = base64.RawURLEncoding.EncodeToString(session)
-			var authorizationURL string
-			authorizationURL, err = o.Service.Begin(r.Context(), id)
-			if err == nil {
-				http.SetCookie(w, &http.Cookie{Name: personalCloudLogCookie, Value: id.Session, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 600})
-				result = map[string]string{"authorizationUrl": authorizationURL}
-			}
+			result, err = o.Service.Begin(r.Context(), id)
+		case "finish":
+			result, err = o.Service.Finish(r.Context(), id, request.Receipt, request.FinishKey)
 		case "list":
 			result, err = o.Service.List(r.Context(), id)
 		case "create":
@@ -172,7 +166,12 @@ func (o PersonalCloudLogRouteOptions) handler(action string, management bool) ht
 // can never supply a project/view/token or management payload to override state.
 func (r personalCloudLogRequest) validFor(action string) bool {
 	emptyQuery := r.Query == (logs.Query{})
+	if action != "finish" && (r.Receipt != "" || r.FinishKey != "") {
+		return false
+	}
 	switch action {
+	case "finish":
+		return r.Receipt != "" && r.FinishKey != "" && r.GrantID == "" && r.ConnectionID == "" && r.ProjectID == "" && r.LogViewID == "" && !r.Confirm && emptyQuery
 	case "start":
 		return r.GrantID == "" && r.ConnectionID == "" && r.ProjectID == "" && r.LogViewID == "" && !r.Confirm && emptyQuery
 	case "create":
@@ -195,13 +194,17 @@ func (o PersonalCloudLogRouteOptions) callback(w http.ResponseWriter, r *http.Re
 		return
 	}
 	status := "failed"
-	cookie, err := r.Cookie(personalCloudLogCookie)
-	if err == nil && r.Method == http.MethodGet && len(r.URL.Query()["state"]) == 1 && len(r.URL.Query()["code"]) == 1 {
-		_, err = o.Service.Complete(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"), cookie.Value)
+	receipt := ""
+	if r.Method == http.MethodGet && len(r.URL.Query()["state"]) == 1 && len(r.URL.Query()["code"]) == 1 {
+		var err error
+		receipt, err = o.Service.Complete(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
 		if err == nil {
-			status = "connected"
+			status = "complete"
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: personalCloudLogCookie, Value: "", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
-	http.Redirect(w, r, o.FrontendURL+"?googleLogs="+status, http.StatusSeeOther)
+	target := o.FrontendURL + "?googleLogs=" + status
+	if status == "complete" {
+		target += "&receipt=" + url.QueryEscape(receipt)
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
