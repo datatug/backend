@@ -24,7 +24,8 @@ const (
 	maxOAuthResponse  = 64 << 10
 )
 
-// OAuthConfig is supplied only by the server's dedicated Cloud Logs OAuth project.
+// OAuthConfig is supplied only by the server's trusted Cloud Logs web client,
+// configured in the shared Google Cloud project used by Sneat authentication.
 // ClientSecret must never be returned to a browser or put in a URL.
 type OAuthConfig struct {
 	ClientID, ClientSecret, RedirectURI string
@@ -180,8 +181,9 @@ func (o *OAuth) Refresh(ctx context.Context, refreshToken string) (string, time.
 	return token.AccessToken, time.Now().Add(time.Duration(token.ExpiresIn) * time.Second), nil
 }
 
-// Revoke sends a bounded provider request. Google revocation can invalidate the
-// entire isolated OAuth project grant; the caller owns cleanup and its fence.
+// Revoke sends a bounded provider request. Google can revoke this account's
+// permissions for the shared Sneat app, which may require consent again in
+// other Sneat or DataTug clients; the caller owns cleanup and its fence.
 func (o *OAuth) Revoke(ctx context.Context, refreshToken string) error {
 	if o == nil || refreshToken == "" {
 		return personalcloudlogs4datatug.ErrInvalid
