@@ -192,6 +192,44 @@ func TestSnapshotBoardDetailRejectsInvalidModelAndConflictingLayouts(t *testing.
 	}
 }
 
+func TestSnapshotBoardDetailValidatesLinkedComparisonChart(t *testing.T) {
+	const boardJSON = `{"id":"comparison","title":"Comparison","rows":[{"cards":[{"id":"countries","widget":{"name":"chart","data":{"sources":[{"id":"comparison","queryId":"country-comparison"}],"chart":{"type":"bar","categoryColumn":"country","unit":"customer records","series":[{"id":"northwind","title":"Northwind","valueColumn":"northwindCustomers"},{"id":"chinook","title":"Chinook","valueColumn":"chinookCustomers"}],"selectionId":"country"}}}},{"id":"orders","widget":{"name":"SQL","data":{"sql":{"queryId":"northwind-orders","presentationFilter":{"selectionId":"country","column":"ShipCountry"}}}}}]}]}`
+	for _, tc := range []struct {
+		name, content string
+		valid         bool
+	}{
+		{"linked chart and detail", boardJSON, true},
+		{"case alias cannot hide legacy measure", strings.Replace(boardJSON, `"series":`, `"ValueColumn":null,"series":`, 1), false},
+		{"unresolved linked selection", strings.Replace(boardJSON, `"presentationFilter":{"selectionId":"country"`, `"presentationFilter":{"selectionId":"unknown"`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newSnapshotFake(t)
+			addSnapshotFile(t, fake, "boards/comparison/board.json", tc.content)
+			snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			board, err := snapshot.Board(context.Background(), "comparison")
+			if !tc.valid {
+				if err != ErrInvalidProjectSnapshot {
+					t.Fatalf("invalid board error=%v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(board)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(encoded), `"series":[`) || !strings.Contains(string(encoded), `"presentationFilter":`) {
+				t.Fatalf("board lost chart or presentation filter: %s", encoded)
+			}
+		})
+	}
+}
+
 func TestSnapshotProjectAssetRejectsOversizedAsset(t *testing.T) {
 	fake := newSnapshotFake(t)
 	addSnapshotFile(t, fake, "boards/oversized.board.json", `{"title":"`+strings.Repeat("x", maxProjectAssetBytes)+`"}`)

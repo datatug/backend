@@ -9,7 +9,7 @@ require (
 	github.com/dal-go/dalgo v0.95.1
 	github.com/dal-go/dalgo2firestore v0.10.37
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-core v0.57.1
+	github.com/datatug/datatug-core v0.60.0
 	github.com/openvaultdb/openvaultdb-go v0.25.0
 	github.com/sneat-co/contactus/backend v0.6.1
 	github.com/sneat-co/paymentus/backend v0.56.0
@@ -77,7 +77,7 @@ require (
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/ingitdb/dalgo2ingitdb v0.6.2 // indirect
 	github.com/ingitdb/dalgo2ingitdb4github v0.2.3 // indirect
-	github.com/ingitdb/ingitdb-go/ingitdb v0.7.7 // indirect
+	github.com/ingitdb/ingitdb-go/ingitdb v0.9.1 // indirect
 	github.com/ingr-io/ingr-go v0.0.2 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
