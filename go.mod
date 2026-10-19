@@ -9,7 +9,7 @@ require (
 	github.com/dal-go/dalgo v0.95.1
 	github.com/dal-go/dalgo2firestore v0.10.37
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-core v0.60.0
+	github.com/datatug/datatug-core v0.60.1
 	github.com/openvaultdb/openvaultdb-go v0.25.0
 	github.com/sneat-co/contactus/backend v0.6.1
 	github.com/sneat-co/paymentus/backend v0.56.0
