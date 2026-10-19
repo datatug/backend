@@ -77,7 +77,7 @@ func TestRegistryFirestoreCipherAndEdgeStates(t *testing.T) {
 		t.Fatalf("restored cipher: %+v %v", got, err)
 	}
 
-	g := testGrant("edge-grant", "alice", "edge-subject")
+	g := registryTestGrant("edge-grant", "alice", "edge-subject")
 	c := testCompletion("edge-receipt", g)
 	if err := r.SaveCompletion(ctx, c); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestRegistryFirestoreCipherAndEdgeStates(t *testing.T) {
 		t.Fatalf("duplicate grant ID: %v", err)
 	}
 	// The remaining edges use a distinct active grant fixture.
-	active := testGrant("edge-active", "alice", "edge-active-subject")
+	active := registryTestGrant("edge-active", "alice", "edge-active-subject")
 	seedGrantRow(t, ctx, r, active, nil)
 	valid := logs.Connection{ID: "edge-view", UID: active.UID, GrantID: active.ID, Generation: active.Generation, Project: "project-abc", View: "projects/project-abc/locations/global/buckets/_Default/views/_AllLogs", Active: true}
 	unknown := valid
@@ -143,7 +143,7 @@ func TestRegistryFirestoreCipherAndEdgeStates(t *testing.T) {
 
 func TestRegistryActiveGrantIndexIsBounded(t *testing.T) {
 	ctx, r, _, _, _ := emulatorAdapters(t)
-	g := testGrant("index-bounded", "capped-owner", "index-bounded-subject")
+	g := registryTestGrant("index-bounded", "capped-owner", "index-bounded-subject")
 	c := testCompletion("index-bounded", g)
 	if err := r.SaveCompletion(ctx, c); err != nil {
 		t.Fatal(err)

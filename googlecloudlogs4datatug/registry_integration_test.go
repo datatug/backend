@@ -46,7 +46,7 @@ func emulatorAdapters(t *testing.T) (context.Context, *Registry, *Registry, *Ope
 	o2, _ := NewOperations(dalgo2firestore.NewDatabase("(default)", client2), revoker, nil)
 	return ctx, r1, r2, o1, o2
 }
-func testGrant(id, uid, subject string) logs.Grant {
+func registryTestGrant(id, uid, subject string) logs.Grant {
 	return logs.Grant{ID: id, UID: uid, OAuthProject: "isolated-oauth", Subject: subject, Email: "display@example.test", Generation: "gen-" + id, State: logs.Active, Ciphertext: []byte("opaque-encrypted-bytes"), CreatedAt: time.Now()}
 }
 func testCompletion(id string, g logs.Grant) logs.Completion {
@@ -65,7 +65,7 @@ func TestRegistryFirestoreAcrossClients(t *testing.T) {
 	if _, err := r1.ConsumePending(ctx, p.StateHash, now); !errors.Is(err, logs.ErrUnauthorized) {
 		t.Fatalf("replay: %v", err)
 	}
-	c := testCompletion("grant-one", testGrant("grant-one", "alice", "subject-one"))
+	c := testCompletion("grant-one", registryTestGrant("grant-one", "alice", "subject-one"))
 	if err := r1.SaveCompletion(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestRegistryFirestoreAcrossClients(t *testing.T) {
 	if _, err := r1.GetGrant(ctx, "bob", grant.ID); !errors.Is(err, logs.ErrNotFound) {
 		t.Fatalf("foreign grant: %v", err)
 	}
-	c2 := testCompletion("grant-two", testGrant("grant-two", "bob", "subject-one"))
+	c2 := testCompletion("grant-two", registryTestGrant("grant-two", "bob", "subject-one"))
 	if err = r2.SaveCompletion(ctx, c2); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestRegistryFirestoreExpiryAndConcurrentClaim(t *testing.T) {
 	now := time.Now()
 	var success atomic.Int32
 	for i := 0; i < 2; i++ {
-		c := testCompletion(fmt.Sprintf("race-%d", i), testGrant(fmt.Sprintf("race-%d", i), fmt.Sprintf("user-%d", i), "race-subject"))
+		c := testCompletion(fmt.Sprintf("race-%d", i), registryTestGrant(fmt.Sprintf("race-%d", i), fmt.Sprintf("user-%d", i), "race-subject"))
 		if err := r1.SaveCompletion(ctx, c); err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +230,7 @@ func TestCleanupPendingCursorPassesStrandedOldestGrant(t *testing.T) {
 	ctx, r1, r2, o1, o2 := emulatorAdapters(t)
 	now := time.Now()
 	for _, id := range []string{"orphan-oldest", "orphan-second", "healthy-later"} {
-		g := testGrant(id, "alice", "subject-"+id)
+		g := registryTestGrant(id, "alice", "subject-"+id)
 		c := testCompletion(id, g)
 		if err := r1.SaveCompletion(ctx, c); err != nil {
 			t.Fatal(err)

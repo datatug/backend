@@ -115,7 +115,7 @@ func TestRegistryFirestoreStorageFailures(t *testing.T) {
 	expectInjected(t, err)
 	_, err = faultyRegistry(r, "delete", pendingCollection, 1).ConsumePending(ctx, p.StateHash, now)
 	expectInjected(t, err)
-	c := testCompletion("fault-grant", testGrant("fault-grant", "alice", "fault-subject"))
+	c := testCompletion("fault-grant", registryTestGrant("fault-grant", "alice", "fault-subject"))
 	expectInjected(t, faultyRegistry(r, "insert", completionCollection, 1).SaveCompletion(ctx, c))
 	if err = r.SaveCompletion(ctx, c); err != nil {
 		t.Fatal(err)
@@ -214,7 +214,7 @@ func seedGrantRow(t *testing.T, ctx context.Context, r *Registry, g logs.Grant, 
 func TestOperationsFirestoreStorageFailures(t *testing.T) {
 	ctx, r, _, o, _ := emulatorAdapters(t)
 	for i, fault := range []struct{ method, collection string }{{"get", grantCollection}, {"get", userCollection}, {"get", operationsCollection}, {"set", operationsCollection}} {
-		g := testGrant(fmt.Sprintf("op-acquire-%d", i), "alice", fmt.Sprintf("subject-%d", i))
+		g := registryTestGrant(fmt.Sprintf("op-acquire-%d", i), "alice", fmt.Sprintf("subject-%d", i))
 		c := logs.Connection{ID: "view", UID: g.UID, GrantID: g.ID, Generation: g.Generation, Project: "project-abc", View: "projects/project-abc/locations/global/buckets/_Default/views/_AllLogs", Active: true}
 		seedGrantRow(t, ctx, r, g, &c)
 		_, _, err := faultyOperations(o, fault.method, fault.collection, 1).Acquire(ctx, g, &c)
@@ -224,7 +224,7 @@ func TestOperationsFirestoreStorageFailures(t *testing.T) {
 		method, collection string
 		nth                int
 	}{{"get", grantCollection, 1}, {"get", operationsCollection, 1}, {"set", operationsCollection, 1}, {"get", operationsCollection, 2}, {"get", operationsCollection, 3}, {"set", operationsCollection, 2}, {"get", operationsCollection, 4}, {"set", operationsCollection, 3}} {
-		g := testGrant(fmt.Sprintf("op-cleanup-%d", i), "alice", fmt.Sprintf("subject-%d", i))
+		g := registryTestGrant(fmt.Sprintf("op-cleanup-%d", i), "alice", fmt.Sprintf("subject-%d", i))
 		g.State = logs.Revoking
 		seedGrantRow(t, ctx, r, g, nil)
 		_, err := faultyOperations(o, fault.method, fault.collection, fault.nth).Cleanup(ctx, g)
@@ -275,7 +275,7 @@ func setOperation(t *testing.T, ctx context.Context, o *Operations, g logs.Grant
 }
 func TestOperationsFirestoreNegativeFences(t *testing.T) {
 	ctx, r, _, o, _ := emulatorAdapters(t)
-	active := testGrant("negative-active", "alice", "negative-active-subject")
+	active := registryTestGrant("negative-active", "alice", "negative-active-subject")
 	conn := logs.Connection{ID: "view", UID: active.UID, GrantID: active.ID, Generation: active.Generation, Project: "project-abc", View: "projects/project-abc/locations/global/buckets/_Default/views/_AllLogs", Active: true}
 	oBad := *o
 	oBad.entropy = failingEntropy{}
@@ -334,7 +334,7 @@ func TestOperationsFirestoreNegativeFences(t *testing.T) {
 	release() // release read fault leaves the lease fenced.
 	setOperation(t, ctx, o, active, func(row *operationRow) { row.Leases = nil })
 
-	revoking := testGrant("negative-revoking", "alice", "negative-revoking-subject")
+	revoking := registryTestGrant("negative-revoking", "alice", "negative-revoking-subject")
 	revoking.State = logs.Revoking
 	if _, err := o.Cleanup(ctx, revoking); !errors.Is(err, logs.ErrConflict) {
 		t.Fatalf("missing cleanup grant: %v", err)
@@ -378,7 +378,7 @@ func TestOperationsFirestoreNegativeFences(t *testing.T) {
 		{"lease-raced", func(row *operationRow) { row.Leases = map[string]time.Time{"new": time.Now().Add(time.Minute)} }, logs.ErrConflict},
 		{"other-owner-even-after-deadline", func(row *operationRow) { row.RevokingOwner = "other"; row.RevokingUntil = time.Now().Add(-time.Minute) }, logs.ErrUnavailable},
 	} {
-		g := testGrant(fmt.Sprintf("claim-race-%d", i), "alice", fmt.Sprintf("claim-subject-%d", i))
+		g := registryTestGrant(fmt.Sprintf("claim-race-%d", i), "alice", fmt.Sprintf("claim-subject-%d", i))
 		g.State = logs.Revoking
 		seedGrantRow(t, ctx, r, g, nil)
 		race := *o
@@ -388,7 +388,7 @@ func TestOperationsFirestoreNegativeFences(t *testing.T) {
 		}
 	}
 	// Provider failure is recorded as the unconfirmed terminal outcome.
-	failed := testGrant("provider-failed", "alice", "provider-failed-subject")
+	failed := registryTestGrant("provider-failed", "alice", "provider-failed-subject")
 	failed.State = logs.Revoking
 	seedGrantRow(t, ctx, r, failed, nil)
 	failing := *o
@@ -396,12 +396,12 @@ func TestOperationsFirestoreNegativeFences(t *testing.T) {
 	if confirmed, err := failing.Cleanup(ctx, failed); err != nil || confirmed {
 		t.Fatalf("provider failure outcome: %v %v", confirmed, err)
 	}
-	persistFault := testGrant("persist-read-fault", "alice", "persist-read-fault-subject")
+	persistFault := registryTestGrant("persist-read-fault", "alice", "persist-read-fault-subject")
 	persistFault.State = logs.Revoking
 	seedGrantRow(t, ctx, r, persistFault, nil)
 	_, persistErr := faultyOperations(o, "get", operationsCollection, 5).Cleanup(ctx, persistFault)
 	expectInjected(t, persistErr)
-	cancelled := testGrant("provider-cancelled", "alice", "provider-cancelled-subject")
+	cancelled := registryTestGrant("provider-cancelled", "alice", "provider-cancelled-subject")
 	cancelled.State = logs.Revoking
 	seedGrantRow(t, ctx, r, cancelled, nil)
 	cancelCtx, cancelCleanup := context.WithCancel(ctx)
@@ -411,7 +411,7 @@ func TestOperationsFirestoreNegativeFences(t *testing.T) {
 		t.Fatalf("cancelled revocation: %v", err)
 	}
 	for i, mutate := range []func(*operationRow){func(row *operationRow) { row.RevokingOwner = "other" }, func(row *operationRow) { yes := true; row.RevocationConfirmed = &yes }} {
-		g := testGrant(fmt.Sprintf("persist-race-%d", i), "alice", fmt.Sprintf("persist-subject-%d", i))
+		g := registryTestGrant(fmt.Sprintf("persist-race-%d", i), "alice", fmt.Sprintf("persist-subject-%d", i))
 		g.State = logs.Revoking
 		seedGrantRow(t, ctx, r, g, nil)
 		racing := *o
@@ -459,12 +459,12 @@ func TestRegistryFirestoreCleanupAndPurgeEdges(t *testing.T) {
 	if err := r.FinishCleanup(ctx, "missing", "generation", false); !errors.Is(err, logs.ErrNotFound) {
 		t.Fatalf("missing grant: %v", err)
 	}
-	active := testGrant("finish-active", "alice", "finish-active-subject")
+	active := registryTestGrant("finish-active", "alice", "finish-active-subject")
 	seedGrantRow(t, ctx, r, active, nil)
 	if err := r.FinishCleanup(ctx, active.ID, active.Generation, false); !errors.Is(err, logs.ErrConflict) {
 		t.Fatalf("active grant: %v", err)
 	}
-	g := testGrant("finish-revoking", "alice", "finish-revoking-subject")
+	g := registryTestGrant("finish-revoking", "alice", "finish-revoking-subject")
 	g.State = logs.Revoking
 	g.DisconnectAt = now
 	seedGrantRow(t, ctx, r, g, nil)
@@ -506,7 +506,7 @@ func TestRegistryFirestoreCleanupAndPurgeEdges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	expiredCompletion := testCompletion("expired-completion", testGrant("expired-completion", "alice", "expired-subject"))
+	expiredCompletion := testCompletion("expired-completion", registryTestGrant("expired-completion", "alice", "expired-subject"))
 	expiredCompletion.ExpiresAt = now.Add(time.Second)
 	if err := r.SaveCompletion(ctx, expiredCompletion); err != nil {
 		t.Fatal(err)
@@ -527,7 +527,7 @@ func TestRegistryFirestoreCleanupAndPurgeEdges(t *testing.T) {
 				t.Fatal(err)
 			}
 		} else {
-			c := testCompletion(id, testGrant(id, "alice", id))
+			c := testCompletion(id, registryTestGrant(id, "alice", id))
 			c.ExpiresAt = now.Add(time.Second)
 			if err := r.SaveCompletion(ctx, c); err != nil {
 				t.Fatal(err)
@@ -591,7 +591,7 @@ func (d *beforeTransactionDB) RunReadwriteTransaction(ctx context.Context, worke
 
 func TestPendingCleanupCursorFaultsAndConcurrentAdvance(t *testing.T) {
 	ctx, r, _, _, _ := emulatorAdapters(t)
-	g := testGrant("cursor-fault", "alice", "cursor-fault-subject")
+	g := registryTestGrant("cursor-fault", "alice", "cursor-fault-subject")
 	g.State, g.DisconnectAt = logs.Revoking, time.Now()
 	seedGrantRow(t, ctx, r, g, nil)
 	if err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -672,7 +672,7 @@ func (d *retryClaimDB) RunReadwriteTransaction(ctx context.Context, worker dal.R
 
 func TestCleanupTransactionRetryDoesNotReuseAbortedOwner(t *testing.T) {
 	ctx, r, _, o, _ := emulatorAdapters(t)
-	g := testGrant("retry-owner", "alice", "retry-subject")
+	g := registryTestGrant("retry-owner", "alice", "retry-subject")
 	g.State = logs.Revoking
 	seedGrantRow(t, ctx, r, g, nil)
 	called := false
@@ -688,7 +688,7 @@ func TestCleanupTransactionRetryDoesNotReuseAbortedOwner(t *testing.T) {
 
 func TestReconcileQuiescedRequiresAuthoritativeProof(t *testing.T) {
 	ctx, r, _, o, _ := emulatorAdapters(t)
-	g := testGrant("stranded-lease", "alice", "stranded-subject")
+	g := registryTestGrant("stranded-lease", "alice", "stranded-subject")
 	seedGrantRow(t, ctx, r, g, nil)
 	_, release, err := o.Acquire(ctx, g, nil)
 	if err != nil {
@@ -755,7 +755,7 @@ func TestReconcileQuiescedRejectsStaleOrFaultyState(t *testing.T) {
 	if err := recovery.ReconcileQuiesced(ctx, logs.Grant{}, evidence); !errors.Is(err, logs.ErrInvalid) {
 		t.Fatalf("invalid grant: %v", err)
 	}
-	g := testGrant("reconcile-stale", "alice", "reconcile-stale-subject")
+	g := registryTestGrant("reconcile-stale", "alice", "reconcile-stale-subject")
 	g.State = logs.Revoking
 	if err := recovery.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrConflict) {
 		t.Fatalf("missing grant: %v", err)
@@ -793,7 +793,7 @@ func TestReconcileQuiescedRejectsStaleOrFaultyState(t *testing.T) {
 
 func TestFailedReleaseRemainsFencedUntilVerifiedQuiescence(t *testing.T) {
 	ctx, r, _, o, _ := emulatorAdapters(t)
-	g := testGrant("failed-release", "alice", "failed-release-subject")
+	g := registryTestGrant("failed-release", "alice", "failed-release-subject")
 	seedGrantRow(t, ctx, r, g, nil)
 	faulty := faultyOperations(o, "set", operationsCollection, 2)
 	_, release, err := faulty.Acquire(ctx, g, nil)
@@ -832,7 +832,7 @@ func TestFailedReleaseRemainsFencedUntilVerifiedQuiescence(t *testing.T) {
 
 func TestDelayedRecoveryCannotClearFreshRevoker(t *testing.T) {
 	ctx, r, _, o, _ := emulatorAdapters(t)
-	g := testGrant("recovery-version", "alice", "recovery-version-subject")
+	g := registryTestGrant("recovery-version", "alice", "recovery-version-subject")
 	g.State = logs.Revoking
 	seedGrantRow(t, ctx, r, g, nil)
 	setOperation(t, ctx, o, g, func(row *operationRow) {
