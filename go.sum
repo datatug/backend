@@ -62,6 +62,8 @@ github.com/dal-go/dalgo2firestore v0.10.37 h1:nX+i6MSLCZd69yr0lMb1UkREUFX+lmfSl7
 github.com/dal-go/dalgo2firestore v0.10.37/go.mod h1:NKGmXNkQgp9LwOyAchr4Kq4PNjha4mILvj4V2QzBApM=
 github.com/dal-go/dalgo2http v0.4.0 h1:vtkwd8x88kP4XLEZCt7kTFa5xJfQojJWJRKBHGEBg0k=
 github.com/dal-go/dalgo2http v0.4.0/go.mod h1:9D70F2oimIPSz9r5iKki5xuepReCAMSSla9TmgmuVcs=
+github.com/dal-go/dalgo2logs v0.0.0-20261019094410-44396bc98bbc h1:QmYfoAMSS941lZ7vLKrAHpn2Sm3/bzQuGyoiW8TRD9Q=
+github.com/dal-go/dalgo2logs v0.0.0-20261019094410-44396bc98bbc/go.mod h1:xxSGb2CjdReMkWazG0xDP4hko86Szog3a+RP2BWyVLE=
 github.com/dal-go/dalgo2mysql v0.2.2 h1:RLilKnl+6FBncKQ6SThVumNifwvNX0KBn0GccZe8UdQ=
 github.com/dal-go/dalgo2mysql v0.2.2/go.mod h1:R4gD1rMSghwfw06inlSMKW/AnJGvyiQqydLIciKp+PI=
 github.com/dal-go/dalgo2postgres v0.9.1 h1:UGGEIQXTlTr/9pneyz9fSKT6x+CJhvugX/6PMBukPUc=
@@ -72,10 +74,6 @@ github.com/dal-go/dalgo2sqlite v0.2.3 h1:iev3CYdLE5F+ejnIdv9SZZmzSaaCj70E3ulrIJM
 github.com/dal-go/dalgo2sqlite v0.2.3/go.mod h1:P9k6p7FcAUVKfrrCs7y8YQRead/B5zTe8q9nFoXQPZ0=
 github.com/dal-go/record v0.1.5 h1:lkPxiJA7S2oE5tA0WUayezd+lmaiEekrEcGz/HRhzLg=
 github.com/dal-go/record v0.1.5/go.mod h1:PuoOCH74/Vf+pIVWSdrMg7OdUmlSlPgj68yJ+gM42To=
-github.com/datatug/datatug-core v0.57.1 h1:Y14OffFJoJvdu4veqDwnRYUKSU7CIr/pvnVQqeKK1Uk=
-github.com/datatug/datatug-core v0.57.1/go.mod h1:gn4oHcoeZ3A04Uu+Q7Hw4rLs30I7kUZVJ8BZO2lTNHA=
-github.com/datatug/datatug-core v0.60.0 h1:wHg0IG6iou2nyUFV0+eIu9AGY7lGfo2lZRn8zMbKfv8=
-github.com/datatug/datatug-core v0.60.0/go.mod h1:wso0YIEvVauLuZU19/Q4rn5WRWJJzuWGmpQc5U0M6D8=
 github.com/datatug/datatug-core v0.60.1 h1:e/9rbOINoI00KxGrUnuPLcF+8q0noraYJCGvLyt9kE8=
 github.com/datatug/datatug-core v0.60.1/go.mod h1:wso0YIEvVauLuZU19/Q4rn5WRWJJzuWGmpQc5U0M6D8=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
@@ -113,6 +111,8 @@ github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9 h1:au07oEsX2xN0kt
 github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9/go.mod h1:8vg3r2VgvsThLBIFL93Qb5yWzgyZWhEmBwUJWevAkK0=
 github.com/golang-sql/sqlexp v0.1.0 h1:ZCD6MBpcuOVfGVqsEmY5/4FtYiKz6tSyUv9LPEDei6A=
 github.com/golang-sql/sqlexp v0.1.0/go.mod h1:J4ad9Vo8ZCWQ2GMrC4UCQy1JpCbwU9m3EOqtpKwwwHI=
+github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da h1:oI5xCqsCo564l8iNU+DwB5epxmsaqB+rhGL0m5jtYqE=
+github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da/go.mod h1:cIg4eruTrX1D+g88fzRXU5OdNfaM+9IcxsU14FzY7Hc=
 github.com/golang/protobuf v1.5.0/go.mod h1:FsONVRAS9T7sI+LIUmWTfcYkHO4aIWwzhcaSAoJOfIk=
 github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
 github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
@@ -146,8 +146,6 @@ github.com/ingitdb/dalgo2ingitdb v0.6.2 h1:Vj36e+DXFJjCFUdED+8PgSLubPx+2UTm4VwrQ
 github.com/ingitdb/dalgo2ingitdb v0.6.2/go.mod h1:8YdPW4Z3FgwdWnoXOjvYDj5RtnivIByb0Lv4uUjYDoM=
 github.com/ingitdb/dalgo2ingitdb4github v0.2.3 h1:9cOBFdWWtUREBkbnL5hvO7fT0gYzl08hLHy3jesiIJI=
 github.com/ingitdb/dalgo2ingitdb4github v0.2.3/go.mod h1:4AJrmWiyCBI+9pwLQq1PE8EFlgNfHboXXL4C/UJ5Tlg=
-github.com/ingitdb/ingitdb-go/ingitdb v0.7.7 h1:LwQ+0ZPaN7DqsgomIcJXVYWCwcpHmNJtVSwRzIjF5+A=
-github.com/ingitdb/ingitdb-go/ingitdb v0.7.7/go.mod h1:p0dD9yIhTKG86CedtvJCoasv4Nf4AKei9KQUy45agdI=
 github.com/ingitdb/ingitdb-go/ingitdb v0.9.1 h1:CrGmOpqf8M60bQrYzVUvygtLnNCMUPjPSjYFJB5efAY=
 github.com/ingitdb/ingitdb-go/ingitdb v0.9.1/go.mod h1:p0dD9yIhTKG86CedtvJCoasv4Nf4AKei9KQUy45agdI=
 github.com/ingr-io/ingr-go v0.0.2 h1:2AfFllqzCe2dCNtxIUo306oYzaZr//YzrVOHd0C73nI=
@@ -174,8 +172,8 @@ github.com/mschoch/smat v0.2.0 h1:8imxQsjDm8yFEAVBe7azKmKSgzSkZXDuKkSq9374khM=
 github.com/mschoch/smat v0.2.0/go.mod h1:kc9mz7DoBKqDyiRL7VZN8KvXQMWeTaVnttLRXOlotKw=
 github.com/ncruces/go-strftime v1.0.0 h1:HMFp8mLCTPp341M/ZnA4qaf7ZlsbTc+miZjCLOFAw7w=
 github.com/ncruces/go-strftime v1.0.0/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
-github.com/openvaultdb/openvaultdb-go v0.25.0 h1:+Jg2vi1MsKVsngHNR7Oi5zh11W1lrtC8LQ+XJUnKssM=
-github.com/openvaultdb/openvaultdb-go v0.25.0/go.mod h1:mlj+iBhTQi4WOmuiUsuTQz/S497HKBsFx1BqWdLSZxU=
+github.com/openvaultdb/openvaultdb-go v0.25.8-0.20261019044937-64e07ec41c4b h1:L0b0HcKqa+1MWIh//nFong0g0wogssf63+YSaE5Hzv4=
+github.com/openvaultdb/openvaultdb-go v0.25.8-0.20261019044937-64e07ec41c4b/go.mod h1:mlj+iBhTQi4WOmuiUsuTQz/S497HKBsFx1BqWdLSZxU=
 github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
 github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
@@ -247,6 +245,8 @@ github.com/strongo/validation v0.0.16/go.mod h1:phG1QvHTDI46BtsJodTvTOWIHfw1cZlB
 github.com/tuigoff/tuigoff v0.8.0 h1:XZgXi5s5A9H9WK6yFcilSNa5Txel5hM1kv6idK+3EHg=
 github.com/tuigoff/tuigoff v0.8.0/go.mod h1:LJaZzBq+VLMspcisfUrhXoHjoC9/g7b6FwNUPbpDz7c=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
+go.opencensus.io v0.24.0 h1:y73uSU6J157QMP2kn2r30vwW1A2W2WFwSCGnAVxeaD0=
+go.opencensus.io v0.24.0/go.mod h1:vNK8G9p7aAivkbmorf4v+7Hgx+Zs0yY+0fOtgBfjQKo=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
 go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
 go.opentelemetry.io/contrib/detectors/gcp v1.44.0 h1:NmLfL734pJhM0JKaYd2Y28+nY9dPRWYAAbxhRCrKXPw=
