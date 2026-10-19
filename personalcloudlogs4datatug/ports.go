@@ -42,10 +42,40 @@ type Identity struct {
 type Pending struct {
 	StateHash, UID, FinishKeyHash, Verifier, Nonce string
 	ExpiresAt                                      time.Time
+	ActivationEpoch                                uint64
 }
 
-// Grant is server-only. Ciphertext must be envelope encrypted under a managed key
-// with UID, ID and Generation authenticated as associated data. Never serialize
+// ActivationStatus describes the private per-user OAuth activation fence.
+// Epoch zero is always uninitialized and paused, including legacy rows.
+type ActivationStatus struct {
+	Initialized bool   `json:"initialized"`
+	Paused      bool   `json:"paused"`
+	Epoch       uint64 `json:"epoch"`
+}
+
+// ActivationReconciliation reports durable registry state only. Provider
+// revocation is not attested by this result.
+type ActivationReconciliation struct {
+	Status               ActivationStatus `json:"status"`
+	ActiveGrants         int              `json:"activeGrants"`
+	RevokingGrants       int              `json:"revokingGrants"`
+	PendingRemaining     bool             `json:"pendingRemaining"`
+	CompletionsRemaining bool             `json:"completionsRemaining"`
+	DurableReconciled    bool             `json:"durableReconciled"`
+}
+
+// ActivationLifecycle is the server-only pause/resume and bounded
+// reconciliation seam. It is separate from Registry so ordinary registry
+// fakes and adapters do not need lifecycle controls.
+type ActivationLifecycle interface {
+	Status(context.Context, string) (ActivationStatus, error)
+	Pause(context.Context, string, uint64) (ActivationStatus, error)
+	Resume(context.Context, string, uint64) (ActivationStatus, error)
+	Reconcile(context.Context, string, uint64, int) (ActivationReconciliation, error)
+}
+
+// Grant is server-only. Ciphertext must be encrypted under a managed key with
+// UID, ID and Generation authenticated as associated data. Never serialize
 // into API responses. Server-only encrypted persistence may serialize this record.
 type Grant struct {
 	RevocationConfirmed                                      *bool
@@ -214,4 +244,5 @@ type Completion struct {
 	ReceiptHash, FinishKeyHash string
 	Grant                      Grant
 	ExpiresAt                  time.Time
+	ActivationEpoch            uint64
 }

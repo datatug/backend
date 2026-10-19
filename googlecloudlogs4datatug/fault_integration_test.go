@@ -198,10 +198,20 @@ func TestRegistryFirestoreStorageFailures(t *testing.T) {
 func seedGrantRow(t *testing.T, ctx context.Context, r *Registry, g logs.Grant, connection *logs.Connection) {
 	t.Helper()
 	err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		u, _, err := get[userRow](ctx, tx, userCollection, userID(g.UID))
+		if err != nil {
+			return err
+		}
 		if err := put(ctx, tx, grantCollection, grantID(g.ID), fromGrant(g)); err != nil {
 			return err
 		}
-		u := userRow{GrantIDs: []string{g.ID}, Connections: map[string]connectionRow{}}
+		if u.ActivationEpoch == 0 {
+			u.ActivationEpoch = 2
+		}
+		if u.Connections == nil {
+			u.Connections = map[string]connectionRow{}
+		}
+		u.GrantIDs = append(u.GrantIDs, g.ID)
 		if connection != nil {
 			u.Connections[connection.ID] = fromConnection(*connection)
 		}

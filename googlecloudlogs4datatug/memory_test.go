@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -43,6 +47,80 @@ func (d *memoryDB) Get(_ context.Context, row record.Record) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return readMemory(d.rows, row)
+}
+func (d *memoryDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
+	structured, ok := query.(dal.StructuredQuery)
+	if !ok {
+		return nil, fmt.Errorf("unsupported memory query %T", query)
+	}
+	collection := structured.From().Base().(dal.CollectionRef).Name()
+	comparison, ok := structured.Where().(dal.Comparison)
+	if !ok {
+		return nil, fmt.Errorf("unsupported memory where clause %T", structured.Where())
+	}
+	field := comparison.Left.(dal.FieldRef).Name()
+	value := comparison.Right.(dal.Constant).Value
+	prototype := structured.IntoRecord()
+	dataType := reflect.TypeOf(prototype.Data())
+	if dataType.Kind() != reflect.Pointer {
+		return nil, fmt.Errorf("memory query target must be pointer, got %s", dataType)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	keys := make([]string, 0)
+	for key := range d.rows {
+		if strings.HasPrefix(key, collection+"/") {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	results := make([]record.Record, 0, structured.Limit())
+	for _, storedKey := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		data := reflect.New(dataType.Elem())
+		if err := json.Unmarshal(d.rows[storedKey], data.Interface()); err != nil {
+			return nil, err
+		}
+		fieldValue, found := memoryFieldValue(data.Elem(), field)
+		if !found || comparison.Operator != dal.Equal || !reflect.DeepEqual(fieldValue.Interface(), value) {
+			continue
+		}
+		id := strings.TrimPrefix(storedKey, collection+"/")
+		results = append(results, record.NewRecordWithData(record.NewKeyWithID(collection, id), data.Interface()))
+		if structured.Limit() > 0 && len(results) >= structured.Limit() {
+			break
+		}
+	}
+	return dal.NewRecordsReader(results), nil
+}
+
+func memoryFieldValue(value reflect.Value, path string) (reflect.Value, bool) {
+	for _, part := range strings.Split(path, ".") {
+		if value.Kind() == reflect.Pointer {
+			if value.IsNil() {
+				return reflect.Value{}, false
+			}
+			value = value.Elem()
+		}
+		if value.Kind() != reflect.Struct {
+			return reflect.Value{}, false
+		}
+		var found reflect.Value
+		typeOfValue := value.Type()
+		for i := 0; i < value.NumField(); i++ {
+			if strings.EqualFold(typeOfValue.Field(i).Name, part) {
+				found = value.Field(i)
+				break
+			}
+		}
+		if !found.IsValid() {
+			return reflect.Value{}, false
+		}
+		value = found
+	}
+	return value, true
 }
 func readMemory(rows map[string][]byte, row record.Record) error {
 	bytes, exists := rows[row.Key().String()]
@@ -92,6 +170,9 @@ func memoryAdapters(t *testing.T) (*Registry, *Registry, *Operations, *Operation
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := context.Background()
+	openActivationForTest(t, ctx, r1, "alice")
+	openActivationForTest(t, ctx, r1, "bob")
 	return r1, r2, o1, o2
 }
 
@@ -110,7 +191,7 @@ func TestMemoryAdapterLifecycleAndFences(t *testing.T) {
 		t.Fatalf("replay: %v", err)
 	}
 	g := logs.Grant{ID: "memory-grant", UID: "alice", OAuthProject: "isolated-oauth", Subject: "subject", Generation: "generation", State: logs.Active, Ciphertext: []byte("sealed"), CreatedAt: now}
-	c := logs.Completion{ReceiptHash: serviceHash("memory-receipt"), FinishKeyHash: p.FinishKeyHash, Grant: g, ExpiresAt: now.Add(time.Minute)}
+	c := logs.Completion{ReceiptHash: serviceHash("memory-receipt"), FinishKeyHash: p.FinishKeyHash, Grant: g, ExpiresAt: now.Add(time.Minute), ActivationEpoch: 2}
 	if err := r1.SaveCompletion(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +209,7 @@ func TestMemoryAdapterLifecycleAndFences(t *testing.T) {
 	}
 	foreign := g
 	foreign.ID, foreign.UID = "foreign-grant", "bob"
-	conflict := logs.Completion{ReceiptHash: serviceHash("foreign-receipt"), FinishKeyHash: serviceHash("foreign-finish"), Grant: foreign, ExpiresAt: now.Add(time.Minute)}
+	conflict := logs.Completion{ReceiptHash: serviceHash("foreign-receipt"), FinishKeyHash: serviceHash("foreign-finish"), Grant: foreign, ExpiresAt: now.Add(time.Minute), ActivationEpoch: 2}
 	if err := r1.SaveCompletion(ctx, conflict); err != nil {
 		t.Fatal(err)
 	}
