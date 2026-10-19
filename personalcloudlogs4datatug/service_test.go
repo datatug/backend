@@ -39,17 +39,7 @@ func (r *registryFake) ConsumePending(_ context.Context, hash string, now time.T
 	delete(r.pending, hash)
 	return p, nil
 }
-func (r *registryFake) ClaimGrant(_ context.Context, g Grant) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := g.OAuthProject + "/" + g.Subject
-	if r.subjects[key] != "" {
-		return ErrConflict
-	}
-	r.subjects[key] = g.ID
-	r.grants[g.ID] = g
-	return nil
-}
+
 func (r *registryFake) GetGrant(_ context.Context, uid, id string) (Grant, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -65,7 +55,7 @@ func (r *registryFake) List(_ context.Context, uid string) (Listing, error) {
 	result := Listing{Grants: []GrantInfo{}, Connections: []Connection{}}
 	for _, g := range r.grants {
 		if g.UID == uid {
-			result.Grants = append(result.Grants, GrantInfo{ID: g.ID, Email: g.Email, State: g.State})
+			result.Grants = append(result.Grants, g.Info())
 		}
 	}
 	for _, c := range r.connections {
@@ -126,7 +116,7 @@ func (r *registryFake) BeginDisconnect(_ context.Context, uid, id string, now ti
 	}
 	return g, nil
 }
-func (r *registryFake) FinishCleanup(_ context.Context, id, generation string) error {
+func (r *registryFake) FinishCleanup(_ context.Context, id, generation string, confirmed bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	g := r.grants[id]
@@ -134,6 +124,7 @@ func (r *registryFake) FinishCleanup(_ context.Context, id, generation string) e
 		return ErrConflict
 	}
 	g.State = Retired
+	g.RevocationConfirmed = &confirmed
 	g.Ciphertext = nil
 	r.grants[id] = g
 	delete(r.subjects, g.OAuthProject+"/"+g.Subject)
@@ -300,7 +291,7 @@ func TestPersonalCloudOAuthStatePKCEAndConcurrentOwnership(t *testing.T) {
 	if _, err = s.Complete(ctx, authA.State, "code"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("state replay", err)
 	}
-	if _, err = s.Finish(ctx, a, receiptA, startA.FinishKey); !errors.Is(err, ErrUnauthorized) {
+	if _, err = s.Finish(ctx, a, receiptA, startA.FinishKey); !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrConflict) {
 		t.Fatal("receipt replay", err)
 	}
 	if oauth.exchange.Verifier == "" || oauth.exchange.Nonce == "" || oauth.exchange.RedirectURI != s.config.RedirectURI {
@@ -414,7 +405,7 @@ func TestPersonalCloudDisconnectCleanupBarrierAndRelink(t *testing.T) {
 	if _, err = s.Cleanup(ctx, id.UID, grant.ID); !errors.Is(err, ErrConflict) {
 		t.Fatal("old job cleanup accepted")
 	}
-	if err = registry.FinishCleanup(ctx, grant.ID, g.Generation); !errors.Is(err, ErrConflict) {
+	if err = registry.FinishCleanup(ctx, grant.ID, g.Generation, true); !errors.Is(err, ErrConflict) {
 		t.Fatal("old finalize accepted")
 	}
 }
@@ -576,11 +567,11 @@ func (r faultyRegistry) GetGrant(ctx context.Context, uid, id string) (Grant, er
 	}
 	return r.registryFake.GetGrant(ctx, uid, id)
 }
-func (r faultyRegistry) FinishCleanup(ctx context.Context, id, generation string) error {
+func (r faultyRegistry) FinishCleanup(ctx context.Context, id, generation string, confirmed bool) error {
 	if r.finishErr != nil {
 		return r.finishErr
 	}
-	return r.registryFake.FinishCleanup(ctx, id, generation)
+	return r.registryFake.FinishCleanup(ctx, id, generation, confirmed)
 }
 func (r faultyRegistry) PendingCleanup(ctx context.Context, limit int) ([]Grant, error) {
 	if r.scanErr != nil {
@@ -744,16 +735,31 @@ func (r *registryFake) SaveCompletion(_ context.Context, c Completion) error {
 	r.completions[c.ReceiptHash] = c
 	return nil
 }
-func (r *registryFake) ConsumeCompletion(_ context.Context, uid, receiptHash, keyHash string, now time.Time) (Grant, error) {
+func (r *registryFake) ActivateCompletion(_ context.Context, uid, receiptHash, keyHash, project string, now time.Time) (Grant, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c, ok := r.completions[receiptHash]
-	if !ok || c.Grant.UID != uid || c.FinishKeyHash != keyHash || !c.ExpiresAt.After(now) {
+	if !ok || c.Grant.UID != uid || c.FinishKeyHash != keyHash || c.Grant.OAuthProject != project || c.Grant.State != Active || !c.ExpiresAt.After(now) {
 		return Grant{}, ErrUnauthorized
 	}
+	key := c.Grant.OAuthProject + "/" + c.Grant.Subject
+	if r.subjects[key] != "" {
+		return Grant{}, ErrConflict
+	}
+	g := c.Grant
+	var latest time.Time
+	for _, old := range r.grants {
+		if old.OAuthProject == g.OAuthProject && old.Subject == g.Subject && old.State == Retired && old.DisconnectAt.After(latest) {
+			latest = old.DisconnectAt
+			g.PreviousRevocationUnconfirmed = old.RevocationConfirmed != nil && !*old.RevocationConfirmed
+		}
+	}
+	r.subjects[key] = g.ID
+	r.grants[g.ID] = g
 	delete(r.completions, receiptHash)
-	return c.Grant, nil
+	return g, nil
 }
+
 func (r *registryFake) PurgeExpired(_ context.Context, now time.Time, limit int) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -827,11 +833,11 @@ func (r faultyRegistry) SaveCompletion(ctx context.Context, c Completion) error 
 	}
 	return r.registryFake.SaveCompletion(ctx, c)
 }
-func (r faultyRegistry) ConsumeCompletion(ctx context.Context, uid, receipt, key string, now time.Time) (Grant, error) {
+func (r faultyRegistry) ActivateCompletion(ctx context.Context, uid, receipt, key, project string, now time.Time) (Grant, error) {
 	if r.consume != nil {
 		return r.consume()
 	}
-	return r.registryFake.ConsumeCompletion(ctx, uid, receipt, key, now)
+	return r.registryFake.ActivateCompletion(ctx, uid, receipt, key, project, now)
 }
 func (r faultyRegistry) PurgeExpired(ctx context.Context, now time.Time, limit int) error {
 	if r.purgeErr != nil {
@@ -897,5 +903,157 @@ func TestPersonalCloudEntropyFailureFailsClosed(t *testing.T) {
 	s.entropy = brokenEntropy{}
 	if _, err = s.Create(ctx, id, grant.ID, "my-project", view); !errors.Is(err, ErrUnavailable) {
 		t.Fatal(err)
+	}
+}
+
+func TestPersonalCloudAtomicActivationPreservesCredentialAcrossFailure(t *testing.T) {
+	s, registry, oauth, _, _ := setup(t)
+	ctx := context.Background()
+	id := user("a")
+	start, err := s.Begin(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := s.Complete(ctx, oauth.starts[0].State, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A failed persistence transaction must not delete the only sealed refresh
+	// credential. A fresh process retries the same receipt and browser proof.
+	s.config.Registry = faultyRegistry{registryFake: registry, consume: func() (Grant, error) { return Grant{}, ErrUnavailable }}
+	if _, err = s.Finish(ctx, id, receipt, start.FinishKey); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	pending, ok := registry.completions[digest(receipt)]
+	if !ok || len(pending.Grant.Ciphertext) == 0 || len(registry.grants) != 0 || len(registry.subjects) != 0 {
+		t.Fatal("aborted activation lost credential or reserved subject")
+	}
+	config := s.config
+	config.Registry = registry
+	restarted, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = restarted.Finish(ctx, id, receipt, start.FinishKey); err != nil {
+		t.Fatal("retry failed", err)
+	}
+	// Model a committed transaction whose HTTP response was lost: replay cannot
+	// activate twice, while List lets the same owner discover the durable grant.
+	if _, err = restarted.Finish(ctx, id, receipt, start.FinishKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("receipt replay accepted", err)
+	}
+	listing, err := restarted.List(ctx, id)
+	if err != nil || len(listing.Grants) != 1 {
+		t.Fatal("committed activation undiscoverable", err)
+	}
+	grant, err := registry.GetGrant(ctx, id.UID, listing.Grants[0].ID)
+	if err != nil || len(grant.Ciphertext) == 0 {
+		t.Fatal("committed credential lost", err)
+	}
+	if len(registry.completions) != 0 || len(registry.subjects) != 1 {
+		t.Fatal("activation not atomic")
+	}
+	// A duplicate subject conflict also leaves the sealed completion available
+	// until the existing owner releases it or the completion expires.
+	next, err := s.Begin(ctx, user("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextReceipt, err := s.Complete(ctx, oauth.starts[1].State, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = restarted.Finish(ctx, user("b"), nextReceipt, next.FinishKey); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, ok = registry.completions[digest(nextReceipt)]; !ok {
+		t.Fatal("conflict consumed completion")
+	}
+}
+
+func TestPersonalCloudRevocationOutcomeSurvivesRetirementAndReconnect(t *testing.T) {
+	s, registry, oauth, ops, _ := setup(t)
+	ctx := context.Background()
+	id := user("a")
+	grant := connectGrant(t, s, oauth, id)
+	if err := s.Disconnect(ctx, id, grant.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	ops.confirmed = false
+	if _, err := s.Cleanup(ctx, id.UID, grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	listing, err := s.List(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := listing.Grants[0]
+	if retired.State != Retired || retired.RevocationConfirmed == nil || *retired.RevocationConfirmed {
+		t.Fatal("unconfirmed terminal outcome forgotten")
+	}
+	old, _ := registry.GetGrant(ctx, id.UID, grant.ID)
+	if len(old.Ciphertext) != 0 {
+		t.Fatal("terminal audit retained credential")
+	}
+	fresh := connectGrant(t, s, oauth, user("b"))
+	if !fresh.PreviousRevocationUnconfirmed {
+		t.Fatal("finish omitted previous revocation warning")
+	}
+	listing, err = s.List(ctx, user("b"))
+	if err != nil || !listing.Grants[0].PreviousRevocationUnconfirmed {
+		t.Fatal("reload omitted warning", err)
+	}
+	// A later confirmed provider revocation supersedes the old warning for the
+	// next fresh consent, rather than making unconfirmed state permanent.
+	if err = s.Disconnect(ctx, user("b"), fresh.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	ops.confirmed = true
+	if _, err = s.Cleanup(ctx, "b", fresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	latest := connectGrant(t, s, oauth, user("c"))
+	if latest.PreviousRevocationUnconfirmed {
+		t.Fatal("latest confirmed outcome ignored")
+	}
+}
+
+func TestPersonalCloudUnexpiredConflictReceiptRetriesOnlyAfterCleanup(t *testing.T) {
+	s, registry, oauth, ops, _ := setup(t)
+	ctx := context.Background()
+	owner := user("a")
+	old := connectGrant(t, s, oauth, owner)
+	next := user("b")
+	start, err := s.Begin(ctx, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := s.Complete(ctx, oauth.starts[1].State, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"active", "revoking"} {
+		if phase == "revoking" {
+			if err = s.Disconnect(ctx, owner, old.ID, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err = s.Finish(ctx, next, receipt, start.FinishKey); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s owner taken over: %v", phase, err)
+		}
+		if _, ok := registry.completions[digest(receipt)]; !ok {
+			t.Fatal("conflict lost sealed completion")
+		}
+	}
+	ops.confirmed = false
+	if _, err = s.Cleanup(ctx, owner.UID, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Finish(ctx, owner, receipt, start.FinishKey); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("UID binding changed after cleanup", err)
+	}
+	grant, err := s.Finish(ctx, next, receipt, start.FinishKey)
+	if err != nil || !grant.PreviousRevocationUnconfirmed {
+		t.Fatalf("bounded retry after cleanup: %#v %v", grant, err)
 	}
 }

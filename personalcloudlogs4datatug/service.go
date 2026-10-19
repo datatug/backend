@@ -116,8 +116,8 @@ func (s *Service) Complete(ctx context.Context, state, code string) (string, err
 	return receipt, nil
 }
 
-// Finish atomically consumes a receipt bound to the original Firebase UID and
-// browser secret, then claims the Google subject globally. Claim failure never
+// Finish atomically activates a sealed completion and claims its Google subject
+// with the original Firebase UID and browser proof. Transaction failure never
 // revokes Google tokens because another owner may currently use that subject.
 func (s *Service) Finish(ctx context.Context, id Identity, receipt, finishKey string) (GrantInfo, error) {
 	if err := browser(id); err != nil {
@@ -126,17 +126,14 @@ func (s *Service) Finish(ctx context.Context, id Identity, receipt, finishKey st
 	if len(receipt) != 43 || len(finishKey) != 43 {
 		return GrantInfo{}, ErrInvalid
 	}
-	grant, err := s.config.Registry.ConsumeCompletion(ctx, id.UID, digest(receipt), digest(finishKey), s.now())
+	grant, err := s.config.Registry.ActivateCompletion(ctx, id.UID, digest(receipt), digest(finishKey), s.config.OAuthProject, s.now())
 	if err != nil {
 		return GrantInfo{}, err
 	}
 	if grant.UID != id.UID || grant.State != Active || grant.OAuthProject != s.config.OAuthProject {
 		return GrantInfo{}, ErrUnauthorized
 	}
-	if err = s.config.Registry.ClaimGrant(ctx, grant); err != nil {
-		return GrantInfo{}, err
-	}
-	return GrantInfo{ID: grant.ID, Email: grant.Email, State: grant.State}, nil
+	return grant.Info(), nil
 }
 
 var viewPattern = regexp.MustCompile(`^projects/([a-z][a-z0-9-]{4,28}[a-z0-9])/locations/([a-zA-Z0-9_-]+)/buckets/([a-zA-Z0-9_.-]+)/views/([a-zA-Z0-9_.-]+)$`)
@@ -333,7 +330,7 @@ func (s *Service) Cleanup(ctx context.Context, uid, grantID string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	if err = s.config.Registry.FinishCleanup(ctx, grant.ID, grant.Generation); err != nil {
+	if err = s.config.Registry.FinishCleanup(ctx, grant.ID, grant.Generation, confirmed); err != nil {
 		return false, err
 	}
 	return confirmed, nil
@@ -365,4 +362,10 @@ func (s *Service) CleanupPending(ctx context.Context, limit int) error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// Info returns only browser-safe grant metadata, including durable revocation
+// warnings. Tokens, owner UID, Google subject and generation are never exposed.
+func (g Grant) Info() GrantInfo {
+	return GrantInfo{ID: g.ID, Email: g.Email, State: g.State, RevocationConfirmed: g.RevocationConfirmed, PreviousRevocationUnconfirmed: g.PreviousRevocationUnconfirmed}
 }

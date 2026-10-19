@@ -45,10 +45,7 @@ func (r *personalRegistryFake) ConsumePending(_ context.Context, hash string, no
 	r.consumed = true
 	return r.pending, nil
 }
-func (r *personalRegistryFake) ClaimGrant(_ context.Context, g logs.Grant) error {
-	r.grant = g
-	return nil
-}
+
 func (r *personalRegistryFake) List(_ context.Context, _ string) (logs.Listing, error) {
 	return logs.Listing{Grants: []logs.GrantInfo{}, Connections: []logs.Connection{}}, nil
 }
@@ -258,12 +255,13 @@ func (r *personalRegistryFake) SaveCompletion(_ context.Context, c logs.Completi
 	r.completion = c
 	return nil
 }
-func (r *personalRegistryFake) ConsumeCompletion(_ context.Context, uid, receipt, key string, now time.Time) (logs.Grant, error) {
+func (r *personalRegistryFake) ActivateCompletion(_ context.Context, uid, receipt, key, project string, now time.Time) (logs.Grant, error) {
 	c := r.completion
-	if c.ReceiptHash != receipt || c.FinishKeyHash != key || c.Grant.UID != uid || !c.ExpiresAt.After(now) {
+	if c.ReceiptHash != receipt || c.FinishKeyHash != key || c.Grant.UID != uid || c.Grant.OAuthProject != project || c.Grant.State != logs.Active || !c.ExpiresAt.After(now) {
 		return logs.Grant{}, logs.ErrUnauthorized
 	}
 	r.completion = logs.Completion{}
+	r.grant = c.Grant
 	return c.Grant, nil
 }
 

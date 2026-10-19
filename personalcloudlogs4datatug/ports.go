@@ -48,15 +48,19 @@ type Pending struct {
 // with UID, ID and Generation authenticated as associated data. Never serialize
 // into API responses. Server-only encrypted persistence may serialize this record.
 type Grant struct {
+	RevocationConfirmed                                      *bool
+	PreviousRevocationUnconfirmed                            bool
 	ID, UID, OAuthProject, Subject, Email, Generation, State string
 	Ciphertext                                               []byte
 	CreatedAt, DisconnectAt                                  time.Time
 }
 
 type GrantInfo struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
-	State string `json:"state"`
+	RevocationConfirmed           *bool  `json:"revocationConfirmed,omitempty"`
+	PreviousRevocationUnconfirmed bool   `json:"previousRevocationUnconfirmed,omitempty"`
+	ID                            string `json:"id"`
+	Email                         string `json:"email"`
+	State                         string `json:"state"`
 }
 
 type Connection struct {
@@ -74,14 +78,17 @@ type Listing struct {
 	Connections []Connection `json:"connections"`
 }
 
-// Registry operations are serializable and server-only. ClaimGrant atomically
+// Registry operations are serializable and server-only. ActivateCompletion atomically
 // reserves (OAuthProject, Subject) globally, including revoking grants, and must
 // return ErrConflict without disclosing another UID. No timeout takeover exists.
 // All owner checks return ErrNotFound for absent OR foreign records. Every write
 // checks current generation; CreateConnection also checks the grant is active.
 // BeginDisconnect atomically disables the grant and all children before returning.
 // FinishCleanup releases subject ownership only after the host cleanup barrier;
-// it destroys Ciphertext and leaves a credential-free terminal audit record.
+// it destroys Ciphertext and persists the confirmed/unconfirmed revocation outcome
+// in a credential-free terminal audit record. Preserve this outcome by subject
+// after releasing its active reservation; a later activation must carry the last
+// terminal outcome into PreviousRevocationUnconfirmed on the new grant.
 // No method accepts log payloads, query filters, business IDs or query results.
 type Registry interface {
 	SavePending(context.Context, Pending) error
@@ -89,20 +96,26 @@ type Registry interface {
 	// browser binding come only from the authenticated start request.
 	ConsumePending(context.Context, string, time.Time) (Pending, error)
 	SaveCompletion(context.Context, Completion) error
-	// ConsumeCompletion checks UID, receipt hash, finish-key hash and expiry before
-	// removing the sealed pending grant once. Wrong callers must not consume it.
-	ConsumeCompletion(context.Context, string, string, string, time.Time) (Grant, error)
+	// ActivateCompletion is ONE transaction: validate UID, receipt/finish-key hash,
+	// OAuth project, active state and expiry; reserve the global subject; insert
+	// the active grant; then consume the completion. An abort, conflict or wrong
+	// caller MUST leave the completion intact for retry or expiration cleanup.
+	// A still-unexpired completion may retry after the previous owner explicitly
+	// disconnects and finishes cleanup; original UID and browser binding remain
+	// mandatory. It cannot take over an active or revoking reservation.
+	// A committed activation with a lost response remains discoverable via List.
+	// A previously consumed receipt returns ErrUnauthorized and cannot re-claim.
+	ActivateCompletion(context.Context, string, string, string, string, time.Time) (Grant, error)
 	// PurgeExpired destroys expired pending states and sealed completions in a
 	// bounded batch. The durable host recovery worker invokes this repeatedly.
 	PurgeExpired(context.Context, time.Time, int) error
-	ClaimGrant(context.Context, Grant) error
 	GetGrant(context.Context, string, string) (Grant, error)
 	List(context.Context, string) (Listing, error)
 	GetConnection(context.Context, string, string) (Connection, error)
 	CreateConnection(context.Context, Connection) error
 	RemoveConnection(context.Context, string, string) error
 	BeginDisconnect(context.Context, string, string, time.Time) (Grant, error)
-	FinishCleanup(context.Context, string, string) error
+	FinishCleanup(context.Context, string, string, bool) error
 	// PendingCleanup returns at most limit revoking records in oldest-first order.
 	PendingCleanup(context.Context, int) ([]Grant, error)
 }
@@ -129,6 +142,8 @@ type Vault interface {
 // attempts provider revocation under a finite retry deadline and destroys ALL
 // stored/cached credentials. It returns nil only after this barrier completes;
 // provider-unconfirmed is an explicit terminal outcome, never an early unlock.
+// Persist the cleanup outcome by generation before returning; retries after a
+// failed FinishCleanup must return that same outcome even after token destruction.
 // Never release the global subject reservation while an old job can run.
 type Operations interface {
 	Acquire(context.Context, Grant, *Connection) (context.Context, func(), error)
