@@ -50,12 +50,12 @@ func testGrant(id, uid, subject string) logs.Grant {
 	return logs.Grant{ID: id, UID: uid, OAuthProject: "isolated-oauth", Subject: subject, Email: "display@example.test", Generation: "gen-" + id, State: logs.Active, Ciphertext: []byte("opaque-encrypted-bytes"), CreatedAt: time.Now()}
 }
 func testCompletion(id string, g logs.Grant) logs.Completion {
-	return logs.Completion{ReceiptHash: digest("receipt", id), FinishKeyHash: digest("key", id), Grant: g, ExpiresAt: time.Now().Add(time.Minute)}
+	return logs.Completion{ReceiptHash: serviceHash("receipt", id), FinishKeyHash: serviceHash("key", id), Grant: g, ExpiresAt: time.Now().Add(time.Minute)}
 }
 func TestRegistryFirestoreAcrossClients(t *testing.T) {
 	ctx, r1, r2, o1, o2 := emulatorAdapters(t)
 	now := time.Now()
-	p := logs.Pending{StateHash: digest("state"), UID: "alice", FinishKeyHash: digest("finish"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Minute)}
+	p := logs.Pending{StateHash: serviceHash("state"), UID: "alice", FinishKeyHash: serviceHash("finish"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Minute)}
 	if err := r1.SavePending(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestRegistryFirestoreAcrossClients(t *testing.T) {
 		t.Fatalf("reclaim: %+v %v", next, err)
 	}
 	listing, err := r2.List(ctx, "alice")
-	if err != nil || len(listing.Grants) != 1 || len(listing.Connections) != 0 {
+	if err != nil || len(listing.Grants) != 0 || len(listing.Connections) != 0 {
 		t.Fatalf("list: %+v %v", listing, err)
 	}
 }
@@ -214,7 +214,7 @@ func TestRegistryFirestoreExpiryAndConcurrentClaim(t *testing.T) {
 			t.Errorf("successful claims=%d", success.Load())
 		}
 	})
-	expired := logs.Pending{StateHash: digest("expired-state"), UID: "alice", FinishKeyHash: digest("expired-key"), Verifier: "v", Nonce: "n", ExpiresAt: now.Add(time.Second)}
+	expired := logs.Pending{StateHash: serviceHash("expired-state"), UID: "alice", FinishKeyHash: serviceHash("expired-key"), Verifier: "v", Nonce: "n", ExpiresAt: now.Add(time.Second)}
 	if err := r1.SavePending(ctx, expired); err != nil {
 		t.Fatal(err)
 	}

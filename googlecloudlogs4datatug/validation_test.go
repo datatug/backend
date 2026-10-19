@@ -2,12 +2,20 @@ package googlecloudlogs4datatug
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	logs "github.com/datatug/backend/personalcloudlogs4datatug"
 )
+
+func serviceHash(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "/")))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
 
 func TestConstructorsAndValidation(t *testing.T) {
 	if _, err := NewRegistry(nil, nil); !errors.Is(err, logs.ErrInvalid) {
@@ -16,7 +24,13 @@ func TestConstructorsAndValidation(t *testing.T) {
 	if _, err := NewOperations(nil, nil, nil); !errors.Is(err, logs.ErrInvalid) {
 		t.Fatal(err)
 	}
-	if validHash("short") || validHash("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz") || !validHash(digest("good")) {
+	if _, err := NewRecoveryOperations(nil, nil, nil, nil); !errors.Is(err, logs.ErrInvalid) {
+		t.Fatal(err)
+	}
+	if _, err := NewRecoveryOperations(nil, nil, nil, QuiescenceVerifierFunc(func(context.Context, logs.Grant, []byte) error { return nil })); !errors.Is(err, logs.ErrInvalid) {
+		t.Fatal(err)
+	}
+	if validHash("short") || validHash("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz") || !validHash(serviceHash("good")) {
 		t.Fatal("hash validation")
 	}
 	ctx := context.Background()

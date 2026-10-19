@@ -25,6 +25,21 @@ type operationRow struct {
 	RevokingUntil       time.Time            `firestore:"revokingUntil"`
 }
 
+// QuiescenceVerifier is configured only on an administrative Operations
+// instance. It authenticates operator evidence and authoritatively establishes
+// that every process able to run provider work for this generation has stopped,
+// including a stalled revocation attempt, and cannot resume. Clock deadlines
+// and heartbeats are insufficient. The closed Firestore fence rejects new work.
+type QuiescenceVerifier interface {
+	VerifyQuiesced(context.Context, logs.Grant, []byte) error
+}
+
+type QuiescenceVerifierFunc func(context.Context, logs.Grant, []byte) error
+
+func (f QuiescenceVerifierFunc) VerifyQuiesced(ctx context.Context, g logs.Grant, evidence []byte) error {
+	return f(ctx, g, evidence)
+}
+
 // Revoker receives an already sealed grant. It must use the delegated token
 // after opening it through the host vault; this adapter never logs its value.
 // A false, nil result means Google did not confirm revocation.
@@ -39,10 +54,11 @@ func (f RevokeFunc) Revoke(ctx context.Context, g logs.Grant) (bool, error) { re
 // revocation fence across processes, while the service checks context after
 // every provider call before exposing a result.
 type Operations struct {
-	db      dal.DB
-	revoker Revoker
-	now     func() time.Time
-	entropy io.Reader
+	db       dal.DB
+	revoker  Revoker
+	now      func() time.Time
+	entropy  io.Reader
+	recovery QuiescenceVerifier
 }
 
 var _ logs.Operations = (*Operations)(nil)
@@ -55,6 +71,21 @@ func NewOperations(db dal.DB, revoker Revoker, now func() time.Time) (*Operation
 		now = time.Now
 	}
 	return &Operations{db: db, revoker: revoker, now: now, entropy: rand.Reader}, nil
+}
+
+// NewRecoveryOperations must be used only in a host operator worker whose
+// verifier checks the operator identity and a deployment-wide stop receipt.
+// Ordinary serving instances use NewOperations and cannot clear orphan leases.
+func NewRecoveryOperations(db dal.DB, revoker Revoker, now func() time.Time, verifier QuiescenceVerifier) (*Operations, error) {
+	if verifier == nil {
+		return nil, logs.ErrInvalid
+	}
+	o, err := NewOperations(db, revoker, now)
+	if err != nil {
+		return nil, err
+	}
+	o.recovery = verifier
+	return o, nil
 }
 func randomID(source io.Reader) (string, error) {
 	var b [16]byte
@@ -215,7 +246,6 @@ func (o *Operations) Cleanup(ctx context.Context, g logs.Grant) (bool, error) {
 	if e != nil {
 		return false, logs.ErrUnavailable
 	}
-	var owner bool
 	err = o.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		row, ok, e := get[operationRow](ctx, tx, operationsCollection, id)
 		if e != nil {
@@ -230,18 +260,21 @@ func (o *Operations) Cleanup(ctx context.Context, g logs.Grant) (bool, error) {
 		if len(row.Leases) != 0 {
 			return logs.ErrConflict
 		}
-		if row.RevokingOwner != "" && row.RevokingUntil.After(o.now()) {
+		if row.RevokingOwner != "" {
 			return nil
 		}
 		row.RevokingOwner = claim
 		row.RevokingUntil = o.now().Add(revocationDeadline + 5*time.Second)
-		owner = true
 		return put(ctx, tx, operationsCollection, id, row)
 	})
 	if err != nil {
 		return false, err
 	}
-	if !owner {
+	claimed, ok, err := get[operationRow](ctx, o.db, operationsCollection, id)
+	if err != nil {
+		return false, err
+	}
+	if !ok || claimed.Generation != g.Generation || claimed.RevokingOwner != claim || claimed.RevocationConfirmed != nil {
 		return false, logs.ErrUnavailable
 	}
 	bounded, cancel := context.WithTimeout(ctx, revocationDeadline)
@@ -274,4 +307,41 @@ func (o *Operations) Cleanup(ctx context.Context, g logs.Grant) (bool, error) {
 		return false, err
 	}
 	return confirmed, nil
+}
+
+// ReconcileQuiesced is an explicit last-resort recovery for a process that
+// died before releasing a lease or recording revocation. A separately
+// configured recovery worker must verify authenticated, auditable evidence of
+// quiescence; time expiry never unlocks it.
+// The proof must cover the entire worker deployment capable of this grant
+// generation, not merely the instance calling this method. No browser path
+// should expose this operation.
+func (o *Operations) ReconcileQuiesced(ctx context.Context, g logs.Grant, evidence []byte) error {
+	if o.recovery == nil || len(evidence) == 0 || g.ID == "" || g.UID == "" || g.Generation == "" || g.State != logs.Revoking {
+		return logs.ErrInvalid
+	}
+	if err := o.recovery.VerifyQuiesced(ctx, g, evidence); err != nil {
+		return err
+	}
+	return o.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		current, ok, err := get[grantRow](ctx, tx, grantCollection, grantID(g.ID))
+		if err != nil {
+			return err
+		}
+		if !ok || current.ID != g.ID || current.UID != g.UID || current.Generation != g.Generation || current.State != logs.Revoking {
+			return logs.ErrConflict
+		}
+		id := operationID(g.ID, g.Generation)
+		row, ok, err := get[operationRow](ctx, tx, operationsCollection, id)
+		if err != nil {
+			return err
+		}
+		if !ok || !row.Closed || row.Generation != g.Generation || row.RevocationConfirmed != nil {
+			return logs.ErrConflict
+		}
+		row.Leases = nil
+		row.RevokingOwner = ""
+		row.RevokingUntil = time.Time{}
+		return put(ctx, tx, operationsCollection, id, row)
+	})
 }

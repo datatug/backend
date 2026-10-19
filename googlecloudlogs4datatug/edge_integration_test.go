@@ -37,7 +37,7 @@ func TestRegistryFirestoreCipherAndEdgeStates(t *testing.T) {
 	if _, err := NewRegistry(r.db, []byte("bad")); !errors.Is(err, logs.ErrInvalid) {
 		t.Fatal(err)
 	}
-	p := logs.Pending{StateHash: digest("cipher-state"), UID: "alice", FinishKeyHash: digest("cipher-key"), Verifier: "secret-verifier", Nonce: "secret-nonce", ExpiresAt: now.Add(time.Minute)}
+	p := logs.Pending{StateHash: serviceHash("cipher-state"), UID: "alice", FinishKeyHash: serviceHash("cipher-key"), Verifier: "secret-verifier", Nonce: "secret-nonce", ExpiresAt: now.Add(time.Minute)}
 	rBad := *r
 	rBad.entropy = failingEntropy{}
 	if err := rBad.SavePending(ctx, p); !errors.Is(err, logs.ErrUnavailable) {
@@ -138,5 +138,30 @@ func TestRegistryFirestoreCipherAndEdgeStates(t *testing.T) {
 	updateRow[grantRow](t, ctx, r, grantCollection, grantID(active.ID), func(row *grantRow) { row.State = logs.Retired })
 	if _, err := r.BeginDisconnect(ctx, "alice", active.ID, now); !errors.Is(err, logs.ErrExpired) {
 		t.Fatalf("retired disconnect: %v", err)
+	}
+}
+
+func TestRegistryActiveGrantIndexIsBounded(t *testing.T) {
+	ctx, r, _, _, _ := emulatorAdapters(t)
+	g := testGrant("index-bounded", "capped-owner", "index-bounded-subject")
+	c := testCompletion("index-bounded", g)
+	if err := r.SaveCompletion(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, maxActiveGrants)
+	for i := range ids {
+		ids[i] = "existing"
+	}
+	if err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return put(ctx, tx, userCollection, userID(g.UID), userRow{GrantIDs: ids})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ActivateCompletion(ctx, g.UID, c.ReceiptHash, c.FinishKeyHash, g.OAuthProject, time.Now()); !errors.Is(err, logs.ErrThrottled) {
+		t.Fatalf("unbounded index: %v", err)
+	}
+	updateRow[userRow](t, ctx, r, userCollection, userID(g.UID), func(row *userRow) { row.GrantIDs = nil })
+	if _, err := r.ActivateCompletion(ctx, g.UID, c.ReceiptHash, c.FinishKeyHash, g.OAuthProject, time.Now()); err != nil {
+		t.Fatalf("retry after capacity clears: %v", err)
 	}
 }

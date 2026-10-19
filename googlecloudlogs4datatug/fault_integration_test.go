@@ -106,7 +106,7 @@ func expectInjected(t *testing.T, err error) {
 func TestRegistryFirestoreStorageFailures(t *testing.T) {
 	ctx, r, _, o, _ := emulatorAdapters(t)
 	now := time.Now()
-	p := logs.Pending{StateHash: digest("fault-state"), UID: "alice", FinishKeyHash: digest("fault-key"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Minute)}
+	p := logs.Pending{StateHash: serviceHash("fault-state"), UID: "alice", FinishKeyHash: serviceHash("fault-key"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Minute)}
 	expectInjected(t, faultyRegistry(r, "insert", pendingCollection, 1).SavePending(ctx, p))
 	if err := r.SavePending(ctx, p); err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestRegistryFirestoreStorageFailures(t *testing.T) {
 	if err = r.FinishCleanup(ctx, grant.ID, grant.Generation, false); err != nil {
 		t.Fatal(err)
 	}
-	exp := logs.Pending{StateHash: digest("fault-expiry"), UID: "alice", FinishKeyHash: digest("fault-expiry-key"), Verifier: "v", Nonce: "n", ExpiresAt: now.Add(time.Second)}
+	exp := logs.Pending{StateHash: serviceHash("fault-expiry"), UID: "alice", FinishKeyHash: serviceHash("fault-expiry-key"), Verifier: "v", Nonce: "n", ExpiresAt: now.Add(time.Second)}
 	if err = r.SavePending(ctx, exp); err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestOperationsFirestoreNegativeFences(t *testing.T) {
 		{"closed-lost", func(row *operationRow) { row.Closed = false }, logs.ErrConflict},
 		{"outcome-raced", func(row *operationRow) { yes := true; row.RevocationConfirmed = &yes }, logs.ErrUnavailable},
 		{"lease-raced", func(row *operationRow) { row.Leases = map[string]time.Time{"new": time.Now().Add(time.Minute)} }, logs.ErrConflict},
-		{"other-owner", func(row *operationRow) { row.RevokingOwner = "other"; row.RevokingUntil = time.Now().Add(time.Minute) }, logs.ErrUnavailable},
+		{"other-owner-even-after-deadline", func(row *operationRow) { row.RevokingOwner = "other"; row.RevokingUntil = time.Now().Add(-time.Minute) }, logs.ErrUnavailable},
 	} {
 		g := testGrant(fmt.Sprintf("claim-race-%d", i), "alice", fmt.Sprintf("claim-subject-%d", i))
 		g.State = logs.Revoking
@@ -396,6 +396,11 @@ func TestOperationsFirestoreNegativeFences(t *testing.T) {
 	if confirmed, err := failing.Cleanup(ctx, failed); err != nil || confirmed {
 		t.Fatalf("provider failure outcome: %v %v", confirmed, err)
 	}
+	persistFault := testGrant("persist-read-fault", "alice", "persist-read-fault-subject")
+	persistFault.State = logs.Revoking
+	seedGrantRow(t, ctx, r, persistFault, nil)
+	_, persistErr := faultyOperations(o, "get", operationsCollection, 5).Cleanup(ctx, persistFault)
+	expectInjected(t, persistErr)
 	cancelled := testGrant("provider-cancelled", "alice", "provider-cancelled-subject")
 	cancelled.State = logs.Revoking
 	seedGrantRow(t, ctx, r, cancelled, nil)
@@ -477,6 +482,13 @@ func TestRegistryFirestoreCleanupAndPurgeEdges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	expectInjected(t, faultyRegistry(r, "get", userCollection, 1).FinishCleanup(ctx, g.ID, g.Generation, false))
+	expectInjected(t, faultyRegistry(r, "set", userCollection, 1).FinishCleanup(ctx, g.ID, g.Generation, false))
+	updateRow[userRow](t, ctx, r, userCollection, userID(g.UID), func(row *userRow) { row.GrantIDs = nil })
+	if err := r.FinishCleanup(ctx, g.ID, g.Generation, false); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("missing owner index: %v", err)
+	}
+	updateRow[userRow](t, ctx, r, userCollection, userID(g.UID), func(row *userRow) { row.GrantIDs = []string{g.ID} })
 	if err := r.FinishCleanup(ctx, g.ID, g.Generation, false); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +522,7 @@ func TestRegistryFirestoreCleanupAndPurgeEdges(t *testing.T) {
 	for i, collection := range []string{pendingCollection, completionCollection} {
 		id := fmt.Sprintf("changed-expiry-%d", i)
 		if i == 0 {
-			p := logs.Pending{StateHash: digest(id), UID: "alice", FinishKeyHash: digest("key", id), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Second)}
+			p := logs.Pending{StateHash: serviceHash(id), UID: "alice", FinishKeyHash: serviceHash("key", id), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Second)}
 			if err := r.SavePending(ctx, p); err != nil {
 				t.Fatal(err)
 			}
@@ -537,7 +549,7 @@ func TestRegistryFirestoreCleanupAndPurgeEdges(t *testing.T) {
 		}
 	}
 	cancelCtx, cancel := context.WithCancel(ctx)
-	exp := logs.Pending{StateHash: digest("cancel-expiry"), UID: "alice", FinishKeyHash: digest("cancel-key"), Verifier: "v", Nonce: "n", ExpiresAt: now.Add(time.Second)}
+	exp := logs.Pending{StateHash: serviceHash("cancel-expiry"), UID: "alice", FinishKeyHash: serviceHash("cancel-key"), Verifier: "v", Nonce: "n", ExpiresAt: now.Add(time.Second)}
 	if err := r.SavePending(ctx, exp); err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +582,7 @@ func (r cancelOnCloseReader) Close() error { err := r.RecordsReader.Close(); r.c
 func TestRegistryPurgeCancelsAfterQueryBeforeMutation(t *testing.T) {
 	ctx, r, _, _, _ := emulatorAdapters(t)
 	now := time.Now()
-	p := logs.Pending{StateHash: digest("close-cancel"), UID: "alice", FinishKeyHash: digest("close-cancel-key"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Second)}
+	p := logs.Pending{StateHash: serviceHash("close-cancel"), UID: "alice", FinishKeyHash: serviceHash("close-cancel-key"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Second)}
 	if err := r.SavePending(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -582,5 +594,174 @@ func TestRegistryPurgeCancelsAfterQueryBeforeMutation(t *testing.T) {
 	}
 	if _, err := r.ConsumePending(ctx, p.StateHash, now); err != nil {
 		t.Fatalf("cancelled purge mutated row: %v", err)
+	}
+}
+
+type retryClaimDB struct {
+	dal.DB
+	transactions int
+	afterAbort   func()
+}
+
+func (d *retryClaimDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	d.transactions++
+	if d.transactions != 2 {
+		return d.DB.RunReadwriteTransaction(ctx, worker, opts...)
+	}
+	_ = d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := worker(ctx, tx); err != nil {
+			return err
+		}
+		return injected // Abort after callback staged the owner write.
+	}, opts...)
+	d.afterAbort()
+	return d.DB.RunReadwriteTransaction(ctx, worker, opts...)
+}
+
+func TestCleanupTransactionRetryDoesNotReuseAbortedOwner(t *testing.T) {
+	ctx, r, _, o, _ := emulatorAdapters(t)
+	g := testGrant("retry-owner", "alice", "retry-subject")
+	g.State = logs.Revoking
+	seedGrantRow(t, ctx, r, g, nil)
+	called := false
+	probe := *o
+	probe.revoker = RevokeFunc(func(context.Context, logs.Grant) (bool, error) { called = true; return false, nil })
+	probe.db = &retryClaimDB{DB: o.db, afterAbort: func() {
+		setOperation(t, ctx, o, g, func(row *operationRow) { row.RevokingOwner = "other" })
+	}}
+	if _, err := probe.Cleanup(ctx, g); !errors.Is(err, logs.ErrUnavailable) || called {
+		t.Fatalf("aborted ownership was reused: err=%v called=%v", err, called)
+	}
+}
+
+func TestReconcileQuiescedRequiresAuthoritativeProof(t *testing.T) {
+	ctx, r, _, o, _ := emulatorAdapters(t)
+	g := testGrant("stranded-lease", "alice", "stranded-subject")
+	seedGrantRow(t, ctx, r, g, nil)
+	_, release, err := o.Acquire(ctx, g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.State = logs.Revoking
+	updateRow[grantRow](t, ctx, r, grantCollection, grantID(g.ID), func(row *grantRow) { row.State = logs.Revoking })
+	shortCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if _, err = o.Cleanup(shortCtx, g); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cleanup must wait for durable lease: %v", err)
+	}
+	evidence := []byte("operator-stop-receipt")
+	if err = o.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrInvalid) {
+		t.Fatalf("ordinary worker has recovery capability: %v", err)
+	}
+	denied := QuiescenceVerifierFunc(func(context.Context, logs.Grant, []byte) error { return logs.ErrUnavailable })
+	deniedRecovery, err := NewRecoveryOperations(r.db, o.revoker, nil, denied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = deniedRecovery.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrUnavailable) {
+		t.Fatalf("unverified proof: %v", err)
+	}
+	row, _, err := get[operationRow](ctx, o.db, operationsCollection, operationID(g.ID, g.Generation))
+	if err != nil || len(row.Leases) != 1 {
+		t.Fatalf("rejected proof changed lease: %+v %v", row, err)
+	}
+	// In production this callback is supplied only after an authenticated operator
+	// has stopped and verified every worker that could hold the generation.
+	verified := QuiescenceVerifierFunc(func(_ context.Context, got logs.Grant, supplied []byte) error {
+		if got.ID != g.ID || got.Generation != g.Generation || string(supplied) != string(evidence) {
+			return logs.ErrInvalid
+		}
+		return nil
+	})
+	recovery, err := NewRecoveryOperations(r.db, o.revoker, nil, verified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = recovery.ReconcileQuiesced(ctx, g, nil); !errors.Is(err, logs.ErrInvalid) {
+		t.Fatalf("missing evidence: %v", err)
+	}
+	if err = recovery.ReconcileQuiesced(ctx, g, evidence); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := o.Cleanup(ctx, g); err != nil || confirmed {
+		t.Fatalf("recovered cleanup: %v %v", confirmed, err)
+	}
+	release()
+	if err := recovery.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("completed operation cannot be reset: %v", err)
+	}
+}
+
+func TestReconcileQuiescedRejectsStaleOrFaultyState(t *testing.T) {
+	ctx, r, _, o, _ := emulatorAdapters(t)
+	proof := QuiescenceVerifierFunc(func(context.Context, logs.Grant, []byte) error { return nil })
+	recovery, err := NewRecoveryOperations(r.db, o.revoker, nil, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := []byte("operator-stop-receipt")
+	if err := recovery.ReconcileQuiesced(ctx, logs.Grant{}, evidence); !errors.Is(err, logs.ErrInvalid) {
+		t.Fatalf("invalid grant: %v", err)
+	}
+	g := testGrant("reconcile-stale", "alice", "reconcile-stale-subject")
+	g.State = logs.Revoking
+	if err := recovery.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("missing grant: %v", err)
+	}
+	seedGrantRow(t, ctx, r, g, nil)
+	expectInjected(t, faultyOperations(recovery, "get", grantCollection, 1).ReconcileQuiesced(ctx, g, evidence))
+	stale := g
+	stale.Generation = "old-generation"
+	if err := recovery.ReconcileQuiesced(ctx, stale, evidence); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("stale generation: %v", err)
+	}
+	if err := recovery.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("missing fence: %v", err)
+	}
+	setOperation(t, ctx, o, g, func(row *operationRow) { row.Generation = g.Generation; row.Closed = true })
+	expectInjected(t, faultyOperations(recovery, "get", operationsCollection, 1).ReconcileQuiesced(ctx, g, evidence))
+	expectInjected(t, faultyOperations(recovery, "set", operationsCollection, 1).ReconcileQuiesced(ctx, g, evidence))
+	setOperation(t, ctx, o, g, func(row *operationRow) { row.Closed = false })
+	if err := recovery.ReconcileQuiesced(ctx, g, evidence); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("open fence: %v", err)
+	}
+}
+
+func TestFailedReleaseRemainsFencedUntilVerifiedQuiescence(t *testing.T) {
+	ctx, r, _, o, _ := emulatorAdapters(t)
+	g := testGrant("failed-release", "alice", "failed-release-subject")
+	seedGrantRow(t, ctx, r, g, nil)
+	faulty := faultyOperations(o, "set", operationsCollection, 2)
+	_, release, err := faulty.Acquire(ctx, g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release() // The injected Set failure prevents the durable lease deletion.
+	g.State = logs.Revoking
+	updateRow[grantRow](t, ctx, r, grantCollection, grantID(g.ID), func(row *grantRow) { row.State = logs.Revoking })
+	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	if _, err := o.Cleanup(short, g); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("failed release unlocked cleanup: %v", err)
+	}
+	row, ok, err := get[operationRow](ctx, o.db, operationsCollection, operationID(g.ID, g.Generation))
+	if err != nil || !ok || len(row.Leases) != 1 {
+		t.Fatalf("durable failed release was lost: %+v %v", row, err)
+	}
+	verifier := QuiescenceVerifierFunc(func(_ context.Context, got logs.Grant, evidence []byte) error {
+		if got.ID != g.ID || string(evidence) != "verified-deployment-stop" {
+			return logs.ErrUnauthorized
+		}
+		return nil
+	})
+	recovery, err := NewRecoveryOperations(r.db, o.revoker, nil, verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.ReconcileQuiesced(ctx, g, []byte("verified-deployment-stop")); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := o.Cleanup(ctx, g); err != nil || confirmed {
+		t.Fatalf("cleanup after verified stop: %v %v", confirmed, err)
 	}
 }

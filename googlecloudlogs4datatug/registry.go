@@ -8,6 +8,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ const (
 	terminalCollection   = "datatugPersonalLogTerminals"
 	cleanupCollection    = "datatugPersonalLogCleanup"
 	maxConnections       = 100
+	maxActiveGrants      = 100
 )
 
 type pendingRow struct {
@@ -117,11 +119,11 @@ func subjectID(project, subject string) string { return digest(project, subject)
 func grantID(id string) string                 { return digest(id) }
 func userID(uid string) string                 { return digest(uid) }
 func validHash(v string) bool {
-	if len(v) != 64 {
+	if len(v) != 43 {
 		return false
 	}
-	_, err := hex.DecodeString(v)
-	return err == nil
+	b, err := base64.RawURLEncoding.DecodeString(v)
+	return err == nil && len(b) == sha256.Size && base64.RawURLEncoding.EncodeToString(b) == v
 }
 func missing(err error) bool { return errors.Is(err, record.ErrRecordNotFound) }
 func get[T any](ctx context.Context, tx dal.ReadSession, collection, id string) (T, bool, error) {
@@ -264,6 +266,9 @@ func (r *Registry) ActivateCompletion(ctx context.Context, uid, receipt, finish,
 		}
 		if was && !terminal.RevocationConfirmed {
 			c.Grant.PreviousRevocationUnconfirmed = true
+		}
+		if len(u.GrantIDs) >= maxActiveGrants {
+			return logs.ErrThrottled
 		}
 		u.GrantIDs = append(u.GrantIDs, c.Grant.ID)
 		if err = put(ctx, tx, subjectCollection, sid, subjectRow{c.Grant.ID, c.Grant.Generation}); err != nil {
@@ -473,6 +478,21 @@ func (r *Registry) FinishCleanup(ctx context.Context, id, generation string, con
 		if !held || owner.GrantID != id || owner.Generation != generation {
 			return logs.ErrConflict
 		}
+		u, _, err := get[userRow](ctx, tx, userCollection, userID(g.UID))
+		if err != nil {
+			return err
+		}
+		found := false
+		for i, current := range u.GrantIDs {
+			if current == id {
+				u.GrantIDs = append(u.GrantIDs[:i], u.GrantIDs[i+1:]...)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return logs.ErrConflict
+		}
 		g.Ciphertext = nil
 		g.State = logs.Retired
 		g.RevocationConfirmed = &confirmed
@@ -480,6 +500,9 @@ func (r *Registry) FinishCleanup(ctx context.Context, id, generation string, con
 			return err
 		}
 		if err = put(ctx, tx, terminalCollection, sid, terminalRow{confirmed, id, generation}); err != nil {
+			return err
+		}
+		if err = put(ctx, tx, userCollection, userID(g.UID), u); err != nil {
 			return err
 		}
 		if err = tx.Delete(ctx, key(subjectCollection, sid)); err != nil {
