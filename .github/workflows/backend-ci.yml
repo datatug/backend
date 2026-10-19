@@ -180,6 +180,18 @@ jobs:
             --config facade4datatug/testdata/firestore-emulator.json \
             "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance)$' ./facade4datatug ./api4datatug"
 
+      - name: Require zero uncovered statements in Google Cloud Logging storage adapters
+        env:
+          GOWORK: 'off'
+          GCLOUD_PROJECT: demo-personal-cloud-logs
+        run: |
+          set -euo pipefail
+          firebase emulators:exec --only firestore --project demo-personal-cloud-logs \
+            --config facade4datatug/testdata/firestore-emulator.json \
+            "go test -tags=integration -race -count=1 ./googlecloudlogs4datatug -coverprofile=$RUNNER_TEMP/googlecloudlogs.cover"
+          go tool cover -func="$RUNNER_TEMP/googlecloudlogs.cover" | tail -n 1
+          awk 'NR>1 && NF>=3 { b=$1; if (!(b in order)) { order[b]=++n; blocks[n]=b }; stmts[b]=$(NF-1)+0; hits[b]+=($NF+0) } END { for (i=1; i<=n; i++) { b=blocks[i]; if (stmts[b]>0 && hits[b]==0) { print b, stmts[b], 0; bad=1 } } if (bad) { print "Google Cloud Logging adapters require zero uncovered statements"; exit 1 } }' "$RUNNER_TEMP/googlecloudlogs.cover"
+
       - name: Remove ephemeral module credential configuration
         if: always()
         shell: bash

@@ -345,19 +345,28 @@ func (s *Service) CleanupPending(ctx context.Context, limit int) error {
 	if err := s.config.Registry.PurgeExpired(ctx, s.now(), limit); err != nil {
 		return err
 	}
-	grants, err := s.config.Registry.PendingCleanup(ctx, limit)
-	if err != nil {
-		return err
-	}
-	if len(grants) > limit {
-		return ErrUnavailable
-	}
 	var failures []error
-	for _, grant := range grants {
-		if err = ctx.Err(); err != nil {
+	seen := make(map[string]bool, limit)
+	for range limit {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, err = s.Cleanup(ctx, grant.UID, grant.ID); err != nil {
+		grants, err := s.config.Registry.PendingCleanup(ctx, 1)
+		if err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		if len(grants) > 1 {
+			return errors.Join(append(failures, ErrUnavailable)...)
+		}
+		if len(grants) == 0 || seen[grants[0].ID] {
+			break
+		}
+		grant := grants[0]
+		seen[grant.ID] = true
+		attempt, cancel := context.WithTimeout(ctx, QueryTimeout)
+		_, err = s.Cleanup(attempt, grant.UID, grant.ID)
+		cancel()
+		if err != nil {
 			failures = append(failures, err)
 		}
 	}
