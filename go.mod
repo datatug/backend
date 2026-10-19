@@ -4,12 +4,14 @@ go 1.27.2
 
 require (
 	cloud.google.com/go/firestore v1.26.0
+	cloud.google.com/go/kms v1.33.0
 	firebase.google.com/go/v4 v4.22.0
 	github.com/crediterra/money v0.4.2
 	github.com/dal-go/dalgo v0.95.1
 	github.com/dal-go/dalgo2firestore v0.10.37
 	github.com/dal-go/record v0.1.5
 	github.com/datatug/datatug-core v0.60.1
+	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/openvaultdb/openvaultdb-go v0.25.0
 	github.com/sneat-co/contactus/backend v0.6.1
 	github.com/sneat-co/paymentus/backend v0.56.0
@@ -72,7 +74,6 @@ require (
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.23 // indirect
-	github.com/googleapis/gax-go/v2 v2.26.2 // indirect
 	github.com/gosimple/slug v1.15.0 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/ingitdb/dalgo2ingitdb v0.6.2 // indirect
