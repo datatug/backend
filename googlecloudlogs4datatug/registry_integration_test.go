@@ -1,0 +1,227 @@
+//go:build integration
+
+package googlecloudlogs4datatug
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/firestore"
+	"github.com/dal-go/dalgo2firestore"
+	logs "github.com/datatug/backend/personalcloudlogs4datatug"
+	"google.golang.org/api/option"
+)
+
+func emulatorAdapters(t *testing.T) (context.Context, *Registry, *Registry, *Operations, *Operations) {
+	t.Helper()
+	host, project := os.Getenv("FIRESTORE_EMULATOR_HOST"), os.Getenv("GCLOUD_PROJECT")
+	name, _, err := net.SplitHostPort(host)
+	if err != nil || (name != "127.0.0.1" && name != "localhost") || !strings.HasPrefix(project, "demo-") {
+		t.Fatal("owned loopback Firestore emulator required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	t.Cleanup(cancel)
+	project = fmt.Sprintf("%s-%d", project, time.Now().UnixNano())
+	client1, err := firestore.NewClient(ctx, project, option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client1.Close() })
+	client2, err := firestore.NewClient(ctx, project, option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client2.Close() })
+	r1, _ := NewRegistry(dalgo2firestore.NewDatabase("(default)", client1), make([]byte, 32))
+	r2, _ := NewRegistry(dalgo2firestore.NewDatabase("(default)", client2), make([]byte, 32))
+	revoker := RevokeFunc(func(context.Context, logs.Grant) (bool, error) { return false, nil })
+	o1, _ := NewOperations(dalgo2firestore.NewDatabase("(default)", client1), revoker, nil)
+	o2, _ := NewOperations(dalgo2firestore.NewDatabase("(default)", client2), revoker, nil)
+	return ctx, r1, r2, o1, o2
+}
+func testGrant(id, uid, subject string) logs.Grant {
+	return logs.Grant{ID: id, UID: uid, OAuthProject: "isolated-oauth", Subject: subject, Email: "display@example.test", Generation: "gen-" + id, State: logs.Active, Ciphertext: []byte("opaque-encrypted-bytes"), CreatedAt: time.Now()}
+}
+func testCompletion(id string, g logs.Grant) logs.Completion {
+	return logs.Completion{ReceiptHash: digest("receipt", id), FinishKeyHash: digest("key", id), Grant: g, ExpiresAt: time.Now().Add(time.Minute)}
+}
+func TestRegistryFirestoreAcrossClients(t *testing.T) {
+	ctx, r1, r2, o1, o2 := emulatorAdapters(t)
+	now := time.Now()
+	p := logs.Pending{StateHash: digest("state"), UID: "alice", FinishKeyHash: digest("finish"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Minute)}
+	if err := r1.SavePending(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r2.ConsumePending(ctx, p.StateHash, now); err != nil || got.UID != "alice" {
+		t.Fatalf("consume: %+v %v", got, err)
+	}
+	if _, err := r1.ConsumePending(ctx, p.StateHash, now); !errors.Is(err, logs.ErrUnauthorized) {
+		t.Fatalf("replay: %v", err)
+	}
+	c := testCompletion("grant-one", testGrant("grant-one", "alice", "subject-one"))
+	if err := r1.SaveCompletion(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r2.ActivateCompletion(ctx, "bob", c.ReceiptHash, c.FinishKeyHash, "isolated-oauth", now); !errors.Is(err, logs.ErrUnauthorized) {
+		t.Fatalf("foreign UID: %v", err)
+	}
+	grant, err := r2.ActivateCompletion(ctx, "alice", c.ReceiptHash, c.FinishKeyHash, "isolated-oauth", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r1.ActivateCompletion(ctx, "alice", c.ReceiptHash, c.FinishKeyHash, "isolated-oauth", now); !errors.Is(err, logs.ErrUnauthorized) {
+		t.Fatalf("receipt replay: %v", err)
+	}
+	if _, err := r1.GetGrant(ctx, "bob", grant.ID); !errors.Is(err, logs.ErrNotFound) {
+		t.Fatalf("foreign grant: %v", err)
+	}
+	c2 := testCompletion("grant-two", testGrant("grant-two", "bob", "subject-one"))
+	if err = r2.SaveCompletion(ctx, c2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r1.ActivateCompletion(ctx, "bob", c2.ReceiptHash, c2.FinishKeyHash, "isolated-oauth", now); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("subject conflict: %v", err)
+	}
+	conn := logs.Connection{ID: "connection-1", UID: "alice", GrantID: grant.ID, Generation: grant.Generation, Project: "project-abc", View: "projects/project-abc/locations/global/buckets/_Default/views/_AllLogs", Active: true}
+	if err = r1.CreateConnection(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if listing, err := r2.List(ctx, "alice"); err != nil || len(listing.Connections) != 1 || listing.Connections[0].ID != conn.ID {
+		t.Fatalf("active listing: %+v %v", listing, err)
+	}
+	if got, err := r2.GetConnection(ctx, "alice", conn.ID); err != nil || got.View != conn.View {
+		t.Fatalf("owned connection: %+v %v", got, err)
+	}
+	temporary := conn
+	temporary.ID = "temporary"
+	if err = r2.CreateConnection(ctx, temporary); err != nil {
+		t.Fatal(err)
+	}
+	if listing, err := r1.List(ctx, "alice"); err != nil || len(listing.Connections) != 2 {
+		t.Fatalf("sorted listing: %+v %v", listing, err)
+	}
+	if err = r1.RemoveConnection(ctx, "alice", temporary.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = r2.RemoveConnection(ctx, "bob", conn.ID); !errors.Is(err, logs.ErrNotFound) {
+		t.Fatalf("foreign remove: %v", err)
+	}
+	if _, err = r2.GetConnection(ctx, "bob", conn.ID); !errors.Is(err, logs.ErrNotFound) {
+		t.Fatalf("foreign connection: %v", err)
+	}
+	lease, release, err := o1.Acquire(ctx, grant, &conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r2.BeginDisconnect(ctx, "alice", grant.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := r1.BeginDisconnect(ctx, "alice", grant.ID, now.Add(time.Second)); err != nil || !again.DisconnectAt.Equal(now) {
+		t.Fatalf("disconnect replay: %+v %v", again, err)
+	}
+	pending, err := r1.PendingCleanup(ctx, 10)
+	if err != nil || len(pending) != 1 || pending[0].ID != grant.ID {
+		t.Fatalf("cleanup queue: %+v %v", pending, err)
+	}
+	if err = r1.FinishCleanup(ctx, grant.ID, grant.Generation, false); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("early cleanup release: %v", err)
+	}
+	if _, err = r1.GetConnection(ctx, "alice", conn.ID); !errors.Is(err, logs.ErrNotFound) {
+		t.Fatalf("disconnected view: %v", err)
+	}
+	if err = r1.CreateConnection(ctx, conn); !errors.Is(err, logs.ErrExpired) {
+		t.Fatalf("stale generation: %v", err)
+	}
+	cleanupCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if _, err = o2.Cleanup(cleanupCtx, logs.Grant{ID: grant.ID, UID: grant.UID, Generation: grant.Generation, State: logs.Revoking}); err == nil {
+		t.Fatal("cleanup crossed live lease")
+	}
+	select {
+	case <-lease.Done():
+	case <-time.After(time.Second):
+		t.Fatal("cross-client cancel not observed")
+	}
+	release()
+	revoking, err := r2.GetGrant(ctx, "alice", grant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := o2.Cleanup(ctx, revoking)
+	if err != nil || confirmed {
+		t.Fatalf("cleanup: %v %v", confirmed, err)
+	}
+	confirmed, err = o1.Cleanup(ctx, revoking)
+	if err != nil || confirmed {
+		t.Fatalf("cleanup replay: %v %v", confirmed, err)
+	}
+	if err = r1.FinishCleanup(ctx, grant.ID, grant.Generation, true); !errors.Is(err, logs.ErrConflict) {
+		t.Fatalf("wrong cleanup outcome: %v", err)
+	}
+	if err = r1.FinishCleanup(ctx, grant.ID, grant.Generation, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = r2.FinishCleanup(ctx, grant.ID, grant.Generation, false); err != nil {
+		t.Fatalf("finish replay: %v", err)
+	}
+	if pending, err := r1.PendingCleanup(ctx, 10); err != nil || len(pending) != 0 {
+		t.Fatalf("cleanup drained: %+v %v", pending, err)
+	}
+	retired, err := r2.GetGrant(ctx, "alice", grant.ID)
+	if err != nil || retired.State != logs.Retired || len(retired.Ciphertext) != 0 || retired.RevocationConfirmed == nil || *retired.RevocationConfirmed {
+		t.Fatalf("retired: %+v %v", retired, err)
+	}
+	next, err := r1.ActivateCompletion(ctx, "bob", c2.ReceiptHash, c2.FinishKeyHash, "isolated-oauth", now)
+	if err != nil || !next.PreviousRevocationUnconfirmed {
+		t.Fatalf("reclaim: %+v %v", next, err)
+	}
+	listing, err := r2.List(ctx, "alice")
+	if err != nil || len(listing.Grants) != 1 || len(listing.Connections) != 0 {
+		t.Fatalf("list: %+v %v", listing, err)
+	}
+}
+func TestRegistryFirestoreExpiryAndConcurrentClaim(t *testing.T) {
+	ctx, r1, r2, _, _ := emulatorAdapters(t)
+	now := time.Now()
+	var success atomic.Int32
+	for i := 0; i < 2; i++ {
+		c := testCompletion(fmt.Sprintf("race-%d", i), testGrant(fmt.Sprintf("race-%d", i), fmt.Sprintf("user-%d", i), "race-subject"))
+		if err := r1.SaveCompletion(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(fmt.Sprintf("claim-%d", i), func(t *testing.T) {
+			t.Parallel()
+			r := r1
+			if i == 1 {
+				r = r2
+			}
+			if _, err := r.ActivateCompletion(ctx, c.Grant.UID, c.ReceiptHash, c.FinishKeyHash, "isolated-oauth", now); err == nil {
+				success.Add(1)
+			} else if !errors.Is(err, logs.ErrConflict) {
+				t.Errorf("claim: %v", err)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		if success.Load() != 1 {
+			t.Errorf("successful claims=%d", success.Load())
+		}
+	})
+	expired := logs.Pending{StateHash: digest("expired-state"), UID: "alice", FinishKeyHash: digest("expired-key"), Verifier: "v", Nonce: "n", ExpiresAt: now.Add(time.Second)}
+	if err := r1.SavePending(ctx, expired); err != nil {
+		t.Fatal(err)
+	}
+	if err := r2.PurgeExpired(ctx, now.Add(2*time.Second), 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r1.ConsumePending(ctx, expired.StateHash, now); !errors.Is(err, logs.ErrUnauthorized) {
+		t.Fatalf("expired pending: %v", err)
+	}
+}
