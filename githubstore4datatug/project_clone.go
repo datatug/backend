@@ -45,7 +45,7 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 			allowed = allowed || strings.HasPrefix(name, root)
 		}
 		ext := path.Ext(name)
-		safeExtension := ext == ".json" || ext == ".sql" || ext == ".dtql" || ext == ".http" || ext == ".yaml" || ext == ".md" || (ext == ".sqlite" && strings.HasPrefix(name, "fixtures/")) || (path.Base(name) == ".vendored-from" && strings.HasPrefix(name, "data/"))
+		safeExtension := ext == ".json" || ext == ".sql" || ext == ".dtql" || ext == ".http" || ext == ".yaml" || ext == ".md" || ((ext == ".log" || ext == ".jsonl") && strings.HasPrefix(name, "fixtures/")) || (ext == ".sqlite" && strings.HasPrefix(name, "fixtures/")) || (path.Base(name) == ".vendored-from" && strings.HasPrefix(name, "data/"))
 		if !allowed || !safeExtension {
 			return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 		}
@@ -87,6 +87,17 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 				return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 			}
 		}
+		if ext == ".jsonl" {
+			// Invalid and blank lines are useful parser diagnostics. Preserve
+			// them verbatim; valid JSON values receive the same secret checks
+			// as JSON documents. ReadFile already bounds the complete file.
+			for _, line := range bytes.Split(content, []byte{'\n'}) {
+				var value any
+				if json.Unmarshal(line, &value) == nil && containsCloneSecret(value) {
+					return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
+				}
+			}
+		}
 		total += len(content) + len(name)
 		if total > 450*1024 {
 			return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
@@ -121,7 +132,7 @@ func containsCloneSecret(value any) bool {
 			}
 		}
 	case string:
-		if strings.Contains(v, "-----BEGIN ") || strings.Contains(v, "ghp_") || strings.Contains(v, "github_pat_") {
+		if literalCloneCredential.MatchString(v) || strings.Contains(v, "-----BEGIN ") || strings.Contains(v, "ghp_") || strings.Contains(v, "github_pat_") {
 			return true
 		}
 	}

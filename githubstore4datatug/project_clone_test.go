@@ -1,6 +1,7 @@
 package githubstore4datatug
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -142,5 +143,58 @@ func TestPrivateCloneBoundsBeforeBlobReads(t *testing.T) {
 	client.files = nil
 	if _, err = snapshot.PrivateCloneFiles(context.Background(), createTreeOID); !errors.Is(err, ErrCloneSourceTooLarge) {
 		t.Fatalf("oversized private source: %v", err)
+	}
+}
+
+func TestCloneLogFixturePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, content string
+		valid               bool
+	}{
+		{"plain log", "fixtures/logs/input.log", "INFO healthy\nWARN retry\n", true},
+		{"LF controls", "fixtures/logs/input.jsonl", "{\"message\":\"ok\"}\n\nnot-json-control-record\n[1,true,null]\n42\n\"safe\"\n", true},
+		{"CRLF controls", "fixtures/logs/input.jsonl", "{\"message\":\"ok\"}\r\n\r\nnot-json-control-record\r\n", true},
+		{"long line", "fixtures/logs/input.jsonl", `{"message":"` + strings.Repeat("x", 70*1024) + `"}` + "\n", true},
+		{"log wrong root", "queries/input.log", "INFO healthy", false},
+		{"jsonl wrong root", "data/input.jsonl", "{}", false},
+		{"uppercase", "fixtures/input.JSONL", "{}", false},
+		{"HTML", "fixtures/guide.html", "<p>guide</p>", false},
+		{"PNG", "fixtures/screen.png", "PNG", false},
+		{"quoted key", "fixtures/input.jsonl", `{"password":"literal"}`, false},
+		{"nested array", "fixtures/input.jsonl", `[{"nested":{"api_key":"literal"}}]`, false},
+		{"escaped key", "fixtures/input.jsonl", `{"pass\u0077ord":"literal"}`, false},
+		{"escaped token scalar", "fixtures/input.jsonl", `"\u0067hp_abc"`, false},
+		{"escaped URI", "fixtures/input.jsonl", `{"message":"postgres:\/\/admin:pwd@host/db"}`, false},
+		{"escaped auth", "fixtures/input.jsonl", `{"message":"Authorization\u003a Bearer literal"}`, false},
+		{"malformed raw secret", "fixtures/input.jsonl", "not-json password=literal", false},
+		{"log raw secret", "fixtures/input.log", "Authorization: Bearer literal", false},
+		{"long line secret", "fixtures/input.jsonl", `{"message":"` + strings.Repeat("x", 70*1024) + `","secret":"literal"}`, false},
+		{"raw budget", "fixtures/input.log", strings.Repeat("x", 450*1024), false},
+		{"file limit", "fixtures/input.log", strings.Repeat("x", maxProjectReadFile+1), false},
+		{"JSON decoded URI", "connections/input.json", `{"message":"postgres:\/\/admin:pwd@host/db"}`, false},
+		{"YAML decoded URI", "fixtures/input.yaml", `message: "postgres:\/\/admin:pwd@host/db"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newSnapshotFake(t)
+			addSnapshotFile(t, fake, tc.file, tc.content)
+			fake.tree = append(fake.tree, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1", Type: "tree", OID: createTreeOID})
+			snapshot, err := OpenProjectSnapshotAtHead(context.Background(), fake, "demo-project-1", "main", createCommittedHead)
+			var files map[string][]byte
+			if err == nil {
+				files, err = snapshot.CloneFiles(context.Background(), createTreeOID)
+			}
+			if !tc.valid {
+				if err == nil {
+					t.Fatal("unsafe or unsupported fixture accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(files[tc.file], []byte(tc.content)) {
+				t.Fatal("fixture bytes changed")
+			}
+		})
 	}
 }
