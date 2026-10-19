@@ -44,11 +44,12 @@ func grantAAD(g personalcloudlogs4datatug.Grant) ([]byte, error) {
 	fields := []string{g.UID, g.OAuthProject, g.Subject, g.Generation, g.ID}
 	result := []byte("datatug-personal-cloud-logs-v1")
 	for _, field := range fields {
-		if field == "" || len(field) > 4096 {
+		fieldLength := len(field)
+		if fieldLength < 1 || fieldLength > 4096 {
 			return nil, personalcloudlogs4datatug.ErrInvalid
 		}
 		var length [4]byte
-		binary.BigEndian.PutUint32(length[:], uint32(len(field)))
+		binary.BigEndian.PutUint32(length[:], uint32(fieldLength))
 		result = append(result, length[:]...)
 		result = append(result, field...)
 	}

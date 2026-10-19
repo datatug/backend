@@ -196,3 +196,32 @@ func TestVaultRejectsUnexpectedKeyVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestGrantAADRejectsOversizeIdentityFieldsBeforeEncoding(t *testing.T) {
+	for _, field := range []string{"uid", "project", "subject", "generation", "grant"} {
+		for _, size := range []int{0, 4096, 4097} {
+			grant := testGrant()
+			value := strings.Repeat("x", size)
+			switch field {
+			case "uid":
+				grant.UID = value
+			case "project":
+				grant.OAuthProject = value
+			case "subject":
+				grant.Subject = value
+			case "generation":
+				grant.Generation = value
+			case "grant":
+				grant.ID = value
+			}
+			aad, err := grantAAD(grant)
+			if size == 4096 {
+				if err != nil || !strings.Contains(string(aad), value) {
+					t.Fatalf("%s at allowed bound: %v", field, err)
+				}
+			} else if !errors.Is(err, personalcloudlogs4datatug.ErrInvalid) || aad != nil {
+				t.Fatalf("%s with length %d accepted", field, size)
+			}
+		}
+	}
+}

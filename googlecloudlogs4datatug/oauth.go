@@ -16,7 +16,7 @@ import (
 
 const (
 	authorizeEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
-	tokenEndpoint     = "https://oauth2.googleapis.com/token"
+	exchangeEndpoint  = "https://oauth2.googleapis.com/token"
 	revokeEndpoint    = "https://oauth2.googleapis.com/revoke"
 	loggingReadScope  = "https://www.googleapis.com/auth/logging.read"
 	googleEmailScope  = "https://www.googleapis.com/auth/userinfo.email"
@@ -149,7 +149,7 @@ func (o *OAuth) Exchange(ctx context.Context, e personalcloudlogs4datatug.Exchan
 	}
 	v := url.Values{"client_id": {o.config.ClientID}, "client_secret": {o.config.ClientSecret}, "code": {e.Code}, "code_verifier": {e.Verifier}, "redirect_uri": {o.config.RedirectURI}, "grant_type": {"authorization_code"}}
 	var token tokenResponse
-	if err := o.post(ctx, tokenEndpoint, v, &token); err != nil {
+	if err := o.post(ctx, exchangeEndpoint, v, &token); err != nil {
 		return personalcloudlogs4datatug.GoogleIdentity{}, err
 	}
 	if token.RefreshToken == "" || token.IDToken == "" || token.AccessToken == "" || !strings.EqualFold(token.TokenType, "Bearer") || !hasRequiredScopes(token.Scope) {
@@ -171,7 +171,7 @@ func (o *OAuth) Refresh(ctx context.Context, refreshToken string) (string, time.
 	}
 	v := url.Values{"client_id": {o.config.ClientID}, "client_secret": {o.config.ClientSecret}, "refresh_token": {refreshToken}, "grant_type": {"refresh_token"}}
 	var token tokenResponse
-	if err := o.post(ctx, tokenEndpoint, v, &token); err != nil {
+	if err := o.post(ctx, exchangeEndpoint, v, &token); err != nil {
 		return "", time.Time{}, err
 	}
 	if token.AccessToken == "" || !strings.EqualFold(token.TokenType, "Bearer") || !hasRequiredScopes(token.Scope) || token.ExpiresIn <= 0 || token.ExpiresIn > 86400 {
