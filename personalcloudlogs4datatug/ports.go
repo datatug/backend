@@ -10,6 +10,7 @@ import (
 )
 
 var (
+	ErrUnsupported  = errors.New("unsupported_query")
 	ErrInvalid      = errors.New("invalid_request")
 	ErrUnauthorized = errors.New("unauthorized")
 	ErrNotFound     = errors.New("not_found")

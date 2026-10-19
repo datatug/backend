@@ -466,7 +466,7 @@ func TestPersonalCloudValidationAndProviderFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, failure := range []error{ErrExpired, ErrDenied, context.Canceled} {
+	for _, failure := range []error{ErrExpired, ErrDenied, ErrUnsupported, context.Canceled} {
 		reader.queryErr = failure
 		if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, failure) {
 			t.Fatal(err)

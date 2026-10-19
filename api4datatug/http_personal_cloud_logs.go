@@ -73,7 +73,7 @@ func personalCloudLogError(w http.ResponseWriter, err error) {
 	for _, item := range []struct {
 		err    error
 		status int
-	}{{logs.ErrInvalid, 400}, {logs.ErrUnauthorized, 401}, {logs.ErrNotFound, 404}, {logs.ErrConflict, 409}, {logs.ErrExpired, 401}, {logs.ErrDenied, 403}, {logs.ErrThrottled, 429}} {
+	}{{logs.ErrInvalid, 400}, {logs.ErrUnauthorized, 401}, {logs.ErrNotFound, 404}, {logs.ErrConflict, 409}, {logs.ErrExpired, 401}, {logs.ErrDenied, 403}, {logs.ErrThrottled, 429}, {logs.ErrUnsupported, 422}} {
 		if errors.Is(err, item.err) {
 			status, code = item.status, item.err.Error()
 			break

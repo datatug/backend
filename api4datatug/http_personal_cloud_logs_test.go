@@ -266,3 +266,11 @@ func (r *personalRegistryFake) ConsumeCompletion(_ context.Context, uid, receipt
 	r.completion = logs.Completion{}
 	return c.Grant, nil
 }
+
+func TestPersonalCloudUnsupportedQueryResponse(t *testing.T) {
+	w := httptest.NewRecorder()
+	personalCloudLogError(w, logs.ErrUnsupported)
+	if w.Code != http.StatusUnprocessableEntity || w.Body.String() != "{\"error\":\"unsupported_query\"}\n" {
+		t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String())
+	}
+}
