@@ -77,7 +77,7 @@ func (o *OAuth) AuthorizationURL(a personalcloudlogs4datatug.Authorization) (str
 	}
 	v := url.Values{
 		"client_id": {o.config.ClientID}, "redirect_uri": {o.config.RedirectURI},
-		"response_type": {"code"}, "scope": {requiredScopes}, "state": {a.State},
+		"response_type": {"code"}, "response_mode": {"form_post"}, "scope": {requiredScopes}, "state": {a.State},
 		"nonce": {a.Nonce}, "code_challenge": {a.Challenge}, "code_challenge_method": {"S256"},
 		"access_type": {"offline"}, "prompt": {"consent"}, "include_granted_scopes": {"false"},
 	}

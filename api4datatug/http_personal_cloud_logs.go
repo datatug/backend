@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 
@@ -48,7 +49,7 @@ type personalCloudLogRequest struct {
 // security dependency. Existing registration APIs and OVDB are unchanged.
 func RegisterPersonalCloudLogRoutes(handle extension.HTTPHandleFunc, options PersonalCloudLogRouteOptions) {
 	handle(http.MethodPost, PersonalCloudLogGrantPath+"/oauth/start", options.handler("start", true))
-	handle(http.MethodGet, PersonalCloudLogGrantPath+"/oauth/callback", options.callback)
+	handle(http.MethodPost, PersonalCloudLogGrantPath+"/oauth/callback", options.callback)
 	handle(http.MethodPost, PersonalCloudLogGrantPath+"/oauth/finish", options.handler("finish", true))
 	handle(http.MethodGet, PersonalCloudLogConnectionsPath, options.handler("list", true))
 	handle(http.MethodPost, PersonalCloudLogConnectionsPath, options.handler("create", true))
@@ -186,9 +187,9 @@ func (o PersonalCloudLogRouteOptions) callback(w http.ResponseWriter, r *http.Re
 	}
 	status := "failed"
 	receipt := ""
-	if r.Method == http.MethodGet && len(r.URL.Query()["state"]) == 1 && len(r.URL.Query()["code"]) == 1 {
+	if form, ok := personalCloudLogCallbackForm(w, r); ok {
 		var err error
-		receipt, err = o.Service.Complete(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+		receipt, err = o.Service.Complete(r.Context(), form.Get("state"), form.Get("code"))
 		if err == nil {
 			status = "complete"
 		}
@@ -198,4 +199,37 @@ func (o PersonalCloudLogRouteOptions) callback(w http.ResponseWriter, r *http.Re
 		target += "&receipt=" + url.QueryEscape(receipt)
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+// Parse only the bounded POST body. URL queries are forbidden because infrastructure
+// request logs can retain them. Never merge query values via Request.ParseForm.
+func personalCloudLogCallbackForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		return nil, false
+	}
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/x-www-form-urlencoded" || len(params) != 0 {
+		return nil, false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	if err != nil {
+		return nil, false
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return nil, false
+	}
+	for _, values := range form {
+		if len(values) != 1 {
+			return nil, false
+		}
+	}
+	if len(form["state"]) != 1 || form.Get("state") == "" || len(form["code"]) != 1 || form.Get("code") == "" || len(form["error"]) != 0 {
+		return nil, false
+	}
+	// Google OIDC code responses always identify this issuer.
+	if form.Get("iss") != "https://accounts.google.com" {
+		return nil, false
+	}
+	return form, true
 }
