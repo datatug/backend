@@ -9,12 +9,15 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"cloud.google.com/go/firestore"
+	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
+	"github.com/dal-go/record"
 	logs "github.com/datatug/backend/personalcloudlogs4datatug"
 	"google.golang.org/api/option"
 )
@@ -41,6 +44,9 @@ func emulatorAdapters(t *testing.T) (context.Context, *Registry, *Registry, *Ope
 	t.Cleanup(func() { _ = client2.Close() })
 	r1, _ := NewRegistry(dalgo2firestore.NewDatabase("(default)", client1), make([]byte, 32))
 	r2, _ := NewRegistry(dalgo2firestore.NewDatabase("(default)", client2), make([]byte, 32))
+	// Existing registry fixtures use these two owners for pre-lifecycle flows.
+	openActivationForTest(t, ctx, r1, "alice")
+	openActivationForTest(t, ctx, r1, "bob")
 	revoker := RevokeFunc(func(context.Context, logs.Grant) (bool, error) { return false, nil })
 	o1, _ := NewOperations(dalgo2firestore.NewDatabase("(default)", client1), revoker, nil)
 	o2, _ := NewOperations(dalgo2firestore.NewDatabase("(default)", client2), revoker, nil)
@@ -50,8 +56,253 @@ func registryTestGrant(id, uid, subject string) logs.Grant {
 	return logs.Grant{ID: id, UID: uid, OAuthProject: "isolated-oauth", Subject: subject, Email: "display@example.test", Generation: "gen-" + id, State: logs.Active, Ciphertext: []byte("opaque-encrypted-bytes"), CreatedAt: time.Now()}
 }
 func testCompletion(id string, g logs.Grant) logs.Completion {
-	return logs.Completion{ReceiptHash: serviceHash("receipt", id), FinishKeyHash: serviceHash("key", id), Grant: g, ExpiresAt: time.Now().Add(time.Minute)}
+	return logs.Completion{ReceiptHash: serviceHash("receipt", id), FinishKeyHash: serviceHash("key", id), Grant: g, ExpiresAt: time.Now().Add(time.Minute), ActivationEpoch: 2}
 }
+
+type gateUserReadDB struct {
+	dal.DB
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d *gateUserReadDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	return d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, gateUserReadTx{ReadwriteTransaction: tx, gate: d})
+	}, opts...)
+}
+
+type gateUserReadTx struct {
+	dal.ReadwriteTransaction
+	gate *gateUserReadDB
+}
+
+func (tx gateUserReadTx) Get(ctx context.Context, row record.Record) error {
+	err := tx.ReadwriteTransaction.Get(ctx, row)
+	if err == nil && row.Key().Collection() == userCollection {
+		tx.gate.once.Do(func() {
+			close(tx.gate.entered)
+			select {
+			case <-tx.gate.release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return err
+}
+
+func gatedUserRegistry(registry *Registry) (*Registry, *gateUserReadDB) {
+	copy := *registry
+	gate := &gateUserReadDB{DB: registry.db, entered: make(chan struct{}), release: make(chan struct{})}
+	copy.db = gate
+	return &copy, gate
+}
+
+type signalUserReadDB struct {
+	dal.DB
+	userReadAttempt chan struct{}
+	once            sync.Once
+}
+
+func (d *signalUserReadDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	return d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, signalUserReadTx{ReadwriteTransaction: tx, signal: d})
+	}, opts...)
+}
+
+type signalUserReadTx struct {
+	dal.ReadwriteTransaction
+	signal *signalUserReadDB
+}
+
+func (tx signalUserReadTx) Get(ctx context.Context, row record.Record) error {
+	if row.Key().Collection() == userCollection {
+		tx.signal.once.Do(func() {
+			close(tx.signal.userReadAttempt)
+		})
+	}
+	return tx.ReadwriteTransaction.Get(ctx, row)
+}
+
+func signalingUserRegistry(registry *Registry) (*Registry, <-chan struct{}) {
+	copy := *registry
+	signal := &signalUserReadDB{DB: registry.db, userReadAttempt: make(chan struct{})}
+	copy.db = signal
+	return &copy, signal.userReadAttempt
+}
+
+func TestActivationPauseFirestoreTransactionsOverlapSafely(t *testing.T) {
+	for _, order := range []string{"activation-gated", "pause-gated"} {
+		t.Run(order, func(t *testing.T) {
+			ctx, r1, r2, _, _ := emulatorAdapters(t)
+			uid := "activation-race-" + order
+			epoch := openActivationForTest(t, ctx, r1, uid)
+			completion := testCompletion(order, registryTestGrant("race-grant-"+order, uid, "race-subject-"+order))
+			if completion.ActivationEpoch != epoch {
+				t.Fatalf("fixture epoch %d, lifecycle epoch %d", completion.ActivationEpoch, epoch)
+			}
+			if err := r1.SaveCompletion(ctx, completion); err != nil {
+				t.Fatal(err)
+			}
+			gated, gate := gatedUserRegistry(r1)
+			signaling, readAttempt := signalingUserRegistry(r2)
+			pauseResult := make(chan struct {
+				status logs.ActivationStatus
+				err    error
+			}, 1)
+			activateResult := make(chan error, 1)
+			if order == "activation-gated" {
+				go func() {
+					activateResult <- func() error {
+						_, err := gated.ActivateCompletion(ctx, uid, completion.ReceiptHash, completion.FinishKeyHash, completion.Grant.OAuthProject, time.Now())
+						return err
+					}()
+				}()
+				<-gate.entered
+				go func() {
+					status, err := signaling.changeActivation(ctx, uid, epoch, true)
+					pauseResult <- struct {
+						status logs.ActivationStatus
+						err    error
+					}{status, err}
+				}()
+				<-readAttempt
+				close(gate.release)
+			} else {
+				go func() {
+					status, err := gated.changeActivation(ctx, uid, epoch, true)
+					pauseResult <- struct {
+						status logs.ActivationStatus
+						err    error
+					}{status, err}
+				}()
+				<-gate.entered
+				go func() {
+					_, err := signaling.ActivateCompletion(ctx, uid, completion.ReceiptHash, completion.FinishKeyHash, completion.Grant.OAuthProject, time.Now())
+					activateResult <- err
+				}()
+				<-readAttempt
+				close(gate.release)
+			}
+			activationErr := <-activateResult
+			paused := <-pauseResult
+			if paused.err != nil || paused.status.Epoch != epoch+1 || !paused.status.Paused {
+				t.Fatalf("pause after overlapping transactions: %+v, %v", paused.status, paused.err)
+			}
+			if activationErr != nil && !errors.Is(activationErr, logs.ErrUnauthorized) {
+				t.Fatalf("overlapping activation result: %v", activationErr)
+			}
+			finalStatus, err := r1.activationStatus(ctx, uid)
+			if err != nil || finalStatus.Epoch != epoch+1 || !finalStatus.Paused {
+				t.Fatalf("final pause fence after overlap = %+v, %v", finalStatus, err)
+			}
+			listing, err := r1.List(ctx, uid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if activationErr == nil {
+				if len(listing.Grants) != 1 || listing.Grants[0].ID != completion.Grant.ID {
+					t.Fatalf("accepted activation inventory = %+v", listing)
+				}
+			} else if len(listing.Grants) != 0 {
+				t.Fatalf("rejected activation inventory = %+v", listing)
+			}
+			if _, err = r1.ActivateCompletion(ctx, uid, completion.ReceiptHash, completion.FinishKeyHash, completion.Grant.OAuthProject, time.Now()); !errors.Is(err, logs.ErrUnauthorized) {
+				t.Fatalf("completion replay after pause: %v", err)
+			}
+		})
+	}
+}
+
+func TestActivationCompletionAfterCommittedPauseRejected(t *testing.T) {
+	ctx, registry, _, _, _ := emulatorAdapters(t)
+	const uid = "activation-after-committed-pause"
+	epoch := openActivationForTest(t, ctx, registry, uid)
+	completion := testCompletion("committed-pause", registryTestGrant("committed-pause-grant", uid, "committed-pause-subject"))
+	if err := registry.SaveCompletion(ctx, completion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.changeActivation(ctx, uid, epoch, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.ActivateCompletion(ctx, uid, completion.ReceiptHash, completion.FinishKeyHash, completion.Grant.OAuthProject, time.Now()); !errors.Is(err, logs.ErrUnauthorized) {
+		t.Fatalf("activation after committed pause = %v", err)
+	}
+	listing, err := registry.List(ctx, uid)
+	if err != nil || len(listing.Grants) != 0 {
+		t.Fatalf("post-pause inventory = %+v, %v", listing, err)
+	}
+}
+
+func TestActivationReconcileFirestoreBoundedDrain(t *testing.T) {
+	ctx, registry, _, _, _ := emulatorAdapters(t)
+	const uid = "activation-reconcile-firestore"
+	var revokeCalls atomic.Int32
+	service, _ := activationTestService(t, registry, &revokeCalls)
+	lifecycle, err := NewActivationLifecycle(service, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := lifecycle.Status(ctx, uid)
+	if err != nil || status.Initialized || !status.Paused || status.Epoch != 0 {
+		t.Fatalf("initial lifecycle status = %+v, %v", status, err)
+	}
+	status, err = lifecycle.Pause(ctx, uid, 0)
+	if err != nil || status.Epoch != 1 || !status.Paused {
+		t.Fatalf("initialize pause = %+v, %v", status, err)
+	}
+	status, err = lifecycle.Resume(ctx, uid, status.Epoch)
+	if err != nil || status.Epoch != 2 || status.Paused {
+		t.Fatalf("open lifecycle = %+v, %v", status, err)
+	}
+	now := time.Now()
+	pending := logs.Pending{StateHash: serviceHash("firestore-reconcile-pending"), UID: uid, FinishKeyHash: serviceHash("firestore-reconcile-key"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Hour)}
+	if err := registry.SavePending(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
+	activeCompletion := testCompletion("firestore-reconcile-active", registryTestGrant("firestore-reconcile-active", uid, "firestore-reconcile-active-subject"))
+	if err := registry.SaveCompletion(ctx, activeCompletion); err != nil {
+		t.Fatal(err)
+	}
+	unclaimedCompletion := testCompletion("firestore-reconcile-unclaimed", registryTestGrant("firestore-reconcile-unclaimed", uid, "firestore-reconcile-unclaimed-subject"))
+	if err := registry.SaveCompletion(ctx, unclaimedCompletion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.ActivateCompletion(ctx, uid, activeCompletion.ReceiptHash, activeCompletion.FinishKeyHash, activeCompletion.Grant.OAuthProject, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Disconnect(ctx, logs.Identity{UID: uid, Browser: true}, activeCompletion.Grant.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	status, err = lifecycle.Pause(ctx, uid, status.Epoch)
+	if err != nil || status.Epoch != 3 || !status.Paused {
+		t.Fatalf("pause before reconcile = %+v, %v", status, err)
+	}
+	var result logs.ActivationReconciliation
+	for pass := 1; pass <= 3; pass++ {
+		result, err = lifecycle.Reconcile(ctx, uid, status.Epoch, 1)
+		if err != nil {
+			t.Fatalf("reconcile pass %d: %v", pass, err)
+		}
+		if result.DurableReconciled != (pass == 3) {
+			t.Fatalf("pass %d reconciliation = %+v", pass, result)
+		}
+		switch pass {
+		case 1:
+			if result.PendingRemaining || !result.CompletionsRemaining || result.RevokingGrants != 1 || revokeCalls.Load() != 0 {
+				t.Fatalf("first bounded pass = %+v, revokes=%d", result, revokeCalls.Load())
+			}
+		case 2:
+			if result.PendingRemaining || result.CompletionsRemaining || result.RevokingGrants != 1 || revokeCalls.Load() != 0 {
+				t.Fatalf("second bounded pass = %+v, revokes=%d", result, revokeCalls.Load())
+			}
+		}
+	}
+	if err != nil || !result.DurableReconciled || result.ActiveGrants != 0 || result.RevokingGrants != 0 || result.PendingRemaining || result.CompletionsRemaining || revokeCalls.Load() != 1 {
+		t.Fatalf("final reconciliation = %+v, err=%v, revokes=%d", result, err, revokeCalls.Load())
+	}
+}
+
 func TestRegistryFirestoreAcrossClients(t *testing.T) {
 	ctx, r1, r2, o1, o2 := emulatorAdapters(t)
 	now := time.Now()
@@ -197,6 +448,7 @@ func TestRegistryFirestoreExpiryAndConcurrentClaim(t *testing.T) {
 	var success atomic.Int32
 	for i := 0; i < 2; i++ {
 		c := testCompletion(fmt.Sprintf("race-%d", i), registryTestGrant(fmt.Sprintf("race-%d", i), fmt.Sprintf("user-%d", i), "race-subject"))
+		openActivationForTest(t, ctx, r1, c.Grant.UID)
 		if err := r1.SaveCompletion(ctx, c); err != nil {
 			t.Fatal(err)
 		}

@@ -144,6 +144,7 @@ func TestRegistryFirestoreCipherAndEdgeStates(t *testing.T) {
 func TestRegistryActiveGrantIndexIsBounded(t *testing.T) {
 	ctx, r, _, _, _ := emulatorAdapters(t)
 	g := registryTestGrant("index-bounded", "capped-owner", "index-bounded-subject")
+	openActivationForTest(t, ctx, r, g.UID)
 	c := testCompletion("index-bounded", g)
 	if err := r.SaveCompletion(ctx, c); err != nil {
 		t.Fatal(err)
@@ -153,7 +154,7 @@ func TestRegistryActiveGrantIndexIsBounded(t *testing.T) {
 		ids[i] = "existing"
 	}
 	if err := r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return put(ctx, tx, userCollection, userID(g.UID), userRow{GrantIDs: ids})
+		return put(ctx, tx, userCollection, userID(g.UID), userRow{GrantIDs: ids, ActivationEpoch: 2})
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -110,7 +110,7 @@ func (s *Service) Complete(ctx context.Context, state, code string) (string, err
 		return "", ErrUnavailable
 	}
 	receipt := ids[2]
-	if err = s.config.Registry.SaveCompletion(ctx, Completion{ReceiptHash: digest(receipt), FinishKeyHash: pending.FinishKeyHash, Grant: grant, ExpiresAt: s.now().Add(10 * time.Minute)}); err != nil {
+	if err = s.config.Registry.SaveCompletion(ctx, Completion{ReceiptHash: digest(receipt), FinishKeyHash: pending.FinishKeyHash, Grant: grant, ExpiresAt: s.now().Add(10 * time.Minute), ActivationEpoch: pending.ActivationEpoch}); err != nil {
 		return "", ErrUnavailable
 	}
 	return receipt, nil

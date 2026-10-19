@@ -37,17 +37,19 @@ const (
 )
 
 type pendingRow struct {
-	StateHash     string    `firestore:"stateHash"`
-	UID           string    `firestore:"uid"`
-	FinishKeyHash string    `firestore:"finishKeyHash"`
-	Secret        []byte    `firestore:"secret"`
-	ExpiresAt     time.Time `firestore:"expiresAt"`
+	StateHash       string    `firestore:"stateHash"`
+	UID             string    `firestore:"uid"`
+	FinishKeyHash   string    `firestore:"finishKeyHash"`
+	Secret          []byte    `firestore:"secret"`
+	ExpiresAt       time.Time `firestore:"expiresAt"`
+	ActivationEpoch int64     `firestore:"activationEpoch"`
 }
 type completionRow struct {
-	ReceiptHash   string    `firestore:"receiptHash"`
-	FinishKeyHash string    `firestore:"finishKeyHash"`
-	Grant         grantRow  `firestore:"grant"`
-	ExpiresAt     time.Time `firestore:"expiresAt"`
+	ReceiptHash     string    `firestore:"receiptHash"`
+	FinishKeyHash   string    `firestore:"finishKeyHash"`
+	Grant           grantRow  `firestore:"grant"`
+	ExpiresAt       time.Time `firestore:"expiresAt"`
+	ActivationEpoch int64     `firestore:"activationEpoch"`
 }
 type grantRow struct {
 	ID                            string    `firestore:"id"`
@@ -85,8 +87,10 @@ type terminalRow struct {
 	Generation          string `firestore:"generation"`
 }
 type userRow struct {
-	GrantIDs    []string                 `firestore:"grantIds"`
-	Connections map[string]connectionRow `firestore:"connections"`
+	GrantIDs         []string                 `firestore:"grantIds"`
+	Connections      map[string]connectionRow `firestore:"connections"`
+	ActivationPaused bool                     `firestore:"activationPaused"`
+	ActivationEpoch  int64                    `firestore:"activationEpoch"`
 }
 type connectionRow struct {
 	ID         string `firestore:"id"`
@@ -192,8 +196,24 @@ func (r *Registry) SavePending(ctx context.Context, p logs.Pending) error {
 	if err != nil {
 		return logs.ErrUnavailable
 	}
-	row := pendingRow{p.StateHash, p.UID, p.FinishKeyHash, secret, p.ExpiresAt}
+	var admissionRead bool
+	var admissionEpoch int64
 	return r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		u, _, err := get[userRow](ctx, tx, userCollection, userID(p.UID))
+		if err != nil {
+			return err
+		}
+		if !admissionRead {
+			admissionRead = true
+			admissionEpoch = u.ActivationEpoch
+		} else if admissionEpoch != u.ActivationEpoch {
+			return logs.ErrConflict
+		}
+		if u.ActivationEpoch <= 0 || u.ActivationPaused {
+			return logs.ErrConflict
+		}
+		p.ActivationEpoch = uint64(u.ActivationEpoch)
+		row := pendingRow{StateHash: p.StateHash, UID: p.UID, FinishKeyHash: p.FinishKeyHash, Secret: secret, ExpiresAt: p.ExpiresAt, ActivationEpoch: u.ActivationEpoch}
 		return tx.Insert(ctx, record.NewRecordWithData(key(pendingCollection, p.StateHash), &row))
 	})
 }
@@ -210,6 +230,13 @@ func (r *Registry) ConsumePending(ctx context.Context, hash string, now time.Tim
 		if !ok || p.StateHash != hash || !p.ExpiresAt.After(now) {
 			return logs.ErrUnauthorized
 		}
+		u, _, err := get[userRow](ctx, tx, userCollection, userID(p.UID))
+		if err != nil {
+			return err
+		}
+		if p.ActivationEpoch <= 0 || u.ActivationEpoch <= 0 || u.ActivationPaused || p.ActivationEpoch != u.ActivationEpoch {
+			return logs.ErrUnauthorized
+		}
 		verifier, nonce, e := r.openPending(p)
 		if e != nil {
 			return e
@@ -217,18 +244,25 @@ func (r *Registry) ConsumePending(ctx context.Context, hash string, now time.Tim
 		if err = tx.Delete(ctx, key(pendingCollection, hash)); err != nil {
 			return err
 		}
-		out = logs.Pending{StateHash: p.StateHash, UID: p.UID, FinishKeyHash: p.FinishKeyHash, Verifier: verifier, Nonce: nonce, ExpiresAt: p.ExpiresAt}
+		out = logs.Pending{StateHash: p.StateHash, UID: p.UID, FinishKeyHash: p.FinishKeyHash, Verifier: verifier, Nonce: nonce, ExpiresAt: p.ExpiresAt, ActivationEpoch: uint64(p.ActivationEpoch)}
 		return nil
 	})
 	return out, err
 }
 func (r *Registry) SaveCompletion(ctx context.Context, c logs.Completion) error {
 	g := c.Grant
-	if !validHash(c.ReceiptHash) || !validHash(c.FinishKeyHash) || g.ID == "" || g.UID == "" || g.OAuthProject == "" || g.Subject == "" || g.Generation == "" || g.State != logs.Active || len(g.Ciphertext) == 0 || !c.ExpiresAt.After(time.Now()) {
+	if !validHash(c.ReceiptHash) || !validHash(c.FinishKeyHash) || c.ActivationEpoch == 0 || c.ActivationEpoch > maxActivationEpoch || g.ID == "" || g.UID == "" || g.OAuthProject == "" || g.Subject == "" || g.Generation == "" || g.State != logs.Active || len(g.Ciphertext) == 0 || !c.ExpiresAt.After(time.Now()) {
 		return logs.ErrInvalid
 	}
-	row := completionRow{c.ReceiptHash, c.FinishKeyHash, fromGrant(g), c.ExpiresAt}
 	return r.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		u, _, err := get[userRow](ctx, tx, userCollection, userID(g.UID))
+		if err != nil {
+			return err
+		}
+		if u.ActivationEpoch <= 0 || u.ActivationPaused || uint64(u.ActivationEpoch) != c.ActivationEpoch {
+			return logs.ErrConflict
+		}
+		row := completionRow{ReceiptHash: c.ReceiptHash, FinishKeyHash: c.FinishKeyHash, Grant: fromGrant(g), ExpiresAt: c.ExpiresAt, ActivationEpoch: u.ActivationEpoch}
 		return tx.Insert(ctx, record.NewRecordWithData(key(completionCollection, c.ReceiptHash), &row))
 	})
 }
@@ -242,7 +276,7 @@ func (r *Registry) ActivateCompletion(ctx context.Context, uid, receipt, finish,
 		if err != nil {
 			return err
 		}
-		if !ok || c.ReceiptHash != receipt || c.FinishKeyHash != finish || c.Grant.UID != uid || c.Grant.OAuthProject != project || c.Grant.State != logs.Active || !c.ExpiresAt.After(now) {
+		if !ok || c.ReceiptHash != receipt || c.FinishKeyHash != finish || c.Grant.UID != uid || c.Grant.OAuthProject != project || c.Grant.State != logs.Active || !c.ExpiresAt.After(now) || c.ActivationEpoch == 0 {
 			return logs.ErrUnauthorized
 		}
 		sid := subjectID(project, c.Grant.Subject)
@@ -263,6 +297,9 @@ func (r *Registry) ActivateCompletion(ctx context.Context, uid, receipt, finish,
 		u, _, err := get[userRow](ctx, tx, userCollection, userID(uid))
 		if err != nil {
 			return err
+		}
+		if u.ActivationEpoch <= 0 || u.ActivationPaused || int64(c.ActivationEpoch) != u.ActivationEpoch {
+			return logs.ErrUnauthorized
 		}
 		terminal, was, err := get[terminalRow](ctx, tx, terminalCollection, sid)
 		if err != nil {
