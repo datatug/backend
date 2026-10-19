@@ -8,19 +8,28 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 )
 
-func readLinkedProjectAdmission(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, allowInitializing ...bool) (*models4datatug.ProjectAdmission, error) {
-	return readLinkedProjectAdmissionForMode(ctx, tx, ref, project, "live", allowInitializing...)
+// linkedProjectAdmissionPurpose is private call-site policy, never request
+// data. Only creation owner replay may inspect an accepted reservation.
+type linkedProjectAdmissionPurpose uint8
+
+const (
+	linkedProjectAdmissionReadyOnly linkedProjectAdmissionPurpose = iota
+	linkedProjectAdmissionCreateReplay
+)
+
+func readLinkedProjectAdmission(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject) (*models4datatug.ProjectAdmission, error) {
+	return readLinkedProjectAdmissionForMode(ctx, tx, ref, project, "live")
 }
 
-func readLinkedProjectAdmissionForMode(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, expectedMode string, allowInitializing ...bool) (*models4datatug.ProjectAdmission, error) {
+func readLinkedProjectAdmissionForMode(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, expectedMode string, purposes ...linkedProjectAdmissionPurpose) (*models4datatug.ProjectAdmission, error) {
 	r, admission := models4datatug.NewProjectAdmissionRecord(string(ref.SpaceID), ref.ItemRef.ItemID)
 	if err := tx.Get(ctx, r); err != nil {
 		return nil, err
 	}
-	return validateLinkedProjectAdmission(ctx, tx, ref, project, admission, expectedMode, allowInitializing...)
+	return validateLinkedProjectAdmission(ctx, tx, ref, project, admission, expectedMode, purposes...)
 }
 
-func readLinkedProjectAdmissionForBusinessMode(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, businessMode string, allowInitializing ...bool) (*models4datatug.ProjectAdmission, error) {
+func readLinkedProjectAdmissionForBusinessMode(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, businessMode string) (*models4datatug.ProjectAdmission, error) {
 	r, admission := models4datatug.NewProjectAdmissionRecord(string(ref.SpaceID), ref.ItemRef.ItemID)
 	if err := tx.Get(ctx, r); err != nil {
 		return nil, err
@@ -29,13 +38,21 @@ func readLinkedProjectAdmissionForBusinessMode(ctx context.Context, tx dal.ReadT
 	if admission.Version == 2 && admission.Product == BusinessProjectProductID {
 		expectedMode = businessMode
 	}
-	return validateLinkedProjectAdmission(ctx, tx, ref, project, admission, expectedMode, allowInitializing...)
+	return validateLinkedProjectAdmission(ctx, tx, ref, project, admission, expectedMode)
 }
 
-func validateLinkedProjectAdmission(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, admission *models4datatug.ProjectAdmission, expectedMode string, allowInitializing ...bool) (*models4datatug.ProjectAdmission, error) {
+func validateLinkedProjectAdmission(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, admission *models4datatug.ProjectAdmission, expectedMode string, purposes ...linkedProjectAdmissionPurpose) (*models4datatug.ProjectAdmission, error) {
 	productMatches := admission.Version == 1 && admission.Product == "datatug" || admission.Version == 2 && admission.Product == BusinessProjectProductID
-	githubInitializingReplay := len(allowInitializing) != 0 && allowInitializing[0] && project.Status == models4datatug.GitHubProjectInitializing
-	githubStatusInvalid := project.Storage == models4datatug.GithubStoreID && project.Status != models4datatug.GitHubProjectReady && !githubInitializingReplay
+	purpose := linkedProjectAdmissionReadyOnly
+	if len(purposes) > 0 {
+		if len(purposes) != 1 || purposes[0] != linkedProjectAdmissionReadyOnly && purposes[0] != linkedProjectAdmissionCreateReplay {
+			return nil, ErrSharedProjectConflict
+		}
+		purpose = purposes[0]
+	}
+	githubReservationReplay := purpose == linkedProjectAdmissionCreateReplay &&
+		(project.Status == models4datatug.GitHubProjectInitializing || project.Status == models4datatug.GitHubProjectPendingMerge)
+	githubStatusInvalid := project.Storage == models4datatug.GithubStoreID && project.Status != models4datatug.GitHubProjectReady && !githubReservationReplay
 	if admission.Validate() != nil || admission.Mode != expectedMode || !productMatches || admission.SpaceID != string(ref.SpaceID) || admission.ProjectID != ref.ItemRef.ItemID || admission.OwnerContact.Validate() != nil || project.Created == nil || !project.Created.At.Equal(admission.CreatedAt) || githubStatusInvalid {
 		return nil, ErrSharedProjectConflict
 	}
