@@ -16,6 +16,8 @@ import (
 
 func readerError(err error) error {
 	switch {
+	case errors.Is(err, cloudlogging.ErrInvalid), errors.Is(err, personal.ErrInvalid):
+		return personal.ErrInvalid
 	case errors.Is(err, cloudlogging.ErrLimitExceeded), errors.Is(err, personal.ErrThrottled):
 		return personal.ErrThrottled
 	case errors.Is(err, dal.ErrNotSupported), errors.Is(err, personal.ErrUnsupported):

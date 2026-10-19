@@ -64,6 +64,8 @@ github.com/dal-go/dalgo2http v0.4.0 h1:vtkwd8x88kP4XLEZCt7kTFa5xJfQojJWJRKBHGEBg
 github.com/dal-go/dalgo2http v0.4.0/go.mod h1:9D70F2oimIPSz9r5iKki5xuepReCAMSSla9TmgmuVcs=
 github.com/dal-go/dalgo2logs v0.0.0-20261019094410-44396bc98bbc h1:QmYfoAMSS941lZ7vLKrAHpn2Sm3/bzQuGyoiW8TRD9Q=
 github.com/dal-go/dalgo2logs v0.0.0-20261019094410-44396bc98bbc/go.mod h1:xxSGb2CjdReMkWazG0xDP4hko86Szog3a+RP2BWyVLE=
+github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058 h1:ZzmxwOWoRl5HkVDbNd3rZHnXZF545oHKX81LkQZtoUM=
+github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058/go.mod h1:xxSGb2CjdReMkWazG0xDP4hko86Szog3a+RP2BWyVLE=
 github.com/dal-go/dalgo2mysql v0.2.2 h1:RLilKnl+6FBncKQ6SThVumNifwvNX0KBn0GccZe8UdQ=
 github.com/dal-go/dalgo2mysql v0.2.2/go.mod h1:R4gD1rMSghwfw06inlSMKW/AnJGvyiQqydLIciKp+PI=
 github.com/dal-go/dalgo2postgres v0.9.1 h1:UGGEIQXTlTr/9pneyz9fSKT6x+CJhvugX/6PMBukPUc=

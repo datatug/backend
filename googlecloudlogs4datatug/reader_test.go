@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2logs/cloudlogging"
 	"github.com/dal-go/record"
+	"github.com/datatug/backend/api4datatug"
 	personal "github.com/datatug/backend/personalcloudlogs4datatug"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
@@ -227,6 +229,7 @@ func TestReaderErrorSanitization(t *testing.T) {
 		{fmt.Errorf("secret: %w", &googleapi.Error{Code: 401, Message: "secret"}), personal.ErrExpired},
 		{&googleapi.Error{Code: 403, Message: "secret"}, personal.ErrDenied}, {&googleapi.Error{Code: 429, Message: "secret"}, personal.ErrThrottled}, {&googleapi.Error{Code: 500, Message: "secret"}, personal.ErrUnavailable},
 		{status.Error(codes.Unauthenticated, "secret"), personal.ErrExpired}, {status.Error(codes.PermissionDenied, "secret"), personal.ErrDenied}, {status.Error(codes.ResourceExhausted, "secret"), personal.ErrThrottled},
+		{fmt.Errorf("invalid resource: %w", cloudlogging.ErrInvalid), personal.ErrInvalid}, {personal.ErrInvalid, personal.ErrInvalid},
 		{personal.ErrExpired, personal.ErrExpired}, {personal.ErrDenied, personal.ErrDenied}, {personal.ErrThrottled, personal.ErrThrottled}, {personal.ErrUnsupported, personal.ErrUnsupported},
 		{fmt.Errorf("secret: %w", dal.ErrNotSupported), personal.ErrUnsupported}, {context.Canceled, personal.ErrUnavailable}, {errors.New("raw provider body"), personal.ErrUnavailable},
 		{&cloudlogging.LimitError{Kind: cloudlogging.LimitScanBytes, Limit: 2 << 20}, personal.ErrThrottled},
@@ -404,6 +407,10 @@ func TestReaderRealAdapterProbeAndProviderErrors(t *testing.T) {
 		t.Fatal("vault token was not refreshed")
 	}
 
+	c.View = "projects/demo-project/locations/global/buckets/payments.prod/views/selected"
+	if err := r.Probe(context.Background(), g, c); err != nil || requests != 2 {
+		t.Fatalf("dotted bucket probe failed: %v requests=%d", err, requests)
+	}
 	_, _, query := readerInputs()
 	query.Limit = 1
 	body = `{"entries":[{"timestamp":"` + query.To.Format(time.RFC3339Nano) + `","severity":"ERROR","logName":"projects/demo-project/logs/test","insertId":"synthetic-entry","trace":"trace-1","jsonPayload":{"message":"failed","service":"checkout","order_id":"42"}}]}`
@@ -437,5 +444,57 @@ func TestReaderRealAdapterProbeAndProviderErrors(t *testing.T) {
 	requests = 0
 	if err := r.Probe(context.Background(), g, c); err != personal.ErrThrottled || requests != 10 {
 		t.Fatalf("empty page bound: err=%v requests=%d", err, requests)
+	}
+}
+
+type readerRegistry struct {
+	personal.Registry
+	grant   personal.Grant
+	created int
+}
+
+func (r *readerRegistry) GetGrant(context.Context, string, string) (personal.Grant, error) {
+	return r.grant, nil
+}
+func (r *readerRegistry) CreateConnection(context.Context, personal.Connection) error {
+	r.created++
+	return nil
+}
+
+type readerLease struct{ personal.Operations }
+
+func (readerLease) Acquire(ctx context.Context, _ personal.Grant, _ *personal.Connection) (context.Context, func(), error) {
+	return ctx, func() {}, nil
+}
+
+type readerVerifier struct{ uid string }
+
+func (v readerVerifier) VerifyPersonalCloudLogCaller(context.Context, *http.Request, bool) (personal.Identity, error) {
+	return personal.Identity{UID: v.uid, Browser: true}, nil
+}
+
+func TestReaderInvalidViewReturnsHTTP400WithoutPersistingConnection(t *testing.T) {
+	g, c, _ := readerInputs()
+	registry := &readerRegistry{grant: g}
+	r := readerDouble(nil)
+	r.openDB = cloudlogging.NewPersonalDB
+	service, err := personal.New(personal.Config{OAuthProject: "isolated", RedirectURI: "https://api.example.test/callback", Registry: registry, OAuth: &OAuth{}, Vault: &Vault{}, Operations: readerLease{}, Reader: r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handler http.HandlerFunc
+	api4datatug.RegisterPersonalCloudLogRoutes(func(method, path string, h http.HandlerFunc) {
+		if method == http.MethodPost && path == api4datatug.PersonalCloudLogConnectionsPath {
+			handler = h
+		}
+	}, api4datatug.PersonalCloudLogRouteOptions{Service: service, Verifier: readerVerifier{uid: g.UID}, MutationAllowed: func(*http.Request) bool { return true }, Admit: func(context.Context, string) (func(), error) { return func() {}, nil }, FrontendURL: "https://app.example.test/my/cloud-logs"})
+	for _, view := range []string{"projects/demo-project/locations/global/buckets/payments.prod/views/bad.view", "projects/demo-project/locations/global/buckets/__private/views/selected"} {
+		body, _ := json.Marshal(map[string]string{"grantId": g.ID, "projectId": c.Project, "logViewId": view})
+		request := httptest.NewRequest(http.MethodPost, api4datatug.PersonalCloudLogConnectionsPath, strings.NewReader(string(body)))
+		response := httptest.NewRecorder()
+		handler(response, request)
+		if response.Code != http.StatusBadRequest || strings.TrimSpace(response.Body.String()) != `{"error":"invalid_request"}` || registry.created != 0 {
+			t.Fatalf("invalid resource persisted or wrong HTTP semantics: status=%d body=%s created=%d", response.Code, response.Body.String(), registry.created)
+		}
 	}
 }

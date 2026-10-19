@@ -10,7 +10,7 @@ require (
 	github.com/crediterra/money v0.4.2
 	github.com/dal-go/dalgo v0.95.1
 	github.com/dal-go/dalgo2firestore v0.10.37
-	github.com/dal-go/dalgo2logs v0.0.0-20261019094410-44396bc98bbc
+	github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058
 	github.com/dal-go/record v0.1.5
 	github.com/datatug/datatug-core v0.60.1
 	github.com/googleapis/gax-go/v2 v2.26.2
