@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 
 	logs "github.com/datatug/backend/personalcloudlogs4datatug"
 	"github.com/sneat-co/sneat-go-core/extension"
@@ -145,14 +144,6 @@ func (o PersonalCloudLogRouteOptions) handler(action string, management bool) ht
 		case "disconnect":
 			err = o.Service.Disconnect(r.Context(), id, request.GrantID, request.Confirm)
 			result = map[string]any{"state": logs.Revoking}
-			if err == nil {
-				cleanupCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-				confirmed, cleanupErr := o.Service.Cleanup(cleanupCtx, id.UID, request.GrantID)
-				cancel()
-				if cleanupErr == nil {
-					result = map[string]any{"state": logs.Retired, "revocationConfirmed": confirmed}
-				}
-			}
 		}
 		if err != nil {
 			personalCloudLogError(w, err)

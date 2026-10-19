@@ -100,7 +100,7 @@ func (personalPortsFake) Acquire(ctx context.Context, _ logs.Grant, _ *logs.Conn
 	return ctx, func() {}, nil
 }
 func (personalPortsFake) Cleanup(context.Context, logs.Grant) (bool, error) {
-	return false, logs.ErrUnavailable
+	panic("disconnect must enqueue cleanup without calling provider operations")
 }
 func (personalPortsFake) Probe(context.Context, logs.Grant, logs.Connection) error { return nil }
 func (personalPortsFake) Query(context.Context, logs.Grant, logs.Connection, logs.Query) (logs.Result, error) {
@@ -242,7 +242,7 @@ func TestPersonalCloudRoutesRoundtripAndRegistration(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	w = personalRequest(t, o, "disconnect", "POST", `{"grantId":"g","confirm":true}`)
-	if w.Code != 200 || registry.grant.State != logs.Revoking {
+	if w.Code != 200 || registry.grant.State != logs.Revoking || !strings.Contains(w.Body.String(), `"state":"revocation_pending"`) || strings.Contains(w.Body.String(), "revocationConfirmed") {
 		t.Fatal(w.Body.String())
 	}
 	w = personalRequest(t, o, "query", "POST", body)

@@ -276,7 +276,11 @@ func (o *Operations) Cleanup(ctx context.Context, g logs.Grant) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	claimed, ok, err := get[operationRow](ctx, o.db, operationsCollection, id)
+	// Once the owner is committed, caller cancellation must not strand it
+	// before the synchronous provider call can record an outcome.
+	claimCtx, claimCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	claimed, ok, err := get[operationRow](claimCtx, o.db, operationsCollection, id)
+	claimCancel()
 	if err != nil {
 		return false, err
 	}
@@ -289,11 +293,12 @@ func (o *Operations) Cleanup(ctx context.Context, g logs.Grant) (bool, error) {
 	if e != nil { // Finite provider failure is a durable unconfirmed terminal outcome.
 		confirmed = false
 	}
-	// A cancelled worker leaves the reservation in place for another worker.
-	if ctx.Err() != nil {
-		return false, ctx.Err()
-	}
-	err = o.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	// The provider has returned, so its outcome can be finalized even when the
+	// caller was canceled. Never release the owner while Revoke is in flight.
+	// A failed durable write retains the fence for verified quiescence recovery.
+	finalizeCtx, finalizeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer finalizeCancel()
+	err = o.db.RunReadwriteTransaction(finalizeCtx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		row, ok, e := get[operationRow](ctx, tx, operationsCollection, id)
 		if e != nil {
 			return e
