@@ -116,7 +116,9 @@ type Registry interface {
 	RemoveConnection(context.Context, string, string) error
 	BeginDisconnect(context.Context, string, string, time.Time) (Grant, error)
 	FinishCleanup(context.Context, string, string, bool) error
-	// PendingCleanup returns at most limit revoking records in oldest-first order.
+	// PendingCleanup returns at most limit revoking records after a durable
+	// round-robin cursor, ordered oldest-first within the returned page. A
+	// stranded oldest grant must not starve later grants across sweeps.
 	PendingCleanup(context.Context, int) ([]Grant, error)
 }
 
