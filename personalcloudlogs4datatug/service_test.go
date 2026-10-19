@@ -1,0 +1,716 @@
+package personalcloudlogs4datatug
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type registryFake struct {
+	mu          sync.Mutex
+	pending     map[string]Pending
+	grants      map[string]Grant
+	subjects    map[string]string
+	connections map[string]Connection
+}
+
+func newRegistry() *registryFake {
+	return &registryFake{pending: map[string]Pending{}, grants: map[string]Grant{}, subjects: map[string]string{}, connections: map[string]Connection{}}
+}
+func (r *registryFake) SavePending(_ context.Context, p Pending) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pending[p.StateHash] = p
+	return nil
+}
+func (r *registryFake) ConsumePending(_ context.Context, hash, session string, now time.Time) (Pending, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.pending[hash]
+	if !ok || p.Session != session || !p.ExpiresAt.After(now) {
+		return Pending{}, ErrUnauthorized
+	}
+	delete(r.pending, hash)
+	return p, nil
+}
+func (r *registryFake) ClaimGrant(_ context.Context, g Grant) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := g.OAuthProject + "/" + g.Subject
+	if r.subjects[key] != "" {
+		return ErrConflict
+	}
+	r.subjects[key] = g.ID
+	r.grants[g.ID] = g
+	return nil
+}
+func (r *registryFake) GetGrant(_ context.Context, uid, id string) (Grant, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.grants[id]
+	if !ok || g.UID != uid {
+		return Grant{}, ErrNotFound
+	}
+	return g, nil
+}
+func (r *registryFake) List(_ context.Context, uid string) (Listing, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result := Listing{Grants: []GrantInfo{}, Connections: []Connection{}}
+	for _, g := range r.grants {
+		if g.UID == uid {
+			result.Grants = append(result.Grants, GrantInfo{ID: g.ID, Email: g.Email, State: g.State})
+		}
+	}
+	for _, c := range r.connections {
+		if c.UID == uid {
+			result.Connections = append(result.Connections, c)
+		}
+	}
+	return result, nil
+}
+func (r *registryFake) GetConnection(_ context.Context, uid, id string) (Connection, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.connections[id]
+	if !ok || c.UID != uid {
+		return Connection{}, ErrNotFound
+	}
+	return c, nil
+}
+func (r *registryFake) CreateConnection(_ context.Context, c Connection) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.grants[c.GrantID]
+	if g.UID != c.UID || g.State != Active || g.Generation != c.Generation {
+		return ErrExpired
+	}
+	r.connections[c.ID] = c
+	return nil
+}
+func (r *registryFake) RemoveConnection(_ context.Context, uid, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.connections[id]
+	if !ok || c.UID != uid {
+		return ErrNotFound
+	}
+	c.Active = false
+	r.connections[id] = c
+	return nil
+}
+func (r *registryFake) BeginDisconnect(_ context.Context, uid, id string, now time.Time) (Grant, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.grants[id]
+	if !ok || g.UID != uid {
+		return Grant{}, ErrNotFound
+	}
+	if g.State == Retired {
+		return Grant{}, ErrConflict
+	}
+	g.State = Revoking
+	g.DisconnectAt = now
+	r.grants[id] = g
+	for key, c := range r.connections {
+		if c.GrantID == id {
+			c.Active = false
+			r.connections[key] = c
+		}
+	}
+	return g, nil
+}
+func (r *registryFake) FinishCleanup(_ context.Context, id, generation string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.grants[id]
+	if g.Generation != generation || g.State != Revoking {
+		return ErrConflict
+	}
+	g.State = Retired
+	g.Ciphertext = nil
+	r.grants[id] = g
+	delete(r.subjects, g.OAuthProject+"/"+g.Subject)
+	return nil
+}
+
+type oauthFake struct {
+	mu       sync.Mutex
+	starts   []Authorization
+	identity GoogleIdentity
+	err      error
+	exchange Exchange
+}
+
+func (o *oauthFake) AuthorizationURL(a Authorization) (string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.starts = append(o.starts, a)
+	return "https://accounts.google.com/consent", o.err
+}
+func (o *oauthFake) Exchange(_ context.Context, e Exchange) (GoogleIdentity, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.exchange = e
+	return o.identity, o.err
+}
+
+type vaultFake struct{ err error }
+
+func (v vaultFake) Seal(_ context.Context, _ Grant, token string) ([]byte, error) {
+	if token != "secret" {
+		return nil, ErrInvalid
+	}
+	return []byte("encrypted"), v.err
+}
+
+type operationsFake struct {
+	acquireErr, cleanupErr error
+	confirmed              bool
+	released               int
+	cleanup                func(Grant)
+}
+
+func (o *operationsFake) Acquire(ctx context.Context, _ Grant, _ *Connection) (context.Context, func(), error) {
+	return ctx, func() { o.released++ }, o.acquireErr
+}
+func (o *operationsFake) Cleanup(_ context.Context, g Grant) (bool, error) {
+	if o.cleanup != nil {
+		o.cleanup(g)
+	}
+	return o.confirmed, o.cleanupErr
+}
+
+type readerFake struct {
+	probeErr, queryErr error
+	result             Result
+	duringRead         func()
+	seen               Connection
+	query              Query
+}
+
+func (r *readerFake) Probe(_ context.Context, _ Grant, c Connection) error {
+	r.seen = c
+	if r.duringRead != nil {
+		r.duringRead()
+	}
+	return r.probeErr
+}
+func (r *readerFake) Query(ctx context.Context, _ Grant, c Connection, q Query) (Result, error) {
+	r.seen = c
+	r.query = q
+	if _, ok := ctx.Deadline(); !ok {
+		panic("missing deadline")
+	}
+	if r.duringRead != nil {
+		r.duringRead()
+	}
+	return r.result, r.queryErr
+}
+func setup(t *testing.T) (*Service, *registryFake, *oauthFake, *operationsFake, *readerFake) {
+	t.Helper()
+	registry := newRegistry()
+	oauth := &oauthFake{identity: GoogleIdentity{Subject: "google-sub", Email: "owner@example.test", RefreshToken: "secret"}}
+	ops := &operationsFake{confirmed: true}
+	reader := &readerFake{result: Result{Entries: []Entry{{Message: "synthetic"}}}}
+	s, err := New(Config{OAuthProject: "isolated-oauth", RedirectURI: "https://api.example.test/callback", Registry: registry, OAuth: oauth, Vault: vaultFake{}, Operations: ops, Reader: reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, registry, oauth, ops, reader
+}
+func user(uid string) Identity { return Identity{UID: uid, Session: "cookie-" + uid, Browser: true} }
+func connectGrant(t *testing.T, s *Service, o *oauthFake, id Identity) GrantInfo {
+	t.Helper()
+	if _, err := s.Begin(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	g, err := s.Complete(context.Background(), o.starts[len(o.starts)-1].State, "code", id.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+func queryNow() Query { now := time.Now().UTC(); return Query{From: now.Add(-time.Hour), To: now} }
+
+const view = "projects/my-project/locations/global/buckets/_Default/views/app"
+
+func TestPersonalCloudOAuthStatePKCEAndConcurrentOwnership(t *testing.T) {
+	s, registry, oauth, _, _ := setup(t)
+	ctx := context.Background()
+	a := user("a")
+	b := user("b")
+	_, _ = s.Begin(ctx, a)
+	startA := oauth.starts[0]
+	_, _ = s.Begin(ctx, b)
+	startB := oauth.starts[1]
+	if _, err := s.Complete(ctx, startA.State, "code", b.Session); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("wrong session: %v", err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for _, pair := range []struct {
+		state string
+		id    Identity
+	}{{startA.State, a}, {startB.State, b}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.Complete(ctx, pair.state, "code", pair.id.Session)
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	successes, conflicts := 0, 0
+	for err := range results {
+		if err == nil {
+			successes++
+		} else if errors.Is(err, ErrConflict) {
+			conflicts++
+		} else {
+			t.Fatal(err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("success=%d conflict=%d", successes, conflicts)
+	}
+	if _, err := s.Complete(ctx, startA.State, "code", a.Session); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("replay: %v", err)
+	}
+	if oauth.exchange.Verifier == "" || oauth.exchange.Nonce == "" || oauth.exchange.RedirectURI != s.config.RedirectURI {
+		t.Fatal("exchange binding missing")
+	}
+	for _, p := range registry.pending {
+		if p.StateHash == startA.State {
+			t.Fatal("raw state persisted")
+		}
+	}
+	if startA.Challenge == "" || startA.Challenge == oauth.exchange.Verifier {
+		t.Fatal("PKCE challenge invalid")
+	}
+}
+
+func TestPersonalCloudFixedViewAndRemovalDuringRead(t *testing.T) {
+	s, _, oauth, ops, reader := setup(t)
+	id := user("a")
+	grant := connectGrant(t, s, oauth, id)
+	ctx := context.Background()
+	if _, err := s.Create(ctx, id, grant.ID, "other-project", view); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	conn, err := s.Create(ctx, id, grant.ID, "my-project", view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Create(ctx, id, grant.ID, "my-project", view+"-second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Query(ctx, user("b"), conn.ID, queryNow()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("IDOR: %v", err)
+	}
+	result, err := s.Query(ctx, Identity{UID: id.UID}, conn.ID, queryNow())
+	if err != nil || len(result.Entries) != 1 {
+		t.Fatalf("query: %v", err)
+	}
+	if reader.seen.View != view || reader.query.Limit != MaxEntries {
+		t.Fatal("fixed view or limit lost")
+	}
+	reader.duringRead = func() {
+		if err := s.Remove(ctx, id, conn.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("inflight removal: %v", err)
+	}
+	reader.duringRead = nil
+	if _, err = s.Query(ctx, id, second.ID, queryNow()); err != nil {
+		t.Fatalf("other view: %v", err)
+	}
+	if ops.released != 5 {
+		t.Fatalf("release count %d", ops.released)
+	}
+	listing, err := s.List(ctx, id)
+	if err != nil || len(listing.Connections) != 2 {
+		t.Fatal("list failed")
+	}
+}
+
+func TestPersonalCloudDisconnectCleanupBarrierAndRelink(t *testing.T) {
+	s, registry, oauth, ops, _ := setup(t)
+	ctx := context.Background()
+	id := user("a")
+	grant := connectGrant(t, s, oauth, id)
+	conn, err := s.Create(ctx, id, grant.ID, "my-project", view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Disconnect(ctx, id, grant.ID, false); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	if err = s.Disconnect(ctx, id, grant.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("disconnected: %v", err)
+	}
+	b := user("b")
+	_, _ = s.Begin(ctx, b)
+	if _, err = s.Complete(ctx, oauth.starts[1].State, "code", b.Session); !errors.Is(err, ErrConflict) {
+		t.Fatalf("pending cross UID relink: %v", err)
+	}
+	ops.cleanupErr = ErrUnavailable
+	if _, err = s.Cleanup(ctx, id.UID, grant.ID); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	g, _ := registry.GetGrant(ctx, id.UID, grant.ID)
+	if len(g.Ciphertext) == 0 || g.State != Revoking {
+		t.Fatal("cleanup failed open")
+	}
+	ops.cleanupErr = nil
+	ops.confirmed = false
+	ops.cleanup = func(g Grant) {
+		if g.State != Revoking {
+			t.Fatal("must disable first")
+		}
+	}
+	if confirmed, err := s.Cleanup(ctx, id.UID, grant.ID); err != nil || confirmed {
+		t.Fatalf("cleanup result %v %v", confirmed, err)
+	}
+	g, _ = registry.GetGrant(ctx, id.UID, grant.ID)
+	if len(g.Ciphertext) != 0 || g.State != Retired {
+		t.Fatal("credential not destroyed")
+	}
+	fresh := connectGrant(t, s, oauth, b)
+	if fresh.ID == grant.ID {
+		t.Fatal("generation reused")
+	}
+	if _, err = s.Cleanup(ctx, id.UID, grant.ID); !errors.Is(err, ErrConflict) {
+		t.Fatal("old job cleanup accepted")
+	}
+	if err = registry.FinishCleanup(ctx, grant.ID, g.Generation); !errors.Is(err, ErrConflict) {
+		t.Fatal("old finalize accepted")
+	}
+}
+
+func TestPersonalCloudValidationAndProviderFailures(t *testing.T) {
+	if _, err := New(Config{}); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	for _, bad := range []Query{{}, {From: time.Now(), To: time.Now().Add(25 * time.Hour)}, {From: time.Now(), To: time.Now().Add(-time.Hour)}} {
+		if _, err := ValidateQuery(bad); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []func(*Query){func(q *Query) { q.Limit = 201 }, func(q *Query) { q.Severity = "bogus" }, func(q *Query) { q.OrderID = "bad\nvalue" }, func(q *Query) { q.Service = strings.Repeat("x", 257) }, func(q *Query) { q.From = q.From.In(time.FixedZone("offset", 3600)) }} {
+		q := queryNow()
+		change(&q)
+		if _, err := ValidateQuery(q); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+	}
+	for _, method := range []func(*Service) error{
+		func(s *Service) error { _, e := s.Begin(context.Background(), Identity{}); return e },
+		func(s *Service) error { _, e := s.Create(context.Background(), Identity{}, "", "", ""); return e },
+		func(s *Service) error { _, e := s.List(context.Background(), Identity{}); return e },
+		func(s *Service) error { return s.Remove(context.Background(), Identity{}, "") },
+		func(s *Service) error { return s.Disconnect(context.Background(), Identity{}, "", true) },
+	} {
+		s, _, _, _, _ := setup(t)
+		if err := method(s); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal(err)
+		}
+	}
+	s, _, oauth, ops, reader := setup(t)
+	id := user("a")
+	ctx := context.Background()
+	oauth.identity.RefreshToken = ""
+	_, _ = s.Begin(ctx, id)
+	if _, err := s.Complete(ctx, oauth.starts[0].State, "code", id.Session); !errors.Is(err, ErrExpired) {
+		t.Fatal(err)
+	}
+	oauth.identity.RefreshToken = "secret"
+	grant := connectGrant(t, s, oauth, id)
+	reader.probeErr = ErrDenied
+	if _, err := s.Create(ctx, id, grant.ID, "my-project", view); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
+	}
+	reader.probeErr = nil
+	conn, err := s.Create(ctx, id, grant.ID, "my-project", view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []error{ErrExpired, ErrDenied, context.Canceled} {
+		reader.queryErr = failure
+		if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, failure) {
+			t.Fatal(err)
+		}
+	}
+	reader.queryErr = nil
+	reader.result.Entries = []Entry{{Message: strings.Repeat("x", MaxResponseBytes)}}
+	if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("oversize accepted")
+	}
+	reader.result.Entries = make([]Entry, MaxEntries+1)
+	if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("limit accepted")
+	}
+	reader.result.Entries = []Entry{{Raw: make(chan int)}}
+	if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("unsupported raw accepted")
+	}
+	ops.acquireErr = ErrThrottled
+	if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrThrottled) {
+		t.Fatal(err)
+	}
+}
+
+func (r *registryFake) PendingCleanup(_ context.Context, limit int) ([]Grant, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result := []Grant{}
+	for _, g := range r.grants {
+		if g.State == Revoking {
+			result = append(result, g)
+			if len(result) == limit {
+				break
+			}
+		}
+	}
+	return result, nil
+}
+func TestPersonalCloudCleanupRecoveryAndDisconnectDuringRead(t *testing.T) {
+	s, registry, oauth, ops, reader := setup(t)
+	ctx := context.Background()
+	id := user("a")
+	grant := connectGrant(t, s, oauth, id)
+	conn, err := s.Create(ctx, id, grant.ID, "my-project", view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.duringRead = func() {
+		if err := s.Disconnect(ctx, id, grant.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("disconnected in flight: %v", err)
+	}
+	ops.cleanupErr = ErrUnavailable
+	if err = s.CleanupPending(ctx, 10); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	// Simulate a crashed caller: a fresh Service resumes the durable tombstone.
+	restarted, err := New(s.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops.cleanupErr = nil
+	if err = restarted.CleanupPending(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := registry.GetGrant(ctx, id.UID, grant.ID)
+	if g.State != Retired || len(g.Ciphertext) != 0 {
+		t.Fatal("recovery did not retire credentials")
+	}
+	if err = restarted.CleanupPending(ctx, 10); err != nil {
+		t.Fatal("idempotent sweep", err)
+	}
+	if err = restarted.CleanupPending(ctx, 0); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+// Fault injection checks fail-closed behavior when persistence, key management,
+// cancellation or an invalid host adapter violates a port contract.
+type faultyRegistry struct {
+	*registryFake
+	saveErr, createErr, finishErr, scanErr error
+	getGrant                               func(string, string) (Grant, error)
+	scan                                   []Grant
+}
+
+func (r faultyRegistry) SavePending(ctx context.Context, p Pending) error {
+	if r.saveErr != nil {
+		return r.saveErr
+	}
+	return r.registryFake.SavePending(ctx, p)
+}
+func (r faultyRegistry) CreateConnection(ctx context.Context, c Connection) error {
+	if r.createErr != nil {
+		return r.createErr
+	}
+	return r.registryFake.CreateConnection(ctx, c)
+}
+func (r faultyRegistry) GetGrant(ctx context.Context, uid, id string) (Grant, error) {
+	if r.getGrant != nil {
+		return r.getGrant(uid, id)
+	}
+	return r.registryFake.GetGrant(ctx, uid, id)
+}
+func (r faultyRegistry) FinishCleanup(ctx context.Context, id, generation string) error {
+	if r.finishErr != nil {
+		return r.finishErr
+	}
+	return r.registryFake.FinishCleanup(ctx, id, generation)
+}
+func (r faultyRegistry) PendingCleanup(ctx context.Context, limit int) ([]Grant, error) {
+	if r.scanErr != nil {
+		return nil, r.scanErr
+	}
+	if r.scan != nil {
+		return r.scan, nil
+	}
+	return r.registryFake.PendingCleanup(ctx, limit)
+}
+
+func TestPersonalCloudFailClosedPersistenceAndCancellation(t *testing.T) {
+	ctx := context.Background()
+	id := user("a")
+	t.Run("OAuth failures", func(t *testing.T) {
+		s, registry, oauth, _, _ := setup(t)
+		if _, err := s.Begin(ctx, Identity{UID: "a", Browser: true}); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal(err)
+		}
+		oauth.err = ErrDenied
+		if _, err := s.Begin(ctx, id); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		oauth.err = nil
+		s.config.Registry = faultyRegistry{registryFake: registry, saveErr: ErrUnavailable}
+		if _, err := s.Begin(ctx, id); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		s.config.Registry = registry
+		if _, err := s.Complete(ctx, "invalid", "code", id.Session); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+		_, _ = s.Begin(ctx, id)
+		oauth.err = ErrDenied
+		if _, err := s.Complete(ctx, oauth.starts[len(oauth.starts)-1].State, "code", id.Session); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		oauth.err = nil
+		_, _ = s.Begin(ctx, id)
+		s.config.Vault = vaultFake{err: ErrUnavailable}
+		if _, err := s.Complete(ctx, oauth.starts[len(oauth.starts)-1].State, "code", id.Session); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("owner and generation corruption", func(t *testing.T) {
+		s, registry, oauth, _, _ := setup(t)
+		g := connectGrant(t, s, oauth, id)
+		conn, err := s.Create(ctx, id, g.ID, "my-project", view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.activeGrant(ctx, "", g.ID); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal(err)
+		}
+		if _, err = s.Create(ctx, id, "missing", "my-project", view); !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		real := registry.grants[g.ID]
+		s.config.Registry = faultyRegistry{registryFake: registry, getGrant: func(string, string) (Grant, error) { bad := real; bad.UID = "other"; return bad, nil }}
+		if _, err = s.activeGrant(ctx, id.UID, g.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		s.config.Registry = registry
+		bad := real
+		bad.State = Revoking
+		registry.grants[g.ID] = bad
+		if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrExpired) {
+			t.Fatal(err)
+		}
+		bad = real
+		bad.Generation = "new"
+		registry.grants[g.ID] = bad
+		if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrExpired) {
+			t.Fatal(err)
+		}
+		registry.grants[g.ID] = real
+		broken := conn
+		broken.View = "invalid"
+		registry.connections[conn.ID] = broken
+		if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		if _, err = s.Query(ctx, Identity{}, conn.ID, queryNow()); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal(err)
+		}
+		if _, err = s.Query(ctx, id, conn.ID, Query{}); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("provider completion races", func(t *testing.T) {
+		s, registry, oauth, ops, reader := setup(t)
+		g := connectGrant(t, s, oauth, id)
+		ops.acquireErr = ErrExpired
+		if _, err := s.Create(ctx, id, g.ID, "my-project", view); !errors.Is(err, ErrExpired) {
+			t.Fatal(err)
+		}
+		ops.acquireErr = nil
+		cancelled, cancel := context.WithCancel(ctx)
+		reader.duringRead = cancel
+		if _, err := s.Create(cancelled, id, g.ID, "my-project", view); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		reader.duringRead = nil
+		s.config.Registry = faultyRegistry{registryFake: registry, createErr: ErrExpired}
+		if _, err := s.Create(ctx, id, g.ID, "my-project", view); !errors.Is(err, ErrExpired) {
+			t.Fatal(err)
+		}
+		s.config.Registry = registry
+		conn, err := s.Create(ctx, id, g.ID, "my-project", view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancelled, cancel = context.WithCancel(ctx)
+		reader.duringRead = cancel
+		if _, err = s.Query(cancelled, id, conn.ID, queryNow()); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		reader.duringRead = func() {
+			g := registry.grants[conn.GrantID]
+			g.Generation = "new"
+			registry.grants[g.ID] = g
+			c := registry.connections[conn.ID]
+			c.Generation = "new"
+			registry.connections[c.ID] = c
+		}
+		if _, err = s.Query(ctx, id, conn.ID, queryNow()); !errors.Is(err, ErrExpired) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("cleanup persistence", func(t *testing.T) {
+		s, registry, oauth, _, _ := setup(t)
+		g := connectGrant(t, s, oauth, id)
+		if _, err := s.Cleanup(ctx, id.UID, "missing"); !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		_ = s.Disconnect(ctx, id, g.ID, true)
+		s.config.Registry = faultyRegistry{registryFake: registry, finishErr: ErrUnavailable}
+		if _, err := s.Cleanup(ctx, id.UID, g.ID); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		s.config.Registry = faultyRegistry{registryFake: registry, scanErr: ErrUnavailable}
+		if err := s.CleanupPending(ctx, 1); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		s.config.Registry = faultyRegistry{registryFake: registry, scan: []Grant{{}, {}}}
+		if err := s.CleanupPending(ctx, 1); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		s.config.Registry = registry
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := s.CleanupPending(cancelled, 1); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+}
