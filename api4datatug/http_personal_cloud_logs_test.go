@@ -81,13 +81,17 @@ func (r *personalRegistryFake) BeginDisconnect(_ context.Context, uid, id string
 	return r.grant, nil
 }
 
-type personalOAuthFake struct{ start logs.Authorization }
+type personalOAuthFake struct {
+	start    logs.Authorization
+	exchange logs.Exchange
+}
 
 func (o *personalOAuthFake) AuthorizationURL(a logs.Authorization) (string, error) {
 	o.start = a
 	return "https://accounts.google.com/consent", nil
 }
-func (o *personalOAuthFake) Exchange(_ context.Context, _ logs.Exchange) (logs.GoogleIdentity, error) {
+func (o *personalOAuthFake) Exchange(_ context.Context, e logs.Exchange) (logs.GoogleIdentity, error) {
+	o.exchange = e
 	return logs.GoogleIdentity{Subject: "sub", Email: "test@example.test", RefreshToken: "private-refresh-token"}, nil
 }
 
@@ -142,7 +146,9 @@ func TestPersonalCloudRoutesOAuthReceiptAndCallback(t *testing.T) {
 	if len(w.Result().Cookies()) != 0 || start.FinishKey == "" {
 		t.Fatal("cross-site cookie dependency or missing proof")
 	}
-	r := httptest.NewRequest("GET", "https://api.example.test/callback?state="+oauth.start.State+"&code=private-code", nil)
+	body := url.Values{"state": {oauth.start.State}, "code": {"private-code+/=&?"}, "iss": {"https://accounts.google.com"}}.Encode()
+	r := httptest.NewRequest("POST", "https://api.example.test/callback", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w = httptest.NewRecorder()
 	o.callback(w, r)
 	location, err := url.Parse(w.Header().Get("Location"))
@@ -152,6 +158,9 @@ func TestPersonalCloudRoutesOAuthReceiptAndCallback(t *testing.T) {
 	receipt := location.Query().Get("receipt")
 	if w.Code != 303 || location.Query().Get("googleLogs") != "complete" || receipt == "" {
 		t.Fatal(w.Header())
+	}
+	if oauth.exchange.Code != "private-code+/=&?" || oauth.exchange.Verifier == "" || oauth.exchange.Nonce != oauth.start.Nonce {
+		t.Fatal("form decoding or PKCE/nonce lost")
 	}
 	if !registry.consumed || registry.grant.UID != "" {
 		t.Fatal("callback must not claim grant")
@@ -164,6 +173,8 @@ func TestPersonalCloudRoutesOAuthReceiptAndCallback(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	w = httptest.NewRecorder()
+	r = httptest.NewRequest("POST", "https://api.example.test/callback", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	o.callback(w, r)
 	if got := w.Header().Get("Location"); !strings.HasSuffix(got, "=failed") {
 		t.Fatal("state replay accepted")
@@ -219,7 +230,7 @@ func TestPersonalCloudRoutesRoundtripAndRegistration(t *testing.T) {
 	registry.grant = logs.Grant{ID: "g", UID: "owner", State: logs.Active, Generation: "generation"}
 	routes := map[string]http.HandlerFunc{}
 	RegisterPersonalCloudLogRoutes(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, o)
-	if len(routes) != 8 || routes["POST "+PersonalCloudLogConnectionsPath+"/query"] == nil {
+	if routes["POST "+PersonalCloudLogGrantPath+"/oauth/callback"] == nil || routes["GET "+PersonalCloudLogGrantPath+"/oauth/callback"] != nil || len(routes) != 8 || routes["POST "+PersonalCloudLogConnectionsPath+"/query"] == nil {
 		t.Fatal("route contract changed")
 	}
 	if w := personalRequest(t, o, "list", "GET", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"grants":[]`) {
@@ -272,3 +283,80 @@ func TestPersonalCloudUnsupportedQueryResponse(t *testing.T) {
 		t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestPersonalCloudCallbackRejectsUntrustedInput(t *testing.T) {
+	for _, test := range []struct{ name, method, suffix, contentType, extra string }{
+		{"get", "GET", "", "application/x-www-form-urlencoded", ""},
+		{"query", "POST", "?code=query-secret", "application/x-www-form-urlencoded", ""},
+		{"empty-query", "POST", "?", "application/x-www-form-urlencoded", ""},
+		{"missing-type", "POST", "", "", ""},
+		{"json", "POST", "", "application/json", ""},
+		{"multipart", "POST", "", "multipart/form-data; boundary=x", ""},
+		{"malformed-type", "POST", "", "application/x-www-form-urlencoded; charset", ""},
+		{"unsupported-charset", "POST", "", "application/x-www-form-urlencoded; charset=latin1", ""},
+		{"duplicate-state", "POST", "", "application/x-www-form-urlencoded", "&state=other"},
+		{"duplicate-code", "POST", "", "application/x-www-form-urlencoded", "&%63ode=other"},
+		{"duplicate-issuer", "POST", "", "application/x-www-form-urlencoded", "&iss=https://accounts.google.com&iss=https://accounts.google.com"},
+		{"wrong-issuer", "POST", "", "application/x-www-form-urlencoded", "&iss=https://attacker.test"},
+		{"missing-issuer", "POST", "", "application/x-www-form-urlencoded", "&remove-issuer=true"},
+		{"empty-issuer", "POST", "", "application/x-www-form-urlencoded", "&iss="},
+		{"provider-error", "POST", "", "application/x-www-form-urlencoded", "&error=access_denied&error_description=provider-secret"},
+		{"empty-error", "POST", "", "application/x-www-form-urlencoded", "&error="},
+		{"malformed-escape", "POST", "", "application/x-www-form-urlencoded", "&x=%zz"},
+		{"malformed-separator", "POST", "", "application/x-www-form-urlencoded", "&x=a;b"},
+		{"oversized", "POST", "", "application/x-www-form-urlencoded", "&x=" + strings.Repeat("x", 16<<10)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o, registry, oauth := personalOptions(t)
+			if w := personalRequest(t, o, "start", "POST", "{}"); w.Code != 200 {
+				t.Fatal(w.Code)
+			}
+			form := url.Values{"state": {oauth.start.State}, "code": {"private-code"}}
+			if !strings.Contains(test.name, "issuer") {
+				form.Set("iss", "https://accounts.google.com")
+			}
+			body := form.Encode() + test.extra
+			r := httptest.NewRequest(test.method, "https://api.example.test/callback"+test.suffix, strings.NewReader(body))
+			r.Header.Set("Content-Type", test.contentType)
+			w := httptest.NewRecorder()
+			o.callback(w, r)
+			if w.Code != 303 || w.Header().Get("Location") != o.FrontendURL+"?googleLogs=failed" || registry.consumed {
+				t.Fatalf("invalid callback accepted: %d %v", w.Code, w.Header())
+			}
+			if strings.Contains(w.Body.String(), "private-code") || strings.Contains(w.Body.String(), oauth.start.State) || strings.Contains(w.Body.String(), "provider-secret") {
+				t.Fatal("input leaked")
+			}
+		})
+	}
+}
+
+func TestPersonalCloudCallbackMissingValuesAndReadFailure(t *testing.T) {
+	o, registry, _ := personalOptions(t)
+	for _, body := range []string{"", "state=s", "code=c", "state=&code=c", "state=s&code=", "state=s&code=c&iss=accounts.google.com"} {
+		r := httptest.NewRequest("POST", "https://api.example.test/callback", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		o.callback(w, r)
+		if w.Code != 303 || !strings.HasSuffix(w.Header().Get("Location"), "=failed") || registry.consumed {
+			t.Fatal("invalid state accepted")
+		}
+	}
+	r := httptest.NewRequest("POST", "https://api.example.test/callback", nil)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Body = personalBrokenBody{}
+	w := httptest.NewRecorder()
+	o.callback(w, r)
+	if !strings.HasSuffix(w.Header().Get("Location"), "=failed") {
+		t.Fatal("read failure accepted")
+	}
+	w = httptest.NewRecorder()
+	(PersonalCloudLogRouteOptions{}).callback(w, r)
+	if w.Code != 503 {
+		t.Fatal(w.Code)
+	}
+}
+
+type personalBrokenBody struct{}
+
+func (personalBrokenBody) Read([]byte) (int, error) { return 0, errors.New("secret-body-read-error") }
+func (personalBrokenBody) Close() error             { return nil }

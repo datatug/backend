@@ -112,7 +112,7 @@ func TestOAuthAuthorizationAndExchange(t *testing.T) {
 	}
 	parsed, _ := url.Parse(u)
 	q := parsed.Query()
-	if parsed.Scheme != "https" || q.Get("scope") != requiredScopes || q.Get("code_challenge_method") != "S256" || q.Get("access_type") != "offline" || q.Get("prompt") != "consent" || q.Get("state") != strings.Repeat("s", 43) || q.Get("nonce") != strings.Repeat("n", 43) || q.Get("client_secret") != "" {
+	if q.Get("response_mode") != "form_post" || q.Get("response_type") != "code" || parsed.Scheme != "https" || q.Get("scope") != requiredScopes || q.Get("code_challenge_method") != "S256" || q.Get("access_type") != "offline" || q.Get("prompt") != "consent" || q.Get("state") != strings.Repeat("s", 43) || q.Get("nonce") != strings.Repeat("n", 43) || q.Get("client_secret") != "" {
 		t.Fatalf("bad authorization URL: %s", u)
 	}
 	id, err := o.Exchange(context.Background(), validExchange())
