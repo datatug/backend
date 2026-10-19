@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"hash/crc32"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
@@ -65,6 +67,15 @@ func matchesChecksum(b []byte, sum *wrapperspb.Int64Value) bool {
 	return sum != nil && sum.Value == int64(crc32.Checksum(b, crcTable))
 }
 
+func validVersionName(keyName, versionName string) bool {
+	suffix, ok := strings.CutPrefix(versionName, keyName+"/cryptoKeyVersions/")
+	if !ok {
+		return false
+	}
+	version, err := strconv.ParseUint(suffix, 10, 64)
+	return err == nil && version > 0 && strconv.FormatUint(version, 10) == suffix
+}
+
 // Seal binds the refresh token to every stable grant identity field. Key
 // rotation uses the KMS CryptoKey primary for new encryptions.
 func (v *Vault) Seal(ctx context.Context, grant personalcloudlogs4datatug.Grant, refreshToken string) ([]byte, error) {
@@ -79,7 +90,7 @@ func (v *Vault) Seal(ctx context.Context, grant personalcloudlogs4datatug.Grant,
 	defer cancel()
 	request := &kmspb.EncryptRequest{Name: v.keyName, Plaintext: []byte(refreshToken), AdditionalAuthenticatedData: aad, PlaintextCrc32C: checksum([]byte(refreshToken)), AdditionalAuthenticatedDataCrc32C: checksum(aad)}
 	response, err := v.kms.Encrypt(ctx, request)
-	if err != nil || response == nil || len(response.Ciphertext) == 0 || len(response.Ciphertext) > 8192 || response.Name == "" || !response.VerifiedPlaintextCrc32C || !response.VerifiedAdditionalAuthenticatedDataCrc32C || !matchesChecksum(response.Ciphertext, response.CiphertextCrc32C) {
+	if err != nil || response == nil || len(response.Ciphertext) == 0 || len(response.Ciphertext) > 8192 || !validVersionName(v.keyName, response.Name) || !response.VerifiedPlaintextCrc32C || !response.VerifiedAdditionalAuthenticatedDataCrc32C || !matchesChecksum(response.Ciphertext, response.CiphertextCrc32C) {
 		return nil, personalcloudlogs4datatug.ErrUnavailable
 	}
 	encoded, _ := json.Marshal(sealedToken{Key: v.keyName, Ciphertext: response.Ciphertext})

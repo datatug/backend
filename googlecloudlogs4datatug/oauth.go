@@ -19,6 +19,7 @@ const (
 	tokenEndpoint     = "https://oauth2.googleapis.com/token"
 	revokeEndpoint    = "https://oauth2.googleapis.com/revoke"
 	loggingReadScope  = "https://www.googleapis.com/auth/logging.read"
+	googleEmailScope  = "https://www.googleapis.com/auth/userinfo.email"
 	requiredScopes    = "openid email " + loggingReadScope
 	maxOAuthResponse  = 64 << 10
 )
@@ -68,9 +69,10 @@ func (o *OAuth) AuthorizationURL(a personalcloudlogs4datatug.Authorization) (str
 	}
 	for _, value := range []string{a.State, a.Nonce, a.Challenge} {
 		for _, c := range value {
-			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-				return "", personalcloudlogs4datatug.ErrInvalid
+			if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
+				continue
 			}
+			return "", personalcloudlogs4datatug.ErrInvalid
 		}
 	}
 	v := url.Values{
@@ -96,7 +98,7 @@ func hasRequiredScopes(scopes string) bool {
 	for _, s := range strings.Fields(scopes) {
 		set[s] = true
 	}
-	return set["openid"] && set["email"] && set[loggingReadScope]
+	return set["openid"] && (set["email"] || set[googleEmailScope]) && set[loggingReadScope]
 }
 
 func (o *OAuth) post(ctx context.Context, endpoint string, values url.Values, dst *tokenResponse) error {
@@ -108,9 +110,25 @@ func (o *OAuth) post(ctx context.Context, endpoint string, values url.Values, ds
 	if err != nil {
 		return personalcloudlogs4datatug.ErrUnavailable
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return personalcloudlogs4datatug.ErrExpired
+		if response.StatusCode == http.StatusTooManyRequests {
+			return personalcloudlogs4datatug.ErrThrottled
+		}
+		if response.StatusCode != http.StatusBadRequest {
+			return personalcloudlogs4datatug.ErrUnavailable
+		}
+		data, err := io.ReadAll(io.LimitReader(response.Body, maxOAuthResponse+1))
+		if err != nil || len(data) > maxOAuthResponse {
+			return personalcloudlogs4datatug.ErrUnavailable
+		}
+		var providerError struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &providerError) == nil && providerError.Error == "invalid_grant" {
+			return personalcloudlogs4datatug.ErrExpired
+		}
+		return personalcloudlogs4datatug.ErrUnavailable
 	}
 	if dst == nil {
 		return nil

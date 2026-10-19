@@ -30,12 +30,13 @@ func response(status int, body string) *http.Response {
 }
 
 type oauthFixture struct {
-	key      *rsa.PrivateKey
-	claims   map[string]any
-	token    tokenResponse
-	status   int
-	requests []url.Values
-	badBody  bool
+	key       *rsa.PrivateKey
+	claims    map[string]any
+	token     tokenResponse
+	status    int
+	errorBody string
+	requests  []url.Values
+	badBody   bool
 }
 
 func newOAuthFixture(t *testing.T) (*OAuth, *oauthFixture) {
@@ -62,7 +63,11 @@ func newOAuthFixture(t *testing.T) (*OAuth, *oauthFixture) {
 		values, _ := url.ParseQuery(string(body))
 		f.requests = append(f.requests, values)
 		if f.status != 0 {
-			return response(f.status, `{"error":"secret-error-body"}`), nil
+			body := f.errorBody
+			if body == "" {
+				body = `{"error":"secret-error-body"}`
+			}
+			return response(f.status, body), nil
 		}
 		if f.badBody {
 			return response(200, "not-json-secret"), nil
@@ -129,6 +134,19 @@ func TestOAuthAuthorizationAndExchange(t *testing.T) {
 	}
 }
 
+func TestOAuthAcceptsReturnedEmailAlias(t *testing.T) {
+	o, f := newOAuthFixture(t)
+	f.token.Scope = "openid " + googleEmailScope + " " + loggingReadScope
+	identity, err := o.Exchange(context.Background(), validExchange())
+	if err != nil || identity.Subject != "google-sub" {
+		t.Fatalf("alias exchange: %#v %v", identity, err)
+	}
+	access, _, err := o.Refresh(context.Background(), "refresh-secret")
+	if err != nil || access != "access-secret" {
+		t.Fatalf("alias refresh: %q %v", access, err)
+	}
+}
+
 func TestOAuthRejectsInvalidClaimsScopesAndTokens(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -140,6 +158,8 @@ func TestOAuthRejectsInvalidClaimsScopesAndTokens(t *testing.T) {
 		{"nonce", func(f *oauthFixture) { f.claims["nonce"] = "wrong" }},
 		{"subject", func(f *oauthFixture) { f.claims["sub"] = "" }},
 		{"scope", func(f *oauthFixture) { f.token.Scope = "openid email" }},
+		{"missing-openid", func(f *oauthFixture) { f.token.Scope = googleEmailScope + " " + loggingReadScope }},
+		{"missing-email", func(f *oauthFixture) { f.token.Scope = "openid " + loggingReadScope }},
 		{"refresh", func(f *oauthFixture) { f.token.RefreshToken = "" }},
 		{"access", func(f *oauthFixture) { f.token.AccessToken = "" }},
 		{"type", func(f *oauthFixture) { f.token.TokenType = "MAC" }},
@@ -228,6 +248,10 @@ func TestOAuthRefreshAndRevokeFailures(t *testing.T) {
 	if err := o.Revoke(context.Background(), "refresh-secret"); !errors.Is(err, personalcloudlogs4datatug.ErrUnavailable) {
 		t.Fatal(err)
 	}
+	f.errorBody = `{"error":"invalid_grant","error_description":"refresh-secret"}`
+	if err := o.Revoke(context.Background(), "refresh-secret"); !errors.Is(err, personalcloudlogs4datatug.ErrUnavailable) || strings.Contains(err.Error(), "secret") {
+		t.Fatal(err)
+	}
 	redirects := 0
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		redirects++
@@ -241,5 +265,37 @@ func TestOAuthRefreshAndRevokeFailures(t *testing.T) {
 	}
 	if _, _, err := strict.Refresh(context.Background(), "refresh-secret"); err == nil || redirects != 1 {
 		t.Fatalf("followed credential redirect: %d %v", redirects, err)
+	}
+}
+
+func TestOAuthHTTPErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"invalid-grant", 400, `{"error":"invalid_grant","error_description":"refresh-secret"}`, personalcloudlogs4datatug.ErrExpired},
+		{"invalid-client", 400, `{"error":"invalid_client","error_description":"client-secret"}`, personalcloudlogs4datatug.ErrUnavailable},
+		{"bad-json", 400, `{"error":`, personalcloudlogs4datatug.ErrUnavailable},
+		{"oversize", 400, strings.Repeat("x", maxOAuthResponse+1), personalcloudlogs4datatug.ErrUnavailable},
+		{"throttled", 429, `{"error":"secret"}`, personalcloudlogs4datatug.ErrThrottled},
+		{"server-500", 500, `{"error":"secret"}`, personalcloudlogs4datatug.ErrUnavailable},
+		{"server-503", 503, `{"error":"secret"}`, personalcloudlogs4datatug.ErrUnavailable},
+		{"redirect", 307, `{"error":"secret"}`, personalcloudlogs4datatug.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, f := newOAuthFixture(t)
+			f.status = tc.status
+			f.errorBody = tc.body
+			_, _, err := o.Refresh(context.Background(), "refresh-secret")
+			if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("refresh classification: %v", err)
+			}
+			_, err = o.Exchange(context.Background(), validExchange())
+			if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("exchange classification: %v", err)
+			}
+		})
 	}
 }

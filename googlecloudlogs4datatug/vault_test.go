@@ -17,11 +17,12 @@ import (
 const testKey = "projects/kms-test/locations/global/keyRings/logs/cryptoKeys/personal"
 
 type fakeKMS struct {
-	version     int
-	sealed      map[string]struct{ plaintext, aad []byte }
-	fail        error
-	badChecksum bool
-	badVerified bool
+	version      int
+	sealed       map[string]struct{ plaintext, aad []byte }
+	fail         error
+	badChecksum  bool
+	badVerified  bool
+	nameOverride *string
 }
 
 func (f *fakeKMS) Encrypt(ctx context.Context, req *kmspb.EncryptRequest, _ ...gax.CallOption) (*kmspb.EncryptResponse, error) {
@@ -39,7 +40,11 @@ func (f *fakeKMS) Encrypt(ctx context.Context, req *kmspb.EncryptRequest, _ ...g
 	}
 	value := []byte(fmt.Sprintf("ciphertext-v%d-%d", f.version, len(f.sealed)))
 	f.sealed[string(value)] = struct{ plaintext, aad []byte }{bytes.Clone(req.Plaintext), bytes.Clone(req.AdditionalAuthenticatedData)}
-	return &kmspb.EncryptResponse{Name: fmt.Sprintf("%s/cryptoKeyVersions/%d", testKey, f.version), Ciphertext: value, CiphertextCrc32C: checksum(value), VerifiedPlaintextCrc32C: !f.badVerified, VerifiedAdditionalAuthenticatedDataCrc32C: !f.badVerified}, nil
+	name := fmt.Sprintf("%s/cryptoKeyVersions/%d", testKey, f.version)
+	if f.nameOverride != nil {
+		name = *f.nameOverride
+	}
+	return &kmspb.EncryptResponse{Name: name, Ciphertext: value, CiphertextCrc32C: checksum(value), VerifiedPlaintextCrc32C: !f.badVerified, VerifiedAdditionalAuthenticatedDataCrc32C: !f.badVerified}, nil
 }
 
 func (f *fakeKMS) Decrypt(ctx context.Context, req *kmspb.DecryptRequest, _ ...gax.CallOption) (*kmspb.DecryptResponse, error) {
@@ -176,5 +181,18 @@ func TestVaultValidationFailuresAndCancellation(t *testing.T) {
 	}
 	if _, err := v.Open(ctx, grant); !errors.Is(err, personalcloudlogs4datatug.ErrUnavailable) {
 		t.Fatal(err)
+	}
+}
+
+func TestVaultRejectsUnexpectedKeyVersion(t *testing.T) {
+	for _, name := range []string{"", "projects/other/locations/global/keyRings/logs/cryptoKeys/personal/cryptoKeyVersions/1", testKey + "/cryptoKeyVersions/", testKey + "/cryptoKeyVersions/x", testKey + "/cryptoKeyVersions/0", testKey + "/cryptoKeyVersions/+1", testKey + "/cryptoKeyVersions/01", testKey + "/cryptoKeyVersions/1/extra"} {
+		t.Run(name, func(t *testing.T) {
+			kms := &fakeKMS{version: 1, nameOverride: &name}
+			v, _ := NewVault(testKey, kms)
+			sealed, err := v.Seal(context.Background(), testGrant(), "refresh-secret")
+			if len(sealed) != 0 || !errors.Is(err, personalcloudlogs4datatug.ErrUnavailable) {
+				t.Fatalf("accepted key version %q: %v", name, err)
+			}
+		})
 	}
 }
