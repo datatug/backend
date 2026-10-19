@@ -378,7 +378,7 @@ func TestReaderRealAdapterProbeAndProviderErrors(t *testing.T) {
 		_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 		_ = server.SetDeadline(time.Now().Add(5 * time.Second))
 		go func() {
-			defer server.Close()
+			defer func() { _ = server.Close() }()
 			request, err := http.ReadRequest(bufio.NewReader(server))
 			if err != nil {
 				t.Error(err)
@@ -391,7 +391,7 @@ func TestReaderRealAdapterProbeAndProviderErrors(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 			resp.Close = true
 			if err = resp.Write(server); err != nil {
 				t.Error(err)
