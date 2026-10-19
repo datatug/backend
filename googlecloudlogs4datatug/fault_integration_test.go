@@ -407,7 +407,7 @@ func TestOperationsFirestoreNegativeFences(t *testing.T) {
 	cancelCtx, cancelCleanup := context.WithCancel(ctx)
 	cancelling := *o
 	cancelling.revoker = RevokeFunc(func(context.Context, logs.Grant) (bool, error) { cancelCleanup(); return false, context.Canceled })
-	if _, err := cancelling.Cleanup(cancelCtx, cancelled); !errors.Is(err, context.Canceled) {
+	if confirmed, err := cancelling.Cleanup(cancelCtx, cancelled); err != nil || confirmed {
 		t.Fatalf("cancelled revocation: %v", err)
 	}
 	for i, mutate := range []func(*operationRow){func(row *operationRow) { row.RevokingOwner = "other" }, func(row *operationRow) { yes := true; row.RevocationConfirmed = &yes }} {
@@ -891,5 +891,149 @@ func TestDelayedRecoveryCannotClearFreshRevoker(t *testing.T) {
 	close(finishRevoke)
 	if err := <-workerResult; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Cancellation occurs after the durable claim, before its verification read.
+type cancelAfterClaimDB struct {
+	dal.DB
+	transactions int
+	cancel       context.CancelFunc
+}
+
+func (d *cancelAfterClaimDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	err := d.DB.RunReadwriteTransaction(ctx, worker, opts...)
+	d.transactions++
+	if err == nil && d.transactions == 2 {
+		d.cancel()
+	}
+	return err
+}
+
+func TestCleanupCancellationAfterClaimFinalizesReturnedOutcome(t *testing.T) {
+	for _, confirmed := range []bool{true, false} {
+		t.Run(fmt.Sprint(confirmed), func(t *testing.T) {
+			ctx, r, _, o, retry := emulatorAdapters(t)
+			g := registryTestGrant("cancel-after-claim", "alice", "cancel-after-claim-subject")
+			g.State = logs.Revoking
+			seedGrantRow(t, ctx, r, g, nil)
+			caller, cancel := context.WithCancel(ctx)
+			defer cancel()
+			worker := *o
+			worker.db = &cancelAfterClaimDB{DB: o.db, cancel: cancel}
+			calls := 0
+			worker.revoker = RevokeFunc(func(providerCtx context.Context, _ logs.Grant) (bool, error) {
+				calls++
+				if !errors.Is(providerCtx.Err(), context.Canceled) {
+					t.Errorf("provider must see cancellation: %v", providerCtx.Err())
+				}
+				if !confirmed {
+					return true, context.Canceled
+				}
+				return true, nil
+			})
+			got, err := worker.Cleanup(caller, g)
+			if err != nil || got != confirmed || calls != 1 {
+				t.Fatalf("outcome %v calls %d: %v", got, calls, err)
+			}
+			row, _, err := get[operationRow](ctx, o.db, operationsCollection, operationID(g.ID, g.Generation))
+			if err != nil || row.RevokingOwner != "" || row.RevocationConfirmed == nil || *row.RevocationConfirmed != confirmed {
+				t.Fatalf("durable outcome %+v: %v", row, err)
+			}
+			retry.revoker = RevokeFunc(func(context.Context, logs.Grant) (bool, error) {
+				t.Error("completed provider called again")
+				return false, nil
+			})
+			if got, err := retry.Cleanup(ctx, g); err != nil || got != confirmed {
+				t.Fatalf("retry %v: %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCleanupCanceledProviderStaysFencedUntilReturn(t *testing.T) {
+	ctx, r, _, o, retry := emulatorAdapters(t)
+	g := registryTestGrant("ignores-cancellation", "alice", "ignores-cancellation-subject")
+	g.State = logs.Revoking
+	seedGrantRow(t, ctx, r, g, nil)
+	caller, cancel := context.WithCancel(ctx)
+	defer cancel()
+	entered, finish := make(chan struct{}), make(chan struct{})
+	worker := *o
+	worker.revoker = RevokeFunc(func(context.Context, logs.Grant) (bool, error) { close(entered); <-finish; return true, nil })
+	result := make(chan error, 1)
+	go func() {
+		confirmed, err := worker.Cleanup(caller, g)
+		if err == nil && !confirmed {
+			err = errors.New("lost confirmed outcome")
+		}
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	cancel()
+	// A diagnostic deadline in the past never authorizes taking over a live call.
+	setOperation(t, ctx, o, g, func(row *operationRow) { row.RevokingUntil = time.Now().Add(-time.Hour) })
+	retry.revoker = RevokeFunc(func(context.Context, logs.Grant) (bool, error) {
+		t.Error("overlapping provider call")
+		return false, nil
+	})
+	_, err := retry.Cleanup(ctx, g)
+	if !errors.Is(err, logs.ErrUnavailable) {
+		close(finish)
+		t.Fatalf("live owner reused: %v", err)
+	}
+	row, _, err := get[operationRow](ctx, o.db, operationsCollection, operationID(g.ID, g.Generation))
+	if err != nil || row.RevokingOwner == "" || row.RevocationConfirmed != nil {
+		close(finish)
+		t.Fatalf("live owner lost: %+v %v", row, err)
+	}
+	close(finish)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := retry.Cleanup(ctx, g); err != nil || !confirmed {
+		t.Fatalf("persisted result: %v %v", confirmed, err)
+	}
+}
+
+func TestCleanupCanceledFinalizationFailureNeedsVerifiedRecovery(t *testing.T) {
+	ctx, r, _, o, retry := emulatorAdapters(t)
+	g := registryTestGrant("canceled-write-failure", "alice", "canceled-write-failure-subject")
+	g.State = logs.Revoking
+	seedGrantRow(t, ctx, r, g, nil)
+	caller, cancel := context.WithCancel(ctx)
+	defer cancel()
+	worker := faultyOperations(o, "set", operationsCollection, 3)
+	worker.revoker = RevokeFunc(func(context.Context, logs.Grant) (bool, error) { cancel(); return true, nil })
+	_, err := worker.Cleanup(caller, g)
+	expectInjected(t, err)
+	row, _, err := get[operationRow](ctx, o.db, operationsCollection, operationID(g.ID, g.Generation))
+	if err != nil || row.RevokingOwner == "" || row.RevocationConfirmed != nil {
+		t.Fatalf("failed finalization lost fence: %+v %v", row, err)
+	}
+	if _, err := retry.Cleanup(ctx, g); !errors.Is(err, logs.ErrUnavailable) {
+		t.Fatalf("unverified retry: %v", err)
+	}
+	recovery, err := NewRecoveryOperations(r.db, o.revoker, nil, QuiescenceVerifierFunc(func(_ context.Context, got logs.Grant, evidence []byte) error {
+		if got.Generation != g.Generation || string(evidence) != "verified-worker-stop" {
+			return logs.ErrUnauthorized
+		}
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.ReconcileQuiesced(ctx, g, []byte("unverified")); !errors.Is(err, logs.ErrUnauthorized) {
+		t.Fatalf("bad proof: %v", err)
+	}
+	if err := recovery.ReconcileQuiesced(ctx, g, []byte("verified-worker-stop")); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := retry.Cleanup(ctx, g); err != nil || confirmed {
+		t.Fatalf("recovered unconfirmed outcome: %v %v", confirmed, err)
 	}
 }
