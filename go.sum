@@ -62,8 +62,6 @@ github.com/dal-go/dalgo2firestore v0.10.37 h1:nX+i6MSLCZd69yr0lMb1UkREUFX+lmfSl7
 github.com/dal-go/dalgo2firestore v0.10.37/go.mod h1:NKGmXNkQgp9LwOyAchr4Kq4PNjha4mILvj4V2QzBApM=
 github.com/dal-go/dalgo2http v0.4.0 h1:vtkwd8x88kP4XLEZCt7kTFa5xJfQojJWJRKBHGEBg0k=
 github.com/dal-go/dalgo2http v0.4.0/go.mod h1:9D70F2oimIPSz9r5iKki5xuepReCAMSSla9TmgmuVcs=
-github.com/dal-go/dalgo2logs v0.0.0-20261019094410-44396bc98bbc h1:QmYfoAMSS941lZ7vLKrAHpn2Sm3/bzQuGyoiW8TRD9Q=
-github.com/dal-go/dalgo2logs v0.0.0-20261019094410-44396bc98bbc/go.mod h1:xxSGb2CjdReMkWazG0xDP4hko86Szog3a+RP2BWyVLE=
 github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058 h1:ZzmxwOWoRl5HkVDbNd3rZHnXZF545oHKX81LkQZtoUM=
 github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058/go.mod h1:xxSGb2CjdReMkWazG0xDP4hko86Szog3a+RP2BWyVLE=
 github.com/dal-go/dalgo2mysql v0.2.2 h1:RLilKnl+6FBncKQ6SThVumNifwvNX0KBn0GccZe8UdQ=
