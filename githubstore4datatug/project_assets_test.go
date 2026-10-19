@@ -230,6 +230,73 @@ func TestSnapshotBoardDetailValidatesLinkedComparisonChart(t *testing.T) {
 	}
 }
 
+// Exercise the hosted snapshot boundary with JSON-decoded Core defaults, not
+// programmatic Go ints, and ensure malformed card data returns an error.
+func TestSnapshotBoardCorePatchCompatibility(t *testing.T) {
+	const chart = `{"id":"chart","title":"","widget":{"name":"chart","data":{"parameters":[PARAMETER],"sources":[{"id":"q","queryId":"q"}],"chart":{"type":"bar","categoryColumn":"country","valueColumn":"count"}}}}`
+	for _, tc := range []struct {
+		name, cards string
+		valid       bool
+	}{
+		{"null card", `null`, false},
+		{"missing widget", `{"id":"empty"}`, false},
+		{"integer default", strings.Replace(chart, "PARAMETER", `{"id":"n","type":"integer","defaultValue":42}`, 1), true},
+		{"safe maximum", strings.Replace(chart, "PARAMETER", `{"id":"n","type":"integer","defaultValue":9007199254740991}`, 1), true},
+		{"safe negative bit", strings.Replace(chart, "PARAMETER", `{"id":"n","type":"bit","defaultValue":-9007199254740991}`, 1), true},
+		{"fractional integer", strings.Replace(chart, "PARAMETER", `{"id":"n","type":"integer","defaultValue":1.5}`, 1), false},
+		{"unsafe integer", strings.Replace(chart, "PARAMETER", `{"id":"n","type":"integer","defaultValue":9007199254740992}`, 1), false},
+		{"unsafe negative bit", strings.Replace(chart, "PARAMETER", `{"id":"n","type":"bit","defaultValue":-9007199254740992}`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newSnapshotFake(t)
+			addSnapshotFile(t, fake, "boards/core-patch/board.json", `{"id":"core-patch","title":"Core patch","rows":[{"cards":[`+tc.cards+`]}]}`)
+			snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			board, err := snapshot.Board(context.Background(), "core-patch")
+			if !tc.valid {
+				if err != ErrInvalidProjectSnapshot {
+					t.Fatalf("detail error=%v", err)
+				}
+				if _, err = snapshot.Boards(context.Background()); err != ErrInvalidProjectSnapshot {
+					t.Fatalf("list error=%v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(board)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Preserve the exact numeric token through read and marshal.
+			var expected, actual any
+			if err = json.Unmarshal([]byte(tc.cards), &expected); err != nil {
+				t.Fatal(err)
+			}
+			var document struct {
+				Rows []struct{ Cards []json.RawMessage }
+			}
+			if err = json.Unmarshal(encoded, &document); err != nil {
+				t.Fatal(err)
+			}
+			if err = json.Unmarshal(document.Rows[0].Cards[0], &actual); err != nil {
+				t.Fatal(err)
+			}
+			expectedJSON, _ := json.Marshal(expected)
+			actualJSON, _ := json.Marshal(actual)
+			if string(expectedJSON) != string(actualJSON) {
+				t.Fatalf("card changed: %s != %s", expectedJSON, actualJSON)
+			}
+			if boards, err := snapshot.Boards(context.Background()); err != nil || len(boards) != 2 || boards[1].ID != "core-patch" {
+				t.Fatalf("list boards=%v error=%v", boards, err)
+			}
+		})
+	}
+}
+
 func TestSnapshotProjectAssetRejectsOversizedAsset(t *testing.T) {
 	fake := newSnapshotFake(t)
 	addSnapshotFile(t, fake, "boards/oversized.board.json", `{"title":"`+strings.Repeat("x", maxProjectAssetBytes)+`"}`)
