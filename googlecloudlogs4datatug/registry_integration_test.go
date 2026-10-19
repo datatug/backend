@@ -120,11 +120,15 @@ func TestRegistryFirestoreAcrossClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = r2.BeginDisconnect(ctx, "alice", grant.ID, now); err != nil {
+	firstDisconnect, err := r2.BeginDisconnect(ctx, "alice", grant.ID, now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if again, err := r1.BeginDisconnect(ctx, "alice", grant.ID, now.Add(time.Second)); err != nil || !again.DisconnectAt.Equal(now) {
-		t.Fatalf("disconnect replay: %+v %v", again, err)
+	if !firstDisconnect.DisconnectAt.Equal(now.UTC().Truncate(time.Microsecond)) {
+		t.Fatalf("disconnect precision: got %s want %s", firstDisconnect.DisconnectAt, now.UTC().Truncate(time.Microsecond))
+	}
+	if again, err := r1.BeginDisconnect(ctx, "alice", grant.ID, now.Add(time.Second)); err != nil || !again.DisconnectAt.Equal(firstDisconnect.DisconnectAt) || again.State != logs.Revoking {
+		t.Fatalf("disconnect replay: first=%+v replay=%+v err=%v", firstDisconnect, again, err)
 	}
 	pending, err := r1.PendingCleanup(ctx, 10)
 	if err != nil || len(pending) != 1 || pending[0].ID != grant.ID {

@@ -428,7 +428,9 @@ func (r *Registry) BeginDisconnect(ctx context.Context, uid, id string, now time
 		}
 		if g.State == logs.Active {
 			g.State = logs.Revoking
-			g.DisconnectAt = now
+			// Firestore stores timestamps at microsecond precision. Use that
+			// precision before deriving the durable cleanup key and response.
+			g.DisconnectAt = now.UTC().Truncate(time.Microsecond)
 		}
 		for k, c := range u.Connections {
 			if c.GrantID == id {
