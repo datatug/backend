@@ -10,7 +10,7 @@ import (
 
 const (
 	maxActivationReconcileBatch = 10
-	maxActivationEpoch          = uint64(1<<63 - 1)
+	maxActivationEpoch          = 1<<63 - 1
 )
 
 // ActivationLifecycle coordinates the durable activation fence with the
@@ -72,7 +72,7 @@ func (r *Registry) changeActivation(ctx context.Context, uid string, expected ui
 			row.ActivationPaused = true
 			row.ActivationEpoch = 1
 		} else if current.Paused != pause {
-			if uint64(row.ActivationEpoch) == maxActivationEpoch {
+			if row.ActivationEpoch == maxActivationEpoch {
 				return logs.ErrUnavailable
 			}
 			row.ActivationEpoch++

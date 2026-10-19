@@ -262,7 +262,7 @@ func (r *Registry) SaveCompletion(ctx context.Context, c logs.Completion) error 
 		if u.ActivationEpoch <= 0 || u.ActivationPaused || uint64(u.ActivationEpoch) != c.ActivationEpoch {
 			return logs.ErrConflict
 		}
-		row := completionRow{ReceiptHash: c.ReceiptHash, FinishKeyHash: c.FinishKeyHash, Grant: fromGrant(g), ExpiresAt: c.ExpiresAt, ActivationEpoch: int64(c.ActivationEpoch)}
+		row := completionRow{ReceiptHash: c.ReceiptHash, FinishKeyHash: c.FinishKeyHash, Grant: fromGrant(g), ExpiresAt: c.ExpiresAt, ActivationEpoch: u.ActivationEpoch}
 		return tx.Insert(ctx, record.NewRecordWithData(key(completionCollection, c.ReceiptHash), &row))
 	})
 }
