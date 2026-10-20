@@ -73,7 +73,10 @@ func (r *createRepository) Scope() facade4datatug.GitHubCreateRepositoryScope {
 
 func (r *createRepository) CurrentHead(ctx context.Context, branch string) (string, error) {
 	ref, err := r.client.GetRef(ctx, branch)
-	if err != nil || ref.Name != branch || ref.OID == "" {
+	if err != nil {
+		return "", createProofCause("destination_ref", err)
+	}
+	if ref.Name != branch || ref.OID == "" {
 		return "", ErrGitHubCreateProof
 	}
 	return ref.OID, nil
@@ -81,12 +84,15 @@ func (r *createRepository) CurrentHead(ctx context.Context, branch string) (stri
 
 func (r *createRepository) EnsureFolderEmpty(ctx context.Context, head, folder string) error {
 	commit, err := r.client.GetCommit(ctx, head)
-	if err != nil || !strings.EqualFold(commit.OID, head) {
+	if err != nil {
+		return createProofCause("destination_commit", err)
+	}
+	if !strings.EqualFold(commit.OID, head) {
 		return ErrGitHubCreateProof
 	}
 	tree, err := r.client.GetTree(ctx, commit.TreeOID)
 	if err != nil {
-		return ErrGitHubCreateProof
+		return createProofCause("destination_tree", err)
 	}
 	prefix := folder + "/"
 	for _, entry := range tree {
@@ -115,7 +121,10 @@ func (r *createRepository) CreateFilesCommit(ctx context.Context, branch, expect
 		return "", err
 	}
 	confirmed, err := r.client.GetCommit(ctx, created.OID)
-	if err != nil || confirmed.OID != created.OID || len(confirmed.ParentOIDs) != 1 || !strings.EqualFold(confirmed.ParentOIDs[0], expectedHead) || confirmed.Message != message {
+	if err != nil {
+		return "", createProofCause("destination_commit", err)
+	}
+	if confirmed.OID != created.OID || len(confirmed.ParentOIDs) != 1 || !strings.EqualFold(confirmed.ParentOIDs[0], expectedHead) || confirmed.Message != message {
 		return "", ErrGitHubCreateProof
 	}
 	if err := r.verifyCommitFiles(ctx, confirmed, files); err != nil {
@@ -139,12 +148,18 @@ func (r *createRepository) FindCommitByMarker(ctx context.Context, branch, expec
 		}
 		seen[oid] = true
 		commit, err := r.client.GetCommit(ctx, oid)
-		if err != nil || !strings.EqualFold(commit.OID, oid) {
+		if err != nil {
+			return "", createProofCause("destination_commit", err)
+		}
+		if !strings.EqualFold(commit.OID, oid) {
 			return "", ErrGitHubCreateProof
 		}
 		if commit.Message == "Create DataTug project; DataTug-Operation: "+marker {
-			if len(commit.ParentOIDs) != 1 || !strings.EqualFold(commit.ParentOIDs[0], expectedHead) || r.verifyCommitFiles(ctx, commit, files) != nil {
+			if len(commit.ParentOIDs) != 1 || !strings.EqualFold(commit.ParentOIDs[0], expectedHead) {
 				return "", ErrGitHubCreateProof
+			}
+			if err := r.verifyCommitFiles(ctx, commit, files); err != nil {
+				return "", createProofCause("destination_verify", err)
 			}
 			return commit.OID, nil
 		}
@@ -163,7 +178,7 @@ func (r *createRepository) verifyCommitFiles(ctx context.Context, commit githuba
 	}
 	tree, err := r.client.GetTree(ctx, commit.TreeOID)
 	if err != nil {
-		return ErrGitHubCreateProof
+		return createProofCause("destination_tree", err)
 	}
 	var folder string
 	for name := range files {
@@ -234,4 +249,8 @@ func gitObjectSHA1OID(kind string, content []byte) string {
 	_, _ = fmt.Fprintf(h, "%s %d\x00", kind, len(content))
 	_, _ = h.Write(content)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func createProofCause(stage string, cause error) error {
+	return facade4datatug.ClassifyGitHubProjectCreateError(stage, ErrGitHubCreateProof, cause)
 }

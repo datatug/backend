@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -116,30 +117,35 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 			// advanced afterward; the PR will surface any normal merge conflict.
 			// The setup branch is deterministic and never writes to the base branch.
 			if err := api.CreateBranchRef(ctx, branch, expectedHead); err != nil {
+				branchCreateErr := err
 				// The create may have succeeded while its response was lost. Recover
 				// the still-empty branch at the expected head, or our exact commit.
 				branchHead, branchErr := r.CurrentHead(ctx, branch)
 				if branchErr == nil && branchHead == expectedHead {
 					commit, err = r.CreateFilesCommit(ctx, branch, expectedHead, commitMessage, files)
 					if err != nil {
-						commit, _ = r.FindCommitByMarker(ctx, branch, expectedHead, marker, files)
+						var recoverErr error
+						commit, recoverErr = r.FindCommitByMarker(ctx, branch, expectedHead, marker, files)
+						err = errors.Join(err, recoverErr)
 					}
 					if commit == "" {
-						return empty, nil, ErrGitHubCreateProof
+						return empty, nil, createProofCause("setup_recovery", errors.Join(err, findErr, branchCreateErr, branchErr, refErr))
 					}
 				} else {
 					commit, findErr = r.FindCommitByMarker(ctx, branch, expectedHead, marker, files)
 					if findErr != nil || commit == "" {
-						return empty, nil, ErrGitHubCreateProof
+						return empty, nil, createProofCause("setup_recovery", errors.Join(err, findErr, branchCreateErr, branchErr, refErr))
 					}
 				}
 			} else {
 				commit, err = r.CreateFilesCommit(ctx, branch, expectedHead, commitMessage, files)
 				if err != nil {
-					commit, _ = r.FindCommitByMarker(ctx, branch, expectedHead, marker, files)
+					var recoverErr error
+					commit, recoverErr = r.FindCommitByMarker(ctx, branch, expectedHead, marker, files)
+					err = errors.Join(err, recoverErr)
 				}
 				if commit == "" {
-					return empty, nil, ErrGitHubCreateProof
+					return empty, nil, createProofCause("setup_recovery", errors.Join(err, findErr, refErr))
 				}
 			}
 		} else {
@@ -151,10 +157,12 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 			// expected base proves ownership; safely continue on that branch.
 			commit, err = r.CreateFilesCommit(ctx, branch, expectedHead, commitMessage, files)
 			if err != nil {
-				commit, _ = r.FindCommitByMarker(ctx, branch, expectedHead, marker, files)
+				var recoverErr error
+				commit, recoverErr = r.FindCommitByMarker(ctx, branch, expectedHead, marker, files)
+				err = errors.Join(err, recoverErr)
 			}
 			if commit == "" {
-				return empty, nil, ErrGitHubCreateProof
+				return empty, nil, createProofCause("setup_recovery", errors.Join(err, findErr, refErr))
 			}
 		}
 	}
@@ -310,12 +318,15 @@ func (r *createRepository) readFileAtHead(ctx context.Context, head, path string
 		return nil, ErrGitHubCreateProof
 	}
 	commit, err := r.client.GetCommit(ctx, head)
-	if err != nil || commit.OID != head {
+	if err != nil {
+		return nil, createProofCause("setup_read_commit", err)
+	}
+	if commit.OID != head {
 		return nil, ErrGitHubCreateProof
 	}
 	tree, err := r.client.GetTree(ctx, commit.TreeOID)
 	if err != nil {
-		return nil, ErrGitHubCreateProof
+		return nil, createProofCause("setup_read_tree", err)
 	}
 	for _, entry := range tree {
 		if entry.Path == path {

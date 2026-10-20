@@ -119,25 +119,25 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	operationRecord, prior := models4datatug.NewGitHubProjectCreateOperationRecord(command.ActorID, command.OperationID)
 	readErr := s.db.Get(ctx, operationRecord)
 	if readErr != nil && !record.IsNotFound(readErr) {
-		return zero, readErr
+		return zero, WrapGitHubProjectCreateError("operation_read", readErr)
 	}
 	if record.IsNotFound(readErr) {
 		head, err := repo.CurrentHead(ctx, binding.Branch)
 		if err != nil {
-			return zero, err
+			return zero, WrapGitHubProjectCreateError("destination_head", err)
 		}
 		if head != command.Source.ExpectedHead {
 			return zero, ErrGitHubProjectConflict
 		}
 		if err := repo.EnsureFolderEmpty(ctx, head, binding.Folder); err != nil {
-			return zero, err
+			return zero, WrapGitHubProjectCreateError("destination_folder", err)
 		}
 	} else if prior.ActorID != command.ActorID || prior.OperationID != command.OperationID {
 		return zero, ErrGitHubProjectConflict
 	}
 	sharedBinding, err := s.resolveSharedProjectCreateBinding(ctx, command.ActorID, command.SpaceID, command.OperationID, command.Title, command.BillingIntent)
 	if err != nil {
-		return zero, err
+		return zero, WrapGitHubProjectCreateError("service_binding", err)
 	}
 	digest := models4datatug.GitHubSharedProjectCreateDigest(command.ActorID, command.SpaceID, command.OperationID, command.Title, sharedBinding.PayerID, sharedBinding.Mode, sharedBinding.Product, command.Source)
 	if readErr == nil && prior.Match(command.ActorID, command.OperationID, command.SpaceID, digest) != nil {
@@ -156,13 +156,13 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 		}
 		if !isBusinessProjectBinding(createBinding) {
 			if err := s.EnsureProtectedProjectQuotaForCreate(activationCtx, createBinding); err != nil {
-				return zero, err
+				return zero, WrapGitHubProjectCreateError("quota_prepare", err)
 			}
 		}
 	}
 	prepared, observedAt, preparedActivationCtx, err := s.prepareCreateAuthority(ctx, createBinding)
 	if err != nil {
-		return zero, err
+		return zero, WrapGitHubProjectCreateError("prepare_authority", err)
 	}
 	if activationCtx == nil {
 		activationCtx = preparedActivationCtx
@@ -172,7 +172,7 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	if command.Source.Project != nil {
 		sourceFiles, err := command.ReadSource(ctx)
 		if err != nil {
-			return zero, err
+			return zero, WrapGitHubProjectCreateError("source_read", err)
 		}
 		command.ReadSource = func(context.Context) (map[string][]byte, error) {
 			copyFiles := make(map[string][]byte, len(sourceFiles))
@@ -188,7 +188,7 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 		// cannot exceed this estimate because of the generated project ID.
 		preflight, err := command.cloneFiles(ctx, strings.Repeat("p", 64), observedAt)
 		if err != nil {
-			return zero, err
+			return zero, WrapGitHubProjectCreateError("source_preflight", err)
 		}
 		size := 0
 		for _, content := range preflight {
@@ -200,7 +200,7 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	}
 	reserved, err := s.reserveGitHubCreate(ctx, activationCtx, command, createBinding, prepared, observedAt)
 	if err != nil {
-		return zero, err
+		return zero, WrapGitHubProjectCreateError("reservation", err)
 	}
 	if reserved.readyHead != "" {
 		return githubCreateResult(command, reserved.projectID, reserved.readyHead), nil
@@ -212,7 +212,7 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	}
 	files, err := command.cloneFiles(ctx, reserved.projectID, reserved.createdAt)
 	if err != nil {
-		return zero, err
+		return zero, WrapGitHubProjectCreateError("source_materialize", err)
 	}
 	marker := githubCreateMarker(command.ActorID, command.OperationID, digest)
 	if prRepo, ok := repo.(GitHubSetupPullRequestRepository); ok {
@@ -221,40 +221,41 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 		}
 		setupPR, setupFiles, err := prRepo.CreateSetupPullRequest(ctx, scope, binding.Branch, command.Source.ExpectedHead, command.OperationID, marker, command.Source.CIEnabled, files)
 		if err != nil {
-			return zero, ErrGitHubOutcomeUncertain
+			return zero, ClassifyGitHubProjectCreateError("setup_pull_request", ErrGitHubOutcomeUncertain, err)
 		}
 		if setupPR.Validate() != nil || setupPR.RepositoryID != binding.RepositoryID {
-			return zero, ErrGitHubOutcomeUncertain
+			return zero, WrapGitHubProjectCreateError("setup_validation", ErrGitHubOutcomeUncertain)
 		}
 		if err := s.markGitHubCreatePending(ctx, command, createBinding, reserved.projectID, setupPR, setupFiles); err != nil {
-			return zero, ErrGitHubOutcomeUncertain
+			return zero, ClassifyGitHubProjectCreateError("setup_record", ErrGitHubOutcomeUncertain, err)
 		}
 		return githubCreatePendingResult(command, reserved.projectID, setupPR), nil
 	}
 	committedHead, err := repo.FindCommitByMarker(ctx, binding.Branch, command.Source.ExpectedHead, marker, files)
 	if err != nil {
-		return zero, ErrGitHubOutcomeUncertain
+		return zero, ClassifyGitHubProjectCreateError("commit_lookup", ErrGitHubOutcomeUncertain, err)
 	}
 	if committedHead == "" {
 		head, err := repo.CurrentHead(ctx, binding.Branch)
 		if err != nil || head != command.Source.ExpectedHead {
-			return zero, ErrGitHubOutcomeUncertain
+			return zero, ClassifyGitHubProjectCreateError("commit_head", ErrGitHubOutcomeUncertain, err)
 		}
 		committedHead, err = repo.CreateFilesCommit(ctx, binding.Branch, command.Source.ExpectedHead, "Create DataTug project; DataTug-Operation: "+marker, files)
 		if err != nil {
 			// The provider can commit and lose the response. Recover only a
 			// verified marker in bounded ancestry of the selected branch.
-			committedHead, _ = repo.FindCommitByMarker(ctx, binding.Branch, command.Source.ExpectedHead, marker, files)
+			var recoverErr error
+			committedHead, recoverErr = repo.FindCommitByMarker(ctx, binding.Branch, command.Source.ExpectedHead, marker, files)
 			if committedHead == "" {
-				return zero, ErrGitHubOutcomeUncertain
+				return zero, ClassifyGitHubProjectCreateError("commit_recovery", ErrGitHubOutcomeUncertain, errors.Join(err, recoverErr))
 			}
 		}
 	}
 	if !gitHubCommitOID.MatchString(committedHead) || committedHead == command.Source.ExpectedHead {
-		return zero, ErrGitHubOutcomeUncertain
+		return zero, WrapGitHubProjectCreateError("commit_validation", ErrGitHubOutcomeUncertain)
 	}
 	if err := s.finishGitHubCreate(ctx, command, createBinding, reserved.projectID, committedHead); err != nil {
-		return zero, err
+		return zero, WrapGitHubProjectCreateError("finalize", err)
 	}
 	return githubCreateResult(command, reserved.projectID, committedHead), nil
 }
@@ -320,7 +321,7 @@ func (s *SharedProjectService) reserveGitHubCreate(ctx context.Context, activati
 		} else {
 			access, err := s.business.ReadCurrent(txCtx, tx, binding.SpaceID)
 			if err != nil {
-				return err
+				return WrapGitHubProjectCreateError("current_service", err)
 			}
 			businessAccess = &access
 		}
@@ -552,4 +553,39 @@ func (s *SharedProjectService) finishGitHubCreate(ctx context.Context, command G
 				Title: command.Title, Access: models4datatug.AccessProtected, ProjectAPI: "cloud", Branch: command.Source.Binding.Branch,
 			})
 	})
+}
+
+// GitHubProjectCreateStageError keeps the original cause and public sentinels.
+// Stage is technical context only: it never changes authorization or retry policy.
+type GitHubProjectCreateStageError struct {
+	Stage          string
+	Cause          error
+	classification error
+}
+
+func (e *GitHubProjectCreateStageError) Error() string               { return e.Stage + ": " + e.Cause.Error() }
+func (e *GitHubProjectCreateStageError) Unwrap() error               { return e.Cause }
+func (e *GitHubProjectCreateStageError) PublicClassification() error { return e.classification }
+func WrapGitHubProjectCreateError(stage string, cause error) error {
+	if cause == nil {
+		return nil
+	}
+	return &GitHubProjectCreateStageError{Stage: stage, Cause: cause}
+}
+
+// ClassifyGitHubProjectCreateError retains the replaced cause without allowing
+// it to override the outward classification established at this boundary.
+func ClassifyGitHubProjectCreateError(stage string, classification, cause error) error {
+	return &GitHubProjectCreateStageError{Stage: stage, Cause: errors.Join(classification, cause), classification: classification}
+}
+
+// GitHubProjectCreatePublicError is only for HTTP classification. Diagnostics
+// and errors.Is/As keep using the complete original error chain.
+func GitHubProjectCreatePublicError(err error) error {
+	for next := err; next != nil; next = errors.Unwrap(next) {
+		if classified, ok := next.(interface{ PublicClassification() error }); ok && classified.PublicClassification() != nil {
+			return classified.PublicClassification()
+		}
+	}
+	return err
 }

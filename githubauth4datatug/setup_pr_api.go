@@ -140,13 +140,13 @@ func (r *AuthorizedGitHubRepository) githubJSON(ctx context.Context, method, pat
 	if input != nil {
 		raw, err := json.Marshal(input)
 		if err != nil {
-			return ErrGitHubRepositoryDenied
+			return requestFailure("github_request", ErrGitHubRepositoryDenied, err, 0)
 		}
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "https://api.github.com/repos/"+r.repository.Owner+"/"+r.repository.Name+path, body)
 	if err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_request", ErrGitHubRepositoryDenied, err, 0)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
@@ -155,25 +155,25 @@ func (r *AuthorizedGitHubRepository) githubJSON(ctx context.Context, method, pat
 	}
 	resp, err := doWithoutRedirects(r.client, req)
 	if err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_transport", ErrGitHubRepositoryDenied, err, 0)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != wantStatus {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_status", ErrGitHubRepositoryDenied, nil, resp.StatusCode)
 	}
 	if target == nil {
 		_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxGitHubResponseBytes))
 		if err != nil {
-			return ErrGitHubRepositoryDenied
+			return requestFailure("github_decode", ErrGitHubRepositoryDenied, err, 0)
 		}
 		return nil
 	}
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, maxGitHubResponseBytes+1))
 	if err = decoder.Decode(target); err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_decode", ErrGitHubRepositoryDenied, err, 0)
 	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return ErrGitHubRepositoryDenied
+	if err = decoder.Decode(new(any)); err != io.EOF {
+		return requestFailure("github_trailing_data", ErrGitHubRepositoryDenied, err, 0)
 	}
 	return nil
 }

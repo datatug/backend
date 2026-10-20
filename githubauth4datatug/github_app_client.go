@@ -245,21 +245,27 @@ func (c *githubUserClient) CurrentUserScopes(ctx context.Context) (GitHubActor, 
 	u, _ := url.Parse(githubAPIURL + "/user")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return GitHubActor{}, nil, ErrGitHubActorMismatch
+		return GitHubActor{}, nil, requestFailure("github_transport", ErrGitHubActorMismatch, err, 0)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	req.Header.Set("Authorization", "Bearer "+c.accessToken)
 	resp, err := doWithoutRedirects(c.client, req)
 	if err != nil {
-		return GitHubActor{}, nil, ErrGitHubActorMismatch
+		return GitHubActor{}, nil, requestFailure("github_transport", ErrGitHubActorMismatch, err, 0)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return GitHubActor{}, nil, ErrGitHubActorMismatch
+		return GitHubActor{}, nil, requestFailure("github_status", ErrGitHubActorMismatch, nil, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes))
-	if err != nil || json.Unmarshal(body, &wire) != nil || wire.ID <= 0 || strings.TrimSpace(wire.Login) == "" {
+	if err != nil {
+		return GitHubActor{}, nil, requestFailure("github_decode", ErrGitHubActorMismatch, err, 0)
+	}
+	if err = json.Unmarshal(body, &wire); err != nil {
+		return GitHubActor{}, nil, requestFailure("github_decode", ErrGitHubActorMismatch, err, 0)
+	}
+	if wire.ID <= 0 || strings.TrimSpace(wire.Login) == "" {
 		return GitHubActor{}, nil, ErrGitHubActorMismatch
 	}
 	scopes := make([]string, 0)
@@ -288,7 +294,7 @@ func (c *githubUserClient) Repository(ctx context.Context, ref RepositoryRef) (G
 		Permissions GitHubRepositoryPermissions `json:"permissions"`
 	}
 	if err := c.get(ctx, path, &wire); err != nil {
-		return GitHubRepository{}, ErrGitHubRepositoryDenied
+		return GitHubRepository{}, requestFailure("provider_repository", ErrGitHubRepositoryDenied, err, 0)
 	}
 	owner := wire.Owner.Login
 	if owner == "" {
@@ -317,7 +323,7 @@ func (c *githubUserClient) RepositoryByName(ctx context.Context, owner, name str
 		Permissions GitHubRepositoryPermissions `json:"permissions"`
 	}
 	if err := c.get(ctx, path, &wire); err != nil {
-		return GitHubRepository{}, ErrGitHubRepositoryDenied
+		return GitHubRepository{}, requestFailure("provider_repository", ErrGitHubRepositoryDenied, err, 0)
 	}
 	if wire.ID <= 0 || strings.TrimSpace(wire.NodeID) == "" || !validGitHubName(wire.Name) || !strings.EqualFold(wire.Name, name) ||
 		!validGitHubName(wire.Owner.Login) || !strings.EqualFold(wire.Owner.Login, owner) ||
@@ -543,29 +549,29 @@ func listGitHubPages[T any](ctx context.Context, client *githubUserClient, path,
 func (c *githubUserClient) get(ctx context.Context, path string, target any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubAPIURL+path, nil)
 	if err != nil {
-		return errors.New("GitHub request could not be created")
+		return requestFailure("github_request", errors.New("GitHub request could not be created"), err, 0)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	req.Header.Set("Authorization", "Bearer "+c.accessToken)
 	resp, err := doWithoutRedirects(c.client, req)
 	if err != nil {
-		return errors.New("GitHub authorization check failed")
+		return requestFailure("github_transport", errors.New("GitHub authorization check failed"), err, 0)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return errors.New("GitHub authorization check was denied")
+		return requestFailure("github_status", errors.New("GitHub authorization check was denied"), nil, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes+1))
 	if err != nil || len(body) > maxGitHubResponseBytes {
-		return errors.New("GitHub authorization response was invalid")
+		return requestFailure("github_decode", errors.New("GitHub authorization response was invalid"), err, 0)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if err = decoder.Decode(target); err != nil {
-		return errors.New("GitHub authorization response was invalid")
+		return requestFailure("github_decode", errors.New("GitHub authorization response was invalid"), err, 0)
 	}
 	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return errors.New("GitHub authorization response was invalid")
+		return requestFailure("github_decode", errors.New("GitHub authorization response was invalid"), err, 0)
 	}
 	return nil
 }

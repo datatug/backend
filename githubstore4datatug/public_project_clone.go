@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,10 +40,13 @@ func clonePublicDemoWithClient(ctx context.Context, client *http.Client, commit,
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, ErrInvalidProjectSnapshot
+		return nil, &githubauth4datatug.RequestFailure{Stage: "public_source_http", Status: response.StatusCode, Cause: ErrInvalidProjectSnapshot}
 	}
 	compressed, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
-	if err != nil || len(compressed) >= 8<<20 {
+	if err != nil {
+		return nil, publicCloneCause("public_source_body", err)
+	}
+	if len(compressed) >= 8<<20 {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	return clonePublicDemoArchive(ctx, compressed, commit, tree)
@@ -59,11 +63,14 @@ func validPublicCloneOID(oid string) bool {
 func clonePublicDemoArchive(ctx context.Context, compressed []byte, commit, tree string) (map[string][]byte, error) {
 	gzipReader, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
-		return nil, ErrInvalidProjectSnapshot
+		return nil, publicCloneCause("public_source_gzip", err)
 	}
 	defer func() { _ = gzipReader.Close() }()
 	expanded, err := io.ReadAll(io.LimitReader(gzipReader, 32<<20))
-	if err != nil || len(expanded) >= 32<<20 {
+	if err != nil {
+		return nil, publicCloneCause("public_source_gzip", err)
+	}
+	if len(expanded) >= 32<<20 {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	reader := tar.NewReader(bytes.NewReader(expanded))
@@ -74,7 +81,10 @@ func clonePublicDemoArchive(ctx context.Context, compressed []byte, commit, tree
 		if err == io.EOF {
 			break
 		}
-		if err != nil || count > 4096 {
+		if err != nil {
+			return nil, publicCloneCause("public_source_archive", err)
+		}
+		if count > 4096 {
 			return nil, ErrInvalidProjectSnapshot
 		}
 		if !strings.HasPrefix(entry.Name, prefix) {
@@ -94,7 +104,10 @@ func clonePublicDemoArchive(ctx context.Context, compressed []byte, commit, tree
 			return nil, ErrInvalidProjectSnapshot
 		}
 		content, err := io.ReadAll(reader)
-		if err != nil || int64(len(content)) != entry.Size {
+		if err != nil {
+			return nil, publicCloneCause("public_source_entry", err)
+		}
+		if int64(len(content)) != entry.Size {
 			return nil, ErrInvalidProjectSnapshot
 		}
 		files[name] = content
@@ -161,4 +174,8 @@ func (*cloneMemoryClient) GetTree(context.Context, string) ([]githubauth4datatug
 }
 func (c *cloneMemoryClient) GetBlob(_ context.Context, oid string) ([]byte, error) {
 	return c.files[oid], nil
+}
+
+func publicCloneCause(stage string, cause error) error {
+	return &githubauth4datatug.RequestFailure{Stage: stage, Cause: errors.Join(ErrInvalidProjectSnapshot, cause)}
 }

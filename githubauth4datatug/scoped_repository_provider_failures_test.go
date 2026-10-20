@@ -2,6 +2,7 @@ package githubauth4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -106,5 +107,75 @@ func TestScopedRepositoryRejectsMalformedProviderGitObjects(t *testing.T) {
 				t.Fatalf("malformed provider data accepted: %v", err)
 			}
 		})
+	}
+}
+
+func TestCopyProviderRequestsKeepTypedCausesAndSafeStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		transportErr error
+		status       int
+		body         string
+	}{
+		{"transport", context.DeadlineExceeded, 0, ""},
+		{"status", nil, 429, `{"message":"private-provider-body"}`},
+		{"decode", nil, 200, `{"private": invalid}`},
+	} {
+		for _, method := range []string{"getJSON", "graphQL", "githubJSON", "userGet", "currentUser"} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				calls := 0
+				client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					calls++
+					if tc.transportErr != nil {
+						return nil, tc.transportErr
+					}
+					return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				})}
+				repo := &AuthorizedGitHubRepository{repository: GitHubRepository{ID: 31, Owner: "acme", Name: "private"}, permission: RepositoryWrite, client: client}
+				var err error
+				switch method {
+				case "getJSON":
+					_, err = repo.GetRef(context.Background(), "main")
+				case "graphQL":
+					err = repo.UpdateRefs(context.Background(), []GitHubRefUpdate{{Name: "main", BeforeOID: strings.Repeat("a", 40), AfterOID: strings.Repeat("b", 40)}})
+				case "githubJSON":
+					err = repo.githubJSON(context.Background(), http.MethodGet, "/test", nil, new(any), 200)
+				case "userGet":
+					err = (&githubUserClient{client: client, accessToken: "private-token"}).get(context.Background(), "/user", new(any))
+				case "currentUser":
+					_, err = (&githubUserClient{client: client, accessToken: "private-token"}).CurrentUser(context.Background())
+				}
+				if calls != 1 || err == nil {
+					t.Fatalf("calls=%d err=%v", calls, err)
+				}
+				if tc.transportErr != nil && !errors.Is(err, tc.transportErr) {
+					t.Fatalf("transport cause lost: %v", err)
+				}
+				var detail *RequestFailure
+				if !errors.As(err, &detail) {
+					t.Fatalf("provider detail lost: %v", err)
+				}
+				if tc.name == "status" && detail.Status != 429 {
+					t.Fatalf("HTTPstatus lost: %+v", detail)
+				}
+				if tc.name == "decode" {
+					var syntax *json.SyntaxError
+					if !errors.As(err, &syntax) {
+						t.Fatalf("JSONcause lost: %v", err)
+					}
+				}
+				if PublicError(err) == nil {
+					t.Fatal("public classification missing")
+				}
+			})
+		}
+	}
+	original := errors.New("private")
+	classified := requestFailure("github_transport", ErrGitHubRepositoryDenied, errors.Join(ErrGitHubActorMismatch, original), 0)
+	if PublicError(classified) != ErrGitHubRepositoryDenied || !errors.Is(classified, original) || !strings.Contains(classified.Error(), "private") {
+		t.Fatal("cause/policy lost")
+	}
+	if PublicError(original) != original || PublicError(nil) != nil || requestFailure("none", ErrGitHubScopesDenied, nil, 0) != ErrGitHubScopesDenied {
+		t.Fatal("plain policy changed")
 	}
 }

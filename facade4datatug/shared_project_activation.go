@@ -272,7 +272,10 @@ func (s *SharedProjectService) prepareCreateAuthority(
 		return empty, time.Time{}, nil, ErrSharedProjectUnavailable
 	}
 	prepared, err := s.authority.PrepareSharedProjectCreate(ctx, binding)
-	if err != nil || prepared.Binding != binding || prepared.IssuedAt.IsZero() || sharedProjectPortAbsent(prepared.Validator) {
+	if err != nil {
+		return empty, time.Time{}, nil, ClassifyGitHubProjectCreateError("authority_prepare", ErrSharedProjectUnauthorized, err)
+	}
+	if prepared.Binding != binding || prepared.IssuedAt.IsZero() || sharedProjectPortAbsent(prepared.Validator) {
 		return empty, time.Time{}, nil, ErrSharedProjectUnauthorized
 	}
 	observedAt := s.now().UTC()
@@ -319,7 +322,7 @@ func (s *SharedProjectService) applyExplicitCreateActivation(
 		return ErrSharedProjectUnauthorized
 	}
 	if err := prepared.Apply(txCtx, tx); err != nil {
-		return fmt.Errorf("%w: role capability activation could not be applied", ErrSharedProjectUnauthorized)
+		return ClassifyGitHubProjectCreateError("authority_apply", ErrSharedProjectUnauthorized, err)
 	}
 	return nil
 }

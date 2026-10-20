@@ -208,6 +208,7 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if options.service() == nil || (options.AuthorizeRepository == nil && options.AuthorizeRepositoryWithScopes == nil) {
+			reportGitHubProjectCreateError(w, r, "configuration", http.StatusServiceUnavailable, "github_unavailable", facade4datatug.ErrSharedProjectUnavailable)
 			sharedProjectError(w, http.StatusServiceUnavailable, "github_unavailable")
 			return
 		}
@@ -237,6 +238,7 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 		}
 		if err != nil {
 			status, code := githubAuthorizationStatus(err)
+			reportGitHubProjectCreateError(w, r, "repository_authorization", status, code, err)
 			sharedProjectError(w, status, code)
 			return
 		}
@@ -246,11 +248,13 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 			}); ok {
 				required, preflightErr := preflight.RequiresWorkflowMutation(ctx, request.GitHub.Branch, request.GitHub.ExpectedBranchHead, request.GitHub.Folder)
 				if preflightErr != nil {
-					if errors.Is(preflightErr, facade4datatug.ErrGitHubProjectConflict) {
+					if errors.Is(githubauth4datatug.PublicError(preflightErr), facade4datatug.ErrGitHubProjectConflict) {
+						reportGitHubProjectCreateError(w, r, "workflow_preflight", http.StatusConflict, "workflow_conflict", preflightErr)
 						sharedProjectError(w, http.StatusConflict, "workflow_conflict")
 						return
 					}
 					status, code := githubAuthorizationStatus(preflightErr)
+					reportGitHubProjectCreateError(w, r, "workflow_preflight", status, code, preflightErr)
 					sharedProjectError(w, status, code)
 					return
 				}
@@ -258,6 +262,7 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 					repo, err = options.AuthorizeRepositoryWithScopes(ctx, actorID, request.GitHub.RepositoryID, request.GitHub.Owner, request.GitHub.Name, []string{"repo", "workflow"})
 					if err != nil {
 						status, code := githubAuthorizationStatus(err)
+						reportGitHubProjectCreateError(w, r, "workflow_authorization", status, code, err)
 						sharedProjectError(w, status, code)
 						return
 					}
@@ -288,18 +293,20 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 		response, err := options.service().CreateGitHubProject(ctx, command, repo)
 		if err != nil {
 			status, code := http.StatusServiceUnavailable, "github_unavailable"
+			publicErr := facade4datatug.GitHubProjectCreatePublicError(err)
 			switch {
-			case errors.Is(err, facade4datatug.ErrGitHubSourceTooLarge):
+			case errors.Is(publicErr, facade4datatug.ErrGitHubSourceTooLarge):
 				status, code = http.StatusRequestEntityTooLarge, "source_too_large"
-			case errors.Is(err, facade4datatug.ErrGitHubProjectInvalid):
+			case errors.Is(publicErr, facade4datatug.ErrGitHubProjectInvalid):
 				status, code = http.StatusBadRequest, "invalid"
-			case errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized):
+			case errors.Is(publicErr, facade4datatug.ErrSharedProjectUnauthorized):
 				status, code = http.StatusForbidden, "unauthorized"
-			case errors.Is(err, facade4datatug.ErrGitHubProjectConflict), errors.Is(err, facade4datatug.ErrSharedProjectConflict), errors.Is(err, facade4datatug.ErrProtectedProjectQuota):
+			case errors.Is(publicErr, facade4datatug.ErrGitHubProjectConflict), errors.Is(publicErr, facade4datatug.ErrSharedProjectConflict), errors.Is(publicErr, facade4datatug.ErrProtectedProjectQuota):
 				status, code = http.StatusConflict, "conflict"
-			case errors.Is(err, facade4datatug.ErrGitHubOutcomeUncertain):
+			case errors.Is(publicErr, facade4datatug.ErrGitHubOutcomeUncertain):
 				status, code = http.StatusConflict, "outcome_uncertain"
 			}
+			reportGitHubProjectCreateError(w, r, "create", status, code, err)
 			sharedProjectError(w, status, code)
 			return
 		}

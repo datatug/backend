@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/backend/template4datatug"
 )
@@ -45,7 +46,10 @@ func OpenProjectSnapshot(ctx context.Context, client scopedReadClient, folder, b
 		return nil, ErrInvalidProjectSnapshot
 	}
 	ref, err := client.GetRef(ctx, branch)
-	if err != nil || ref.Name != branch || ref.OID == "" {
+	if err != nil {
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("snapshot_ref", ErrInvalidProjectSnapshot, err)
+	}
+	if ref.Name != branch || ref.OID == "" {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	return OpenProjectSnapshotAtHead(ctx, client, folder, branch, ref.OID)
@@ -59,11 +63,17 @@ func OpenProjectSnapshotAtHead(ctx context.Context, client scopedReadClient, fol
 		return nil, ErrInvalidProjectSnapshot
 	}
 	commit, err := client.GetCommit(ctx, head)
-	if err != nil || !strings.EqualFold(commit.OID, head) || commit.TreeOID == "" {
+	if err != nil {
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("snapshot_commit", ErrInvalidProjectSnapshot, err)
+	}
+	if !strings.EqualFold(commit.OID, head) || commit.TreeOID == "" {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	tree, err := client.GetTree(ctx, commit.TreeOID)
-	if err != nil || len(tree) > maxProjectTreeFiles {
+	if err != nil {
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("snapshot_tree", ErrInvalidProjectSnapshot, err)
+	}
+	if len(tree) > maxProjectTreeFiles {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	snapshot := &ProjectSnapshot{client: client, Folder: folder, Branch: branch, Head: head, files: make(map[string]githubauth4datatug.GitHubTreeEntry), allFiles: make(map[string]githubauth4datatug.GitHubTreeEntry)}
@@ -109,7 +119,10 @@ func (s *ProjectSnapshot) ReadFile(ctx context.Context, relative string) ([]byte
 		return nil, ErrProjectFileMissing
 	}
 	content, err := s.client.GetBlob(ctx, entry.OID)
-	if err != nil || len(content) != int(entry.Size) || !gitBlobOIDMatches(entry.OID, content) {
+	if err != nil {
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("snapshot_blob", ErrInvalidProjectSnapshot, err)
+	}
+	if len(content) != int(entry.Size) || !gitBlobOIDMatches(entry.OID, content) {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	return append([]byte(nil), content...), nil

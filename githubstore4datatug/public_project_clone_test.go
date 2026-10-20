@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
+	"github.com/datatug/backend/githubauth4datatug"
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -77,3 +80,63 @@ func TestPublicDemoCanonicalArchive(t *testing.T) {
 	}
 	t.Logf("canonical archive: compressed=%d files=%d", len(archive), len(files))
 }
+
+func TestPublicCloneErrorsKeepTransportStatusAndArchiveCauses(t *testing.T) {
+	fault := errors.New("private read fault")
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   io.ReadCloser
+		want   error
+	}{
+		{"HTTPstatus", 429, io.NopCloser(strings.NewReader("private-provider-body")), ErrInvalidProjectSnapshot},
+		{"bodyread", 200, publicCloneFaultReader{fault}, fault},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: cloneRoundTripper(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tc.status, Body: tc.body}, nil
+			})}
+			_, err := clonePublicDemoWithClient(context.Background(), client, strings.Repeat("a", 40), strings.Repeat("b", 40))
+			if !errors.Is(err, tc.want) || !errors.Is(err, ErrInvalidProjectSnapshot) {
+				t.Fatalf("cause lost: %v", err)
+			}
+			var detail *githubauth4datatug.RequestFailure
+			if !errors.As(err, &detail) {
+				t.Fatal("source stage missing")
+			}
+			if tc.status == 429 && (detail.Status != 429 || detail.Stage != "public_source_http") {
+				t.Fatal(detail)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		raw   []byte
+		want  error
+		stage string
+	}{
+		{"gzipheader", []byte("not a gzip archive at all"), gzip.ErrHeader, "public_source_gzip"},
+		{"tarheader", bytes.Repeat([]byte{'x'}, 512), tar.ErrHeader, "public_source_archive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := tc.raw
+			if tc.name == "tarheader" {
+				var b bytes.Buffer
+				w := gzip.NewWriter(&b)
+				_, _ = w.Write(raw)
+				_ = w.Close()
+				raw = b.Bytes()
+			}
+			_, err := clonePublicDemoArchive(context.Background(), raw, strings.Repeat("a", 40), strings.Repeat("b", 40))
+			var detail *githubauth4datatug.RequestFailure
+			if !errors.Is(err, tc.want) || !errors.Is(err, ErrInvalidProjectSnapshot) || !errors.As(err, &detail) || detail.Stage != tc.stage {
+				t.Fatalf("archive cause lost: %v", err)
+			}
+		})
+	}
+}
+
+type publicCloneFaultReader struct{ err error }
+
+func (r publicCloneFaultReader) Read([]byte) (int, error) { return 0, r.err }
+func (publicCloneFaultReader) Close() error               { return nil }
