@@ -33,7 +33,7 @@ Existing board/all_boards/entity/all_entities routes dispatch by storage. Firest
 
 ### REQ: safe-definition
 
-Use Core Validate and strict recursive decoding. Admit existing Core SQL widgets with saved query IDs, chart saved-source IDs including timeline/heatmap, and recursive tabs; reject HTTP, inline SQL, cached rows, result receipts and unknown nested fields. Resolve each saved query in the same project; validate query parameter existence, type/cardinality, board-parameter binding and constants without executing it. Definitions do not confer source write rights. Entity persistence is structural metadata, not MeaningGraph relationship publication.
+Use Core Validate and strict recursive decoding. Apply the same supported parameter-definition types, default-value checks, duplicate-ID refusal and legacy inline-lookup refusal to board.Parameters and every recursive SQL/chart/tabs WidgetBase.Parameters. Admit existing Core SQL widgets with saved query IDs, chart saved-source IDs including timeline/heatmap, and recursive tabs; reject HTTP, inline SQL, cached rows, result receipts and unknown nested fields. Resolve each saved query in the same project; validate query parameter existence, type/cardinality, board-parameter binding and constants without executing it. Definitions do not confer source write rights. Entity persistence is structural metadata, not MeaningGraph relationship publication.
 
 ## Acceptance Criteria
 
@@ -58,6 +58,8 @@ Given unknown nested SQL/chart/tab fields, inline SQL/results, invalid query bin
 [review r1 shipping-flow-integration assets] Independent Sol design review found blockers0 majors1. Accepted and fixed in this contract: current referenced query/source/environment rights must be recursively revalidated on every board detail/list read before ETag/304, save and receipt replay. AC:current-reference-rights requires the full savedboard-to-revocation denial sequence; no findings declined.
 
 Early implementation review accepted and fixed the receipt precision major: strict UseNumber decoding preserves9007199254740993 through save/replay with the same canonical revision. Nested SQL admission uses a method-free strict wire to avoid permissive legacy custom decoders. Real transaction rollback and no-read-after-write regressions cover both assets and receipts. A focused tagged Firestore consumer regression requires one successful different-ID create at99assets, one explicit capacity refusal,100persisted assets, and transactional query refusal after the first write; the actual Backend consumer passed that focused test under race detection against the real Firestore adapter and parent-owned isolated emulator on2026-10-20. Broader exact-head CI and deployed UI acceptance remain separate gates.
+
+Independent exact-head implementation review accepted and fixed the recursive WidgetBase parameter major: SQL/chart/tabs common parameter definitions now receive the same closed policy as board parameters before any query or receipt admission. The permanent paid shared-project Firestore CI selector includes the concurrent-capacity/read-order consumer regression.
 
 ## Open Questions
 

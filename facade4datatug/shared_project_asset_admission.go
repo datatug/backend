@@ -33,16 +33,9 @@ func (s *DetectiveService) admitBoard(ctx context.Context, tx dal.ReadTransactio
 	if board.Validate() != nil {
 		return ErrDetectiveInvalid
 	}
-	parameters := map[string]datatug.ParameterDef{}
-	for _, p := range board.Parameters {
-		// Legacy lookup definitions carry inline SQL and no saved-query identity.
-		if p.Lookup != nil {
-			return ErrDetectiveInvalid
-		}
-		if _, duplicate := parameters[p.ID]; duplicate {
-			return ErrDetectiveInvalid
-		}
-		parameters[p.ID] = p
+	parameters, err := assetParameterDefinitions(board.Parameters)
+	if err != nil {
+		return err
 	}
 	queries := map[string]*datatug.QueryDefWithFolderPath{}
 	admission := assetBoardAdmission{s, ctx, tx, actor, space, project, environment, parameters, queries, access}
@@ -74,6 +67,17 @@ func (a assetBoardAdmission) visit(widget datatug.BoardWidget, depth int) error 
 	encoded, err := json.Marshal(widget.Data)
 	if err != nil {
 		return ErrDetectiveInvalid
+	}
+	// Project only the common parameter definitions here; the complete widget
+	// still passes its kind-specific strict decoder below.
+	var base datatug.WidgetBase
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	if decoder.Decode(&base) != nil {
+		return ErrDetectiveInvalid
+	}
+	if _, err := assetParameterDefinitions(base.Parameters); err != nil {
+		return err
 	}
 	switch widget.Name {
 	case string(datatug.QueryTypeSQL):
@@ -138,12 +142,9 @@ func (s *DetectiveService) admitBoardQuery(ctx context.Context, tx dal.ReadTrans
 		query = &q.Query
 		queries[id] = query
 	}
-	schema := map[string]datatug.ParameterDef{}
-	for _, p := range query.Parameters {
-		if _, duplicate := schema[p.ID]; duplicate {
-			return ErrDetectiveInvalid
-		}
-		schema[p.ID] = p
+	schema, err := assetParameterDefinitions(query.Parameters)
+	if err != nil {
+		return err
 	}
 	supplied := map[string]bool{}
 	for _, binding := range bindings {
@@ -281,4 +282,29 @@ func validateHostedSourceBindings(sources []HostedProjectSourceBinding) error {
 		seen[source] = true
 	}
 	return nil
+}
+
+// assetParameterDefinitions applies the same closed definition policy at board
+// and recursive WidgetBase scopes. A legacy lookup carries inline SQL rather
+// than an admitted saved-query identity.
+func assetParameterDefinitions(definitions datatug.Parameters) (map[string]datatug.ParameterDef, error) {
+	parameters := make(map[string]datatug.ParameterDef, len(definitions))
+	for _, p := range definitions {
+		if p.Lookup != nil || p.Validate() != nil {
+			return nil, ErrDetectiveInvalid
+		}
+		if _, duplicate := parameters[p.ID]; duplicate {
+			return nil, ErrDetectiveInvalid
+		}
+		switch p.Type {
+		case "string", "integer", "number", "boolean", "decimal", "date", "datetime":
+		default:
+			return nil, ErrDetectiveInvalid
+		}
+		if p.DefaultValue != nil && !assetBindingValue(p.DefaultValue, p) {
+			return nil, ErrDetectiveInvalid
+		}
+		parameters[p.ID] = p
+	}
+	return parameters, nil
 }

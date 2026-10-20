@@ -9,10 +9,10 @@ require (
 	firebase.google.com/go/v4 v4.22.0
 	github.com/crediterra/money v0.4.2
 	github.com/dal-go/dalgo v0.95.1
-	github.com/dal-go/dalgo2firestore v0.10.40-0.20261020225035-04674048cfcb
+	github.com/dal-go/dalgo2firestore v0.10.40
 	github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-core v0.61.1-0.20261020224238-80fde8475c62
+	github.com/datatug/datatug-core v0.62.0
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/openvaultdb/openvaultdb-go v0.25.8-0.20261019044937-64e07ec41c4b
 	github.com/sneat-co/contactus/backend v0.6.1
