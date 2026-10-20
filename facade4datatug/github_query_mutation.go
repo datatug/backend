@@ -63,10 +63,7 @@ func (s *SharedProjectService) SaveGitHubQuery(ctx context.Context, actorID stri
 	if err != nil {
 		return nil, err
 	}
-	digest, err := request.PayloadDigest()
-	if err != nil {
-		return nil, ErrGitHubQueryInvalid
-	}
+	digest, _ := request.PayloadDigest()
 	plan, err := repo.PrepareQuerySave(ctx, folder, access.SharedProjectID, request.Branch, request)
 	if err != nil {
 		return nil, err
@@ -144,9 +141,6 @@ func (s *SharedProjectService) SaveGitHubQuery(ctx context.Context, actorID stri
 			op.Version = 2
 			op.SpaceID, op.ProjectID, op.BodyChanged = access.SpaceID, access.SharedProjectID, plan.BodyChanged
 		}
-		if op.Validate() != nil {
-			return ErrGitHubQueryInvalid
-		}
 		if err := tx.Insert(txCtx, opRecord); err != nil {
 			return err
 		}
@@ -155,9 +149,6 @@ func (s *SharedProjectService) SaveGitHubQuery(ctx context.Context, actorID stri
 		}
 		candidateRecord, candidate := models4datatug.NewQueryEditCandidateRecord(access.SpaceID, actorID, request.OperationID)
 		*candidate = models4datatug.QueryEditCandidate{Version: 1, SourceID: models4datatug.GitHubQueryEditSourceID, EventID: models4datatug.NewQueryEditCandidateID(actorID, request.OperationID), ActorID: actorID, OperationID: request.OperationID, SpaceID: access.SpaceID, ProjectID: access.SharedProjectID, RepositoryID: repositoryID, Folder: folder, ExpectedHead: request.ExpectedBranchHead, QueryPath: queryPath, BodyChanged: true, Classification: models4datatug.QueryEditUnclassified, AcceptedAtUTC: acceptedAt}
-		if candidate.Validate() != nil {
-			return ErrGitHubQueryInvalid
-		}
 		return tx.Insert(txCtx, candidateRecord)
 	})
 	if err != nil {

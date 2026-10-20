@@ -406,6 +406,15 @@ func TestAccountPlanWriterResolverCannotMutateAcceptedProtectedGrants(t *testing
 	}
 }
 
+func TestAccountPlanWriterRejectsZeroProtectedGrants(t *testing.T) {
+	f := newPlanWriterFixture(t)
+	f.effect.Grants.ProtectedProjects = timeInt64(0)
+	f.effect.Grants.ProtectedProjectUsers = timeInt64(0)
+	if _, err := f.writer.Apply(context.Background(), f.effect); !errors.Is(err, ErrPlanEffectUnproved) {
+		t.Fatalf("expected ErrPlanEffectUnproved, got %v", err)
+	}
+}
+
 func TestPurchaseReadinessBoundToOwnerAndAppliedPro(t *testing.T) {
 	f := newPlanWriterFixture(t)
 	svc, _, _, _, _, _ := validPlanTestService()

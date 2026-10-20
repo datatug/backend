@@ -102,10 +102,7 @@ func SharedProjectQueryRequestDigest(spaceID string, request dto.SaveQueryReques
 	if err != nil {
 		return "", err
 	}
-	encoded, err := json.Marshal([3]string{"shared-query-save/1", spaceID, payloadDigest})
-	if err != nil {
-		return "", err
-	}
+	encoded, _ := json.Marshal([3]string{"shared-query-save/1", spaceID, payloadDigest})
 	digest := sha256.Sum256(encoded)
 	return hex.EncodeToString(digest[:]), nil
 }

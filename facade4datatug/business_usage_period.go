@@ -76,12 +76,9 @@ func (r *NativeBusinessUsageCloseTermsReader) ReadBusinessUsageCloseTerms(ctx co
 		Mode: r.mode, SpaceID: period.Ref.Scope.SpaceID,
 		ProductID: BusinessProjectProductID, PayerID: period.Ref.Scope.SpaceID,
 	}
-	ledger, err := contract4paymentus.NewDalgoPaidCapacityLedger(r.db, businessUsageCapacityReadAuthority{
+	ledger, _ := contract4paymentus.NewDalgoPaidCapacityLedger(r.db, businessUsageCapacityReadAuthority{
 		mode: r.mode, initialStarts: r.initialStarts, periods: r.periods, period: period,
 	})
-	if err != nil {
-		return zero, ErrBusinessUsagePeriodUnavailable
-	}
 	basis, err := ledger.ReadLotBasis(ctx, tx, owner)
 	if err != nil {
 		return zero, ErrBusinessUsagePeriodUnavailable
@@ -98,10 +95,7 @@ func businessUsageCloseTermsForBasis(mode contract4paymentus.Mode, period contra
 	if !validBusinessUsageSnapshot(period) || period.Ref.Scope.Mode != mode || basis.Owner != wantOwner || basis.Revision != 0 || basis.Digest != "" || len(basis.Lots) != 0 {
 		return zero, ErrBusinessUsagePeriodUnavailable
 	}
-	capacityDigest, err := emptyBusinessCapacityDigest(period, basis)
-	if err != nil {
-		return zero, ErrBusinessUsagePeriodUnavailable
-	}
+	capacityDigest := emptyBusinessCapacityDigest(period, basis)
 	return BusinessUsageCloseTerms{
 		Capacity: contract4paymentus.UsageCapacityEvidence{
 			Revision: "empty-" + strconv.FormatInt(basis.Revision, 10), Digest: capacityDigest, EffectivePrepaidUnits: 0,
@@ -142,7 +136,7 @@ func (a businessUsageCapacityReadAuthority) VerifyCapacityAction(ctx context.Con
 	return nil
 }
 
-func emptyBusinessCapacityDigest(period contract4paymentus.UsagePeriodSnapshot, basis contract4paymentus.CapacityBasis) (string, error) {
+func emptyBusinessCapacityDigest(period contract4paymentus.UsagePeriodSnapshot, basis contract4paymentus.CapacityBasis) string {
 	payload := struct {
 		Version  string
 		Period   contract4paymentus.UsagePeriodRef
@@ -151,12 +145,9 @@ func emptyBusinessCapacityDigest(period contract4paymentus.UsagePeriodSnapshot, 
 		Digest   string
 		Lots     int
 	}{Version: "datatug-business-empty-paid-capacity/1", Period: period.Ref, Owner: basis.Owner, Revision: basis.Revision, Digest: basis.Digest, Lots: len(basis.Lots)}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
+	encoded, _ := json.Marshal(payload)
 	sum := sha256.Sum256(encoded)
-	return hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(sum[:])
 }
 
 type BusinessUsagePeriodAuthorityOptions struct {
@@ -586,9 +577,6 @@ func (s *BusinessUsagePeriodService) openCurrent(ctx context.Context, spaceID st
 				AnchorUTC: models4datatug.CanonicalQueryActivityTime(initial.AnchorUTC), AnchorProofDigest: digest,
 				State: models4datatug.QueryActivityCheckpointOpening, UpdatedAtUTC: models4datatug.CanonicalQueryActivityTime(observedAt),
 			}
-			if checkpoint.Validate() != nil {
-				return ErrBusinessUsagePeriodUnavailable
-			}
 			if err := tx.Insert(txCtx, checkpointRecord); err != nil {
 				return err
 			}
@@ -619,9 +607,6 @@ func (s *BusinessUsagePeriodService) openCurrent(ctx context.Context, spaceID st
 		}
 		checkpoint.State = models4datatug.QueryActivityCheckpointReady
 		checkpoint.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(s.now())
-		if checkpoint.Validate() != nil {
-			return ErrBusinessUsagePeriodUnavailable
-		}
 		return tx.Set(txCtx, checkpointRecord)
 	})
 	if err != nil {
@@ -662,9 +647,6 @@ func (s *BusinessUsagePeriodService) Close(ctx context.Context, request contract
 		}
 		checkpoint.State = models4datatug.QueryActivityCheckpointClosed
 		checkpoint.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(s.now())
-		if checkpoint.Validate() != nil {
-			return ErrBusinessUsagePeriodUnavailable
-		}
 		return tx.Set(txCtx, checkpointRecord)
 	})
 	if err != nil {
@@ -711,9 +693,6 @@ func (s *BusinessUsagePeriodService) CloseDue(ctx context.Context, ref contract4
 			BillMonthlyOverage: terms.BillMonthlyOverage, DiscountPercent: terms.DiscountPercent,
 		}
 		request.CloseID = businessUsageCloseID(checkpoint, request)
-		if !validQueryActivityID(request.CloseID) {
-			return ErrBusinessUsagePeriodUnavailable
-		}
 		return nil
 	})
 	if err != nil {
@@ -726,7 +705,7 @@ func businessUsageCloseID(checkpoint *models4datatug.QueryActivityPeriodCheckpoi
 	if checkpoint == nil {
 		return ""
 	}
-	encoded, err := json.Marshal(struct {
+	encoded, _ := json.Marshal(struct {
 		Version   string                                   `json:"version"`
 		Period    contract4paymentus.UsagePeriodRef        `json:"period"`
 		Snapshot  contract4paymentus.UsagePeriodSnapshot   `json:"snapshot"`
@@ -737,9 +716,6 @@ func businessUsageCloseID(checkpoint *models4datatug.QueryActivityPeriodCheckpoi
 		Discount  int                                      `json:"discount"`
 	}{"datatug-business-usage-close/1", checkpoint.Period, checkpoint.Snapshot, checkpoint.AcceptedCount,
 		request.Capacity, request.BaseEvent, request.BillMonthlyOverage, request.DiscountPercent})
-	if err != nil {
-		return ""
-	}
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
 }
@@ -778,9 +754,6 @@ func (s *BusinessUsagePeriodService) prepareClose(ctx context.Context, request c
 		if checkpoint.State == models4datatug.QueryActivityCheckpointClosing || checkpoint.State == models4datatug.QueryActivityCheckpointClosed {
 			if checkpoint.CloseRequest != request {
 				return ErrBusinessUsagePeriodUnavailable
-			}
-			if state.Closed {
-				return nil
 			}
 			if checkpoint.State == models4datatug.QueryActivityCheckpointClosed {
 				return ErrBusinessUsagePeriodUnavailable

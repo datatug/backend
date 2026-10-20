@@ -190,6 +190,15 @@ func TestHostedCaseInputCohortNeverAcceptsChangedSetsOrRanges(t *testing.T) {
 	if err := caseCohortMatchesInputs(map[string]detective.InputValue{"invoice_id": {Scalar: &scalar}}, map[string]detective.InputValue{"invoice_id": {Scalar: &otherScalar}}); !errors.Is(err, ErrDetectiveInvalid) {
 		t.Fatalf("foreign scalar overlay accepted: %v", err)
 	}
+	if err := caseCohortMatchesInputs(contextValues, map[string]detective.InputValue{}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("omitted set cohort accepted: %v", err)
+	}
+	if err := caseCohortMatchesInputs(rangeContext, map[string]detective.InputValue{}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("omitted range cohort accepted: %v", err)
+	}
+	if err := caseCohortMatchesInputs(map[string]detective.InputValue{"invoice_id": {Scalar: &scalar}}, map[string]detective.InputValue{}); err != nil {
+		t.Fatalf("omitted scalar context rejected: %v", err)
+	}
 }
 
 func TestHostedOrdinaryQueryRejectsInvalidBindingsBeforeExecution(t *testing.T) {

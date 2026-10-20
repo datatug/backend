@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 
 	"github.com/datatug/backend/const4datatug"
@@ -160,5 +162,176 @@ func TestUserExtKey_pinsPlatformPath(t *testing.T) {
 	want := fmt.Sprintf("%s/u1/%s/datatug", models4datatug.UsersCollection, models4datatug.UserExtCollection)
 	if got != want {
 		t.Errorf("user ext key = %q, want %q", got, want)
+	}
+}
+
+type mockTxDB struct {
+	dal.DB
+	txErr          error
+	roErr          error
+	getErr         error
+	insertErr      error
+	setErr         error
+	failNthGet     int
+	failNthSet     int
+	failNthInsert  int
+	nthROTxFailGet map[int]int
+	roTxCount      *int
+}
+
+type mockROTx struct {
+	dal.ReadTransaction
+	getErr     error
+	failNthGet int
+	getCount   *int
+}
+
+func (m mockROTx) Get(ctx context.Context, record record.Record) error {
+	if m.getCount != nil {
+		*m.getCount++
+		if m.failNthGet > 0 && *m.getCount == m.failNthGet {
+			return errors.New("mock ro get error")
+		}
+	}
+	if m.getErr != nil {
+		return m.getErr
+	}
+	return m.ReadTransaction.Get(ctx, record)
+}
+
+func (m mockTxDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
+	if m.roErr != nil {
+		return m.roErr
+	}
+	getCount := 0
+	failNthGet := m.failNthGet
+	if m.roTxCount != nil {
+		*m.roTxCount++
+		if m.nthROTxFailGet != nil {
+			if f, ok := m.nthROTxFailGet[*m.roTxCount]; ok {
+				failNthGet = f
+			}
+		}
+	}
+	return m.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return worker(ctx, mockROTx{
+			ReadTransaction: tx,
+			getErr:          m.getErr,
+			failNthGet:      failNthGet,
+			getCount:        &getCount,
+		})
+	}, options...)
+}
+
+func (m mockTxDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	if m.txErr != nil {
+		return m.txErr
+	}
+	getCount := 0
+	setCount := 0
+	insertCount := 0
+	return m.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, mockRWTx{
+			ReadwriteTransaction: tx,
+			getErr:               m.getErr,
+			insertErr:            m.insertErr,
+			setErr:               m.setErr,
+			failNthGet:           m.failNthGet,
+			failNthSet:           m.failNthSet,
+			failNthInsert:        m.failNthInsert,
+			getCount:             &getCount,
+			setCount:             &setCount,
+			insertCount:          &insertCount,
+		})
+	}, options...)
+}
+
+type mockRWTx struct {
+	dal.ReadwriteTransaction
+	getErr        error
+	insertErr     error
+	setErr        error
+	failNthGet    int
+	failNthSet    int
+	failNthInsert int
+	getCount      *int
+	setCount      *int
+	insertCount   *int
+}
+
+func (m mockRWTx) Get(ctx context.Context, record record.Record) error {
+	if m.getCount != nil {
+		*m.getCount++
+		if m.failNthGet > 0 && *m.getCount == m.failNthGet {
+			return errors.New("mock get error")
+		}
+	}
+	if m.getErr != nil {
+		return m.getErr
+	}
+	return m.ReadwriteTransaction.Get(ctx, record)
+}
+
+func (m mockRWTx) Set(ctx context.Context, record record.Record) error {
+	if m.setCount != nil {
+		*m.setCount++
+		if m.failNthSet > 0 && *m.setCount == m.failNthSet {
+			return errors.New("mock set error")
+		}
+	}
+	if m.setErr != nil {
+		return m.setErr
+	}
+	return m.ReadwriteTransaction.Set(ctx, record)
+}
+
+func (m mockRWTx) Insert(ctx context.Context, record record.Record, options ...dal.InsertOption) error {
+	if m.insertCount != nil {
+		*m.insertCount++
+		if m.failNthInsert > 0 && *m.insertCount == m.failNthInsert {
+			return errors.New("mock insert error")
+		}
+	}
+	if m.insertErr != nil {
+		return m.insertErr
+	}
+	return m.ReadwriteTransaction.Insert(ctx, record, options...)
+}
+
+func TestFacade_CreateProject_Errors(t *testing.T) {
+	ctx := context.Background()
+	txErr := errors.New("tx error")
+	f := NewFacade(mockTxDB{DB: sneatcoretesting.NewMemoryDB(), txErr: txErr}, fakeIDGenerator{next: "p1"})
+	if _, err := f.CreateProject(ctx, testUserID, models4datatug.FirestoreStoreID, "Title"); !errors.Is(err, txErr) {
+		t.Fatalf("expected tx error, got %v", err)
+	}
+
+	getErr := errors.New("get error")
+	f = NewFacade(mockTxDB{DB: sneatcoretesting.NewMemoryDB(), getErr: getErr}, fakeIDGenerator{next: "p1"})
+	if _, err := f.CreateProject(ctx, testUserID, models4datatug.FirestoreStoreID, "Title"); err == nil || !errors.Is(err, getErr) {
+		t.Fatalf("expected get error, got %v", err)
+	}
+
+	insertErr := errors.New("insert error")
+	f = NewFacade(mockTxDB{DB: sneatcoretesting.NewMemoryDB(), insertErr: insertErr}, fakeIDGenerator{next: "p1"})
+	if _, err := f.CreateProject(ctx, testUserID, models4datatug.FirestoreStoreID, "Title"); err == nil || !errors.Is(err, insertErr) {
+		t.Fatalf("expected insert error, got %v", err)
+	}
+}
+
+func TestFacade_RegisterGithubProject_Errors(t *testing.T) {
+	ctx := context.Background()
+	req := RegisterGithubProjectRequest{Org: "org", Repo: "repo", Title: "title"}
+
+	txErr := errors.New("tx error")
+	f := NewFacade(mockTxDB{DB: sneatcoretesting.NewMemoryDB(), txErr: txErr}, fakeIDGenerator{next: "p1"})
+	if _, err := f.RegisterGithubProject(ctx, testUserID, req); !errors.Is(err, txErr) {
+		t.Fatalf("expected tx error, got %v", err)
+	}
+
+	getErr := errors.New("get error")
+	f = NewFacade(mockTxDB{DB: sneatcoretesting.NewMemoryDB(), getErr: getErr}, fakeIDGenerator{next: "p1"})
+	if _, err := f.RegisterGithubProject(ctx, testUserID, req); err == nil || !errors.Is(err, getErr) {
+		t.Fatalf("expected get error, got %v", err)
 	}
 }

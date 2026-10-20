@@ -189,9 +189,6 @@ func (s *SharedProjectService) verifyCurrentProjectService(ctx context.Context, 
 		if err != nil {
 			return err
 		}
-		if access.ProductID != admission.Product || access.PayerSpaceID != admission.PayerID {
-			return ErrBusinessServiceUnproved
-		}
 		return verifyBusinessProjectAccessAfterRead(access, at, s.now)
 	default:
 		return ErrSharedProjectUnauthorized

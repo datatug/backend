@@ -103,13 +103,10 @@ func (s *SharedProjectService) ListPendingGitHubProjectSetups(ctx context.Contex
 			CIEnabled: receipt.GitHub.CIEnabled, ExpectedHead: receipt.GitHub.ExpectedHead,
 			TemplateID: receipt.GitHub.TemplateID, TemplateCommit: receipt.GitHub.TemplateCommit, Source: receipt.GitHub.Project,
 		}
-		switch receipt.Product {
-		case BusinessProjectProductID:
+		if receipt.Product == BusinessProjectProductID {
 			entry.BillingIntent = BillingIntentSpaceBusiness
-		case "datatug":
+		} else {
 			entry.BillingIntent = BillingIntentPersonalPro
-		default:
-			return PendingGitHubProjectSetups{}, ErrGitHubOutcomeUncertain
 		}
 		if op.SetupPR.Validate() == nil {
 			setup := op.SetupPR
@@ -286,12 +283,9 @@ func (s *SharedProjectService) markGitHubCreateClosed(ctx context.Context, opera
 		if err := tx.Get(txCtx, contactRecord); err != nil || contactGraph.Validate() != nil {
 			return ErrGitHubProjectConflict
 		}
-		nextContact, err := cloneProjectLinkage(*contactGraph)
-		if err != nil {
-			return ErrGitHubProjectConflict
-		}
+		nextContact := cloneProjectLinkage(*contactGraph)
 		projectRef := contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: op.ProjectID}
-		if _, err = nextContact.ApplyDirectedRelationshipAndID(s.now().UTC(), op.ActorID, coretypes.SpaceID(op.SpaceID), contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef, Remove: &contract4linkage.RolesCommand{RolesToItem: []string{admission.OwnerContact.Role}}}); err != nil {
+		if _, err := nextContact.ApplyDirectedRelationshipAndID(s.now().UTC(), op.ActorID, coretypes.SpaceID(op.SpaceID), contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef, Remove: &contract4linkage.RolesCommand{RolesToItem: []string{admission.OwnerContact.Role}}}); err != nil {
 			return ErrGitHubProjectConflict
 		}
 		if admission.Version == 1 {

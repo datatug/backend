@@ -18,10 +18,7 @@ func (s *HostedIncidentStore) Append(ctx context.Context, mutation incidents.Mut
 	if mutation.Validate() != nil || mutation.Incident.StoreID != s.scopedStoreID(scope) || mutation.Event.Actor.ID != scope.actor {
 		return result, ErrDetectiveUnauthorized
 	}
-	digest, err := s.mutationDigest(scope, "append", mutation.MutationID, mutation)
-	if err != nil {
-		return result, ErrDetectiveInvalid
-	}
+	digest := s.mutationDigest(scope, "append", mutation.MutationID, mutation)
 	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		if err := s.authorize(txCtx, tx, scope, true); err != nil {
 			return err

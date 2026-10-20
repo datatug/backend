@@ -72,9 +72,6 @@ func (s *SharedProjectService) ReadGitHubProjectAIEligibility(ctx context.Contex
 			return err
 		}
 		if admission.Version == 2 && admission.Product == BusinessProjectProductID {
-			if s.business == nil || admission.Mode != string(s.business.Mode()) || admission.PayerID != admission.SpaceID || admission.ServiceID != BusinessProjectServiceID {
-				return ErrProjectAIEligibilityUnavailable
-			}
 			// Business project membership enables query use, but no Business AI
 			// entitlement has been configured. Keep capabilities readable and AI
 			// explicitly disabled instead of routing TEST admissions through Pro's

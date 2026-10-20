@@ -78,8 +78,33 @@ func TestPaidSharedCreateOwnerContactAtomicGraphAndImmutableProof(t *testing.T) 
 		t.Fatal("replay mutated contact", err)
 	}
 }
+
+type failReadCurrentContactPort struct {
+	projectContactFixturePort
+}
+
+func (failReadCurrentContactPort) ReadCurrentProjectContact(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef) (ProjectContactState, error) {
+	return ProjectContactState{}, errors.New("contacts read error")
+}
+
+type failReadContactTx struct {
+	dal.ReadwriteTransaction
+	targetKey string
+	count     int
+}
+
+func (f *failReadContactTx) Get(ctx context.Context, r record.Record) error {
+	if r.Key().String() == f.targetKey {
+		f.count++
+		if f.count > 1 {
+			return errors.New("injected contact get error")
+		}
+	}
+	return f.ReadwriteTransaction.Get(ctx, r)
+}
+
 func TestPaidSharedCreateOwnerBindingFailureLeavesNoAllocation(t *testing.T) {
-	for _, reason := range []string{"missing-port", "typed-nil", "resolver-error", "foreign-contact", "bad-ref", "missing-contact", "inactive", "unregistered", "foreign-uid", "bad-graph"} {
+	for _, reason := range []string{"missing-port", "typed-nil", "catalog-error", "contacts-error", "contact-get-error", "resolver-error", "foreign-contact", "bad-ref", "missing-contact", "inactive", "unregistered", "foreign-uid", "bad-graph"} {
 		t.Run(reason, func(t *testing.T) {
 			db, s, _ := paidCreateFixture(t)
 			ref := contactFixtureRef("space", "owner-contact")
@@ -97,6 +122,19 @@ func TestPaidSharedCreateOwnerBindingFailureLeavesNoAllocation(t *testing.T) {
 					t.Fatal(err)
 				}
 				return
+			case "catalog-error":
+				o := paidFixtureOwnerLinks()
+				o.Roles.Roles = nil
+				if _, err := snapshotProjectOwnerLinks(o); err == nil {
+					t.Fatal("expected catalog error")
+				}
+				return
+			case "contacts-error":
+				s.ownerLinks.contacts = failReadCurrentContactPort{}
+			case "contact-get-error":
+				s.db = sharedFaultDB{DB: db, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+					return &failReadContactTx{ReadwriteTransaction: tx, targetKey: r.Key().String()}
+				}}
 			case "resolver-error":
 				probe.err = ErrSharedProjectUnauthorized
 			case "foreign-contact":

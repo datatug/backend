@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
@@ -277,5 +279,124 @@ func runtimeTestServiceQuote(policy contract4paymentus.UsageInvoiceStripeTaxPoli
 	return contract4paymentus.ServiceQuoteSnapshot{
 		ProductID: policy.ProductID, ProviderProductID: policy.Binding.ProviderProductID,
 		Currency: strings.ToLower(policy.Currency), ProviderProductTaxCode: policy.TaxCode, TaxBehavior: policy.TaxBehavior,
+	}
+}
+
+type fakeCurrentGateway struct{}
+
+func (fakeCurrentGateway) Mode() stripeplumbing.ServiceMode {
+	return stripeplumbing.ServiceModeTest
+}
+
+func (fakeCurrentGateway) ServiceCurrentSubscriptionEvidence(context.Context, string) (stripeplumbing.ServiceCurrentFinancialEvidence, error) {
+	return stripeplumbing.ServiceCurrentFinancialEvidence{}, nil
+}
+
+type fakeCurrentAuthority struct {
+	db        dal.DB
+	gateway   fakeCurrentGateway
+	config    subscriptions.CurrentSpaceServiceConfig
+	now       func() time.Time
+	wallNow   func() time.Time
+	testClock any
+}
+
+type fakeTestClockCapability struct {
+	current *subscriptions.CurrentSpaceServiceAuthority
+	gateway any
+	scope   subscriptions.ServicePurchaseScope
+	quoteID string
+	clockID string
+	wallNow func() time.Time
+
+	mu        sync.Mutex
+	logicalAt time.Time
+	fetchedAt time.Time
+}
+
+func buildValidTestRuntimeOptions(t *testing.T) BusinessUsageRuntimeOptions {
+	db := sneatcoretesting.NewMemoryDB()
+	current, err := subscriptions.NewCurrentSpaceServiceAuthority(db, businessUsageRuntimeCurrentGateway{}, subscriptions.CurrentSpaceServiceConfig{
+		Enabled: true, Mode: subscriptions.ModeTest, MaxEvidenceAge: time.Minute,
+		Purchase: subscriptions.ServicePurchaseConfig{
+			ServiceID: BusinessProjectServiceID, StorefrontID: "datatug", ProductID: BusinessProjectProductID,
+			CatalogueVersion: "business-test-v1", PlanIDs: []string{BusinessMonthlyPlanID}, ProviderAccountID: "acct_test",
+			OwnerFamily: BusinessProjectOwnerFamily, Currency: "eur",
+			Return: subscriptions.ServiceReturnContract{ID: "business-test-return", URL: "https://checkout-test.example/return"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("construct fixed TEST current authority: %v", err)
+	}
+	policy := runtimeTestTaxPolicy(contract4paymentus.ModeTest, "2026-10-10", "prod_business_test")
+	initial := initialServiceStartReaderFunc(func(context.Context, dal.ReadTransaction, contract4paymentus.ServicePurchaseScope) (contract4paymentus.ServiceInitialServiceStart, error) {
+		return contract4paymentus.ServiceInitialServiceStart{}, errors.New("unexpected initial-start read in runtime construction test")
+	})
+	return BusinessUsageRuntimeOptions{
+		DB: db, Query: db, Mode: contract4paymentus.ModeTest, CurrentService: current, InitialStarts: initial,
+		Contacts: businessActivityContactReaderFunc(func(context.Context, dal.ReadTransaction, contract4linkage.RelationshipEntityRef) (ProjectContactState, error) {
+			return ProjectContactState{}, errors.New("unexpected contact read in runtime construction test")
+		}),
+		Actors: activityActorVerifierFunc(func(context.Context, dal.ReadTransaction, string) error {
+			return errors.New("unexpected actor read in runtime construction test")
+		}),
+		AccessPolicy:    BusinessProjectAccessPolicy{GrantVersion: "business-test-v1", Mode: contract4paymentus.ModeTest},
+		TaxPolicies:     []BusinessUsageTaxPolicyRegistration{{Policy: policy, Current: true}},
+		InvoiceProvider: businessUsageRuntimeInvoiceProvider{},
+		Pricing:         func() contract4paymentus.UsagePricingConfig { return contract4paymentus.DataTugBusinessUsagePricing() },
+		Now:             func() time.Time { return time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC) },
+	}
+}
+
+func TestBusinessUsageRuntime_TestClockSuccess(t *testing.T) {
+	options := buildValidTestRuntimeOptions(t)
+	purchase := subscriptions.ServicePurchaseConfig{
+		ServiceID:         BusinessProjectServiceID,
+		StorefrontID:      "storefront1",
+		ProductID:         BusinessProjectProductID,
+		CatalogueVersion:  "v1",
+		ProviderAccountID: "acct_123",
+		OwnerFamily:       BusinessProjectOwnerFamily,
+		Return:            subscriptions.ServiceReturnContract{ID: "ret1", URL: "https://example.com/return"},
+		PlanIDs:           []string{BusinessMonthlyPlanID},
+		Currency:          "usd",
+	}
+	fakeAuth := fakeCurrentAuthority{
+		db:      options.DB,
+		gateway: fakeCurrentGateway{},
+		config: subscriptions.CurrentSpaceServiceConfig{
+			Enabled:        true,
+			Mode:           subscriptions.ModeTest,
+			MaxEvidenceAge: time.Hour,
+			Purchase:       purchase,
+		},
+		now:     time.Now,
+		wallNow: time.Now,
+	}
+	current := (*subscriptions.CurrentSpaceServiceAuthority)(unsafe.Pointer(&fakeAuth))
+	fakeClock := fakeTestClockCapability{
+		current: current,
+		scope: subscriptions.ServicePurchaseScope{
+			Mode:      subscriptions.ModeTest,
+			SpaceID:   "business-space",
+			ServiceID: BusinessProjectServiceID,
+		},
+		wallNow:   time.Now,
+		logicalAt: time.Now().UTC(),
+		fetchedAt: time.Now().UTC(),
+	}
+	clock := (*contract4paymentus.ServiceTestClockCapability)(unsafe.Pointer(&fakeClock))
+
+	options.testClock = clock
+	options.CurrentService = businessUsageRuntimeClockBoundCurrent{
+		CurrentSpaceServiceReader: options.CurrentService,
+		clock:                     clock,
+	}
+	runtime, err := newBusinessUsageRuntime(options)
+	if err != nil {
+		t.Fatalf("newBusinessUsageRuntime with testClock failed: %v", err)
+	}
+	if runtime == nil {
+		t.Fatal("expected non-nil runtime")
 	}
 }

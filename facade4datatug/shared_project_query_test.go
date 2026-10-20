@@ -16,7 +16,9 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
+	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func sharedQuerySaveRequest(projectID, operationID string) dto.SaveQueryRequest {
@@ -820,5 +822,253 @@ func TestSharedProjectQuerySaveRollsBackAndReplaysAfterLostResponse(t *testing.T
 	replay, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, request)
 	if err != nil || replay == nil || replay.Revision != models4datatug.SharedProjectQueryRevision(request.Query) {
 		t.Fatalf("replay after committed response loss=%+v err=%v", replay, err)
+	}
+}
+
+func TestSharedProjectQuery_SaveEdgeCases(t *testing.T) {
+	db, service := sharedProjectQueryServiceFixture(t)
+	created, err := service.Create(context.Background(), sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. acceptedAt.IsZero() -> ErrSharedProjectQueryUnavailable
+	calls := 0
+	service.now = func() time.Time {
+		calls++
+		if calls == 2 {
+			return time.Time{}
+		}
+		return sharedTestTime
+	}
+	req1 := sharedQuerySaveRequest(created.ProjectID, "op-zero-accepted")
+	if _, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, req1); !errors.Is(err, ErrSharedProjectQueryUnavailable) {
+		t.Fatalf("expected ErrSharedProjectQueryUnavailable on zero acceptedAt, got %v", err)
+	}
+
+	// 2. acceptedAt expired write service -> err
+	calls = 0
+	service.now = func() time.Time {
+		calls++
+		if calls == 2 {
+			return sharedTestTime.Add(1000 * time.Hour)
+		}
+		return sharedTestTime
+	}
+	req2 := sharedQuerySaveRequest(created.ProjectID, "op-expired-accepted")
+	if _, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, req2); err == nil {
+		t.Fatalf("expected error on expired acceptedAt")
+	}
+	service.now = func() time.Time { return sharedTestTime }
+
+	// 3. queryRecord exists but has mismatched ProjectID in DB (line 222)
+	req3 := sharedQuerySaveRequest(created.ProjectID, "op-corrupted-query")
+	queryRecord, _ := models4datatug.NewSharedProjectQueryRecord(created.SpaceID, created.ProjectID, "~", "customers")
+	validQuery := models4datatug.SharedProjectQuery{
+		Version: 1, SpaceID: created.SpaceID, ProjectID: "other-project",
+		FolderPath: req3.Query.FolderPath, QueryID: "customers",
+		Query: req3.Query, UpdatedAt: sharedTestTime,
+	}
+	validQuery.Revision = models4datatug.SharedProjectQueryRevision(validQuery.Query)
+	err = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(queryRecord.Key(), &validQuery))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req3.IfNoneMatch = false
+	req3.IfMatch = "q1-dummy"
+	if _, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, req3); !errors.Is(err, ErrSharedProjectQueryUnavailable) {
+		t.Fatalf("expected ErrSharedProjectQueryUnavailable on corrupted queryRecord, got %v", err)
+	}
+}
+
+func TestSharedProjectQuery_BusinessErrorPropagation(t *testing.T) {
+	dbBiz := sneatcoretesting.NewMemoryDB()
+	seedPaidOwnerContact(t, dbBiz, "space")
+	access := validPaymentusBusinessAccess(sharedTestTime)
+	access.Scope.Mode = contract4paymentus.ModeTest
+	access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
+	reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+	sBiz, err := NewBusinessSharedProjectService(dbBiz, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{
+		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest},
+		ServiceReader: reader, ContactLinks: sharedProjectQueryOwnerLinks(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := sBiz.Create(context.Background(), sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Save a valid query first
+	req := sharedQuerySaveRequest(created.ProjectID, "op-biz-save")
+	if _, err := sBiz.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, req); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now reader returns generic error
+	reader.err = errors.New("read current service failed")
+
+	// ReadSharedProjectQuery error propagation (line 110)
+	if _, err := sBiz.ReadSharedProjectQuery(context.Background(), "actor", created.SpaceID, created.ProjectID, "~", "customers"); err == nil || !strings.Contains(err.Error(), "read current service failed") {
+		t.Fatalf("expected read current service failed error on ReadSharedProjectQuery, got %v", err)
+	}
+
+	// SharedProjectQueryCapabilities error propagation (line 297)
+	if _, err := sBiz.SharedProjectQueryCapabilities(context.Background(), "actor", created.SpaceID, created.ProjectID); err == nil || !strings.Contains(err.Error(), "read current service failed") {
+		t.Fatalf("expected read current service failed error on SharedProjectQueryCapabilities, got %v", err)
+	}
+}
+
+type staticContactPort struct {
+	state ProjectContactState
+}
+
+func (p staticContactPort) ReadCurrentProjectContact(context.Context, dal.ReadTransaction, contract4linkage.RelationshipEntityRef) (ProjectContactState, error) {
+	return p.state, nil
+}
+
+func TestSharedProjectQuery_ReadAccessEdgeCases(t *testing.T) {
+	db, service := sharedProjectQueryServiceFixture(t)
+	created, err := service.Create(context.Background(), sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. s.ownerLinks.contacts = nil (line 307)
+	savedContacts := service.ownerLinks.contacts
+	service.ownerLinks.contacts = nil
+	if _, err := service.ReadSharedProjectQuery(context.Background(), "actor", created.SpaceID, created.ProjectID, "~", "customers"); !errors.Is(err, ErrSharedProjectQueryUnavailable) {
+		t.Fatalf("expected ErrSharedProjectQueryUnavailable on nil contacts, got %v", err)
+	}
+	service.ownerLinks.contacts = savedContacts
+
+	// 2. Corrupt admission record in DB (line 322)
+	admRec, _ := models4datatug.NewProjectAdmissionRecord(created.SpaceID, created.ProjectID)
+	err = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(admRec.Key(), map[string]any{"v": 999}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ReadSharedProjectQuery(context.Background(), "actor", created.SpaceID, created.ProjectID, "~", "customers"); err == nil {
+		t.Fatal("expected error on corrupt admission record")
+	}
+
+	// Restore admission
+	_, sNew := sharedProjectQueryServiceFixture(t)
+	created2, err := sNew.Create(context.Background(), sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Save query so it exists in DB
+	req := sharedQuerySaveRequest(created2.ProjectID, "op-read-access-query")
+	if _, err := sNew.SaveSharedProjectQuery(context.Background(), "actor", created2.SpaceID, req); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Contact with different SpaceID in project graph (line 335)
+	projRec, proj := models4datatug.NewSharedLinkedProjectRecord(created2.SpaceID, created2.ProjectID)
+	err = sNew.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Get(ctx, projRec); err != nil {
+			return err
+		}
+		proj.Related["contactus"]["contacts"]["c1@other-space"] = &contract4linkage.RelatedItem{
+			RolesOfItem: map[string]*contract4linkage.RelationshipRole{"owner": {}},
+		}
+		return tx.Set(ctx, projRec)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reading query should skip the other space contact without error
+	_, err = sNew.ReadSharedProjectQuery(context.Background(), "actor", created2.SpaceID, created2.ProjectID, "~", "customers")
+	if err != nil {
+		t.Fatalf("unexpected error on read with other space contact: %v", err)
+	}
+
+	// 4. Missing contact record in DB (line 346)
+	contactRef := contactFixtureRef(created2.SpaceID, "owner-contact")
+	contactRec, _ := models4datatug.NewProjectContactLinkageRecord(contactRef)
+	_ = sNew.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(ctx, contactRec.Key())
+	})
+	sNew.ownerLinks.contacts = staticContactPort{state: ProjectContactState{
+		Ref: contactRef, Exists: true, Active: true, UserID: "actor",
+	}}
+	if _, err := sNew.ReadSharedProjectQuery(context.Background(), "actor", created2.SpaceID, created2.ProjectID, "~", "customers"); !errors.Is(err, ErrSharedProjectQueryUnavailable) {
+		t.Fatalf("expected ErrSharedProjectQueryUnavailable on missing contact linkage, got %v", err)
+	}
+
+	// 5. Unknown role in permissions (line 338)
+	db3, _, opt3 := paidCreateFixture(t)
+	opt3.ContactLinks = &PaidProjectOwnerLinksOptions{
+		Roles:    ProjectRoleCatalog{Version: "custom-v1", Roles: []string{"viewer", "contributor", "owner", "custom-unmapped-role"}, OwnerRole: "owner"},
+		Owner:    projectContactFixturePort{},
+		Contacts: projectContactFixturePort{},
+	}
+	sNew2, err := NewPaidSharedProjectService(db3, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, opt3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created3, err := sNew2.Create(context.Background(), sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projRec3, proj3 := models4datatug.NewSharedLinkedProjectRecord(created3.SpaceID, created3.ProjectID)
+	err = sNew2.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Get(ctx, projRec3); err != nil {
+			return err
+		}
+		for _, item := range proj3.Related["contactus"]["contacts"] {
+			delete(item.RolesOfItem, "owner")
+			item.RolesOfItem["custom-unmapped-role"] = &contract4linkage.RelationshipRole{}
+		}
+		return tx.Set(ctx, projRec3)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Contact linkage record must also match role to reach line 338
+	contactRef3 := contactFixtureRef(created3.SpaceID, "owner-contact")
+	cRec3, _ := models4datatug.NewProjectContactLinkageRecord(contactRef3)
+	err = sNew2.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		fixture := new(projectContactFixture)
+		r := record.NewRecordWithData(cRec3.Key(), fixture)
+		if err := tx.Get(ctx, r); err != nil {
+			return err
+		}
+		for _, item := range fixture.Related["datatug"]["projects"] {
+			delete(item.RolesToItem, "owner")
+			item.RolesToItem["custom-unmapped-role"] = &contract4linkage.RelationshipRole{}
+		}
+		return tx.Set(ctx, r)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sNew2.ReadSharedProjectQuery(context.Background(), "actor", created3.SpaceID, created3.ProjectID, "~", "customers"); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized on unknown role, got %v", err)
+	}
+
+	// 6. readProjectContactRoles error (line 308)
+	err = sNew2.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Get(ctx, projRec3); err != nil {
+			return err
+		}
+		for _, item := range proj3.Related["contactus"]["contacts"] {
+			delete(item.RolesOfItem, "custom-unmapped-role")
+			item.RolesOfItem["totally-unallowed-role-xyz"] = &contract4linkage.RelationshipRole{}
+		}
+		return tx.Set(ctx, projRec3)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sNew2.ReadSharedProjectQuery(context.Background(), "actor", created3.SpaceID, created3.ProjectID, "~", "customers"); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized on unallowed role in graph, got %v", err)
 	}
 }

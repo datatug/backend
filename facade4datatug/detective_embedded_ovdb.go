@@ -1,13 +1,11 @@
 package facade4datatug
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +41,13 @@ type HostedEmbeddedDemoExecutor struct {
 	dbs    []*core.Database
 }
 
+var (
+	demoAssetReadFile    = hostedDemoAssets.ReadFile
+	demoOSWriteFile      = os.WriteFile
+	demoMountFile        = mount.FileWithOptions
+	demoServerNewChecked = server.NewChecked
+)
+
 func NewHostedEmbeddedDemoExecutor(now func() time.Time) (_ *HostedEmbeddedDemoExecutor, err error) {
 	if now == nil {
 		return nil, ErrDetectiveUnavailable
@@ -58,7 +63,7 @@ func NewHostedEmbeddedDemoExecutor(now func() time.Time) (_ *HostedEmbeddedDemoE
 		}
 	}()
 	for _, name := range []string{"invoices-db.sqlite", "crm.sqlite", "invoices-db.yaml", "crm.yaml"} {
-		body, readErr := hostedDemoAssets.ReadFile("detective_demo_assets/" + name)
+		body, readErr := demoAssetReadFile("detective_demo_assets/" + name)
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -68,20 +73,20 @@ func NewHostedEmbeddedDemoExecutor(now func() time.Time) (_ *HostedEmbeddedDemoE
 				return nil, fmt.Errorf("detective demo asset %s failed integrity verification", name)
 			}
 		}
-		if writeErr := os.WriteFile(filepath.Join(dir, name), body, 0o600); writeErr != nil {
+		if writeErr := demoOSWriteFile(filepath.Join(dir, name), body, 0o600); writeErr != nil {
 			return nil, writeErr
 		}
 	}
 	dbs := make(map[string]*core.Database, 2)
 	for _, name := range []string{"invoices-db.yaml", "crm.yaml"} {
-		db, mountErr := mount.FileWithOptions(filepath.Join(dir, name), mount.Options{CatalogueDir: dir})
+		db, mountErr := demoMountFile(filepath.Join(dir, name), mount.Options{CatalogueDir: dir})
 		if mountErr != nil {
 			return nil, mountErr
 		}
 		demo.dbs = append(demo.dbs, db)
 		dbs[db.ID()] = db
 	}
-	demo.server, err = server.NewChecked("detective-demo", dbs, server.WithReadOnly(true), server.WithQueryLimits(server.QueryLimits{Timeout: 10 * time.Second, InMemory: 1, Database: 2, MaxSourceRows: 1000, MaxSourceBytes: 4 << 20}))
+	demo.server, err = demoServerNewChecked("detective-demo", dbs, server.WithReadOnly(true), server.WithQueryLimits(server.QueryLimits{Timeout: 10 * time.Second, InMemory: 1, Database: 2, MaxSourceRows: 1000, MaxSourceBytes: 4 << 20}))
 	if err != nil {
 		return nil, err
 	}
@@ -135,9 +140,5 @@ func (t *hostedDemoTransport) RoundTrip(request *http.Request) (*http.Response, 
 	// target, or redirect to cross this trusted transport boundary.
 	recorder := httptest.NewRecorder()
 	t.owner.server.Handler().ServeHTTP(recorder, request)
-	response := recorder.Result()
-	if response.Body == nil {
-		response.Body = io.NopCloser(bytes.NewReader(nil))
-	}
-	return response, nil
+	return recorder.Result(), nil
 }

@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 type detectiveDemoSpace struct{ id string }
@@ -31,10 +36,7 @@ func (d detectiveDemoSpace) EnsurePersonalSpace(_ context.Context, _ string) (Pe
 }
 
 func TestHostedDemoExecutorRejectsUnadmittedOrUnconfiguredOrigin(t *testing.T) {
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	query := queries[0]
 	request := HostedSavedQueryExecution{QueryID: "detective/" + query.ID}
 	if _, err := (*HostedDemoExecutor)(nil).ExecuteSavedQuery(context.Background(), request); !errors.Is(err, ErrDetectiveInvalid) {
@@ -42,6 +44,7 @@ func TestHostedDemoExecutorRejectsUnadmittedOrUnconfiguredOrigin(t *testing.T) {
 	}
 	encode := func() {
 		t.Helper()
+		var err error
 		request.QueryJSON, err = json.Marshal(query)
 		if err != nil {
 			t.Fatal(err)
@@ -374,5 +377,326 @@ func TestHostedOrdinaryQueryRetainsActorBoundSnapshot(t *testing.T) {
 	service.now = func() time.Time { return time.Now().Add(hostedSnapshotTTL + time.Minute) }
 	if _, _, _, _, err := service.readAuthorizedSnapshot(ctx, "actor", ref.SpaceID, ref.ProjectID, request.QueryID, request.Environment, *first.Result.Execution); !errors.Is(err, ErrDetectiveSnapshot) {
 		t.Fatalf("expired snapshot: %v", err)
+	}
+}
+
+type failNthInsertTx struct {
+	dal.ReadwriteTransaction
+	targetCall  int
+	currentCall int
+	err         error
+}
+
+func (f *failNthInsertTx) Set(ctx context.Context, r record.Record) error {
+	f.currentCall++
+	if f.currentCall == f.targetCall {
+		return f.err
+	}
+	return f.ReadwriteTransaction.Set(ctx, r)
+}
+
+func (f *failNthInsertTx) Insert(ctx context.Context, r record.Record, options ...dal.InsertOption) error {
+	f.currentCall++
+	if f.currentCall == f.targetCall {
+		return f.err
+	}
+	return f.ReadwriteTransaction.Insert(ctx, r, options...)
+}
+
+func TestWriteDemoDetectiveDefinitions_Errors(t *testing.T) {
+	ctx := context.Background()
+	db := sneatcoretesting.NewMemoryDB()
+	want := errors.New("simulated insert error")
+
+	// Fail on 1st check write
+	err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		failing := &failNthInsertTx{ReadwriteTransaction: tx, targetCall: 1, err: want}
+		return writeDemoDetectiveDefinitions(txCtx, failing, "s", "p", "a", time.Now().UTC())
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("expected error %v, got %v", want, err)
+	}
+
+	// Fail on 6th write (the scenario)
+	err = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		failing := &failNthInsertTx{ReadwriteTransaction: tx, targetCall: 6, err: want}
+		return writeDemoDetectiveDefinitions(txCtx, failing, "s", "p", "a", time.Now().UTC())
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("expected error %v, got %v", want, err)
+	}
+}
+
+func TestDetectiveDemo_LoadAdmittedDemoQueries_Errors(t *testing.T) {
+	orig := demoProjectFiles
+	t.Cleanup(func() { demoProjectFiles = orig })
+
+	// 1. Files load error
+	demoProjectFiles = func(folder string) (map[string][]byte, error) {
+		return nil, errors.New("failed")
+	}
+	if _, err := loadAdmittedDemoQueries(); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on files error, got %v", err)
+	}
+
+	// 2. Query JSON unmarshal error
+	demoProjectFiles = func(folder string) (map[string][]byte, error) {
+		return map[string][]byte{
+			"datatug/queries/bad.query.json": []byte("invalid json"),
+		}, nil
+	}
+	if _, err := loadAdmittedDemoQueries(); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on bad json, got %v", err)
+	}
+
+	// 3. Mismatched body extension (.query.sql missing)
+	defJSON, _ := json.Marshal(datatug.QueryDef{
+		Type:       datatug.QueryTypeSQL,
+		Federation: &datatug.QueryFederation{OVDBBaseURL: "https://demodb.dev/ovdb"},
+	})
+	demoProjectFiles = func(folder string) (map[string][]byte, error) {
+		return map[string][]byte{
+			"datatug/queries/missing_body.query.json": defJSON,
+		}, nil
+	}
+	if _, err := loadAdmittedDemoQueries(); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on missing body, got %v", err)
+	}
+
+	// 4. Empty body content
+	demoProjectFiles = func(folder string) (map[string][]byte, error) {
+		return map[string][]byte{
+			"datatug/queries/empty_body.query.json": defJSON,
+			"datatug/queries/empty_body.query.sql":  []byte(""),
+		}, nil
+	}
+	if _, err := loadAdmittedDemoQueries(); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on empty body, got %v", err)
+	}
+
+	// 5. Query validation error (invalid query ID or text)
+	badDefJSON, _ := json.Marshal(datatug.QueryDef{
+		Type:       "unsupported-type",
+		Federation: &datatug.QueryFederation{OVDBBaseURL: "https://demodb.dev/ovdb"},
+	})
+	demoProjectFiles = func(folder string) (map[string][]byte, error) {
+		return map[string][]byte{
+			"datatug/queries/bad_query.query.json":             badDefJSON,
+			"datatug/queries/bad_query.query.unsupported-type": []byte("SELECT 1"),
+		}, nil
+	}
+	if _, err := loadAdmittedDemoQueries(); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on invalid query, got %v", err)
+	}
+
+	// 6. Over catalog limit (> 200)
+	tooManyFiles := make(map[string][]byte)
+	for i := 0; i < 205; i++ {
+		name := fmt.Sprintf("q%03d", i)
+		qDef := datatug.QueryDef{
+			ID:         name,
+			Title:      "Query " + name,
+			Type:       datatug.QueryTypeSQL,
+			Text:       "SELECT 1",
+			Federation: &datatug.QueryFederation{OVDBBaseURL: "https://demodb.dev/ovdb"},
+		}
+		qBytes, _ := json.Marshal(qDef)
+		tooManyFiles[fmt.Sprintf("datatug/queries/%s.query.json", name)] = qBytes
+		tooManyFiles[fmt.Sprintf("datatug/queries/%s.query.sql", name)] = []byte("SELECT 1")
+	}
+	demoProjectFiles = func(folder string) (map[string][]byte, error) {
+		return tooManyFiles, nil
+	}
+	if _, err := loadAdmittedDemoQueries(); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on over catalog limit, got %v", err)
+	}
+
+	// 7. CreateOrResumeDemo fails when loadAdmittedDemoQueries fails
+	demoProjectFiles = func(folder string) (map[string][]byte, error) {
+		return nil, errors.New("load fail")
+	}
+	_, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{})
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op-load-fail"}); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on CreateOrResumeDemo load failure, got %v", err)
+	}
+}
+
+type failingEnsureSpace struct {
+	err error
+	id  string
+}
+
+func (f failingEnsureSpace) EnsurePersonalSpace(context.Context, string) (PersonalAccount, error) {
+	return PersonalAccount{ID: f.id}, f.err
+}
+
+func TestDetectiveDemo_CreateOrResumeDemo_EdgeCases(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Nil service
+	if _, err := (*DetectiveService)(nil).CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op"}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("expected ErrDetectiveInvalid on nil service, got %v", err)
+	}
+
+	// 2. Invalid inputs
+	if _, err := service.CreateOrResumeDemo(context.Background(), "", DetectiveDemoProjectRequest{OperationID: "op"}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("expected ErrDetectiveInvalid on empty actor, got %v", err)
+	}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "bad ID!"}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("expected ErrDetectiveInvalid on bad opID, got %v", err)
+	}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op", SpaceID: "bad space!"}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("expected ErrDetectiveInvalid on bad spaceID, got %v", err)
+	}
+
+	// 3. EnsurePersonalSpace errors
+	service.demoSpace = failingEnsureSpace{err: errors.New("space fail")}
+	service.demoAuthority = &sharedAuthority{}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op"}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("expected ErrDetectiveUnauthorized on EnsurePersonalSpace error, got %v", err)
+	}
+	service.demoSpace = failingEnsureSpace{id: "bad space with spaces!"}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op"}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("expected ErrDetectiveUnauthorized on invalid space id, got %v", err)
+	}
+	service.demoSpace = failingEnsureSpace{id: "space"}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op", SpaceID: "other-space"}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("expected ErrDetectiveUnauthorized on mismatched space, got %v", err)
+	}
+
+	// 4. demoAuthority.PrepareSharedProjectCreate error
+	service.demoAuthority = &sharedAuthority{prepare: func(b SharedProjectCreateBinding) (PreparedSharedProjectCreate, error) {
+		return PreparedSharedProjectCreate{}, errors.New("prepare fail")
+	}}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op"}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("expected ErrDetectiveUnauthorized on prepare error, got %v", err)
+	}
+
+	// 5. observedAt zero / before issuedAt
+	service.demoAuthority = &sharedAuthority{}
+	service.now = func() time.Time { return time.Time{} }
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op"}); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on zero now, got %v", err)
+	}
+	service.now = func() time.Time { return sharedTestTime.Add(-time.Hour) }
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op"}); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("expected ErrDetectiveUnavailable on now before issued, got %v", err)
+	}
+	service.now = func() time.Time { return sharedTestTime }
+
+	// 6. ValidateSharedProjectCreateInTransaction error
+	service.demoAuthority = &sharedAuthority{check: func(context.Context, dal.ReadwriteTransaction, SharedProjectCreateBinding, time.Time) error {
+		return errors.New("check fail")
+	}}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op"}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("expected ErrDetectiveUnauthorized on validate error, got %v", err)
+	}
+	service.demoAuthority = &sharedAuthority{}
+
+	// 7. Successful creation, then replay mismatch & project/admission existing states
+	ref, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op-demo-replay"})
+	if err != nil {
+		t.Fatalf("create demo failed: %v", err)
+	}
+
+	// 7a. Corrupt receipt to cause conflict on replay (line 94)
+	rRecord, rReceipt := models4datatug.NewDetectiveDemoCreateReceiptRecord("space", ref.ProjectID, "actor", "op-demo-replay")
+	err = service.project.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Get(ctx, rRecord); err != nil {
+			return err
+		}
+		rReceipt.ActorID = "other-actor"
+		return tx.Set(ctx, rRecord)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op-demo-replay"}); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict on corrupted receipt, got %v", err)
+	}
+
+	// 7b. Delete receipt: projectRecord exists, but admissionRecord is deleted -> ErrDetectiveConflict (line 105)
+	err = service.project.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		admRec, _ := models4datatug.NewDetectiveDemoAdmissionRecord("space", ref.ProjectID)
+		_ = tx.Delete(ctx, rRecord.Key())
+		return tx.Delete(ctx, admRec.Key())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op-demo-replay"}); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict on project without admission, got %v", err)
+	}
+
+	// 7c. Delete projectRecord: admissionRecord exists, but projectRecord does not -> ErrDetectiveConflict (line 114)
+	err = service.project.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		projRec, _ := models4datatug.NewSharedLinkedProjectRecord("space", ref.ProjectID)
+		admRec, adm := models4datatug.NewDetectiveDemoAdmissionRecord("space", ref.ProjectID)
+		adm.Version = 1
+		adm.SpaceID, adm.ProjectID, adm.ActorID = "space", ref.ProjectID, "actor"
+		_ = tx.Set(ctx, admRec)
+		return tx.Delete(ctx, projRec.Key())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: "op-demo-replay"}); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict on admission without project, got %v", err)
+	}
+}
+
+func TestDetectiveDemoCreateDatabaseFaults(t *testing.T) {
+	cases := []struct {
+		name       string
+		failGet    int
+		failInsert int
+		failSet    int
+		failUpdate int
+	}{
+		{name: "receipt get", failGet: 1},
+		{name: "project get", failGet: 2},
+		{name: "admission get", failGet: 3},
+		{name: "project insert", failInsert: 1},
+		{name: "admission insert", failInsert: 2},
+		{name: "query insert", failInsert: 3},
+		{name: "definitions set", failSet: 1},
+		{name: "contact update", failUpdate: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base, project := sharedProjectQueryServiceFixture(t)
+			faultDB := sharedFaultDB{
+				DB: base,
+				wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+					return &sharedFaultTx{
+						ReadwriteTransaction: tx,
+						failGet:              tc.failGet,
+						failInsert:           tc.failInsert,
+						failSet:              tc.failSet,
+						failUpdate:           tc.failUpdate,
+					}
+				},
+			}
+			project.db = faultDB
+			service, err := NewDetectiveService(project, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{})
+			opID := "op-fault-" + strings.ReplaceAll(tc.name, " ", "-")
+			_, err = service.CreateOrResumeDemo(context.Background(), "actor", DetectiveDemoProjectRequest{OperationID: opID})
+			if err == nil {
+				t.Fatalf("expected error on %s, got nil", tc.name)
+			}
+		})
 	}
 }

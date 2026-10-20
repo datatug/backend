@@ -1,5 +1,3 @@
-//go:build integration
-
 package googlecloudlogs4datatug
 
 import (
@@ -15,7 +13,7 @@ import (
 	logs "github.com/datatug/backend/personalcloudlogs4datatug"
 )
 
-var injected = errors.New("injected Firestore failure")
+var errInjected = errors.New("injected Firestore failure")
 
 type faultRule struct {
 	method, collection string
@@ -41,7 +39,7 @@ type faultDB struct {
 
 func (f faultDB) Get(ctx context.Context, r record.Record) error {
 	if f.rule.hit("get", r.Key().Collection()) {
-		return injected
+		return errInjected
 	}
 	return f.DB.Get(ctx, r)
 }
@@ -52,7 +50,7 @@ func (f faultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWor
 }
 func (f faultDB) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
 	if f.rule.hit("query", "") {
-		return nil, injected
+		return nil, errInjected
 	}
 	return f.DB.ExecuteQueryToRecordsReader(ctx, q)
 }
@@ -64,25 +62,25 @@ type faultTx struct {
 
 func (f faultTx) Get(ctx context.Context, r record.Record) error {
 	if f.rule.hit("get", r.Key().Collection()) {
-		return injected
+		return errInjected
 	}
 	return f.ReadwriteTransaction.Get(ctx, r)
 }
 func (f faultTx) Set(ctx context.Context, r record.Record) error {
 	if f.rule.hit("set", r.Key().Collection()) {
-		return injected
+		return errInjected
 	}
 	return f.ReadwriteTransaction.Set(ctx, r)
 }
 func (f faultTx) Insert(ctx context.Context, r record.Record, opts ...dal.InsertOption) error {
 	if f.rule.hit("insert", r.Key().Collection()) {
-		return injected
+		return errInjected
 	}
 	return f.ReadwriteTransaction.Insert(ctx, r, opts...)
 }
 func (f faultTx) Delete(ctx context.Context, k *record.Key) error {
 	if f.rule.hit("delete", k.Collection()) {
-		return injected
+		return errInjected
 	}
 	return f.ReadwriteTransaction.Delete(ctx, k)
 }
@@ -98,7 +96,7 @@ func faultyOperations(o *Operations, method, collection string, nth int) *Operat
 }
 func expectInjected(t *testing.T, err error) {
 	t.Helper()
-	if !errors.Is(err, injected) {
+	if !errors.Is(err, errInjected) {
 		t.Fatalf("wanted injected storage failure, got %v", err)
 	}
 }
@@ -674,7 +672,7 @@ func (d *retryClaimDB) RunReadwriteTransaction(ctx context.Context, worker dal.R
 		if err := worker(ctx, tx); err != nil {
 			return err
 		}
-		return injected // Abort after callback staged the owner write.
+		return errInjected // Abort after callback staged the owner write.
 	}, opts...)
 	d.afterAbort()
 	return d.DB.RunReadwriteTransaction(ctx, worker, opts...)

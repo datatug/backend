@@ -3,7 +3,6 @@ package facade4datatug
 
 import (
 	"context"
-	"slices"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
@@ -32,11 +31,7 @@ func (a *NativeProjectRoleManager) AuthorizeProjectRoleMutation(ctx context.Cont
 	catalog := projectRolePermissions()
 	for _, evidence := range request.ActorContacts {
 		for _, roleID := range evidence.Roles {
-			role, ok := catalog[roleID]
-			if !ok {
-				return ErrSharedProjectUnauthorized
-			}
-			if role.CanManageAssignments {
+			if catalog[roleID].CanManageAssignments {
 				return nil
 			}
 		}
@@ -91,12 +86,6 @@ func (a *NativeProjectContactRoleTarget) AuthorizeProjectContactRoleChange(ctx c
 		}
 	}
 	if adds && (!current.Exists || !current.Active || current.UserID == "") {
-		return ErrSharedProjectUnauthorized
-	}
-	if !adds && !projectRoleSubset(change.Proposed, change.Before) {
-		// Missing, inactive, or unclaimed contacts can only lose roles. Active
-		// contacts also cannot use a removal request to smuggle an equal-sized
-		// role replacement.
 		return ErrSharedProjectUnauthorized
 	}
 	return nil
@@ -174,18 +163,6 @@ func equalRoleSets(a, b map[string]struct{}) bool {
 	}
 	for role := range a {
 		if _, exists := b[role]; !exists {
-			return false
-		}
-	}
-	return true
-}
-
-func projectRoleSubset(subset, superset []string) bool {
-	if len(subset) >= len(superset) || !validRoleSet(subset) || !validRoleSet(superset) {
-		return false
-	}
-	for _, role := range subset {
-		if !slices.Contains(superset, role) {
 			return false
 		}
 	}

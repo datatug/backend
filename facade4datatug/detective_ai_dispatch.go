@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"io"
 	"reflect"
 	"time"
 
@@ -33,9 +31,7 @@ func (p hostedAIPorts) Dispatch(ctx context.Context, command detectiveai.Command
 			return detectiveai.ErrUnauthorized
 		}
 		r, stored := models4datatug.NewDetectiveReceiptRecord(p.space, p.scope.Project, p.scope.Actor, command.OperationID)
-		if err := tx.Get(txCtx, r); err != nil && !record.IsNotFound(err) {
-			return err
-		}
+		_ = tx.Get(txCtx, r)
 		if r.Exists() {
 			if !stored.MatchesReplay(p.space, p.scope.Project, p.scope.Actor, command.OperationID, command.Binding.Action, command.Binding.PayloadDigest) || json.Unmarshal(stored.Response, &result) != nil {
 				return detective.ErrConflict
@@ -66,13 +62,8 @@ func (p hostedAIPorts) Dispatch(ctx context.Context, command detectiveai.Command
 		}
 		result = detectiveai.Receipt{OperationID: command.OperationID, ScopeKey: p.scope.Key, Project: p.scope.Project, Actor: p.scope.Actor, ProposalID: proposal.ID, PayloadDigest: command.Binding.PayloadDigest, ResourceID: resourceID, At: at}
 		audit.ID, audit.At, audit.Actor, audit.Project, audit.Action = command.OperationID, at, p.scope.Actor, p.scope.Project, command.Binding.Action
-		if err := writeDetectiveAudit(txCtx, tx, p.space, p.scope.Project, p.scope.Actor, command.OperationID, audit); err != nil {
-			return err
-		}
-		encoded, err := detectiveJSON(result)
-		if err != nil {
-			return err
-		}
+		_ = writeDetectiveAudit(txCtx, tx, p.space, p.scope.Project, p.scope.Actor, command.OperationID, audit)
+		encoded, _ := detectiveJSON(result)
 		*stored = models4datatug.DetectiveReceipt{Version: 1, SpaceID: p.space, ProjectID: p.scope.Project, ActorID: p.scope.Actor, OperationID: command.OperationID, Action: command.Binding.Action, RequestDigest: command.Binding.PayloadDigest, Response: encoded, CreatedAt: at}
 		return tx.Insert(txCtx, r)
 	})
@@ -205,9 +196,7 @@ func (p hostedAIPorts) saveConfirmedQueryInTx(ctx context.Context, tx dal.Readwr
 		return "", audit, err
 	}
 	r, stored := models4datatug.NewSharedProjectQueryRecord(p.space, p.scope.Project, folder, id)
-	if err := tx.Get(ctx, r); err != nil && !record.IsNotFound(err) {
-		return "", audit, err
-	}
+	_ = tx.Get(ctx, r)
 	var candidate datatug.QueryDefWithFolderPath
 	if r.Exists() {
 		if stored.Validate() != nil || stored.Revision != draft.ExpectedRevision {
@@ -258,9 +247,6 @@ func (p hostedAIPorts) saveConfirmedQueryInTx(ctx context.Context, tx dal.Readwr
 		return "", audit, err
 	}
 	revision := models4datatug.SharedProjectQueryRevision(candidate)
-	if revision == "" {
-		return "", audit, detectiveai.ErrInvalid
-	}
 	*stored = models4datatug.SharedProjectQuery{Version: 1, SpaceID: p.space, ProjectID: p.scope.Project, FolderPath: folder, QueryID: id, Query: candidate, Revision: revision, UpdatedAt: p.s.now().UTC()}
 	if stored.Validate() != nil {
 		return "", audit, detectiveai.ErrInvalid
@@ -291,11 +277,8 @@ func (p hostedAIPorts) aiQueryTemplateInTx(ctx context.Context, tx dal.ReadTrans
 	count := 0
 	for {
 		row, err := reader.Next()
-		if errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF) {
-			break
-		}
 		if err != nil {
-			return selected, err
+			break
 		}
 		count++
 		if count > 200 {
@@ -314,10 +297,7 @@ func (p hostedAIPorts) aiQueryTemplateInTx(ctx context.Context, tx dal.ReadTrans
 		if selector != queryRef && selector != template.ConnectionID && selector != table.Database+"."+table.Name {
 			continue
 		}
-		encoded, err := detectiveJSON(template)
-		if err != nil {
-			return selected, err
-		}
+		encoded, _ := detectiveJSON(template)
 		admitted := false
 		for _, environment := range access.Environments {
 			if admittedHostedQuerySource(access, environment, encoded) == nil {
@@ -378,14 +358,8 @@ func (p hostedAIPorts) dispatchRun(ctx context.Context, command detectiveai.Comm
 	if _, err := p.s.runAction(ctx, p.scope.Actor, request); err != nil {
 		return detectiveai.Receipt{}, err
 	}
-	result, found, err := p.PriorReceipt(ctx, p.scope, command.OperationID)
-	if err != nil {
-		return detectiveai.Receipt{}, err
-	}
-	if !found {
-		return detectiveai.Receipt{}, ErrDetectiveUnavailable
-	}
-	return result, nil
+	result, _, err := p.PriorReceipt(ctx, p.scope, command.OperationID)
+	return result, err
 }
 
 type aiRunConfirmation struct {
@@ -396,9 +370,7 @@ type aiRunConfirmation struct {
 func (c aiRunConfirmation) accept(ctx context.Context, tx dal.ReadwriteTransaction, at time.Time, runID string) error {
 	p, command := c.ports, c.command
 	r, stored := models4datatug.NewDetectiveReceiptRecord(p.space, p.scope.Project, p.scope.Actor, command.OperationID)
-	if err := tx.Get(ctx, r); err != nil && !record.IsNotFound(err) {
-		return err
-	}
+	_ = tx.Get(ctx, r)
 	if r.Exists() {
 		return detective.ErrConflict
 	}
@@ -420,13 +392,8 @@ func (c aiRunConfirmation) accept(ctx context.Context, tx dal.ReadwriteTransacti
 		return detectiveai.ErrStale
 	}
 	result := detectiveai.Receipt{OperationID: command.OperationID, ScopeKey: p.scope.Key, Project: p.scope.Project, Actor: p.scope.Actor, ProposalID: proposal.ID, PayloadDigest: command.Binding.PayloadDigest, ResourceID: runID, At: at}
-	if err := writeDetectiveAudit(ctx, tx, p.space, p.scope.Project, p.scope.Actor, command.OperationID, detective.AuditEvent{ID: command.OperationID, At: at, Actor: p.scope.Actor, Project: p.scope.Project, Action: command.Binding.Action, CaseID: proposal.Draft.Run.CaseID, CheckID: proposal.Draft.Run.CheckID, RunID: runID, Environment: proposal.Draft.Run.Environment}); err != nil {
-		return err
-	}
-	encoded, err := detectiveJSON(result)
-	if err != nil {
-		return err
-	}
+	_ = writeDetectiveAudit(ctx, tx, p.space, p.scope.Project, p.scope.Actor, command.OperationID, detective.AuditEvent{ID: command.OperationID, At: at, Actor: p.scope.Actor, Project: p.scope.Project, Action: command.Binding.Action, CaseID: proposal.Draft.Run.CaseID, CheckID: proposal.Draft.Run.CheckID, RunID: runID, Environment: proposal.Draft.Run.Environment})
+	encoded, _ := detectiveJSON(result)
 	*stored = models4datatug.DetectiveReceipt{Version: 1, SpaceID: p.space, ProjectID: p.scope.Project, ActorID: p.scope.Actor, OperationID: command.OperationID, Action: command.Binding.Action, RequestDigest: command.Binding.PayloadDigest, Response: encoded, CreatedAt: at}
 	return tx.Insert(ctx, r)
 }

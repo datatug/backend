@@ -12,9 +12,10 @@ import (
 // deliberately omits the global lifecycle worker and refreshes its provider
 // capability before every exposed operation.
 type BusinessUsageTestClockRuntime struct {
-	runtime *BusinessUsageRuntime
-	clock   *contract4paymentus.ServiceTestClockCapability
-	spaceID string
+	runtime      *BusinessUsageRuntime
+	clock        *contract4paymentus.ServiceTestClockCapability
+	spaceID      string
+	refreshClock func(ctx context.Context) error
 }
 
 // NewBusinessUsageTestClockRuntime composes the normal native runtime with a
@@ -189,7 +190,13 @@ func (r *BusinessUsageTestClockRuntime) refresh(ctx context.Context, spaceID str
 		r.clock.Scope().SpaceID != r.spaceID || r.clock.Scope().ServiceID != BusinessProjectServiceID {
 		return ErrBusinessUsageRuntimeUnavailable
 	}
-	if err := r.clock.Refresh(ctx); err != nil || !validBusinessServiceTime(r.clock.LogicalTime()) {
+	var refreshErr error
+	if r.refreshClock != nil {
+		refreshErr = r.refreshClock(ctx)
+	} else {
+		refreshErr = r.clock.Refresh(ctx)
+	}
+	if refreshErr != nil || !validBusinessServiceTime(r.clock.LogicalTime()) {
 		return ErrBusinessUsageRuntimeUnavailable
 	}
 	return nil

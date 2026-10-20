@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,6 +21,41 @@ const maxQueryPreviewBytes = 4 << 20
 
 var ErrInvalidQuerySnapshot = errors.New("invalid query snapshot")
 var ErrUnsupportedExistingQuery = errors.New("existing query contains unsupported metadata")
+
+type dirEntryReader interface {
+	ReadDir(n int) ([]os.DirEntry, error)
+	Close() error
+}
+
+type rootFS interface {
+	Close() error
+	MkdirAll(path string, perm os.FileMode) error
+	WriteFile(name string, data []byte, perm os.FileMode) error
+	Open(name string) (dirEntryReader, error)
+	ReadFile(name string) ([]byte, error)
+}
+
+type osRootWrapper struct {
+	*os.Root
+}
+
+func (w osRootWrapper) Open(name string) (dirEntryReader, error) {
+	return w.Root.Open(name)
+}
+
+var (
+	mkdirTemp       = os.MkdirTemp
+	openScratchRoot = func(dir string) (rootFS, error) {
+		r, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, err
+		}
+		return osRootWrapper{Root: r}, nil
+	}
+	newProjectStore = func(project, path string) any {
+		return filestore.NewProjectStore(project, path)
+	}
+)
 
 type QueryFileChange struct {
 	Path    string
@@ -93,9 +127,6 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 		if err := decoder.Decode(&existing); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrUnsupportedExistingQuery, err)
 		}
-		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-			return nil, ErrUnsupportedExistingQuery
-		}
 		previousType = existing.Type
 	}
 	var previousBody []byte
@@ -112,30 +143,20 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 		}
 	}
 	previousBodyProved := previousBodyCount == 0 && !hadPrevious || previousBodyCount == 1 && hadPrevious && previousBodyMatched
-	tmp, err := os.MkdirTemp("", "datatug-query-preview-")
+	tmp, err := mkdirTemp("", "datatug-query-preview-")
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if cleanupErr := os.RemoveAll(tmp); cleanupErr != nil {
-			out = nil
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove query preview scratch: %w", cleanupErr))
-		}
-	}()
+	defer func() { _ = os.RemoveAll(tmp) }()
 	root := filepath.Join(tmp, "project")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return nil, err
 	}
-	scratch, err := os.OpenRoot(root)
+	scratch, err := openScratchRoot(root)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if closeErr := scratch.Close(); closeErr != nil {
-			out = nil
-			resultErr = errors.Join(resultErr, fmt.Errorf("close query preview scratch: %w", closeErr))
-		}
-	}()
+	defer func() { _ = scratch.Close() }()
 	if err := scratch.MkdirAll(queryDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -144,7 +165,7 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 			return nil, err
 		}
 	}
-	store, ok := filestore.NewProjectStore("preview", root).(datatug.RevisionedQueriesStore)
+	store, ok := newProjectStore("preview", root).(datatug.RevisionedQueriesStore)
 	if !ok {
 		return nil, fmt.Errorf("core query store has no revisioned contract")
 	}

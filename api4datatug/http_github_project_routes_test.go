@@ -32,6 +32,7 @@ type routeRepo struct {
 	refCalls  int
 	branches  []githubauth4datatug.GitHubBranch
 	branchErr error
+	refErr    error
 }
 
 func (r *routeRepo) Scope() githubauth4datatug.RepositoryScope { return r.scope }
@@ -46,6 +47,9 @@ func (r *routeRepo) ListBranches(context.Context) ([]githubauth4datatug.GitHubBr
 }
 func (r *routeRepo) GetRef(_ context.Context, branch string) (githubauth4datatug.GitHubRef, error) {
 	r.refCalls++
+	if r.refErr != nil {
+		return githubauth4datatug.GitHubRef{}, r.refErr
+	}
 	return githubauth4datatug.GitHubRef{Name: branch, OID: routeHead}, nil
 }
 func (r *routeRepo) GetCommit(_ context.Context, oid string) (githubauth4datatug.GitHubCommit, error) {
@@ -60,7 +64,10 @@ func (r *routeRepo) GetTree(_ context.Context, oid string) ([]githubauth4datatug
 	}
 	return r.tree, nil
 }
-func (r *routeRepo) GetBlob(_ context.Context, oid string) ([]byte, error) {
+func (r *routeRepo) GetBlob(ctx context.Context, oid string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	value, ok := r.blobs[oid]
 	if !ok {
 		return nil, errors.New("wrong blob")
@@ -194,6 +201,9 @@ func (s *routeService) SaveGitHubQuery(_ context.Context, _ string, _ int64, _, 
 func (s *routeService) CreateGitHubProject(_ context.Context, command facade4datatug.GitHubProjectCreateCommand, _ facade4datatug.GitHubCreateRepository) (facade4datatug.GitHubProjectCreateResult, error) {
 	s.createCalls++
 	s.createCommand = command
+	if command.ReadSource != nil {
+		_, _ = command.ReadSource(context.Background())
+	}
 	if s.errorCreate != nil {
 		return facade4datatug.GitHubProjectCreateResult{}, s.errorCreate
 	}
@@ -757,6 +767,50 @@ func TestHostedGitHubPrivateReadsRefuseWrongManifestAndMissingQueryBody(t *testi
 			}
 		}, http.StatusNotFound},
 		{"invalid query ID", "/v0/datatug/queries/query_revision?storage=github.com&project=repo@owner@datatug&branch=work&id=/absolute", func(*routeRepo) {}, http.StatusBadRequest},
+		{"missing connection catalog", "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
+			for i, entry := range r.tree {
+				if entry.Path == "datatug/connections/demo-db.json" {
+					r.tree = append(r.tree[:i], r.tree[i+1:]...)
+					break
+				}
+			}
+		}, http.StatusNotFound},
+		{"invalid connection catalog", "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
+			for i, entry := range r.tree {
+				if entry.Path == "datatug/connections/demo-db.json" {
+					content := []byte(`not json`)
+					oid := routeBlobOID(content)
+					r.blobs[oid] = content
+					r.tree[i].OID = oid
+					r.tree[i].Size = int64(len(content))
+					break
+				}
+			}
+		}, http.StatusUnprocessableEntity},
+		{"corrupted project summary JSON", "/v0/datatug/projects/project_summary?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
+			for i, entry := range r.tree {
+				if entry.Path == "datatug/datatug-project.json" {
+					content := []byte(`not json`)
+					oid := routeBlobOID(content)
+					r.blobs[oid] = content
+					r.tree[i].OID = oid
+					r.tree[i].Size = int64(len(content))
+					break
+				}
+			}
+		}, http.StatusBadRequest},
+		{"corrupted query JSON", "/v0/datatug/queries/all_queries?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
+			for i, entry := range r.tree {
+				if entry.Path == "datatug/queries/demodb/chinook-top-customer-spend.query.json" {
+					content := []byte(`not json`)
+					oid := routeBlobOID(content)
+					r.blobs[oid] = content
+					r.tree[i].OID = oid
+					r.tree[i].Size = int64(len(content))
+					break
+				}
+			}
+		}, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options, provider, _ := routeOptions(t, githubauth4datatug.RepositoryRead)
@@ -764,6 +818,10 @@ func TestHostedGitHubPrivateReadsRefuseWrongManifestAndMissingQueryBody(t *testi
 			var handler http.HandlerFunc
 			if strings.Contains(tc.path, "project_summary") {
 				handler = httpGetGitHubProjectSummary(options)
+			} else if strings.Contains(tc.path, "connection_catalog") {
+				handler = httpGetGitHubConnectionCatalog(options)
+			} else if strings.Contains(tc.path, "all_queries") {
+				handler = httpGetGitHubAllQueries(options)
 			} else {
 				handler = httpGetGitHubQueryRevision(options)
 			}

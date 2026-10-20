@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/datatug/backend/models4datatug"
 )
@@ -111,5 +112,41 @@ func TestGitHubCloneUnauthorizedNeverReadsSource(t *testing.T) {
 				t.Fatalf("unauthorized caller fetched source %d times", reads)
 			}
 		})
+	}
+}
+
+func TestGitHubProjectClone_FilesErrorBranches(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// 1. ReadSource fails
+	cmdReadErr := cloneCommand()
+	readErr := errors.New("read failed")
+	cmdReadErr.ReadSource = func(context.Context) (map[string][]byte, error) {
+		return nil, readErr
+	}
+	if _, err := cmdReadErr.cloneFiles(ctx, "new-id", now); !errors.Is(err, readErr) {
+		t.Errorf("expected readErr, got %v", err)
+	}
+
+	// 2. datatug-project.json is missing or invalid JSON
+	cmdBadManifest := cloneCommand()
+	cmdBadManifest.ReadSource = func(context.Context) (map[string][]byte, error) {
+		return map[string][]byte{"datatug-project.json": []byte("{bad json")}, nil
+	}
+	if _, err := cmdBadManifest.cloneFiles(ctx, "new-id", now); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Errorf("expected ErrGitHubProjectInvalid for bad json manifest, got %v", err)
+	}
+
+	// 3. Proof too large (> 768 KiB - 64 KiB = 704 KiB)
+	cmdBigProof := cloneCommand()
+	cmdBigProof.ReadSource = func(context.Context) (map[string][]byte, error) {
+		return map[string][]byte{
+			"datatug-project.json": []byte(`{"id":"p"}`),
+			"big-file":             make([]byte, 800*1024),
+		}, nil
+	}
+	if _, err := cmdBigProof.cloneFiles(ctx, "new-id", now); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Errorf("expected ErrGitHubProjectInvalid for oversized proof, got %v", err)
 	}
 }

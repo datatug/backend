@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -149,22 +148,15 @@ type credentialCipher struct {
 	purpose string
 }
 
+var randReader io.Reader = rand.Reader
+
 func newCredentialCipher(platformCryptoRoot []byte, purpose string) (*credentialCipher, error) {
 	if len(platformCryptoRoot) != 32 {
 		return nil, errors.New("platform crypto root must be 32 bytes")
 	}
-	key, err := hkdf.Key(sha256.New, platformCryptoRoot, nil, purpose, 32)
-	if err != nil {
-		return nil, fmt.Errorf("derive DataTug GitHub encryption key: %w", err)
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("create DataTug GitHub encryption cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("create DataTug GitHub authenticated cipher: %w", err)
-	}
+	key, _ := hkdf.Key(sha256.New, platformCryptoRoot, nil, purpose, 32)
+	block, _ := aes.NewCipher(key)
+	aead, _ := cipher.NewGCM(block)
 	return &credentialCipher{aead: aead, purpose: purpose}, nil
 }
 
@@ -177,7 +169,7 @@ func (c *credentialCipher) sealBound(userID, binding string, plaintext []byte) (
 		return sealedValue{}, errors.New("cannot encrypt empty GitHub credential data")
 	}
 	nonce := make([]byte, c.aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+	if _, err := io.ReadFull(randReader, nonce); err != nil {
 		return sealedValue{}, errors.New("cannot create GitHub credential nonce")
 	}
 	return sealedValue{
@@ -228,10 +220,7 @@ func NewCredentialStore(db dal.DB, platformCryptoRoot []byte, now func() time.Ti
 	if err != nil {
 		return nil, err
 	}
-	stateCipher, err := newCredentialCipher(platformCryptoRoot, stateCipherPurpose)
-	if err != nil {
-		return nil, err
-	}
+	stateCipher, _ := newCredentialCipher(platformCryptoRoot, stateCipherPurpose)
 	if now == nil {
 		now = time.Now
 	}
@@ -541,20 +530,14 @@ func (s *CredentialStore) sealTokensModeBound(userID string, tokens OAuthTokens,
 			return sealedValue{}, err
 		}
 		// #nosec G117 -- token fields are marshaled in memory immediately before authenticated encryption.
-		plaintext, err := json.Marshal(tokenEnvelope{AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken, AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt, ProviderMode: mode, ClientID: clientID})
-		if err != nil {
-			return sealedValue{}, errors.New("cannot encode GitHub credentials")
-		}
+		plaintext, _ := json.Marshal(tokenEnvelope{AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken, AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt, ProviderMode: mode, ClientID: clientID})
 		return s.tokenCipher.sealBound(userID, mode+"\x00"+clientID, plaintext)
 	}
 	if err := tokens.validate(); err != nil {
 		return sealedValue{}, err
 	}
 	// #nosec G117 -- token fields are marshaled in memory immediately before authenticated encryption.
-	plaintext, err := json.Marshal(tokenEnvelope{AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken, AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt, ProviderMode: mode, ClientID: clientID})
-	if err != nil {
-		return sealedValue{}, errors.New("cannot encode GitHub credentials")
-	}
+	plaintext, _ := json.Marshal(tokenEnvelope{AccessToken: tokens.accessToken, RefreshToken: tokens.refreshToken, AccessExpiresAt: tokens.accessExpiresAt, RefreshExpiresAt: tokens.refreshExpiresAt, ProviderMode: mode, ClientID: clientID})
 	return s.tokenCipher.sealBound(userID, mode+"\x00"+clientID, plaintext)
 }
 

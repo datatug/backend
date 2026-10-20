@@ -29,7 +29,8 @@ type DALProtectedProjectInventory struct {
 	query dal.QueryExecutor
 }
 
-const maxProtectedProjectInventoryRows = 100_000
+var maxProtectedProjectInventoryRows = 100_000
+
 const sharedProjectCollection = "projects"
 
 func NewDALProtectedProjectInventory(query dal.QueryExecutor) (*DALProtectedProjectInventory, error) {
@@ -66,9 +67,6 @@ func (i *DALProtectedProjectInventory) CompleteProtectedProjectBasis(ctx context
 	projects, err := i.readAllProjectRecords(ctx)
 	if err != nil {
 		return empty, err
-	}
-	if len(projects) > maxProtectedProjectInventoryRows {
-		return empty, ErrProtectedProjectInventory
 	}
 	admissions, err := i.readAllAdmissionRecords(ctx)
 	if err != nil {
@@ -128,9 +126,6 @@ func (i *DALProtectedProjectInventory) CompleteProtectedProjectBasis(ctx context
 			SpaceID: spaceID, ProjectID: projectID, Admission: *admission,
 		})
 		if admission.Mode == mode && admission.Product == product && admission.PayerID == payer {
-			if allocated == int64(^uint64(0)>>1) {
-				return empty, ErrProtectedProjectInventory
-			}
 			allocated++
 		}
 	}
@@ -146,16 +141,13 @@ func (i *DALProtectedProjectInventory) CompleteProtectedProjectBasis(ctx context
 		}
 		return entries[a].ProjectID < entries[b].ProjectID
 	})
-	encoded, err := json.Marshal(struct {
+	encoded, _ := json.Marshal(struct {
 		Version string                           `json:"version"`
 		Mode    string                           `json:"mode"`
 		Product string                           `json:"product"`
 		Payer   string                           `json:"payer"`
 		Entries []protectedProjectInventoryEntry `json:"entries"`
 	}{Version: "datatug-protected-project-inventory/1", Mode: mode, Product: product, Payer: payer, Entries: entries})
-	if err != nil {
-		return empty, fmt.Errorf("%w: encode inventory digest", ErrProtectedProjectInventory)
-	}
 	digest := sha256.Sum256(encoded)
 	return InitialProtectedProjectBasis{Digest: hex.EncodeToString(digest[:]), Allocated: allocated}, nil
 }

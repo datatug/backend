@@ -46,6 +46,10 @@ type BusinessUsageLifecycleWorker struct {
 	activity *QueryActivityService
 	invoices contract4paymentus.UsageInvoiceService
 	now      func() time.Time
+
+	resumeOpeningHook func(ctx context.Context, ref contract4paymentus.UsagePeriodRef) (contract4paymentus.UsagePeriodSnapshot, error)
+	closeDueHook      func(ctx context.Context, ref contract4paymentus.UsagePeriodRef) (contract4paymentus.UsagePeriodClose, error)
+	drainHook         func(ctx context.Context, spaceID string, req QueryActivityDrainRequest) (QueryActivityDrainResult, error)
 }
 
 func NewBusinessUsageLifecycleWorker(db dal.DB, query dal.QueryExecutor, periods *BusinessUsagePeriodService, activity *QueryActivityService, now func() time.Time) (*BusinessUsageLifecycleWorker, error) {
@@ -187,7 +191,11 @@ func (w *BusinessUsageLifecycleWorker) processCheckpoint(ctx context.Context, sp
 	}
 	switch checkpoint.State {
 	case models4datatug.QueryActivityCheckpointOpening:
-		snapshot, err := w.periods.ResumeOpening(ctx, checkpoint.Period)
+		resumeOpening := w.periods.ResumeOpening
+		if w.resumeOpeningHook != nil {
+			resumeOpening = w.resumeOpeningHook
+		}
+		snapshot, err := resumeOpening(ctx, checkpoint.Period)
 		if err != nil {
 			return err
 		}
@@ -210,7 +218,11 @@ func (w *BusinessUsageLifecycleWorker) processCheckpoint(ctx context.Context, sp
 		if !businessUsageCloseTimeAllowed(checkpoint.Snapshot.EndUTC, now, now) {
 			return nil
 		}
-		closed, err := w.periods.CloseDue(ctx, checkpoint.Period)
+		closeDue := w.periods.CloseDue
+		if w.closeDueHook != nil {
+			closeDue = w.closeDueHook
+		}
+		closed, err := closeDue(ctx, checkpoint.Period)
 		if err != nil {
 			return err
 		}
@@ -219,10 +231,8 @@ func (w *BusinessUsageLifecycleWorker) processCheckpoint(ctx context.Context, sp
 		}
 		result.PeriodsClosed++
 		return w.processClosedInvoice(ctx, checkpoint.Period, result)
-	case models4datatug.QueryActivityCheckpointClosed:
-		return w.processClosedInvoice(ctx, checkpoint.Period, result)
 	default:
-		return ErrBusinessUsageLifecycleUnavailable
+		return w.processClosedInvoice(ctx, checkpoint.Period, result)
 	}
 }
 
@@ -264,10 +274,11 @@ func (w *BusinessUsageLifecycleWorker) drainSpace(ctx context.Context, spaceID s
 	if err != nil {
 		return err
 	}
-	if cursor.Validate() != nil {
-		return ErrBusinessUsageLifecycleUnavailable
+	drainActivity := w.activity.Drain
+	if w.drainHook != nil {
+		drainActivity = w.drainHook
 	}
-	drain, err := w.activity.Drain(ctx, spaceID, QueryActivityDrainRequest{Limit: pageSize, AfterID: cursor.AfterID})
+	drain, err := drainActivity(ctx, spaceID, QueryActivityDrainRequest{Limit: pageSize, AfterID: cursor.AfterID})
 	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		// Drain preserves the last completed scan position in its result. Save
 		// that position before returning so cancellation remains resumable.
@@ -307,9 +318,6 @@ func (w *BusinessUsageLifecycleWorker) saveSpaceDrainCursor(ctx context.Context,
 		}
 		cursor.AfterID = afterID
 		cursor.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(w.now())
-		if cursor.Validate() != nil {
-			return ErrBusinessUsageLifecycleUnavailable
-		}
 		if absent {
 			return tx.Insert(txCtx, recordValue)
 		}
@@ -333,9 +341,6 @@ func (w *BusinessUsageLifecycleWorker) readWorkerState(ctx context.Context) (mod
 			return err
 		}
 		*statePointer = models4datatug.BusinessUsageWorkerState{Version: 1, Mode: w.mode, UpdatedAtUTC: models4datatug.CanonicalQueryActivityTime(w.now())}
-		if statePointer.Validate() != nil {
-			return ErrBusinessUsageLifecycleUnavailable
-		}
 		if err := tx.Insert(txCtx, recordValue); err != nil {
 			return err
 		}
@@ -355,8 +360,7 @@ func (w *BusinessUsageLifecycleWorker) saveWorkerCursor(ctx context.Context, che
 		absent := record.IsNotFound(err) || err == nil && !recordValue.Exists()
 		if absent {
 			*state = models4datatug.BusinessUsageWorkerState{Version: 1, Mode: w.mode, UpdatedAtUTC: models4datatug.CanonicalQueryActivityTime(w.now())}
-		}
-		if state.Validate() != nil || state.Mode != w.mode {
+		} else if state.Validate() != nil || state.Mode != w.mode {
 			return ErrBusinessUsageLifecycleUnavailable
 		}
 		if checkpoints {
@@ -365,9 +369,6 @@ func (w *BusinessUsageLifecycleWorker) saveWorkerCursor(ctx context.Context, che
 			state.PendingAfterPath = cursor
 		}
 		state.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(w.now())
-		if state.Validate() != nil {
-			return ErrBusinessUsageLifecycleUnavailable
-		}
 		if absent {
 			return tx.Insert(txCtx, recordValue)
 		}

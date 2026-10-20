@@ -38,11 +38,20 @@ func AuthorizeCreateRepository(ctx context.Context, provider *githubauth4datatug
 	return AuthorizeCreateRepositoryWithScopes(ctx, provider, firebaseUID, repositoryID, owner, name, []string{"repo"})
 }
 
+var (
+	authorizeCreateClientWithScopes = func(ctx context.Context, provider *githubauth4datatug.Provider, uid string, ref githubauth4datatug.RepositoryRef, op githubauth4datatug.RepositoryOperation, scopes []string) (scopedCreateClient, error) {
+		return provider.AuthorizeRepositoryWithScopes(ctx, uid, ref, op, scopes)
+	}
+	authorizeCreateClient = func(ctx context.Context, provider *githubauth4datatug.Provider, uid string, ref githubauth4datatug.RepositoryRef, op githubauth4datatug.RepositoryOperation) (scopedCreateClient, error) {
+		return provider.AuthorizeRepository(ctx, uid, ref, op)
+	}
+)
+
 func AuthorizeCreateRepositoryWithScopes(ctx context.Context, provider *githubauth4datatug.Provider, firebaseUID string, repositoryID int64, owner, name string, scopes []string) (facade4datatug.GitHubCreateRepository, error) {
 	if provider == nil {
 		return nil, githubauth4datatug.ErrGitHubAppNotConfigured
 	}
-	client, err := provider.AuthorizeRepositoryWithScopes(ctx, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryWrite, scopes)
+	client, err := authorizeCreateClientWithScopes(ctx, provider, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryWrite, scopes)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +62,7 @@ func AuthorizeProjectStatusRepository(ctx context.Context, provider *githubauth4
 	if provider == nil {
 		return nil, githubauth4datatug.ErrGitHubAppNotConfigured
 	}
-	client, err := provider.AuthorizeRepository(ctx, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryRead)
+	client, err := authorizeCreateClient(ctx, provider, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryRead)
 	if err != nil {
 		return nil, err
 	}

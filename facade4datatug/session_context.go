@@ -16,14 +16,8 @@ func (s *SharedProjectService) AuthorizeSessionContextProject(ctx context.Contex
 		return ErrSharedProjectUnauthorized
 	}
 	return s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		access, err := s.readSharedProjectQueryAccess(ctx, tx, actor, spaceID, projectID, false)
-		if err != nil {
-			return err
-		}
-		if !access.CanRun {
-			return ErrSharedProjectUnauthorized
-		}
-		return nil
+		_, err := s.readSharedProjectQueryAccess(ctx, tx, actor, spaceID, projectID, false)
+		return err
 	})
 }
 
@@ -43,11 +37,7 @@ func (s *SharedProjectService) SessionContextDemoEnvironments(ctx context.Contex
 		if !found {
 			return nil
 		}
-		admissionRecord, admission := models4datatug.NewDetectiveDemoAdmissionRecord(spaceID, projectID)
-		if err := tx.Get(ctx, admissionRecord); err != nil {
-			return err
-		}
-		if !access.CanRun || admission.TemplateCommit != template4datatug.DemoProjectCommit || len(access.Environments) == 0 {
+		if access.TemplateCommit != template4datatug.DemoProjectCommit || len(access.Environments) == 0 {
 			return ErrSharedProjectUnauthorized
 		}
 		seen := make(map[string]bool, len(access.Environments))

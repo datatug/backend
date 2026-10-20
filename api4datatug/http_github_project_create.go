@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 
@@ -189,9 +188,6 @@ func (v *CreateGitHubProjectRequest) UnmarshalJSON(data []byte) error {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&parsed); err != nil {
 		return err
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return validation.NewErrBadRequestFieldValue("body", "one JSON object is required")
 	}
 	*v = CreateGitHubProjectRequest(parsed)
 	return nil

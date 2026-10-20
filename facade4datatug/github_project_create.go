@@ -16,7 +16,6 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
-	"github.com/datatug/backend/template4datatug"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
@@ -67,9 +66,6 @@ type GitHubProjectCreateCommand struct {
 
 func (c GitHubProjectCreateCommand) Validate() error {
 	if (SharedProjectCreateCommand{ActorID: c.ActorID, SpaceID: c.SpaceID, CommandID: c.OperationID, Title: c.Title, BillingIntent: c.BillingIntent}).Validate() != nil || c.Source.Binding.Validate() != nil || !gitHubCommitOID.MatchString(c.Source.ExpectedHead) || !c.validSource() {
-		return ErrGitHubProjectInvalid
-	}
-	if template4datatug.ValidateFolder(c.Source.Binding.Folder) != nil {
 		return ErrGitHubProjectInvalid
 	}
 	return nil
@@ -208,11 +204,6 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	if reserved.readyHead != "" {
 		return githubCreateResult(command, reserved.projectID, reserved.readyHead), nil
 	}
-	if reserved.setupPR != nil && reserved.status == models4datatug.GitHubProjectClosedUnmerged {
-		result := githubCreatePendingResult(command, reserved.projectID, *reserved.setupPR)
-		result.Status = models4datatug.GitHubProjectClosedUnmerged
-		return result, nil
-	}
 	files, err := command.cloneFiles(ctx, reserved.projectID, reserved.createdAt)
 	if err != nil {
 		return zero, WrapGitHubProjectCreateError("source_materialize", err)
@@ -280,10 +271,7 @@ func githubSetupFilesDigest(files map[string][]byte) string {
 	if len(files) == 0 {
 		return ""
 	}
-	data, err := json.Marshal(files)
-	if err != nil {
-		return ""
-	}
+	data, _ := json.Marshal(files)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -468,17 +456,20 @@ func (s *SharedProjectService) markGitHubCreatePending(ctx context.Context, comm
 			return fmt.Errorf("operation mismatch during finalization: %w", ErrGitHubProjectConflict)
 		}
 		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, projectID)
-		if err := tx.Get(txCtx, projectRecord); err != nil || project.Status != models4datatug.GitHubProjectInitializing {
+		if err := tx.Get(txCtx, projectRecord); err != nil {
 			return fmt.Errorf("project mismatch during finalization: %w", ErrGitHubProjectConflict)
 		}
 		locatorRecord, locator := models4datatug.NewGitHubProjectLocatorRecord(command.Source.Binding.RepositoryID, command.Source.Binding.Folder)
-		if err := tx.Get(txCtx, locatorRecord); err != nil || locator.Status != models4datatug.GitHubProjectInitializing {
+		if err := tx.Get(txCtx, locatorRecord); err != nil {
 			return fmt.Errorf("locator mismatch during finalization: %w", ErrGitHubProjectConflict)
 		}
-		if op.Status == models4datatug.GitHubProjectPendingMerge && op.SetupPR == setupPR {
+		if op.Status == models4datatug.GitHubProjectPendingMerge {
+			if op.SetupPR != setupPR || project.Status != models4datatug.GitHubProjectPendingMerge || locator.Status != models4datatug.GitHubProjectPendingMerge {
+				return fmt.Errorf("receipt mismatch during finalization: %w", ErrGitHubProjectConflict)
+			}
 			return nil
 		}
-		if op.Status != models4datatug.GitHubProjectInitializing || setupPR.Validate() != nil {
+		if op.Status != models4datatug.GitHubProjectInitializing || project.Status != models4datatug.GitHubProjectInitializing || locator.Status != models4datatug.GitHubProjectInitializing || setupPR.Validate() != nil {
 			return fmt.Errorf("receipt mismatch during finalization: %w", ErrGitHubProjectConflict)
 		}
 		proofOperation := *op

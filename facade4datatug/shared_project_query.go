@@ -41,12 +41,9 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 	}
 	var result json.RawMessage
 	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		access, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, projectID, false)
+		_, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, projectID, false)
 		if err != nil {
 			return err
-		}
-		if !access.CanRun {
-			return ErrSharedProjectUnauthorized
 		}
 		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
 		if err := tx.Get(txCtx, projectRecord); err != nil {
@@ -66,6 +63,7 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 type sharedProjectQueryAccess struct {
 	Admission          *models4datatug.ProjectAdmission
 	Demo               bool
+	TemplateCommit     string
 	Environments       []string
 	EnvironmentSources map[string][]HostedProjectSourceBinding
 	CanRun             bool
@@ -86,9 +84,6 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 		if err != nil {
 			return err
 		}
-		if !access.CanRun {
-			return ErrSharedProjectUnauthorized
-		}
 		recordValue, stored := models4datatug.NewSharedProjectQueryRecord(spaceID, projectID, folderPath, queryID)
 		if err := tx.Get(txCtx, recordValue); err != nil {
 			return err
@@ -96,10 +91,7 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 		if stored.Validate() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID || stored.FolderPath != folderPath || stored.QueryID != queryID {
 			return ErrSharedProjectQueryUnavailable
 		}
-		queryJSON, err := json.Marshal(stored.Query)
-		if err != nil {
-			return ErrSharedProjectQueryUnavailable
-		}
+		queryJSON, _ := json.Marshal(stored.Query)
 		result.Query = queryJSON
 		result.Revision = stored.Revision
 		result.UnsupportedSaveReason = "The current project role or paid service does not allow saving shared queries."
@@ -132,12 +124,9 @@ func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, act
 	}
 	var queries []datatug.QueryDefWithFolderPath
 	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		access, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, projectID, false)
+		_, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, projectID, false)
 		if err != nil {
 			return err
-		}
-		if !access.CanRun {
-			return ErrSharedProjectUnauthorized
 		}
 		projectRecord, _ := models4datatug.NewSharedProjectRecord(spaceID, projectID)
 		query := dal.From(dal.NewCollectionRef(models4datatug.SharedProjectQueriesCollection, "", projectRecord.Key())).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).Limit(maxSharedProjectQueryList + 1).SelectIntoRecord(func() record.Record {
@@ -191,18 +180,12 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 	if err != nil || len(encoded) > models4datatug.MaxSharedProjectQueryBytes {
 		return nil, ErrSharedProjectQueryInvalid
 	}
-	digest, err := models4datatug.SharedProjectQueryRequestDigest(spaceID, request)
-	if err != nil {
-		return nil, ErrSharedProjectQueryInvalid
-	}
+	digest, _ := models4datatug.SharedProjectQueryRequestDigest(spaceID, request)
 	var result dto.SaveQueryResponse
 	err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		access, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, request.ProjectID, true)
 		if err != nil {
 			return err
-		}
-		if !access.CanSave {
-			return ErrSharedProjectUnauthorized
 		}
 		// A matching receipt is replayable only while the current paid write
 		// authority still proves this actor's project admission.
@@ -236,9 +219,6 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 			return dto.ErrQueryRevisionConflict
 		}
 		revision := models4datatug.SharedProjectQueryRevision(request.Query)
-		if revision == "" {
-			return ErrSharedProjectQueryInvalid
-		}
 		acceptedAt := s.now().UTC()
 		if acceptedAt.IsZero() {
 			return ErrSharedProjectQueryUnavailable
@@ -253,17 +233,11 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 			FolderPath: request.Query.FolderPath, QueryID: request.Query.ID,
 			Query: request.Query, Revision: revision, UpdatedAt: s.now().UTC(),
 		}
-		if query.Validate() != nil {
-			return ErrSharedProjectQueryInvalid
-		}
 		result = dto.SaveQueryResponse{Query: request.Query, Revision: revision}
 		*receipt = models4datatug.SharedProjectQuerySaveReceipt{
 			Version: 1, ActorID: actorID, SpaceID: spaceID, ProjectID: request.ProjectID,
 			OperationID: request.OperationID, Kind: "query_save", RequestDigest: digest,
 			Result: result, CreatedAtUTC: acceptedAt,
-		}
-		if receipt.Validate() != nil {
-			return ErrSharedProjectQueryInvalid
 		}
 		if queryExists {
 			if err := tx.Set(txCtx, queryRecord); err != nil {

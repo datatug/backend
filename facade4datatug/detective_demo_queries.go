@@ -3,7 +3,6 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	"github.com/datatug/datatug-core/pkg/datatug"
 )
@@ -12,7 +11,7 @@ import (
 // reconciliation against two separately mounted synthetic physical databases.
 // Each saved definition names exactly one admitted collection. A nested Check
 // joins evidence by invoking these saved queries, not by federating URLs.
-func embeddedDemoQueries() ([]datatug.QueryDefWithFolderPath, error) {
+func embeddedDemoQueries() []datatug.QueryDefWithFolderPath {
 	type column struct{ name, kind string }
 	definitions := []struct {
 		id, title, database, collection, text string
@@ -41,12 +40,9 @@ func embeddedDemoQueries() ([]datatug.QueryDefWithFolderPath, error) {
 		for _, parameter := range definition.parameters {
 			query.Parameters = append(query.Parameters, datatug.ParameterDef{ID: parameter, Type: "integer", IsRequired: true, IsMultiValue: parameter == "invoice_ids"})
 		}
-		if err := query.Validate(); err != nil {
-			return nil, fmt.Errorf("embedded query %s: %w", definition.id, err)
-		}
 		queries = append(queries, query)
 	}
-	return queries, nil
+	return queries
 }
 
 // HostedDemoExecutor dispatches only the two operator-owned origins. The

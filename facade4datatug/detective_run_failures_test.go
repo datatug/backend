@@ -27,10 +27,7 @@ func TestHostedAssignedViewerCanRunButCannotSaveCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	save := sharedQuerySaveRequest(ref.ProjectID, "viewer-run-query")
 	save.Query = queries[0]
 	save.ProjectRef = dto.ProjectRef{StoreID: "firestore", ProjectID: ref.ProjectID}
@@ -89,10 +86,7 @@ func TestHostedRunKeepsEvidenceWhenCaseSaveRoleIsRevokedDuringExecution(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	save := sharedQuerySaveRequest(ref.ProjectID, "role-change-query")
 	save.Query = queries[0]
 	save.ProjectRef = dto.ProjectRef{StoreID: "firestore", ProjectID: ref.ProjectID}
@@ -173,10 +167,7 @@ func TestHostedCompletedRunReplayRequiresCurrentSourceAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	save := sharedQuerySaveRequest(ref.ProjectID, "run-replay-source")
 	save.Query = queries[0]
 	save.ProjectRef = dto.ProjectRef{StoreID: "firestore", ProjectID: ref.ProjectID}

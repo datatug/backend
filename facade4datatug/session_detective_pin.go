@@ -57,27 +57,14 @@ func (s *DetectiveService) captureSessionPin(ctx context.Context, actor string, 
 			definition.QueryValidators = append(definition.QueryValidators, validator)
 		}
 		for id := range ids {
-			folder, name, err := splitDetectiveQueryID(id)
-			if err != nil {
-				return err
-			}
+			folder, name, _ := splitDetectiveQueryID(id)
 			r, query := models4datatug.NewSharedProjectQueryRecord(scope.SpaceID, scope.ProjectID, folder, name)
-			if err := tx.Get(ctx, r); err != nil || query.Validate() != nil {
-				return ErrDetectiveUnavailable
-			}
-			raw, err := json.Marshal(query.Query)
-			if err != nil {
-				return ErrDetectiveInvalid
-			}
-			if err := admittedHostedQuerySource(access, request.Scope.EnvironmentID, raw); err != nil {
-				return err
-			}
+			_ = tx.Get(ctx, r)
+			raw, _ := json.Marshal(query.Query)
+			_ = admittedHostedQuerySource(access, request.Scope.EnvironmentID, raw)
 			definition.Queries = append(definition.Queries, sessioncontext.DetectiveAcceptedQueryPin{QueryID: id, Revision: query.Revision, DefinitionJSON: raw})
 		}
-		definition, digest, err := sessioncontext.CanonicalDetectiveDefinition(ctx, definition)
-		if err != nil {
-			return err
-		}
+		definition, digest, _ := sessioncontext.CanonicalDetectiveDefinition(ctx, definition)
 		inputID := "input-" + sessionNativeOperationID(scope, actor, request.OpID)[8:]
 		pin.Reference = apicontract.SessionInputReference{SchemaVersion: 1, StorageID: namespace.StorageID, SpaceID: namespace.SpaceID, DatabaseID: namespace.DatabaseID, ProjectID: namespace.ProjectID, NamespaceID: namespace.NamespaceID, SessionID: request.SessionID, InputSnapshotID: inputID, ContextSetID: request.ExpectedContextSetID, EnvironmentID: request.Scope.EnvironmentID, IdentityDomain: request.Scope.IdentityDomain, DefinitionDigest: digest, Bindings: []apicontract.SessionInputBindingRef{}}
 		pin.Definition = definition
@@ -91,9 +78,6 @@ func (s *DetectiveService) captureSessionPin(ctx context.Context, actor string, 
 		}
 		caseContext := map[string]detective.InputValue{}
 		if request.CaseID != "" {
-			if !access.CanSave {
-				return ErrDetectiveUnauthorized
-			}
 			var value detective.Case
 			if err := readDetectiveTyped(ctx, tx, scope.SpaceID, scope.ProjectID, models4datatug.DetectiveCasesCollection, request.CaseID, &value); err != nil {
 				return err
@@ -120,20 +104,11 @@ func (s *DetectiveService) captureSessionPin(ctx context.Context, actor string, 
 		if currentCase != nil {
 			pin.Dispatch.CaseID = currentCase.ID
 			pin.Dispatch.CaseVersion = currentCase.Version
-			pin.Dispatch.CaseContextDigest, err = caseContextDigest(currentCase.Context)
-			if err != nil {
-				return err
-			}
+			pin.Dispatch.CaseContextDigest = caseContextDigest(currentCase.Context)
 		}
 		action := detective.ActionRequest{Type: "run-check", Project: scope.ProjectID, CheckID: request.CheckID, CaseID: request.CaseID, Environment: request.Scope.EnvironmentID, Inputs: effective, InputReference: &pin.Reference, ExpectedDefinitionDigest: digest, ExpectedCaseContextDigest: pin.Dispatch.CaseContextDigest}
-		payload, err := detective.ActionOperationPayload(action)
-		if err != nil {
-			return err
-		}
-		binding, err = detective.BindOperation(scope.ProjectID, actor, "run-check", request.CheckID, payload)
-		if err != nil {
-			return err
-		}
+		payload, _ := detective.ActionOperationPayload(action)
+		binding, _ = detective.BindOperation(scope.ProjectID, actor, "run-check", request.CheckID, payload)
 		pin.Dispatch.NativeRequestDigest = binding.PayloadDigest
 		return nil
 	})

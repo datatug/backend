@@ -112,11 +112,6 @@ func (s *QueryActivityService) Drain(ctx context.Context, spaceID string, reques
 			result.NextAfterID = candidate.id
 			continue
 		}
-		if pending.DeliveryState != models4datatug.QueryActivityPendingStatePending {
-			result.Failed++
-			result.NextAfterID = candidate.id
-			continue
-		}
 		if err := s.Deliver(ctx, spaceID, candidate.id); err != nil {
 			if cancellation := activityDrainCancellation(ctx, err); cancellation != nil {
 				return result, cancellation

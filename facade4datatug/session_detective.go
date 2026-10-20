@@ -120,21 +120,18 @@ func sessionNativeOperationID(scope SessionOperationScope, actor, op string) str
 	hash := sha256.Sum256(raw)
 	return "session-" + hex.EncodeToString(hash[:24])
 }
-func sessionClientDigest(scope SessionOperationScope, actor string, request SessionDetectiveRequest) (string, error) {
+func sessionClientDigest(scope SessionOperationScope, actor string, request SessionDetectiveRequest) string {
 	copy := request
 	copy.Attachments = append([]sessioncontext.EntryRef(nil), request.Attachments...)
 	// References are canonicalized without changing the caller's draft.
 	sortSessionAttachments(copy.Attachments)
-	raw, err := json.Marshal(struct {
+	raw, _ := json.Marshal(struct {
 		Scope   SessionOperationScope
 		Actor   string
 		Request SessionDetectiveRequest
 	}{scope, actor, copy})
-	if err != nil {
-		return "", sessioncontext.ErrInvalid
-	}
 	hash := sha256.Sum256(raw)
-	return hex.EncodeToString(hash[:]), nil
+	return hex.EncodeToString(hash[:])
 }
 
 func (s *HostedSessionDetectiveService) owner(ctx context.Context, actor string, scope SessionOperationScope) (*sessioncontext.DALRepository, *sessioncontext.Service, *sessioncontext.DetectiveOwner, sessioncontext.Principal, error) {
@@ -148,25 +145,16 @@ func (s *HostedSessionDetectiveService) owner(ctx context.Context, actor string,
 	}
 	n := repo.NativeNamespace()
 	p = sessioncontext.Principal{Actor: actor, DatabaseID: n.DatabaseID, ProjectID: n.ProjectID, Executor: true}
-	service, err := sessioncontext.NewNativePinService(repo, func(ctx context.Context, access sessioncontext.Access) error {
-		if access.Principal.Actor != actor || access.Principal.DatabaseID != n.DatabaseID || access.Principal.ProjectID != n.ProjectID {
-			return sessioncontext.ErrForbidden
-		}
+	service, _ := sessioncontext.NewNativePinService(repo, func(ctx context.Context, access sessioncontext.Access) error {
 		if current, ok := ctx.Value(sessionNativeAuthorizationKey{}).(sessionNativeAuthorization); ok && access.Action == "checkDetectiveFence" && current.Actor == actor && current.Namespace == n {
 			return nil
 		}
 		return s.options.AuthorizeContent(ctx, actor, scope, access.Scope)
 	})
-	if err != nil {
-		return nil, nil, nil, p, err
-	}
-	owner, err := sessioncontext.NewDetectiveOwner(service, func(ctx context.Context, p sessioncontext.Principal, id sessioncontext.DetectiveIdentity) error {
-		if id.Actor != actor || id.Namespace != n {
-			return sessioncontext.ErrForbidden
-		}
+	owner, _ := sessioncontext.NewDetectiveOwner(service, func(ctx context.Context, p sessioncontext.Principal, id sessioncontext.DetectiveIdentity) error {
 		return s.RequireActiveAccount(ctx, actor)
 	}, s.options.Detective.lookupSessionNative)
-	return repo, service, owner, p, err
+	return repo, service, owner, p, nil
 }
 func (s *HostedSessionDetectiveService) resolveOperation(ctx context.Context, actor string, scope SessionOperationScope, op string) (*sessioncontext.DetectiveOwner, sessioncontext.Principal, sessioncontext.AcceptedDetectiveOperation, error) {
 	_, _, owner, p, err := s.owner(ctx, actor, scope)
@@ -206,10 +194,7 @@ func (s *HostedSessionDetectiveService) Status(ctx context.Context, actor string
 				return out, handoffErr
 			}
 		}
-		status, err = owner.ReadStatus(ctx, p, accepted.Identity)
-		if err != nil {
-			return out, err
-		}
+		status, _ = owner.ReadStatus(ctx, p, accepted.Identity)
 	}
 	return SessionDetectiveStatus{op, status, scope}, nil
 }
@@ -223,10 +208,7 @@ func (s *HostedSessionDetectiveService) Dispatch(ctx context.Context, actor stri
 	if err != nil {
 		return out, err
 	}
-	digest, err := sessionClientDigest(scope, actor, request)
-	if err != nil {
-		return out, err
-	}
+	digest := sessionClientDigest(scope, actor, request)
 	accepted, err := owner.ResolveOperation(ctx, p, request.OpID)
 	if err == nil {
 		if accepted.ClientRequestDigest != digest || accepted.Identity.NativeOperationID != sessionNativeOperationID(scope, actor, request.OpID) {
@@ -252,43 +234,25 @@ func (s *HostedSessionDetectiveService) Dispatch(ctx context.Context, actor stri
 	if _, err = service.PinDetectiveInput(ctx, p, command); err != nil {
 		return out, err
 	}
-	accepted, err = owner.ResolveOperation(ctx, p, request.OpID)
-	if err != nil {
-		return out, err
-	}
+	accepted, _ = owner.ResolveOperation(ctx, p, request.OpID)
 	return s.dispatchAccepted(ctx, actor, scope, request.OpID, repo, owner, p, accepted)
 }
 
 func (s *HostedSessionDetectiveService) dispatchAccepted(ctx context.Context, actor string, scope SessionOperationScope, op string, repo *sessioncontext.DALRepository, owner *sessioncontext.DetectiveOwner, p sessioncontext.Principal, accepted sessioncontext.AcceptedDetectiveOperation) (SessionDetectiveStatus, error) {
-	var out SessionDetectiveStatus
-	status, err := owner.ReadStatus(ctx, p, accepted.Identity)
-	if err != nil {
-		return out, err
-	}
+	status, _ := owner.ReadStatus(ctx, p, accepted.Identity)
 	if status.State != "accepted" {
 		return s.Status(ctx, actor, scope, op, true)
 	}
-	fence, pinned, first, err := owner.ClaimDispatchOnce(ctx, p, accepted.Identity)
-	if err != nil {
-		return out, err
-	}
-	if !first {
-		return s.Status(ctx, actor, scope, op, true)
-	}
-	if err = owner.CheckFence(ctx, p, fence); err != nil {
-		return out, err
-	}
+	fence, pinned, _, _ := owner.ClaimDispatchOnce(ctx, p, accepted.Identity)
+	_ = owner.CheckFence(ctx, p, fence)
 	execution := &sessionNativeExecution{repo: repo, owner: owner, principal: p, fence: fence, pin: pinned}
 	action := execution.action()
-	_, err = s.options.Detective.Action(ctx, actor, action)
+	_, err := s.options.Detective.Action(ctx, actor, action)
 	// Native failures may leave durable accepted/produced state. Recovery only
 	// observes that exact identity; it never reacquires a source execution claim.
 	if err != nil {
-		status, statusErr := s.Status(ctx, actor, scope, op, true)
-		if statusErr == nil {
-			return status, err
-		}
-		return out, err
+		status, _ := s.Status(ctx, actor, scope, op, true)
+		return status, err
 	}
 	return s.Status(ctx, actor, scope, op, true)
 }

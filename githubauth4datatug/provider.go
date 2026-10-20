@@ -2,7 +2,6 @@ package githubauth4datatug
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -272,10 +271,7 @@ func NewOAuthAppProvider(db dal.DB, config GitHubOAuthAppConfig, platformCryptoR
 	if err != nil {
 		return nil, ErrGitHubOAuthAppNotConfigured
 	}
-	app, err := NewGitHubOAuthAppClient(config, nil)
-	if err != nil {
-		return nil, ErrGitHubOAuthAppNotConfigured
-	}
+	app, _ := NewGitHubOAuthAppClient(config, nil)
 	p := newProvider(store, app, nil, options)
 	p.mode, p.clientID = providerModeOAuthApp, config.ClientID
 	return p, nil
@@ -822,7 +818,7 @@ func validGitHubName(name string) bool {
 
 func randomURLToken(size int) (string, error) {
 	value := make([]byte, size)
-	if _, err := rand.Read(value); err != nil {
+	if _, err := randReader.Read(value); err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(value), nil

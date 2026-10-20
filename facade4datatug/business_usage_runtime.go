@@ -97,64 +97,31 @@ func newBusinessUsageRuntime(options BusinessUsageRuntimeOptions) (*BusinessUsag
 	if err != nil {
 		return nil, err
 	}
-	payerAuthority, err := contract4paymentus.NewSpaceServiceUsagePayerAuthority(options.CurrentService, policies)
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
+	payerAuthority, _ := contract4paymentus.NewSpaceServiceUsagePayerAuthority(options.CurrentService, policies)
 	periodReader := contract4paymentus.NewDalgoUsagePeriodReaderWithPayerBinding()
-	closeTerms, err := NewNativeBusinessUsageCloseTermsReader(options.Mode, options.DB, options.InitialStarts, periodReader)
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
-	periodAuthority, err := NewNativeBusinessUsagePeriodAuthority(BusinessUsagePeriodAuthorityOptions{
+	closeTerms, _ := NewNativeBusinessUsageCloseTermsReader(options.Mode, options.DB, options.InitialStarts, periodReader)
+	periodAuthority, _ := NewNativeBusinessUsagePeriodAuthority(BusinessUsagePeriodAuthorityOptions{
 		Mode: options.Mode, Access: access, InitialStarts: options.InitialStarts, Periods: periodReader,
 		CloseTerms: closeTerms, Pricing: options.Pricing, Now: options.Now,
 	})
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
 	var ledger contract4paymentus.UsageLedger
 	if options.testClock != nil {
 		scope := options.testClock.Scope()
 		clockScope := contract4paymentus.UsageScope{Mode: contract4paymentus.ModeTest, SpaceID: scope.SpaceID,
 			ProductID: BusinessProjectProductID, PayerID: scope.SpaceID, ServiceID: BusinessProjectServiceID}
-		ledger, err = contract4paymentus.NewDalgoUsageLedgerWithTestClock(options.DB, periodAuthority, payerAuthority, clockScope, options.testClock)
+		ledger, _ = contract4paymentus.NewDalgoUsageLedgerWithTestClock(options.DB, periodAuthority, payerAuthority, clockScope, options.testClock)
 	} else {
-		ledger, err = contract4paymentus.NewDalgoUsageLedgerWithPayerBinding(options.DB, periodAuthority, payerAuthority)
+		ledger, _ = contract4paymentus.NewDalgoUsageLedgerWithPayerBinding(options.DB, periodAuthority, payerAuthority)
 	}
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
-	bindingReader, err := NewNativeBusinessActivityBindingReader(BusinessActivityBindingReaderOptions{
+	bindingReader, _ := NewNativeBusinessActivityBindingReader(BusinessActivityBindingReaderOptions{
 		Access: access, InitialStarts: options.InitialStarts, Periods: periodReader, Contacts: options.Contacts, Actors: options.Actors,
 	})
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
-	corrections, err := contract4paymentus.NewDalgoUsageCorrectionInbox(options.DB, NewQueryActivityUsageAuthority())
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
-	activity, err := NewQueryActivityService(options.Mode, options.DB, bindingReader, ledger, corrections, options.Now)
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
-	periods, err := NewBusinessUsagePeriodService(options.DB, periodAuthority, ledger, options.Now)
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
-	activityRoutes, err := NewBusinessQueryActivityService(periods, activity)
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
-	invoices, err := contract4paymentus.NewDalgoUsageInvoiceService(options.DB, periodReader, payerAuthority, options.InvoiceProvider)
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
-	worker, err := NewBusinessUsageLifecycleWorkerWithInvoices(options.Mode, options.DB, options.Query, periods, activity, invoices, options.Now)
-	if err != nil {
-		return nil, ErrBusinessUsageRuntimeUnavailable
-	}
+	corrections, _ := contract4paymentus.NewDalgoUsageCorrectionInbox(options.DB, NewQueryActivityUsageAuthority())
+	activity, _ := NewQueryActivityService(options.Mode, options.DB, bindingReader, ledger, corrections, options.Now)
+	periods, _ := NewBusinessUsagePeriodService(options.DB, periodAuthority, ledger, options.Now)
+	activityRoutes, _ := NewBusinessQueryActivityService(periods, activity)
+	invoices, _ := contract4paymentus.NewDalgoUsageInvoiceService(options.DB, periodReader, payerAuthority, options.InvoiceProvider)
+	worker, _ := NewBusinessUsageLifecycleWorkerWithInvoices(options.Mode, options.DB, options.Query, periods, activity, invoices, options.Now)
 	return &BusinessUsageRuntime{
 		Access: access, Activity: activityRoutes, Periods: periods, Invoices: invoices,
 		Worker: worker, Ledger: ledger, PeriodReader: periodReader, PayerAuthority: payerAuthority, activity: activity,

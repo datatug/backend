@@ -38,10 +38,7 @@ func TestReviewR2PaidSourceRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	q := queries[0]
 	save := sharedQuerySaveRequest(ref.ProjectID, "paid-query")
 	save.Query = q
@@ -86,10 +83,7 @@ func TestReviewR2SourceRevocationDuringExecutionPreventsFinalize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	query := queries[0]
 	save := sharedQuerySaveRequest(ref.ProjectID, "paid-query")
 	save.Query = query

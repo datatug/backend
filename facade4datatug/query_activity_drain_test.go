@@ -13,6 +13,7 @@ import (
 
 	"cloud.google.com/go/firestore"
 	firestorepb "cloud.google.com/go/firestore/apiv1/firestorepb"
+	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
@@ -489,4 +490,150 @@ func TestQueryActivityDrainContinuesThroughRealFirestoreAdapterAfterDeliveredPre
 	if len(ledger.accepted) != 1 || ledger.accepted[0] != seeded[3].pending.Activity || fake.queryCalls != 2 {
 		t.Fatalf("real drain admission=%+v, query calls=%d, want only pending item after 3 delivered rows", ledger.accepted, fake.queryCalls)
 	}
+}
+
+type cancelAfterROTxDB struct {
+	dal.DB
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterROTxDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
+	err := c.DB.RunReadonlyTransaction(ctx, worker, options...)
+	if err == nil && c.cancel != nil {
+		c.cancel()
+	}
+	return err
+}
+
+type failQueryROTxDB struct {
+	dal.DB
+	err error
+}
+
+func (f failQueryROTxDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
+	return f.DB.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		return worker(txCtx, failQueryTx{ReadTransaction: tx, err: f.err})
+	}, options...)
+}
+
+type failQueryTx struct {
+	dal.ReadTransaction
+	err error
+}
+
+func (f failQueryTx) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
+	return nil, f.err
+}
+
+func TestQueryActivityDrain_RemainingBranches(t *testing.T) {
+	// Query error inside transaction
+	t.Run("query_error", func(t *testing.T) {
+		f := newQueryActivityFixture(t)
+		f.service.db = failQueryROTxDB{DB: f.db, err: errors.New("query execution error")}
+		if _, err := f.service.Drain(f.ctx, "business-space", QueryActivityDrainRequest{Limit: 1}); err == nil {
+			t.Fatal("expected error on query failure")
+		}
+	})
+
+	// DB error
+	t.Run("db_error", func(t *testing.T) {
+		f := newQueryActivityFixture(t)
+		f.service.db = mockTxDB{DB: f.db, roErr: errors.New("db error")}
+		if _, err := f.service.Drain(f.ctx, "business-space", QueryActivityDrainRequest{Limit: 1}); err == nil {
+			t.Fatal("expected error on db failure")
+		}
+	})
+
+	// Canceled context before processing page
+	t.Run("canceled_context", func(t *testing.T) {
+		f := newQueryActivityFixture(t)
+		activityContext := f.issue("drain-actor-cancel", "drain-project-cancel")
+		_, err := f.service.Report(f.ctx, "drain-actor-cancel", "business-space", QueryActivityReport{
+			ContextID: activityContext.ContextID, OperationID: "cancel-op", Kind: models4datatug.QueryActivityEdit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canceledCtx, cancel := context.WithCancel(f.ctx)
+		f.service.db = cancelAfterROTxDB{DB: f.db, cancel: cancel}
+		if _, err := f.service.Drain(canceledCtx, "business-space", QueryActivityDrainRequest{Limit: 10}); err == nil {
+			t.Fatal("expected error on canceled context")
+		}
+	})
+
+	// Non-hex cursor in pending record key ID -> ErrQueryActivityConflict
+	t.Run("invalid_cursor_key", func(t *testing.T) {
+		f := newQueryActivityFixture(t)
+		anchor, _ := models4datatug.NewQueryActivityPendingRecord("business-space", "drain-anchor")
+		collection := dal.NewCollectionRef(models4datatug.QueryActivityPendingCollection, "", anchor.Key().Parent())
+		key := record.NewKeyWithParentAndID(collection.Parent(), collection.Name(), "not-a-valid-hex-cursor")
+		rec := record.NewRecordWithData(key, new(struct{ Version int }))
+		if err := f.db.RunReadwriteTransaction(f.ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Insert(txCtx, rec)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.service.Drain(f.ctx, "business-space", QueryActivityDrainRequest{Limit: 10}); !errors.Is(err, ErrQueryActivityConflict) {
+			t.Fatalf("expected ErrQueryActivityConflict, got %v", err)
+		}
+	})
+
+	// Corrupt pending record data (candidate.valid == false or pending.Validate() != nil)
+	t.Run("corrupt_pending_record", func(t *testing.T) {
+		f := newQueryActivityFixture(t)
+		validID := strings.Repeat("b", 64)
+		anchor, _ := models4datatug.NewQueryActivityPendingRecord("business-space", "drain-anchor")
+		collection := dal.NewCollectionRef(models4datatug.QueryActivityPendingCollection, "", anchor.Key().Parent())
+		key := record.NewKeyWithParentAndID(collection.Parent(), collection.Name(), validID)
+		// Insert unvalidated struct so it bypasses validation on insert, but fails pending.Validate() in Drain
+		rec := record.NewRecordWithData(key, new(struct{ Version int }))
+		if err := f.db.RunReadwriteTransaction(f.ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Insert(txCtx, rec)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := f.service.Drain(f.ctx, "business-space", QueryActivityDrainRequest{Limit: 10})
+		if err != nil {
+			t.Fatalf("unexpected drain error: %v", err)
+		}
+		if res.Failed != 1 || res.Scanned != 1 {
+			t.Fatalf("expected 1 failed scan, got %+v", res)
+		}
+	})
+
+	// Delivered pending with watermark advance error
+	t.Run("delivered_pending_watermark_error", func(t *testing.T) {
+		f := newQueryActivityFixture(t)
+		activityContext := f.issue("drain-actor-watermark", "drain-project-watermark")
+		rep, err := f.service.Report(f.ctx, "drain-actor-watermark", "business-space", QueryActivityReport{
+			ContextID: activityContext.ContextID, OperationID: "watermark-op", Kind: models4datatug.QueryActivityEdit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Directly mutate in DB: set DeliveryState to Delivered and delete checkpoint
+		rec, pending := models4datatug.NewQueryActivityPendingRecord("business-space", rep.ReceiptID)
+		if err := f.db.RunReadwriteTransaction(f.ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			if err := tx.Get(txCtx, rec); err != nil {
+				return err
+			}
+			pending.DeliveryState = models4datatug.QueryActivityPendingStateDelivered
+			pending.DeliveryProofDigest = strings.Repeat("a", 64)
+			pending.DeliveredAtUTC = f.now
+			if err := tx.Set(txCtx, rec); err != nil {
+				return err
+			}
+			checkpointRecord, _ := models4datatug.NewQueryActivityPeriodCheckpointRecord(pending.Period)
+			return tx.Delete(txCtx, checkpointRecord.Key())
+		}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := f.service.Drain(f.ctx, "business-space", QueryActivityDrainRequest{Limit: 10})
+		if err != nil {
+			t.Fatalf("unexpected drain error: %v", err)
+		}
+		if res.Failed != 1 || res.Scanned != 1 {
+			t.Fatalf("expected 1 failed scan, got %+v", res)
+		}
+	})
 }

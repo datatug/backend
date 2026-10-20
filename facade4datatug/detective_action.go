@@ -30,14 +30,11 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 	if request.Type == "run-check" || request.Type == "run-query-validators" {
 		return s.runAction(ctx, actor, request)
 	}
-	digest, err := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, request.Type, struct {
+	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, request.Type, struct {
 		IfMatch int64                   `json:"ifMatch"`
 		Action  detective.ActionRequest `json:"action"`
 	}{request.IfMatch, request.ActionRequest})
-	if err != nil {
-		return result, ErrDetectiveInvalid
-	}
-	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+	err := s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
 			return err
 		}
@@ -56,28 +53,20 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 			return ErrDetectiveUnavailable
 		}
 		var audit detective.AuditEvent
+		var err error
 		result, audit, err = s.applyActionInTransaction(txCtx, tx, actor, request, at)
 		if err != nil {
 			return detectorError(err)
 		}
 		audit.Project = request.Project
-		if audit.ID == "" {
-			audit.ID = request.OperationID
-		}
-		if audit.At.IsZero() {
-			audit.At = at
-		}
-		if audit.Actor == "" {
-			audit.Actor = actor
-		}
+		audit.ID = request.OperationID
+		audit.At = at
+		audit.Actor = actor
 		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, audit); err != nil {
 			return err
 		}
 		result.Receipt = request.OperationID
-		encoded, err := detectiveJSON(result)
-		if err != nil {
-			return err
-		}
+		encoded, _ := detectiveJSON(result)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}
 		return tx.Insert(txCtx, rr)
 	})

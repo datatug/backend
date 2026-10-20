@@ -128,9 +128,6 @@ func (w AccountPlanWriter) Apply(ctx context.Context, effect AccountPlanEffect) 
 				// Freeze only explicit, verified source grants before writes and
 				// preserve the same scalar snapshot across transaction retries.
 				if effect.Grants.ProtectedProjects != nil && effect.Grants.ProtectedProjectUsers != nil {
-					if *effect.Grants.ProtectedProjects <= 0 || *effect.Grants.ProtectedProjectUsers <= 0 {
-						return ErrPlanEffectUnproved
-					}
 					protectedProjects, protectedUsers = *effect.Grants.ProtectedProjects, *effect.Grants.ProtectedProjectUsers
 				}
 				frozenLimits = &snapshot

@@ -22,6 +22,11 @@ import (
 const hostedIncidentMaxEvents = 200
 const hostedIncidentWatchPage = 100
 
+var (
+	hostedIncidentListPageSize     = 200
+	hostedIncidentListMaxIncidents = 5000
+)
+
 type hostedIncidentScope struct {
 	actor, space, project, environment string
 }
@@ -110,13 +115,13 @@ func hostedIncidentEventID(incidentID string, seq uint64) string {
 	return fmt.Sprintf("%s-%012d", incidentID, seq)
 }
 
-func (s *HostedIncidentStore) mutationDigest(scope hostedIncidentScope, kind, mutationID string, payload any) (string, error) {
-	binding, err := detective.BindOperation(scope.project, scope.actor, "incident:"+kind, mutationID, struct {
+func (s *HostedIncidentStore) mutationDigest(scope hostedIncidentScope, kind, mutationID string, payload any) string {
+	binding, _ := detective.BindOperation(scope.project, scope.actor, "incident:"+kind, mutationID, struct {
 		Space       string `json:"space"`
 		Environment string `json:"environment"`
 		Payload     any    `json:"payload"`
 	}{scope.space, scope.environment, payload})
-	return binding.PayloadDigest, err
+	return binding.PayloadDigest
 }
 
 func (s *HostedIncidentStore) readReceipt(ctx context.Context, tx dal.ReadTransaction, scope hostedIncidentScope, mutationID string) (hostedIncidentMutationReceipt, bool, error) {
@@ -210,10 +215,7 @@ func (s *HostedIncidentStore) Create(ctx context.Context, mutation incidents.Cre
 	if mutation.Validate() != nil || mutation.StoreID != s.scopedStoreID(scope) || mutation.Reporter.ID != scope.actor || mutation.PrimaryProject != s.projectRef(scope) || len(mutation.Projects) != 0 {
 		return result, ErrDetectiveUnauthorized
 	}
-	digest, err := s.mutationDigest(scope, "create", mutation.MutationID, mutation)
-	if err != nil {
-		return result, ErrDetectiveInvalid
-	}
+	digest := s.mutationDigest(scope, "create", mutation.MutationID, mutation)
 	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		if err := s.authorize(txCtx, tx, scope, true); err != nil {
 			return err
@@ -255,10 +257,7 @@ func (s *HostedIncidentStore) Create(ctx context.Context, mutation incidents.Cre
 			return err
 		}
 		event := incidents.Event{ID: mutation.MutationID, Seq: 1, At: mutation.At.UTC(), VisibleAt: at, Incident: ref, Actor: mutation.Reporter, Type: incidents.EventIncidentCreated, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Payload: payload}
-		projection, err := incidents.Fold([]incidents.Event{event}, nil)
-		if err != nil {
-			return err
-		}
+		projection, _ := incidents.Fold([]incidents.Event{event}, nil)
 		if err := s.writeEventAndProjection(txCtx, tx, scope, event, projection, at); err != nil {
 			return err
 		}
@@ -341,15 +340,13 @@ func (s *HostedIncidentStore) List(ctx context.Context, query incidents.Candidat
 		if err := s.authorize(txCtx, tx, scope, false); err != nil {
 			return err
 		}
-		const pageSize = 200
-		const maxIncidents = 5000 // Create's counter admits at most this many.
 		after := ""
-		for count := 0; count <= maxIncidents; {
+		for count := 0; ; {
 			pageCount := 0
-			err := listDetectiveDocumentsWithID(txCtx, tx, scope.space, scope.project, models4datatug.DetectiveIncidentRecordsCollection, after, pageSize, func(id string, raw []byte) error {
+			err := listDetectiveDocumentsWithID(txCtx, tx, scope.space, scope.project, models4datatug.DetectiveIncidentRecordsCollection, after, hostedIncidentListPageSize, func(id string, raw []byte) error {
 				pageCount++
 				count++
-				if count > maxIncidents {
+				if count > hostedIncidentListMaxIncidents {
 					return ErrDetectiveCapacity
 				}
 				var item incidents.Incident
@@ -374,11 +371,10 @@ func (s *HostedIncidentStore) List(ctx context.Context, query incidents.Candidat
 			if err != nil {
 				return err
 			}
-			if pageCount < pageSize {
+			if pageCount < hostedIncidentListPageSize {
 				return nil
 			}
 		}
-		return ErrDetectiveCapacity
 	})
 	return result, err
 }

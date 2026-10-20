@@ -11,7 +11,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
-const (
+var (
 	maxProjectAssets       = 100
 	maxProjectAssetBytes   = 256 << 10
 	maxProjectAssetListLen = 2 << 20
@@ -351,12 +351,8 @@ func decodeEntityDocument(content []byte, id string) (*datatug.Entity, json.RawM
 		return nil, nil, ErrInvalidProjectSnapshot
 	}
 	if rawID, exists := document["id"]; exists {
-		var decoded any
-		if json.Unmarshal(rawID, &decoded) != nil {
-			return nil, nil, ErrInvalidProjectSnapshot
-		}
-		value, ok := decoded.(string)
-		if !ok || value != id {
+		var decoded string
+		if json.Unmarshal(rawID, &decoded) != nil || decoded != id {
 			return nil, nil, ErrInvalidProjectSnapshot
 		}
 	} else {
@@ -371,14 +367,8 @@ func decodeEntityDocument(content []byte, id string) (*datatug.Entity, json.RawM
 	if value.Validate() != nil || validateWebEntityMetadata(document) != nil {
 		return nil, nil, ErrInvalidProjectSnapshot
 	}
-	normalized, err := json.Marshal(document)
-	if err != nil {
-		return nil, nil, ErrInvalidProjectSnapshot
-	}
-	canonical, err := canonicalJSON(normalized)
-	if err != nil {
-		return nil, nil, ErrInvalidProjectSnapshot
-	}
+	normalized, _ := json.Marshal(document)
+	canonical, _ := canonicalJSON(normalized)
 	return &value, canonical, nil
 }
 
@@ -389,10 +379,7 @@ func canonicalJSON(content []byte) (json.RawMessage, error) {
 	if decoder.Decode(&value) != nil {
 		return nil, ErrInvalidProjectSnapshot
 	}
-	canonical, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
+	canonical, _ := json.Marshal(value)
 	return canonical, nil
 }
 

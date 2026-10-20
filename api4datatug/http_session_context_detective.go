@@ -105,6 +105,11 @@ func sessionOperationScope(q url.Values) (facade4datatug.SessionOperationScope, 
 	}
 	return scope, nil
 }
+
+var sessionDetectiveStatus = func(native *facade4datatug.HostedSessionDetectiveService, ctx context.Context, actor string, scope facade4datatug.SessionOperationScope, op string, reconcile bool) (facade4datatug.SessionDetectiveStatus, error) {
+	return native.Status(ctx, actor, scope, op, reconcile)
+}
+
 func sessionDetectiveHandler(options SessionContextRouteOptions, mode string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -156,7 +161,7 @@ func sessionDetectiveHandler(options SessionContextRouteOptions, mode string) ht
 				sessionDetectiveError(w, sessioncontext.ErrInvalid)
 				return
 			}
-			result, err = options.Native.Status(ctx, actor, scope, op, false)
+			result, err = sessionDetectiveStatus(options.Native, ctx, actor, scope, op, false)
 			if err != nil {
 				sessionDetectiveError(w, err)
 				return
@@ -169,7 +174,7 @@ func sessionDetectiveHandler(options SessionContextRouteOptions, mode string) ht
 				sessionDetectiveError(w, err)
 				return
 			}
-			result, err = options.Native.Status(ctx, actor, scope, request.OpID, true)
+			result, err = sessionDetectiveStatus(options.Native, ctx, actor, scope, request.OpID, true)
 			if err != nil {
 				sessionDetectiveError(w, err)
 				return

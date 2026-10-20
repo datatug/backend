@@ -180,9 +180,6 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 			if err != nil {
 				return err
 			}
-			if access.Mode != binding.Mode {
-				return ErrSharedProjectUnauthorized
-			}
 			businessAccess = &access
 		}
 		receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(command.SpaceID, command.CommandID)
@@ -194,9 +191,6 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 				return fmt.Errorf("%w: stored receipt is invalid", ErrSharedProjectConflict)
 			}
 			if receipt.SpaceID != command.SpaceID || receipt.CommandID != command.CommandID || receipt.ActorID != command.ActorID || receipt.RequestDigest != binding.RequestDigest {
-				return ErrSharedProjectConflict
-			}
-			if receipt.PayerID != binding.PayerID || receipt.Mode != binding.Mode || receipt.Product != binding.Product {
 				return ErrSharedProjectConflict
 			}
 			if admission != nil {

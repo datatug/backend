@@ -180,10 +180,7 @@ func TestHostedAIRunReplayRejectsRevokedPaidSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	query := queries[0]
 	save := sharedQuerySaveRequest(ref.ProjectID, "ai-paid-query")
 	save.Query = query
@@ -239,10 +236,7 @@ func TestHostedAIQueryDraftUsesOnlyCurrentAdmittedTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	refBody := HostedAIProjectRef{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID}
 	newDraft := func(selector string) detectiveai.Draft {
 		return detectiveai.Draft{Kind: detectiveai.KindQuery, Title: "New admitted invoice query", Query: &detectiveai.QueryDraft{ID: "detective/ai-invoices", Title: "New admitted invoice query", Type: "DTQL", Text: queries[0].Text, ConnectionID: selector}, Sources: []detectiveai.Provenance{{SourceID: "paste-1", Start: 0, End: 9, Quote: "invoice 7", Confidence: .9}}}

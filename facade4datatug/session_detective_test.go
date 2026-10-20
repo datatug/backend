@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -236,10 +237,7 @@ func pinHostedOperationWithoutClaim(t *testing.T, f hostedSessionFixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, err := sessionClientDigest(f.scope, "actor", f.request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	digest := sessionClientDigest(f.scope, "actor", f.request)
 	_, err = core.PinDetectiveInput(f.ctx, p, sessioncontext.PinDetectiveInputCommand{OpID: f.request.OpID, ClientRequestDigest: digest, SessionID: f.request.SessionID, InputSnapshotID: pin.Reference.InputSnapshotID, RunID: sessionRunID(f.scope, "actor", f.request.OpID), ExpectedVersion: f.request.ExpectedVersion, ExpectedContextSetID: f.request.ExpectedContextSetID, Scope: f.request.Scope, Attachments: f.request.Attachments, Pin: pin, Case: currentCase, NativeBinding: binding})
 	if err != nil {
 		t.Fatal(err)
@@ -913,7 +911,11 @@ func TestSessionNativeCaptureAndCheckpointFailuresNeverDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"missing-check", "empty-check", "wrong-environment", "wrong-storage", "read-case", "read-check", "read-query"} {
+	for _, kind := range []string{
+		"missing-check", "empty-check", "wrong-environment", "wrong-storage",
+		"read-case", "read-check", "read-query",
+		"read-access", "wrong-domain", "case-inactive",
+	} {
 		r := f.request
 		scope := f.scope
 		f.detective.project.db = f.db
@@ -932,6 +934,17 @@ func TestSessionNativeCaptureAndCheckpointFailuresNeverDispatch(t *testing.T) {
 			f.detective.project.db = detectivePersistenceFaultDB{DB: f.db, collection: models4datatug.DetectiveChecksCollection, err: errors.New("check unavailable")}
 		case "read-query":
 			f.detective.project.db = detectivePersistenceFaultDB{DB: f.db, collection: "queries", err: errors.New("query unavailable")}
+		case "read-access":
+			f.detective.project.db = detectivePersistenceFaultDB{DB: f.db, collection: models4datatug.DetectiveDemoCollection, err: errors.New("access unavailable")}
+		case "wrong-domain":
+			r.Scope.IdentityDomain = "foreign-domain"
+		case "case-inactive":
+			cRec, cDoc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, models4datatug.DetectiveCasesCollection, "case-inactive")
+			closedCase := detective.Case{ID: "case-inactive", Title: "Inactive", Status: "closed", Version: 1}
+			_ = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return writeDetectiveDocument(ctx, tx, cRec, cDoc, f.scope.SpaceID, f.scope.ProjectID, models4datatug.DetectiveCasesCollection, "case-inactive", 1, closedCase, sharedTestTime)
+			})
+			r.CaseID = "case-inactive"
 		}
 		if _, _, _, err := f.detective.captureSessionPin(f.ctx, "actor", scope, r, snapshot, repo.NativeNamespace()); err == nil {
 			t.Fatalf("invalid %s capture accepted", kind)
@@ -1020,4 +1033,322 @@ func TestSessionCaseDefaultsArePinnedWithoutInventedBagProvenance(t *testing.T) 
 		t.Fatal("redacted produced recovery queried source")
 	}
 
+}
+
+func TestSessionDetectiveNative_AdditionalCoverage(t *testing.T) {
+	f := newHostedSessionFixture(t)
+	_, err := f.bridge.Dispatch(f.ctx, "actor", f.scope, f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, accepted, err := f.bridge.resolveOperation(f.ctx, "actor", f.scope, f.request.OpID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, acceptance := models4datatug.NewDetectiveRunAcceptanceRecord(f.scope.SpaceID, f.scope.ProjectID, "actor", accepted.Identity.NativeOperationID)
+	if err := f.db.Get(f.ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+
+	action := HostedDetectiveAction{
+		SpaceID:       f.scope.SpaceID,
+		OperationID:   accepted.Identity.NativeOperationID,
+		ActionRequest: detective.ActionRequest{Project: f.scope.ProjectID},
+	}
+	validExec := &sessionNativeExecution{pin: *acceptance.SessionPin, fence: *acceptance.SessionFence}
+	action.sessionNative = validExec
+
+	// 1. Line 174: validateSessionProducedBudget error
+	badRun := detective.CheckRun{ID: strings.Repeat("x", maxSessionProducedRunBytes)}
+	if err := f.detective.persistSessionProduced(f.ctx, "actor", action, accepted.Identity.Digest, acceptance.Generation, badRun, nil); !errors.Is(err, ErrDetectiveCapacity) {
+		t.Fatalf("expected ErrDetectiveCapacity for oversized run, got %v", err)
+	}
+
+	// 2. Line 185: matchesAcceptance returns error
+	badFence := *acceptance.SessionFence
+	badFence.Generation = 9999
+	badPinExec := &sessionNativeExecution{pin: *acceptance.SessionPin, fence: badFence}
+	badAction := action
+	badAction.sessionNative = badPinExec
+	if err := f.detective.persistSessionProduced(f.ctx, "actor", badAction, accepted.Identity.Digest, acceptance.Generation, detective.CheckRun{ID: "run-1"}, nil); err == nil {
+		t.Fatal("expected error from matchesAcceptance")
+	}
+
+	// 3. Line 191: a.ProducedRun != "" returns nil
+	acceptance.Completed = false
+	acceptance.ProducedRun = "already-produced"
+	if err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, rec) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.detective.persistSessionProduced(f.ctx, "actor", action, accepted.Identity.Digest, acceptance.Generation, detective.CheckRun{ID: "run-1"}, nil); err != nil {
+		t.Fatalf("expected nil when ProducedRun already set, got %v", err)
+	}
+
+	// 4. Line 195: produced.Exists() returns ErrDetectiveConflict
+	acceptance.ProducedRun = ""
+	if err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, rec) }); err != nil {
+		t.Fatal(err)
+	}
+	setDoc := func(col, id string, payload []byte) {
+		_ = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			r, d := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, col, id)
+			now := time.Now().UTC()
+			var expiresAt time.Time
+			if col == models4datatug.DetectiveQuerySnapshotsCollection {
+				expiresAt = now.Add(24 * time.Hour)
+			}
+			*d = models4datatug.DetectiveDocument{
+				Version:   1,
+				SpaceID:   f.scope.SpaceID,
+				ProjectID: f.scope.ProjectID,
+				Kind:      col,
+				ID:        id,
+				Revision:  1,
+				Payload:   payload,
+				UpdatedAt: now,
+				ExpiresAt: expiresAt,
+			}
+			return tx.Set(ctx, r)
+		})
+	}
+	setDoc(models4datatug.DetectiveProducedRunsCollection, "run-existing", []byte(`{"id":"run-existing"}`))
+	if err := f.detective.persistSessionProduced(f.ctx, "actor", action, accepted.Identity.Digest, acceptance.Generation, detective.CheckRun{ID: "run-existing"}, nil); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict for existing produced run, got %v", err)
+	}
+
+	// 5. Line 206: r.Exists() for snapshot in snapshots
+	setDoc(models4datatug.DetectiveQuerySnapshotsCollection, "snap-existing", []byte(`{"id":"snap-existing"}`))
+	snap := hostedRunNodeSnapshot{id: "snap-existing", data: models4datatug.DetectiveQuerySnapshot{ActorID: "actor", SpaceID: f.scope.SpaceID, ProjectID: f.scope.ProjectID}}
+	if err := f.detective.persistSessionProduced(f.ctx, "actor", action, accepted.Identity.Digest, acceptance.Generation, detective.CheckRun{ID: "run-new"}, []hostedRunNodeSnapshot{snap}); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict for existing snapshot, got %v", err)
+	}
+
+	// 6. Line 212: writeDetectiveDocument error (fail 1st insert)
+	origDB := f.detective.project.db
+	f.detective.project.db = mockTxDB{DB: origDB, failNthInsert: 1}
+	snapNew := hostedRunNodeSnapshot{id: "snap-new", data: models4datatug.DetectiveQuerySnapshot{ActorID: "actor", SpaceID: f.scope.SpaceID, ProjectID: f.scope.ProjectID}}
+	if err := f.detective.persistSessionProduced(f.ctx, "actor", action, accepted.Identity.Digest, acceptance.Generation, detective.CheckRun{ID: "run-setfail"}, []hostedRunNodeSnapshot{snapNew}); err == nil {
+		t.Fatal("expected error on writeDetectiveDocument insert failure")
+	}
+
+	// 7. Line 216: writeDetectiveDocumentWithExpiry error (fail 2nd insert)
+	f.detective.project.db = mockTxDB{DB: origDB, failNthInsert: 2}
+	if err := f.detective.persistSessionProduced(f.ctx, "actor", action, accepted.Identity.Digest, acceptance.Generation, detective.CheckRun{ID: "run-setfail2"}, []hostedRunNodeSnapshot{snapNew}); err == nil {
+		t.Fatal("expected error on snapshot writeDetectiveDocumentWithExpiry insert failure")
+	}
+	f.detective.project.db = origDB
+
+	// 8. Line 260: lookupSessionNative with corrupted receipt response
+	acceptance.Completed = true
+	acceptance.ProducedRun = acceptance.RunID
+	if err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, rec) }); err != nil {
+		t.Fatal(err)
+	}
+	setDoc(models4datatug.DetectiveProducedRunsCollection, acceptance.RunID, []byte(fmt.Sprintf(`{"id":%q,"actor":"actor"}`, acceptance.RunID)))
+	recRecord, receiptPtr := models4datatug.NewDetectiveReceiptRecord(f.scope.SpaceID, f.scope.ProjectID, "actor", accepted.Identity.NativeOperationID)
+	*receiptPtr = models4datatug.DetectiveReceipt{
+		Version:       1,
+		SpaceID:       f.scope.SpaceID,
+		ProjectID:     f.scope.ProjectID,
+		ActorID:       "actor",
+		OperationID:   accepted.Identity.NativeOperationID,
+		Action:        "run-check",
+		RequestDigest: accepted.Identity.Digest,
+		CreatedAt:     time.Now().UTC(),
+		Response:      []byte(`invalid-json`),
+	}
+	_ = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, recRecord) })
+	if _, err := f.detective.lookupSessionNative(f.ctx, accepted.Identity); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict for corrupted receipt response, got %v", err)
+	}
+
+	// 9. Line 289: resumeSessionFinalization read acceptance error
+	f.bridge.options.Detective.project.db = mockTxDB{DB: origDB, getErr: errors.New("acceptance get err")}
+	if err := f.bridge.resumeSessionFinalization(f.ctx, "actor", f.scope, accepted.Identity); err == nil {
+		t.Fatal("expected error from resumeSessionFinalization on getErr")
+	}
+	f.bridge.options.Detective.project.db = origDB
+
+	// 10. Line 319: node.ActorID != actor in resumeSessionFinalization
+	acceptance.Completed = false
+	acceptance.ProducedRun = "run-mismatch"
+	acceptance.ProducedSnapshots = []string{"snap-actor-mismatch"}
+	acceptance.SessionPinRedacted = false
+	if err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, rec) }); err != nil {
+		t.Fatal(err)
+	}
+	setDoc(models4datatug.DetectiveProducedRunsCollection, "run-mismatch", []byte(`{"id":"run-mismatch","actor":"actor"}`))
+	mismatchSnap := models4datatug.DetectiveQuerySnapshot{ActorID: "wrong-actor", SpaceID: f.scope.SpaceID, ProjectID: f.scope.ProjectID}
+	rawMismatch, _ := json.Marshal(mismatchSnap)
+	setDoc(models4datatug.DetectiveQuerySnapshotsCollection, "snap-actor-mismatch", rawMismatch)
+	if err := f.bridge.resumeSessionFinalization(f.ctx, "actor", f.scope, accepted.Identity); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict for node.ActorID mismatch, got %v", err)
+	}
+}
+
+func TestSessionDetectiveCapture_WithValidators(t *testing.T) {
+	f := newHostedSessionFixture(t)
+	repo, _, _, _, err := f.bridge.owner(f.ctx, "actor", f.scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := f.core.GetSnapshot(f.ctx, f.principal, "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	// 1. Write published validator
+	valRecord, valDoc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, models4datatug.DetectiveValidatorsCollection, "pub-val-1")
+	val := detective.PublishedValidator{
+		ID:    "pub-val-1",
+		Title: "Pub Val",
+		Validator: detective.Validator{
+			ID:       "v1",
+			Scope:    "row",
+			Kind:     "non-null",
+			Severity: "error",
+			Field:    "invoice_total",
+		},
+	}
+
+	// 2. Write query validators
+	qvKey := queryDocumentID("detective/invoice-detail")
+	qvRecord, qvDoc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, models4datatug.DetectiveQueryValidatorsCollection, qvKey)
+	qv := detective.QueryValidators{
+		QueryID: "detective/invoice-detail",
+		Validators: []detective.Validator{
+			{ID: "qv1", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_total"},
+		},
+	}
+
+	// 3. Update existing validate-invoice check to reference the published validator
+	chkRecord, chkDoc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, models4datatug.DetectiveChecksCollection, "validate-invoice")
+	if err := f.db.Get(f.ctx, chkRecord); err != nil {
+		t.Fatal(err)
+	}
+	var chk detective.Check
+	if err := json.Unmarshal(chkDoc.Payload, &chk); err != nil {
+		t.Fatal(err)
+	}
+	chk.Steps[0].Validators = append(chk.Steps[0].Validators, detective.Validator{
+		ID:          "val-ref",
+		ValidatorID: "pub-val-1",
+	})
+	chk.Version++
+
+	if err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := writeDetectiveDocument(ctx, tx, valRecord, valDoc, f.scope.SpaceID, f.scope.ProjectID, models4datatug.DetectiveValidatorsCollection, "pub-val-1", 1, val, at); err != nil {
+			return err
+		}
+		if err := writeDetectiveDocument(ctx, tx, qvRecord, qvDoc, f.scope.SpaceID, f.scope.ProjectID, models4datatug.DetectiveQueryValidatorsCollection, qvKey, 1, qv, at); err != nil {
+			return err
+		}
+		return writeDetectiveDocument(ctx, tx, chkRecord, chkDoc, f.scope.SpaceID, f.scope.ProjectID, models4datatug.DetectiveChecksCollection, "validate-invoice", chk.Version, chk, at)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pin, _, _, err := f.detective.captureSessionPin(f.ctx, "actor", f.scope, f.request, snapshot, repo.NativeNamespace())
+	if err != nil {
+		t.Fatalf("captureSessionPin failed: %v", err)
+	}
+	if len(pin.Definition.PublishedValidators) == 0 || len(pin.Definition.QueryValidators) == 0 {
+		t.Fatalf("expected published and query validators, got %d and %d", len(pin.Definition.PublishedValidators), len(pin.Definition.QueryValidators))
+	}
+}
+
+func TestHostedSessionDetective_AdditionalCoverage(t *testing.T) {
+	f := newHostedSessionFixture(t)
+
+	// Line 220: owner.ResolveOperation returns unexpected error
+	badOpReq := f.request
+	badOpReq.OpID = "invalid op id with spaces"
+	if _, err := f.bridge.Dispatch(f.ctx, "actor", f.scope, badOpReq); err == nil {
+		t.Fatal("expected error on invalid op id")
+	}
+
+	// Line 235: service.PinDetectiveInput returns error on bad attachment entry id
+	badAttReq := f.request
+	badAttReq.OpID = "op-bad-att"
+	badAttReq.Attachments = append(badAttReq.Attachments, sessioncontext.EntryRef{EntryID: "invalid entry id with spaces", RevisionID: "rev"})
+	if _, err := f.bridge.Dispatch(f.ctx, "actor", f.scope, badAttReq); err == nil {
+		t.Fatal("expected error on invalid attachment entry id")
+	}
+
+	// Line 236: missing session in Dispatch
+	missingReq := f.request
+	missingReq.OpID = "op-missing-session"
+	missingReq.SessionID = "missing-session"
+	if _, err := f.bridge.Dispatch(f.ctx, "actor", f.scope, missingReq); !errors.Is(err, sessioncontext.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing session dispatch, got %v", err)
+	}
+
+	// Line 182: Reconcile returns ErrNotFound, falls back to ReadStatus
+	f2 := newHostedSessionFixture(t)
+	pinHostedOperationWithoutClaim(t, f2)
+	st, err := f2.bridge.Status(f2.ctx, "actor", f2.scope, f2.request.OpID, true)
+	if err != nil || st.Status.State != "accepted" {
+		t.Fatalf("expected status accepted on unclaimed pin, got %+v, err=%v", st, err)
+	}
+
+	// Line 178: resumeSessionFinalization returns ErrDetectiveConflict during Status(reconcile=true)
+	f4 := newHostedSessionFixture(t)
+	pinHostedOperationWithoutClaim(t, f4)
+	rAccept, acceptDoc := models4datatug.NewDetectiveRunAcceptanceRecord(f4.scope.SpaceID, f4.scope.ProjectID, "actor", sessionNativeOperationID(f4.scope, "actor", f4.request.OpID))
+	acceptDoc.Version = 1
+	acceptDoc.SpaceID = f4.scope.SpaceID
+	acceptDoc.ProjectID = f4.scope.ProjectID
+	acceptDoc.ActorID = "actor"
+	acceptDoc.OperationID = sessionNativeOperationID(f4.scope, "actor", f4.request.OpID)
+	acceptDoc.Completed = false
+	acceptDoc.ProducedRun = "some-run"
+	acceptDoc.SessionFence = nil
+	_ = f4.db.RunReadwriteTransaction(f4.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, rAccept)
+	})
+	if _, err := f4.bridge.Status(f4.ctx, "actor", f4.scope, f4.request.OpID, true); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict from resumeSessionFinalization, got %v", err)
+	}
+
+	// Line 194: deliverHandoff returns ErrDetectiveConflict during Status(reconcile=true)
+	f5 := newHostedSessionFixture(t)
+	repo5, _, owner5, p5, _ := f5.bridge.owner(f5.ctx, "actor", f5.scope)
+	pinHostedOperationWithoutClaim(t, f5)
+	acc5, _ := owner5.ResolveOperation(f5.ctx, p5, f5.request.OpID)
+	fence5, pinned5, _, _ := owner5.ClaimDispatchOnce(f5.ctx, p5, acc5.Identity)
+	exec5 := &sessionNativeExecution{repo: repo5, owner: owner5, principal: p5, fence: fence5, pin: pinned5}
+	if _, err := f5.detective.Action(f5.ctx, "actor", exec5.action()); err != nil {
+		t.Fatal(err)
+	}
+	r5, a5 := models4datatug.NewDetectiveRunAcceptanceRecord(f5.scope.SpaceID, f5.scope.ProjectID, "actor", sessionNativeOperationID(f5.scope, "actor", f5.request.OpID))
+	_ = f5.db.Get(f5.ctx, r5)
+	linkID := detectiveCaseRunLinkID(pinned5.Dispatch.CaseID, a5.RunID)
+	linkRec, _ := models4datatug.NewDetectiveDocumentRecord(f5.scope.SpaceID, f5.scope.ProjectID, models4datatug.DetectiveCaseRunLinksCollection, linkID)
+	_ = f5.db.RunReadwriteTransaction(f5.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(ctx, linkRec.Key())
+	})
+	if _, err := f5.bridge.Status(f5.ctx, "actor", f5.scope, f5.request.OpID, true); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict from deliverHandoff, got %v", err)
+	}
+
+	// Line 189: owner.Reconcile error when reconcile=true
+	f6 := newHostedSessionFixture(t)
+	repo6, _, owner6, p6, _ := f6.bridge.owner(f6.ctx, "actor", f6.scope)
+	pinHostedOperationWithoutClaim(t, f6)
+	acc6, _ := owner6.ResolveOperation(f6.ctx, p6, f6.request.OpID)
+	fence6, pinned6, _, _ := owner6.ClaimDispatchOnce(f6.ctx, p6, acc6.Identity)
+	exec6 := &sessionNativeExecution{repo: repo6, owner: owner6, principal: p6, fence: fence6, pin: pinned6}
+	if _, err := f6.detective.Action(f6.ctx, "actor", exec6.action()); err != nil {
+		t.Fatal(err)
+	}
+	r6, a6 := models4datatug.NewDetectiveRunAcceptanceRecord(f6.scope.SpaceID, f6.scope.ProjectID, "actor", sessionNativeOperationID(f6.scope, "actor", f6.request.OpID))
+	_ = f6.db.Get(f6.ctx, r6)
+	a6.RequestDigest = "corrupted-request-digest"
+	_ = f6.db.RunReadwriteTransaction(f6.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, r6)
+	})
+	if _, err := f6.bridge.Status(f6.ctx, "actor", f6.scope, f6.request.OpID, true); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("expected ErrDetectiveConflict from Reconcile, got %v", err)
+	}
 }

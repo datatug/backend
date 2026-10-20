@@ -1,5 +1,3 @@
-//go:build integration
-
 package googlecloudlogs4datatug
 
 import (
@@ -16,7 +14,7 @@ import (
 	logs "github.com/datatug/backend/personalcloudlogs4datatug"
 )
 
-var retryCallbackAbort = errors.New("abort first callback pass")
+var errRetryCallbackAbort = errors.New("abort first callback pass")
 
 type replaySavePendingDB struct {
 	dal.DB
@@ -30,9 +28,9 @@ func (d *replaySavePendingDB) RunReadwriteTransaction(ctx context.Context, worke
 		if err := worker(ctx, tx); err != nil {
 			return err
 		}
-		return retryCallbackAbort
+		return errRetryCallbackAbort
 	}, opts...)
-	if !errors.Is(err, retryCallbackAbort) {
+	if !errors.Is(err, errRetryCallbackAbort) {
 		return err
 	}
 	paused, err := d.registry.changeActivation(ctx, d.uid, d.epoch, true)
@@ -86,7 +84,7 @@ func TestActivationLifecycleInvalidInputsAndStorageFailures(t *testing.T) {
 		t.Fatalf("empty status UID error = %v", err)
 	}
 	const uid = "activation-fault-user"
-	if _, err = faultyRegistry(registry, "get", userCollection, 1).activationStatus(ctx, uid); !errors.Is(err, injected) {
+	if _, err = faultyRegistry(registry, "get", userCollection, 1).activationStatus(ctx, uid); !errors.Is(err, errInjected) {
 		t.Fatalf("status read error = %v", err)
 	}
 	if _, err = registry.changeActivation(ctx, "", 0, true); !errors.Is(err, logs.ErrInvalid) {
@@ -98,10 +96,10 @@ func TestActivationLifecycleInvalidInputsAndStorageFailures(t *testing.T) {
 	if _, err = registry.changeActivation(ctx, uid, maxActivationEpoch+1, true); !errors.Is(err, logs.ErrInvalid) {
 		t.Fatalf("oversized pause epoch error = %v", err)
 	}
-	if _, err = faultyRegistry(registry, "get", userCollection, 1).changeActivation(ctx, uid, 0, true); !errors.Is(err, injected) {
+	if _, err = faultyRegistry(registry, "get", userCollection, 1).changeActivation(ctx, uid, 0, true); !errors.Is(err, errInjected) {
 		t.Fatalf("pause read error = %v", err)
 	}
-	if _, err = faultyRegistry(registry, "set", userCollection, 1).changeActivation(ctx, uid, 0, true); !errors.Is(err, injected) {
+	if _, err = faultyRegistry(registry, "set", userCollection, 1).changeActivation(ctx, uid, 0, true); !errors.Is(err, errInjected) {
 		t.Fatalf("pause write error = %v", err)
 	}
 	status, err := lifecycle.Pause(ctx, uid, 0)
@@ -112,10 +110,10 @@ func TestActivationLifecycleInvalidInputsAndStorageFailures(t *testing.T) {
 	if err != nil || status.Epoch != 2 || status.Paused {
 		t.Fatalf("resume lifecycle = %+v, %v", status, err)
 	}
-	if _, err = faultyRegistry(registry, "get", userCollection, 1).changeActivation(ctx, uid, status.Epoch, true); !errors.Is(err, injected) {
+	if _, err = faultyRegistry(registry, "get", userCollection, 1).changeActivation(ctx, uid, status.Epoch, true); !errors.Is(err, errInjected) {
 		t.Fatalf("transition read error = %v", err)
 	}
-	if _, err = faultyRegistry(registry, "set", userCollection, 1).changeActivation(ctx, uid, status.Epoch, true); !errors.Is(err, injected) {
+	if _, err = faultyRegistry(registry, "set", userCollection, 1).changeActivation(ctx, uid, status.Epoch, true); !errors.Is(err, errInjected) {
 		t.Fatalf("transition write error = %v", err)
 	}
 	if got, err := lifecycle.Pause(ctx, uid, status.Epoch); err != nil || got.Epoch != 3 || !got.Paused {
@@ -145,17 +143,17 @@ func TestActivationAdmissionStorageFailures(t *testing.T) {
 	}
 	now := time.Now()
 	pending := logs.Pending{StateHash: serviceHash("activation-admission-pending"), UID: uid, FinishKeyHash: serviceHash("activation-admission-finish"), Verifier: "verifier", Nonce: "nonce", ExpiresAt: now.Add(time.Minute)}
-	if err := faultyRegistry(registry, "get", userCollection, 1).SavePending(ctx, pending); !errors.Is(err, injected) {
+	if err := faultyRegistry(registry, "get", userCollection, 1).SavePending(ctx, pending); !errors.Is(err, errInjected) {
 		t.Fatalf("pending admission read error = %v", err)
 	}
 	if err := registry.SavePending(ctx, pending); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := faultyRegistry(registry, "get", userCollection, 1).ConsumePending(ctx, pending.StateHash, now); !errors.Is(err, injected) {
+	if _, err := faultyRegistry(registry, "get", userCollection, 1).ConsumePending(ctx, pending.StateHash, now); !errors.Is(err, errInjected) {
 		t.Fatalf("pending consume admission read error = %v", err)
 	}
 	completion := testCompletion("activation-admission-completion", registryTestGrant("activation-admission-grant", uid, "activation-admission-subject"))
-	if err := faultyRegistry(registry, "get", userCollection, 1).SaveCompletion(ctx, completion); !errors.Is(err, injected) {
+	if err := faultyRegistry(registry, "get", userCollection, 1).SaveCompletion(ctx, completion); !errors.Is(err, errInjected) {
 		t.Fatalf("completion admission read error = %v", err)
 	}
 	if err := registry.SaveCompletion(ctx, completion); err != nil {
@@ -201,16 +199,16 @@ func TestActivationPurgeUnclaimedFailureBranches(t *testing.T) {
 			t.Errorf("invalid purge args %+v error = %v", tc, err)
 		}
 	}
-	if _, err := faultyRegistry(registry, "query", "", 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) {
+	if _, err := faultyRegistry(registry, "query", "", 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) {
 		t.Fatalf("pending query error = %v", err)
 	}
-	if _, err := faultyRegistry(registry, "get", userCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) {
+	if _, err := faultyRegistry(registry, "get", userCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) {
 		t.Fatalf("pending transaction user read error = %v", err)
 	}
-	if _, err := faultyRegistry(registry, "get", pendingCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) && !errors.Is(err, logs.ErrConflict) {
+	if _, err := faultyRegistry(registry, "get", pendingCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) && !errors.Is(err, logs.ErrConflict) {
 		t.Fatalf("pending transaction row read error = %v", err)
 	}
-	if _, err := faultyRegistry(registry, "delete", pendingCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) && !errors.Is(err, logs.ErrConflict) {
+	if _, err := faultyRegistry(registry, "delete", pendingCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) && !errors.Is(err, logs.ErrConflict) {
 		t.Fatalf("pending delete error = %v", err)
 	}
 	if _, err := registry.purgeUnclaimed(ctx, uid, status.Epoch-1, 10); !errors.Is(err, logs.ErrConflict) {
@@ -219,13 +217,13 @@ func TestActivationPurgeUnclaimedFailureBranches(t *testing.T) {
 	if _, err := registry.purgeUnclaimed(ctx, uid, status.Epoch, 1); err != nil {
 		t.Fatalf("purge pending before completion fault tests: %v", err)
 	}
-	if _, err := faultyRegistry(registry, "query", "", 2).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) {
+	if _, err := faultyRegistry(registry, "query", "", 2).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) {
 		t.Fatalf("completion query error = %v", err)
 	}
-	if _, err := faultyRegistry(registry, "get", completionCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) {
+	if _, err := faultyRegistry(registry, "get", completionCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) {
 		t.Fatalf("completion transaction row read error = %v", err)
 	}
-	if _, err := faultyRegistry(registry, "delete", completionCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) {
+	if _, err := faultyRegistry(registry, "delete", completionCollection, 1).purgeUnclaimed(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) {
 		t.Fatalf("completion delete error = %v", err)
 	}
 	if _, err := registry.purgeUnclaimed(ctx, uid, status.Epoch, 10); err != nil {
@@ -294,16 +292,16 @@ func TestActivationInventoryAndReconcileFailureBranches(t *testing.T) {
 	if _, _, err = registry.activationInventory(ctx, uid, status.Epoch-1); !errors.Is(err, logs.ErrConflict) {
 		t.Fatalf("stale inventory epoch error = %v", err)
 	}
-	if _, _, err = faultyRegistry(registry, "get", userCollection, 1).activationInventory(ctx, uid, status.Epoch); !errors.Is(err, injected) {
+	if _, _, err = faultyRegistry(registry, "get", userCollection, 1).activationInventory(ctx, uid, status.Epoch); !errors.Is(err, errInjected) {
 		t.Fatalf("inventory user read error = %v", err)
 	}
-	if _, _, err = faultyRegistry(registry, "get", grantCollection, 1).activationInventory(ctx, uid, status.Epoch); !errors.Is(err, injected) {
+	if _, _, err = faultyRegistry(registry, "get", grantCollection, 1).activationInventory(ctx, uid, status.Epoch); !errors.Is(err, errInjected) {
 		t.Fatalf("inventory grant read error = %v", err)
 	}
-	if _, _, err = faultyRegistry(registry, "query", "", 1).activationInventory(ctx, uid, status.Epoch); !errors.Is(err, injected) {
+	if _, _, err = faultyRegistry(registry, "query", "", 1).activationInventory(ctx, uid, status.Epoch); !errors.Is(err, errInjected) {
 		t.Fatalf("pending inventory query error = %v", err)
 	}
-	if _, _, err = faultyRegistry(registry, "query", "", 2).activationInventory(ctx, uid, status.Epoch); !errors.Is(err, injected) {
+	if _, _, err = faultyRegistry(registry, "query", "", 2).activationInventory(ctx, uid, status.Epoch); !errors.Is(err, errInjected) {
 		t.Fatalf("completion inventory query error = %v", err)
 	}
 	if _, err = lifecycle.Reconcile(ctx, "", status.Epoch, 1); !errors.Is(err, logs.ErrInvalid) {
@@ -320,12 +318,12 @@ func TestActivationInventoryAndReconcileFailureBranches(t *testing.T) {
 	}
 	faulty := *lifecycle
 	faulty.registry = faultyRegistry(registry, "get", userCollection, 1)
-	if _, err = faulty.Reconcile(ctx, uid, status.Epoch, 1); !errors.Is(err, injected) {
+	if _, err = faulty.Reconcile(ctx, uid, status.Epoch, 1); !errors.Is(err, errInjected) {
 		t.Fatalf("initial reconcile inventory error = %v", err)
 	}
 	faulty.registry = faultyRegistry(registry, "query", "", 3)
 	result, err := faulty.Reconcile(ctx, uid, status.Epoch, 1)
-	if !errors.Is(err, injected) || result.Status.Epoch != status.Epoch || !result.Status.Paused {
+	if !errors.Is(err, errInjected) || result.Status.Epoch != status.Epoch || !result.Status.Paused {
 		t.Fatalf("reconcile purge failure result = %+v, %v", result, err)
 	}
 	if result := lifecycle.currentResult(ctx, uid, status.Epoch-1); result.Status.Epoch != status.Epoch {
@@ -339,7 +337,7 @@ func TestActivationInventoryAndReconcileFailureBranches(t *testing.T) {
 	var providerCalls atomic.Int32
 	operations.revoker = RevokeFunc(func(context.Context, logs.Grant) (bool, error) {
 		providerCalls.Add(1)
-		return false, injected
+		return false, errInjected
 	})
 	result, err = lifecycle.Reconcile(ctx, uid, status.Epoch, 10)
 	if err != nil || !result.DurableReconciled || result.RevokingGrants != 0 {
@@ -357,7 +355,7 @@ func TestActivationInventoryAndReconcileFailureBranches(t *testing.T) {
 	}
 	operations.db = faultDB{DB: operations.db, rule: &faultRule{method: "get", collection: grantCollection, nth: 1}}
 	result, err = lifecycle.Reconcile(ctx, uid, status.Epoch, 10)
-	if (!errors.Is(err, logs.ErrConflict) && !errors.Is(err, injected)) || result.Status.Epoch != status.Epoch || result.RevokingGrants != 1 {
+	if (!errors.Is(err, logs.ErrConflict) && !errors.Is(err, errInjected)) || result.Status.Epoch != status.Epoch || result.RevokingGrants != 1 {
 		t.Fatalf("reconcile cleanup storage error result = %+v, %v", result, err)
 	}
 }
@@ -574,7 +572,7 @@ func TestActivationReconcileStopsAtBudgetAndSurfacesLateErrors(t *testing.T) {
 	faulted.db = faultDB{DB: registry.db, rule: &faultRule{method: "query", nth: 5}}
 	faultedLifecycle := *lifecycle
 	faultedLifecycle.registry = &faulted
-	if _, err := faultedLifecycle.Reconcile(ctx, uid, status.Epoch, 1); !errors.Is(err, injected) {
+	if _, err := faultedLifecycle.Reconcile(ctx, uid, status.Epoch, 1); !errors.Is(err, errInjected) {
 		t.Fatalf("second inventory query error = %v", err)
 	}
 
@@ -594,7 +592,7 @@ func TestActivationReconcileStopsAtBudgetAndSurfacesLateErrors(t *testing.T) {
 	postFailure.db = faultDB{DB: registry.db, rule: &faultRule{method: "query", nth: 7}}
 	postFailureLifecycle := *lifecycle
 	postFailureLifecycle.registry = &postFailure
-	if _, err := postFailureLifecycle.Reconcile(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) {
+	if _, err := postFailureLifecycle.Reconcile(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) {
 		t.Fatalf("final inventory query error = %v", err)
 	}
 
@@ -602,7 +600,7 @@ func TestActivationReconcileStopsAtBudgetAndSurfacesLateErrors(t *testing.T) {
 	finalStatusFailure.db = faultDB{DB: registry.db, rule: &faultRule{method: "get", collection: userCollection, nth: 4}}
 	finalStatusFailureLifecycle := *lifecycle
 	finalStatusFailureLifecycle.registry = &finalStatusFailure
-	if _, err := finalStatusFailureLifecycle.Reconcile(ctx, uid, status.Epoch, 10); !errors.Is(err, injected) {
+	if _, err := finalStatusFailureLifecycle.Reconcile(ctx, uid, status.Epoch, 10); !errors.Is(err, errInjected) {
 		t.Fatalf("final inventory status error = %v", err)
 	}
 }

@@ -119,11 +119,8 @@ func (s *DetectiveService) KnowledgeAction(ctx context.Context, actor string, re
 	if s == nil || request.Storage != models4datatug.FirestoreStoreID || detectiveScope(actor, request.SpaceID, request.Project) != nil || !detectiveID(request.OperationID) || request.IfMatch < 0 || !knowledgeActionShape(request) {
 		return response, ErrDetectiveInvalid
 	}
-	digest, err := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "knowledge:"+request.Type, request)
-	if err != nil {
-		return response, ErrDetectiveInvalid
-	}
-	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "knowledge:"+request.Type, request)
+	err := s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
 			return err
 		}
@@ -214,10 +211,7 @@ func (s *DetectiveService) KnowledgeAction(ctx context.Context, actor string, re
 		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, detective.AuditEvent{ID: request.OperationID, At: at, Actor: actor, Project: request.Project, Action: "knowledge:" + request.Type, CaseID: next.CaseID}); err != nil {
 			return err
 		}
-		encoded, err := detectiveJSON(response)
-		if err != nil {
-			return err
-		}
+		encoded, _ := detectiveJSON(response)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "knowledge:" + request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}
 		return tx.Insert(txCtx, rr)
 	})

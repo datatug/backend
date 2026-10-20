@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -168,5 +169,81 @@ func TestHostedSessionContextErrorConflictsAreMetadataOnly(t *testing.T) {
 		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), test.code) {
 			t.Fatalf("%v: %d %s", test.err, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestSharedSessionEnvironmentsAndDemo(t *testing.T) {
+	ctx := context.Background()
+	sel := SessionContextProject{Storage: "firestore", SpaceID: "s", ProjectID: "p"}
+
+	// 1. catalog error
+	catErr := errors.New("cat error")
+	_, err := sharedSessionEnvironments(ctx, nil, "actor", sel, func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error) {
+		return nil, catErr
+	})
+	if !errors.Is(err, catErr) {
+		t.Fatalf("expected cat error, got %v", err)
+	}
+
+	// 2. catalog returns environments
+	envs, err := sharedSessionEnvironments(ctx, nil, "actor", sel, func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error) {
+		return []SessionContextEnvironment{{EnvironmentID: "e1"}}, nil
+	})
+	if err != nil || len(envs) != 1 {
+		t.Fatalf("expected 1 env, got %v %v", envs, err)
+	}
+
+	// 3. catalog returns empty -> calls privateDemoSessionEnvironments with shared==nil -> error
+	_, err = sharedSessionEnvironments(ctx, nil, "actor", sel, func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error) {
+		return nil, nil
+	})
+	if err == nil {
+		t.Fatal("expected error with shared==nil")
+	}
+
+	// 4. admittedDemoSessionEnvironments directly
+	demoEnvs := admittedDemoSessionEnvironments(sel, []string{"demo"})
+	if len(demoEnvs) != 1 || demoEnvs[0].EnvironmentID != "demo" {
+		t.Fatalf("unexpected demoEnvs: %+v", demoEnvs)
+	}
+
+	// 5. demoSessionEnvironments returns empty -> nil, nil
+	oldDemo := demoSessionEnvironments
+	t.Cleanup(func() { demoSessionEnvironments = oldDemo })
+	demoSessionEnvironments = func(context.Context, *facade4datatug.SharedProjectService, string, string, string) ([]string, error) {
+		return []string{}, nil
+	}
+	emptyEnvs, err := privateDemoSessionEnvironments(ctx, nil, "actor", sel)
+	if err != nil || len(emptyEnvs) != 0 {
+		t.Fatalf("expected empty envs, got %v %v", emptyEnvs, err)
+	}
+
+	// 6. demoSessionEnvironments returns demo env, catalog succeeds
+	demoSessionEnvironments = func(context.Context, *facade4datatug.SharedProjectService, string, string, string) ([]string, error) {
+		return []string{"demo"}, nil
+	}
+	realEnvs, err := privateDemoSessionEnvironments(ctx, nil, "actor", sel)
+	if err != nil || len(realEnvs) < 1 {
+		t.Fatalf("expected real environments, got %v %v", realEnvs, err)
+	}
+
+	// 7. sharedPublicConnectionCatalog returns error -> sessioncontext.ErrUnavailable
+	oldCat := sharedPublicConnectionCatalog
+	t.Cleanup(func() { sharedPublicConnectionCatalog = oldCat })
+	sharedPublicConnectionCatalog = func() ([]byte, error) {
+		return nil, errors.New("cat fail")
+	}
+	_, err = privateDemoSessionEnvironments(ctx, nil, "actor", sel)
+	if !errors.Is(err, sessioncontext.ErrUnavailable) {
+		t.Fatalf("expected ErrUnavailable on cat fail, got %v", err)
+	}
+
+	// 8. sharedPublicConnectionCatalog returns invalid json
+	sharedPublicConnectionCatalog = func() ([]byte, error) {
+		return []byte("bad json"), nil
+	}
+	_, err = privateDemoSessionEnvironments(ctx, nil, "actor", sel)
+	if !errors.Is(err, sessioncontext.ErrUnavailable) {
+		t.Fatalf("expected ErrUnavailable on bad catalog, got %v", err)
 	}
 }

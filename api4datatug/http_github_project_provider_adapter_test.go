@@ -204,3 +204,68 @@ func TestGitHubProjectCreateStatusUnavailableAndInvalid(t *testing.T) {
 		}
 	})
 }
+
+func TestGitHubProjectRouteOptions_ServiceAndQueryRepositoryOverride(t *testing.T) {
+	srv := &routeService{}
+	opts := GitHubProjectRouteOptions{serviceOverride: srv}
+	if opts.service() != srv {
+		t.Fatal("expected serviceOverride")
+	}
+
+	realSrv := &facade4datatug.SharedProjectService{}
+	optsWithService := GitHubProjectRouteOptions{Service: realSrv}
+	if optsWithService.service() != realSrv {
+		t.Fatal("expected Service")
+	}
+
+	called := false
+	overrideOpts := GitHubProjectRouteOptions{
+		queryRepositoryOverride: func(ctx context.Context, uid string, id int64, owner, name string) (facade4datatug.GitHubQueryRepository, error) {
+			called = true
+			return nil, errors.New("override called")
+		},
+	}
+	_, err := overrideOpts.queryRepository(context.Background(), "u1", 1, "o", "n")
+	if !called || err == nil {
+		t.Fatalf("expected queryRepositoryOverride called, got called=%v err=%v", called, err)
+	}
+
+	// Provider set directly on options
+	optsWithProvider := GitHubProjectRouteOptions{Provider: &githubauth4datatug.Provider{}}
+	if optsWithProvider.provider() == nil {
+		t.Fatal("expected adapter with Provider")
+	}
+}
+
+func TestHttpPostCreateProjectByStore(t *testing.T) {
+	old := verifyAuthenticatedRequest
+	t.Cleanup(func() { verifyAuthenticatedRequest = old })
+	verifyAuthenticatedRequest = func(_ http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+		return githubTestUserContext(r), nil
+	}
+
+	oldDecode := verifyAuthenticatedRequestAndDecodeBody
+	t.Cleanup(func() { verifyAuthenticatedRequestAndDecodeBody = oldDecode })
+	verifyAuthenticatedRequestAndDecodeBody = func(w http.ResponseWriter, r *http.Request, _ verify.RequestOptions, req facade.Request) (facade.ContextWithUser, error) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return nil, errors.New("bad request")
+	}
+
+	handler := httpPostCreateProjectByStore(nil, GitHubProjectRouteOptions{})
+
+	// store=github.com
+	reqGH := httptest.NewRequest(http.MethodPost, "/v0/datatug/projects/create_project?store=github.com", strings.NewReader(`{}`))
+	recGH := httptest.NewRecorder()
+	handler(recGH, reqGH)
+	if recGH.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 from githubHandler, got %d", recGH.Code)
+	}
+
+	// store=firestore (default)
+	reqCloud := httptest.NewRequest(http.MethodPost, "/v0/datatug/projects/create_project", strings.NewReader(`invalid json`))
+	recCloud := httptest.NewRecorder()
+	handler(recCloud, reqCloud)
+	if recCloud.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 from cloudHandler, got %d", recCloud.Code)
+	}
+}

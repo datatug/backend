@@ -113,6 +113,37 @@ func TestDetectiveDemoActivationNeedsNoPaidSettingsAndPreservesReplay(t *testing
 	if _, err := service.CreateOrResumeDemo(facade.NewContextWithUserID(context.Background(), "other"), "actor", DetectiveDemoProjectRequest{OperationID: "other"}); !errors.Is(err, ErrDetectiveUnauthorized) {
 		t.Fatalf("cross actor admission: %v", err)
 	}
+
+	// Test new operation ID when project exists (line 100)
+	otherOpReq := DetectiveDemoProjectRequest{OperationID: "second-op"}
+	resumed, err := service.CreateOrResumeDemo(ctx, "actor", otherOpReq)
+	if err != nil || resumed != ref {
+		t.Fatalf("resumed demo: %+v %v", resumed, err)
+	}
+
+	// Deactivate contact to trigger readDemoProjectAccess failure on replay (line 94)
+	err = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewProjectContactLinkageRecord(contactFixtureRef("space", "owner-contact"))
+		var val projectContactFixture
+		rec := record.NewRecordWithData(r.Key(), &val)
+		if err := tx.Get(ctx, rec); err != nil {
+			return err
+		}
+		val.Active = false
+		return tx.Set(ctx, rec)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateOrResumeDemo(ctx, "actor", request); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("expected ErrDetectiveUnauthorized on replay with inactive contact, got %v", err)
+	}
+
+	// Deactivate contact to trigger readDemoProjectAccess failure on projectRecord.Exists() with new operation ID (line 105)
+	thirdOpReq := DetectiveDemoProjectRequest{OperationID: "third-op"}
+	if _, err := service.CreateOrResumeDemo(ctx, "actor", thirdOpReq); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("expected ErrDetectiveUnauthorized on project exists with inactive contact, got %v", err)
+	}
 }
 
 func TestDetectiveDemoDeniedActivationRollsBackProjectAndCapability(t *testing.T) {
@@ -147,5 +178,28 @@ func TestDetectiveDemoContactAndActivationDenialsRollback(t *testing.T) {
 			}
 			assertDataTugNotActivated(t, db)
 		})
+	}
+}
+
+type failingApplyPreparedActivation struct{}
+
+func (failingApplyPreparedActivation) Apply(_ context.Context, _ dal.ReadwriteTransaction) error {
+	return errors.New("apply fail")
+}
+
+type failingApplyActivator struct{}
+
+func (failingApplyActivator) PlanPersonalCapabilityActivationInTransaction(_ facade.ContextWithUser, _ dal.ReadwriteTransaction, _ contract4spaceus.ReserveCapabilityRequest, _ time.Time) (contract4spaceus.PreparedRoleCapabilityActivation, error) {
+	return failingApplyPreparedActivation{}, nil
+}
+
+func TestDetectiveDemoActivationApplyError(t *testing.T) {
+	_, service := demoActivationFixture(t, demoPersonalOwner{}, true)
+	if err := service.ConfigureDemoWithActivation(detectiveDemoSpace{id: "space"}, demoPersonalOwner{}, DetectivePersonalActivationOptions{Activator: failingApplyActivator{}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := facade.NewContextWithUserID(context.Background(), "actor")
+	if _, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "apply-err-demo"}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("expected ErrDetectiveUnauthorized on Apply error, got %v", err)
 	}
 }
