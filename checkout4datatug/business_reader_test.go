@@ -188,7 +188,11 @@ func TestBusinessCurrentSubscriptionReaderReadsLikeTheCheckoutHostReader(t *test
 	if !errors.Is(want, subscriptions.ErrCurrentSpaceServiceUnavailable) {
 		t.Fatalf("checkout host reader on an empty database: %v", want)
 	}
-	if got := read(reader, scope); !errors.Is(got, want) {
+	got := read(reader, scope)
+	var gotEvidence, wantEvidence *subscriptions.CurrentSpaceEvidenceError
+	if !errors.Is(got, subscriptions.ErrCurrentSpaceServiceUnavailable) ||
+		!errors.As(got, &gotEvidence) || !errors.As(want, &wantEvidence) ||
+		gotEvidence.Stage != wantEvidence.Stage || gotEvidence.Reason != wantEvidence.Reason {
 		t.Fatalf("secret-key-only reader answered %v, the checkout host reader %v", got, want)
 	}
 	// A scope of another mode is never answered by this reader.

@@ -146,6 +146,31 @@ func githubProjectSafeCause(err error) githubProjectCause {
 		if e.Status >= 100 && e.Status <= 599 {
 			c.HTTPStatus = e.Status
 		}
+	case *contract4paymentus.CurrentSpaceEvidenceError:
+		// Concrete provider metadata is diagnostic-only; never trust arbitrary
+		// enum text or call Error to obtain a diagnostic label.
+		c.Stage, c.Reason = "unclassified", "redacted"
+		switch e.Stage {
+		case "current_read", "legacy_refresh":
+			c.Stage = string(e.Stage)
+		}
+		switch e.Reason {
+		case "configuration", "clock", "namespace", "owner", "first_proof", "first_source", "first_ticket", "proof", "resolution", "epochs", "source", "ticket", "pending", "refresh_fact", "freshness", "test_clock", "capture", "provider", "normalization", "write", "conflict":
+			c.Reason = string(e.Reason)
+		}
+	case *contract4paymentus.CurrentEvidenceReadError:
+		c.Stage, c.Reason = "unclassified", "redacted"
+		switch e.Stage {
+		case "request", "account", "subscription", "customer", "test_clock", "price", "invoices", "payment", "charge", "associations", "refunds", "disputes":
+			c.Stage = string(e.Stage)
+		}
+		switch e.Reason {
+		case "shape", "read", "request", "transport", "http_status", "decode":
+			c.Reason = string(e.Reason)
+		}
+		if e.HTTPStatus >= 100 && e.HTTPStatus <= 599 {
+			c.HTTPStatus = e.HTTPStatus
+		}
 	case *url.Error:
 		switch strings.ToLower(e.Op) {
 		case "get", "post", "put", "patch", "delete", "head":
