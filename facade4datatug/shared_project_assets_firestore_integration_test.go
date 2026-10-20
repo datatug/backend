@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record/update"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/datatug/datatug-core/pkg/storage/dalgostore"
@@ -19,10 +21,15 @@ import (
 // emulator. This test does not launch a process or claim production admission.
 func TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering(t *testing.T) {
 	_, _, _, ctx, s, ref := detectiveAIFirestoreFixture(t)
+	assetAssert.NoError(t, s.ConfigureBuiltinDemoAndPaidEnvironments(paidEnvironmentFixture{}))
 	request := func(id string) dto.SaveBoardRequest {
 		b := datatug.Board{}
 		b.ID = id
 		b.Title = "Capacity board"
+		if id == "seed-000" {
+			q := embeddedDemoQueries()[0]
+			b.Rows = datatug.BoardRows{{Cards: datatug.BoardCards{{ID: "saved-demo-query", Widget: &datatug.BoardWidget{Name: "SQL", Data: &datatug.SQLWidgetDef{SQL: datatug.SQLWidgetSettings{QueryID: q.FolderPath + "/" + q.ID}}}}}}}
+		}
 		return dto.SaveBoardRequest{AssetWriteCondition: dto.AssetWriteCondition{ProjectRef: dto.ProjectRef{StoreID: "firestore", ProjectID: ref.ProjectID}, Environment: "demo", OperationID: "save-" + id, IfNoneMatch: true}, Board: b}
 	}
 	for i := 0; i < dalgostore.MaxProjectAssets-1; i++ {
@@ -30,6 +37,11 @@ func TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	detail, err := s.ReadProjectBoard(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo", "seed-000")
+	assetAssert.NoError(t, err)
+	replay, err := s.SaveProjectBoard(ctx, "actor", ref.SpaceID, request("seed-000"))
+	assetAssert.NoError(t, err)
+	assetAssert.Equal(t, detail.Revision, replay.Revision)
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	var wg sync.WaitGroup
@@ -85,4 +97,15 @@ func TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering(t *testing.T) {
 	if err != nil || saved.Board.Title != "Capacity board" {
 		t.Fatalf("read-order failure did not rollback: %+v %v", saved, err)
 	}
+	contact, _ := models4datatug.NewProjectContactLinkageRecord(contactFixtureRef(ref.SpaceID, "owner-contact"))
+	assetAssert.NoError(t, s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, contact.Key(), []update.Update{update.ByFieldName("active", false)})
+	}))
+	_, err = s.ReadProjectBoard(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo", "seed-000")
+	assetAssert.Error(t, err)
+	_, err = s.ListProjectBoards(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo")
+	assetAssert.Error(t, err)
+	_, err = s.SaveProjectBoard(ctx, "actor", ref.SpaceID, request("seed-000"))
+	assetAssert.Error(t, err)
+
 }

@@ -198,10 +198,20 @@ func assetBindingValue(value any, p datatug.ParameterDef) bool {
 }
 
 // Demo execution has an executor-owned allowlist, so its permissive legacy
-// source helper cannot authorize persisted board references. The host must
-// supply an explicit current project/environment binding for asset metadata.
+// source helper cannot authorize persisted board references. The host selects
+// either actor-proven built-in composition or current environment bindings;
+// a paid provider's failure never grants the built-in route.
 func (s *DetectiveService) admitAssetQuerySource(ctx context.Context, tx dal.ReadTransaction, space, project, environment string, body []byte, access sharedProjectQueryAccess) error {
 	if !access.Demo {
+		return admittedHostedQuerySource(access, environment, body)
+	}
+	if access.builtinDemoCatalogue {
+		var query datatug.QueryDefWithFolderPath
+		if environment != "demo" || access.TemplateCommit != template4datatug.DemoProjectCommit || json.Unmarshal(body, &query) != nil || query.Type != datatug.QueryTypeDTQL || query.ConnectionID != "" {
+			return ErrDetectiveUnauthorized
+		}
+		access.Demo = false
+		access.EnvironmentSources = map[string][]HostedProjectSourceBinding{"demo": immutableDemoAssetSources()}
 		return admittedHostedQuerySource(access, environment, body)
 	}
 	if s.paidEnvironments == nil {

@@ -53,6 +53,10 @@ Given concurrent creates/updates and retried operations, when conditions or payl
 
 Given unknown nested SQL/chart/tab fields, inline SQL/results, invalid query bindings, malformed IDs, unsupported storage, oversized bodies/lists or101assets, when read/saved, then they fail explicitly without truncating or executing queries. Signed-out/foreign users cannot read or write.
 
+### AC: explicit-demo-paid-composition
+
+Given the host configures ConfigureBuiltinDemoAndPaidEnvironments with its paid provider, when a caller uses the built-in Demo, then only current readDemoProjectAccess proof in the serving transaction plus the exact built-in template pin grants the immutable demo catalogue for environment demo. Foreign/revoked actors, wrong scope/environment/linkage/template and unknown shipping aliases refuse. Paid requests still delegate to the configured provider; its failures/denials never select Demo. ConfigurePaidEnvironments retains strict provider behavior. Real save/detail/list/replay and conditional-read revocation tests must use this intended composition.
+
 ## Review
 
 [review r1 shipping-flow-integration assets] Independent Sol design review found blockers0 majors1. Accepted and fixed in this contract: current referenced query/source/environment rights must be recursively revalidated on every board detail/list read before ETag/304, save and receipt replay. AC:current-reference-rights requires the full savedboard-to-revocation denial sequence; no findings declined.
@@ -60,6 +64,8 @@ Given unknown nested SQL/chart/tab fields, inline SQL/results, invalid query bin
 Early implementation review accepted and fixed the receipt precision major: strict UseNumber decoding preserves9007199254740993 through save/replay with the same canonical revision. Nested SQL admission uses a method-free strict wire to avoid permissive legacy custom decoders. Real transaction rollback and no-read-after-write regressions cover both assets and receipts. A focused tagged Firestore consumer regression requires one successful different-ID create at99assets, one explicit capacity refusal,100persisted assets, and transactional query refusal after the first write; the actual Backend consumer passed that focused test under race detection against the real Firestore adapter and parent-owned isolated emulator on2026-10-20. Broader exact-head CI and deployed UI acceptance remain separate gates.
 
 Independent exact-head implementation review accepted and fixed the recursive WidgetBase parameter major: SQL/chart/tabs common parameter definitions now receive the same closed policy as board parameters before any query or receipt admission. The permanent paid shared-project Firestore CI selector includes the concurrent-capacity/read-order consumer regression.
+
+Independent composition review accepted and fixed the Cloud wiring gap: an actorless paid-provider wrapper cannot infer Demo authority from owner records or project prefixes. The service owns the positive, private actor-proven route; Cloud only selects the exported composition method.
 
 ## Open Questions
 

@@ -61,13 +61,14 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 }
 
 type sharedProjectQueryAccess struct {
-	Admission          *models4datatug.ProjectAdmission
-	Demo               bool
-	TemplateCommit     string
-	Environments       []string
-	EnvironmentSources map[string][]HostedProjectSourceBinding
-	CanRun             bool
-	CanSave            bool
+	builtinDemoCatalogue bool
+	Admission            *models4datatug.ProjectAdmission
+	Demo                 bool
+	TemplateCommit       string
+	Environments         []string
+	EnvironmentSources   map[string][]HostedProjectSourceBinding
+	CanRun               bool
+	CanSave              bool
 }
 
 // ReadSharedProjectQuery authorizes the current assigned project contact in
