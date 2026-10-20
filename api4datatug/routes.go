@@ -35,6 +35,7 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 type RouteOptions struct {
 	Plan                 PlanRouteOptions
 	SharedProjects       SharedProjectRouteOptions
+	SharedProjectAssets  SharedProjectAssetRouteOptions
 	SharedProjectQueries SharedProjectQueryRouteOptions
 	Detective            DetectiveRouteOptions
 	QueryActivity        QueryActivityRouteOptions
@@ -58,14 +59,16 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/projects/branches", httpGetGitHubProjectBranches(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/capabilities", httpGetProjectCapabilities(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/projects/project_summary", httpGetProjectSummary(options.GitHubProjects, options.SharedProjectQueries))
-	handle(http.MethodGet, "/v0/datatug/boards/all_boards", httpGetGitHubAllBoards(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/boards/board", httpGetGitHubBoard(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/entities/all_entities", httpGetGitHubAllEntities(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/entities/entity", httpGetGitHubEntity(options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/boards/all_boards", sharedAssetRead(options.SharedProjectAssets, "board", true, httpGetGitHubAllBoards(options.GitHubProjects)))
+	handle(http.MethodGet, "/v0/datatug/boards/board", sharedAssetRead(options.SharedProjectAssets, "board", false, httpGetGitHubBoard(options.GitHubProjects)))
+	handle(http.MethodGet, "/v0/datatug/entities/all_entities", sharedAssetRead(options.SharedProjectAssets, "entity", true, httpGetGitHubAllEntities(options.GitHubProjects)))
+	handle(http.MethodGet, "/v0/datatug/entities/entity", sharedAssetRead(options.SharedProjectAssets, "entity", false, httpGetGitHubEntity(options.GitHubProjects)))
 	handle(http.MethodGet, "/v0/datatug/environments/all_environments", httpGetGitHubAllEnvironments(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/connection_catalog", httpGetProjectConnectionCatalog(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/queries/all_queries", httpGetProjectAllQueries(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/queries/query_revision", httpGetProjectQueryRevision(options.GitHubProjects, options.SharedProjectQueries))
+	handle(http.MethodPost, "/v0/datatug/boards/save_board", httpPostSharedProjectAsset(options.SharedProjectAssets, "board"))
+	handle(http.MethodPost, "/v0/datatug/entities/save_entity", httpPostSharedProjectAsset(options.SharedProjectAssets, "entity"))
 	handle(http.MethodPost, "/v0/datatug/queries/save_query", httpPostSaveQuery(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodPost, "/v0/datatug/queries/run_query", httpPostHostedQueryRun(options.Detective))
 	handle(http.MethodGet, "/v0/datatug/detective/state", httpGetDetectiveState(options.Detective))

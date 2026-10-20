@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/backend/template4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
@@ -55,17 +55,18 @@ type HostedDetectiveResponse struct {
 }
 
 type DetectiveService struct {
-	project          *SharedProjectService
-	now              func() time.Time
-	newProposalID    func() (string, error)
-	execute          HostedDetectiveQueryExecutor
-	demoSpace        DemoPersonalSpaceProvisioner
-	demoAuthority    SharedProjectCreateAuthority
-	demoOwner        PersonalPlanOwnerPort
-	demoActivation   *detectivePersonalActivation
-	incidentStore    incidents.APIStore
-	incidentStoreID  string
-	paidEnvironments HostedProjectEnvironmentProvider
+	project                 *SharedProjectService
+	now                     func() time.Time
+	newProposalID           func() (string, error)
+	execute                 HostedDetectiveQueryExecutor
+	demoSpace               DemoPersonalSpaceProvisioner
+	demoAuthority           SharedProjectCreateAuthority
+	demoOwner               PersonalPlanOwnerPort
+	demoActivation          *detectivePersonalActivation
+	incidentStore           incidents.APIStore
+	incidentStoreID         string
+	paidEnvironments        HostedProjectEnvironmentProvider
+	builtinDemoEnvironments bool
 }
 
 // The owning host supplies admitted logical environments and physical source
@@ -94,6 +95,19 @@ func (s *DetectiveService) ConfigurePaidEnvironments(provider HostedProjectEnvir
 		return ErrDetectiveUnavailable
 	}
 	s.paidEnvironments = provider
+	s.builtinDemoEnvironments = false
+	return nil
+}
+
+// ConfigureBuiltinDemoAndPaidEnvironments explicitly composes the actor-proven
+// immutable Demo catalogue with the host's paid environment provider. It must
+// be called during service construction. Provider failure never selects Demo;
+// only readDemoProjectAccess in the serving transaction can grant that route.
+func (s *DetectiveService) ConfigureBuiltinDemoAndPaidEnvironments(paid HostedProjectEnvironmentProvider) error {
+	if err := s.ConfigurePaidEnvironments(paid); err != nil {
+		return err
+	}
+	s.builtinDemoEnvironments = true
 	return nil
 }
 
@@ -191,8 +205,19 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 		return zero, err
 	}
 	access, found, err := s.project.readDemoProjectAccess(ctx, tx, actor, space, project, write)
-	if err != nil || found {
+	if err != nil {
 		return access, err
+	}
+	if found {
+		if s.builtinDemoEnvironments {
+			if !access.Demo || access.TemplateCommit != template4datatug.DemoProjectCommit {
+				return zero, ErrDetectiveUnauthorized
+			}
+			// This marker is private and is issued only after current actor,
+			// linkage and rights checks above, in this caller's transaction.
+			access.builtinDemoCatalogue = true
+		}
+		return access, nil
 	}
 	access, err = s.project.readSharedProjectQueryAccess(ctx, tx, actor, space, project, write)
 	if errors.Is(err, ErrSharedProjectUnauthorized) {
@@ -219,13 +244,8 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 			if _, duplicated := access.EnvironmentSources[binding.Name]; duplicated {
 				return zero, ErrDetectiveUnavailable
 			}
-			seen := make(map[HostedProjectSourceBinding]bool, len(binding.Sources))
-			for _, source := range binding.Sources {
-				origin, parseErr := url.Parse(source.Origin)
-				if parseErr != nil || origin.Scheme != "https" || origin.Host == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || source.Database == "" || source.Collection == "" || seen[source] {
-					return zero, ErrDetectiveUnavailable
-				}
-				seen[source] = true
+			if err := validateHostedSourceBindings(binding.Sources); err != nil {
+				return zero, err
 			}
 			access.Environments = append(access.Environments, binding.Name)
 			access.EnvironmentSources[binding.Name] = append([]HostedProjectSourceBinding(nil), binding.Sources...)
