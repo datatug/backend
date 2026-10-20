@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -219,13 +218,8 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 			if _, duplicated := access.EnvironmentSources[binding.Name]; duplicated {
 				return zero, ErrDetectiveUnavailable
 			}
-			seen := make(map[HostedProjectSourceBinding]bool, len(binding.Sources))
-			for _, source := range binding.Sources {
-				origin, parseErr := url.Parse(source.Origin)
-				if parseErr != nil || origin.Scheme != "https" || origin.Host == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || source.Database == "" || source.Collection == "" || seen[source] {
-					return zero, ErrDetectiveUnavailable
-				}
-				seen[source] = true
+			if err := validateHostedSourceBindings(binding.Sources); err != nil {
+				return zero, err
 			}
 			access.Environments = append(access.Environments, binding.Name)
 			access.EnvironmentSources[binding.Name] = append([]HostedProjectSourceBinding(nil), binding.Sources...)
