@@ -76,6 +76,7 @@ type SharedProjectService struct {
 	now                       func() time.Time
 	paid                      *PaidSharedProjectOptions
 	business                  *BusinessProjectAccessVerifier
+	businessEvidence          BusinessSpaceEvidenceEnsurer
 	ownerLinks                *sharedProjectOwnerLinks
 	activation                *sharedProjectActivation
 	recordQueryEditCandidates bool
@@ -141,6 +142,9 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 	// module change only after all domain reads in this same transaction.
 	prepared, observedAt, userCtx, err := s.prepareCreateAuthority(ctx, binding)
 	if err != nil {
+		return result, err
+	}
+	if err := s.ensureBusinessCreateEvidence(ctx, binding, prepared, observedAt, userCtx); err != nil {
 		return result, err
 	}
 	projectID, idErr := s.ids.NewID(ctx)
