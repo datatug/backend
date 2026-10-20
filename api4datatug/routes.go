@@ -78,6 +78,8 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/detective/knowledge_proposals", httpGetDetectiveKnowledgeProposals(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/detective/knowledge_proposal_action", httpPostDetectiveKnowledgeAction(options.Detective))
 	handle(http.MethodGet, "/v0/datatug/detective/incidents", httpGetDetectiveIncidents(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/project_incidents", httpGetDetectiveProjectIncidents(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/incident", httpGetDetectiveProjectIncident(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/detective/incident_action", httpPostDetectiveIncidentAction(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/detective/demo_project", httpPostDetectiveDemoProject(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/github/authorization/start", httpPostStartGitHubAuthorization(options.GitHubAuthorization))

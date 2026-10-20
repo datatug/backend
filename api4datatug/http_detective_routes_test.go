@@ -42,6 +42,14 @@ func (s *detectiveContractRecorder) LinkedIncidents(_ context.Context, actor, sp
 	s.mark("incidents", actor, space, project, id)
 	return facade4datatug.HostedIncidentLinks{}, s.err
 }
+func (s *detectiveContractRecorder) ProjectIncidents(_ context.Context, actor, space, project, environment string) (facade4datatug.HostedProjectIncidents, error) {
+	s.mark("project-incidents", actor, space, project, environment)
+	return facade4datatug.HostedProjectIncidents{}, s.err
+}
+func (s *detectiveContractRecorder) ProjectIncident(_ context.Context, actor, space, project, environment, incidentRef string) (facade4datatug.HostedProjectIncident, error) {
+	s.mark("project-incident", actor, space, project, environment+":"+incidentRef)
+	return facade4datatug.HostedProjectIncident{}, s.err
+}
 func (s *detectiveContractRecorder) KnowledgeProposals(_ context.Context, actor, space, project, cursor string) (facade4datatug.HostedKnowledgePage, error) {
 	s.mark("knowledge", actor, space, project, cursor)
 	return facade4datatug.HostedKnowledgePage{}, s.err
@@ -91,6 +99,8 @@ func TestDetectiveHTTPRoutesBindActorScopeCursorAndErrors(t *testing.T) {
 		{"state", "GET", "/v0/datatug/detective/state?" + scope + "&runsBefore=run-7", "", "state", "run-7", httpGetDetectiveState(options)},
 		{"case events", "GET", "/v0/datatug/detective/case_events?" + scope + "&caseId=case-a&before=3", "", "case-events", "case-a:3", httpGetDetectiveCaseEvents(options)},
 		{"incident list", "GET", "/v0/datatug/detective/incidents?" + scope + "&caseId=case-a", "", "incidents", "case-a", httpGetDetectiveIncidents(options)},
+		{"project incident list", "GET", "/v0/datatug/detective/project_incidents?" + scope + "&environment=demo", "", "project-incidents", "demo", httpGetDetectiveProjectIncidents(options)},
+		{"project incident", "GET", "/v0/datatug/detective/incident?" + scope + "&environment=demo&incidentRef=store%2FINC-1", "", "project-incident", "demo:store/INC-1", httpGetDetectiveProjectIncident(options)},
 		{"knowledge list", "GET", "/v0/datatug/detective/knowledge_proposals?" + scope + "&after=proposal-a", "", "knowledge", "proposal-a", httpGetDetectiveKnowledgeProposals(options)},
 		{"AI list", "GET", "/v0/datatug/detective/ai_proposals?" + scope + "&after=proposal-a", "", "ai-proposals", "proposal-a", httpGetDetectiveAIProposals(options)},
 		{"action", "POST", "/v0/datatug/detective/action", `{"storage":"firestore","spaceID":"space","project":"demo","operationId":"op-1","type":"save-check"}`, "action", "op-1", httpPostDetectiveAction(options)},
@@ -120,6 +130,31 @@ func TestDetectiveHTTPRoutesBindActorScopeCursorAndErrors(t *testing.T) {
 			}
 			service.err = nil
 		})
+	}
+}
+
+func TestHostedProjectIncidentRoutesRejectIncompleteOrAmbiguousScope(t *testing.T) {
+	before := verifyAuthenticatedRequest
+	t.Cleanup(func() { verifyAuthenticatedRequest = before })
+	verifyAuthenticatedRequest = func(_ http.ResponseWriter, _ *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+		return facade.NewContextWithUser(context.Background(), facade.NewUserContext("verified-actor")), nil
+	}
+	service := new(detectiveContractRecorder)
+	for _, route := range []struct {
+		uri     string
+		handler http.HandlerFunc
+	}{
+		{"/v0/datatug/detective/project_incidents?storage=firestore&spaceID=space&project=demo", httpGetDetectiveProjectIncidents(DetectiveRouteOptions{Service: service})},
+		{"/v0/datatug/detective/project_incidents?storage=firestore&spaceID=space&project=demo&environment=demo&environment=other", httpGetDetectiveProjectIncidents(DetectiveRouteOptions{Service: service})},
+		{"/v0/datatug/detective/incident?storage=firestore&spaceID=space&project=demo&environment=demo", httpGetDetectiveProjectIncident(DetectiveRouteOptions{Service: service})},
+		{"/v0/datatug/detective/incident?storage=firestore&spaceID=space&project=demo&environment=demo&incidentRef=one&incidentRef=two", httpGetDetectiveProjectIncident(DetectiveRouteOptions{Service: service})},
+		{"/v0/datatug/detective/incident?storage=firestore&spaceID=space&project=demo&environment=demo&incidentRef=one&unexpected=yes", httpGetDetectiveProjectIncident(DetectiveRouteOptions{Service: service})},
+	} {
+		w := httptest.NewRecorder()
+		route.handler(w, httptest.NewRequest(http.MethodGet, route.uri, nil))
+		if w.Code != http.StatusBadRequest || service.operation != "" {
+			t.Fatalf("ambiguous route %s: status=%d operation=%s", route.uri, w.Code, service.operation)
+		}
 	}
 }
 

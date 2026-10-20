@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
@@ -21,6 +23,9 @@ type hostedIncidentFixture struct {
 	calls     int
 	mutations map[string]incidents.CreateMutation
 	items     map[string]incidents.Incident
+	listErr   error
+	readErr   error
+	listItems []incidents.Incident
 }
 
 func TestIncidentCaseContextKeepsCanonicalScalarIdentityAndIgnoresUnrelatedFacts(t *testing.T) {
@@ -195,6 +200,9 @@ func (f *hostedIncidentFixture) Create(_ context.Context, mutation incidents.Cre
 	return incidents.CreateResult{Projection: item}, nil
 }
 func (f *hostedIncidentFixture) Projection(_ context.Context, ref incidents.IncidentRef, _ *time.Time) (incidents.Incident, error) {
+	if f.readErr != nil {
+		return incidents.Incident{}, f.readErr
+	}
 	item, ok := f.items[ref.IncidentID]
 	if !ok || item.Ref != ref {
 		return incidents.Incident{}, errors.New("missing incident")
@@ -210,11 +218,208 @@ func (*hostedIncidentFixture) Events(context.Context, incidents.IncidentRef, uin
 func (*hostedIncidentFixture) Merge(context.Context, incidents.MergeMutation) (incidents.MergeResult, error) {
 	return incidents.MergeResult{}, ErrDetectiveUnavailable
 }
-func (*hostedIncidentFixture) List(context.Context, incidents.CandidateListQuery) ([]incidents.Incident, error) {
-	return nil, ErrDetectiveUnavailable
+func (f *hostedIncidentFixture) List(_ context.Context, query incidents.CandidateListQuery) ([]incidents.Incident, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	if f.listItems != nil {
+		return f.listItems, nil
+	}
+	var result []incidents.Incident
+	for _, item := range f.items {
+		if len(item.Projects) == 1 && item.Projects[0] == (incidents.ProjectRef{StoreID: query.ProjectStoreID, ProjectID: query.ProjectID, Environment: query.Environment}) {
+			result = append(result, item)
+		}
+	}
+	return result, nil
 }
 func (*hostedIncidentFixture) Watch(context.Context, incidents.WatchQuery) (incidents.EventStream, error) {
 	return nil, ErrDetectiveUnavailable
+}
+
+func TestHostedIncidentFirstCreateReadAndStartCase(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	store := &hostedIncidentFixture{mutations: make(map[string]incidents.CreateMutation), items: make(map[string]incidents.Incident)}
+	if err := service.ConfigureIncidents(store, "detective-incidents"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "incident-first-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := apicontract.NewIntegerValue("11039")
+	request := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "incident-first-create", Type: "create", Environment: "demo", Title: "Order delayed", Description: "Unshipped order", Context: map[string]detective.InputValue{"order_id": {Scalar: &value}}}
+	created, err := service.IncidentAction(ctx, "actor", request)
+	if err != nil || created.Case != nil || created.CaseLinkStatus != "" || created.Incident.Ref.IncidentID != "INC-1" || store.calls != 1 {
+		t.Fatalf("case-free create: %+v, calls=%d, err=%v", created, store.calls, err)
+	}
+	if got := len(store.mutations[request.OperationID].CanonicalContext.Facts); got != 1 {
+		t.Fatalf("stored context facts=%d", got)
+	}
+	replayed, err := service.IncidentAction(ctx, "actor", request)
+	if err != nil || replayed.Receipt != created.Receipt || replayed.Incident.Ref != created.Incident.Ref || store.calls != 1 {
+		t.Fatalf("retry allocated another incident: %+v, calls=%d, err=%v", replayed, store.calls, err)
+	}
+	conflict := request
+	conflict.Title = "Different"
+	if _, err := service.IncidentAction(ctx, "actor", conflict); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("changed retry: %v", err)
+	}
+	page, err := service.ProjectIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo")
+	if err != nil || len(page.Incidents) != 1 || page.Incidents[0].Ref != created.Incident.Ref {
+		t.Fatalf("project list: %+v, err=%v", page, err)
+	}
+	detail, err := service.ProjectIncident(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo", created.Incident.Ref.String())
+	if err != nil || detail.Incident.Ref != created.Incident.Ref || len(detail.Incident.CanonicalContext.Facts) != 1 {
+		t.Fatalf("project detail: %+v, err=%v", detail, err)
+	}
+	store.listErr = ErrDetectiveUnavailable
+	if _, err := service.ProjectIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo"); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("provider list failure: %v", err)
+	}
+	store.listErr = nil
+	store.readErr = ErrDetectiveUnavailable
+	if _, err := service.ProjectIncident(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo", created.Incident.Ref.String()); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("provider detail failure: %v", err)
+	}
+	store.readErr = nil
+	for _, actor := range []string{"other", ""} {
+		if _, err := service.ProjectIncidents(ctx, actor, ref.SpaceID, ref.ProjectID, "demo"); err == nil {
+			t.Fatalf("foreign actor %q listed incidents", actor)
+		}
+		if _, err := service.ProjectIncident(ctx, actor, ref.SpaceID, ref.ProjectID, "demo", created.Incident.Ref.String()); err == nil {
+			t.Fatalf("foreign actor %q read incident", actor)
+		}
+	}
+	if _, err := service.ProjectIncident(ctx, "actor", ref.SpaceID, ref.ProjectID, "other", created.Incident.Ref.String()); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign environment: %v", err)
+	}
+	if _, err := service.ProjectIncident(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo", "other-store/INC-1"); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign store: %v", err)
+	}
+	if _, err := service.ProjectIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, "other"); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign list environment: %v", err)
+	}
+	if _, err := service.ProjectIncidents(ctx, "actor", ref.SpaceID, "other", "demo"); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign project list: %v", err)
+	}
+	if _, err := service.ProjectIncident(ctx, "actor", ref.SpaceID, "other", "demo", created.Incident.Ref.String()); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign project detail: %v", err)
+	}
+	var absent *DetectiveService
+	if _, err := absent.ProjectIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo"); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("missing list service: %v", err)
+	}
+	if _, err := absent.ProjectIncident(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo", created.Incident.Ref.String()); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("missing detail service: %v", err)
+	}
+	if _, err := service.ProjectIncident(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo", "bad-ref"); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("malformed incident ref: %v", err)
+	}
+	invalid := request
+	invalid.OperationID = "incident-first-if-match"
+	invalid.IfMatch = 1
+	if _, err := service.IncidentAction(ctx, "actor", invalid); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("case-free create accepted Case revision: %v", err)
+	}
+	invalid = request
+	invalid.OperationID = "incident-first-invalid-context"
+	invalid.Context = map[string]detective.InputValue{"bad name": {Scalar: &value}}
+	if _, err := service.IncidentAction(ctx, "actor", invalid); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("case-free create accepted invalid context: %v", err)
+	}
+	invalid = HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "invalid-link-context", Type: "link", CaseID: "some-case", IncidentRef: created.Incident.Ref.String(), Environment: "demo", Context: request.Context}
+	if _, err := service.IncidentAction(ctx, "actor", invalid); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("link accepted create context: %v", err)
+	}
+	invalid = HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "invalid-start-context", Type: "start-case", IncidentRef: created.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "not-created", Title: "No"}, Context: request.Context}
+	if _, err := service.IncidentAction(ctx, "actor", invalid); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("start-case accepted create context: %v", err)
+	}
+	original := store.items["INC-1"]
+	foreign := original
+	foreign.Projects = []incidents.ProjectRef{{StoreID: "firestore", ProjectID: "other", Environment: "demo"}}
+	store.listItems = []incidents.Incident{foreign}
+	if _, err := service.ProjectIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo"); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign list projection exposed: %v", err)
+	}
+	store.listItems = nil
+	store.items["INC-1"] = foreign
+	if _, err := service.ProjectIncident(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo", created.Incident.Ref.String()); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("foreign projection exposed: %v", err)
+	}
+	store.items["INC-1"] = original
+	previousBound := hostedIncidentListMaxIncidents
+	hostedIncidentListMaxIncidents = 0
+	defer func() { hostedIncidentListMaxIncidents = previousBound }()
+	if _, err := service.ProjectIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo"); !errors.Is(err, ErrDetectiveCapacity) {
+		t.Fatalf("oversize catalog silently truncated: %v", err)
+	}
+	hostedIncidentListMaxIncidents = previousBound
+	started, err := service.IncidentAction(ctx, "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "incident-first-case", Type: "start-case", IncidentRef: created.Incident.Ref.String(), Environment: "demo", Case: &detective.Case{ID: "case-after-incident", Title: "Investigate", Context: map[string]detective.InputValue{"forged": {Scalar: &value}}}})
+	if err != nil || started.Case == nil || !reflect.DeepEqual(started.Case.Context, request.Context) || len(started.Case.IncidentRefs) != 1 || started.Case.IncidentRefs[0] != created.Incident.Ref.String() {
+		t.Fatalf("start case lost context/link: %+v, err=%v", started, err)
+	}
+	if store.items["INC-1"].LastSeq != 1 {
+		t.Fatal("starting Case mutated Incident lifecycle")
+	}
+}
+
+func TestHostedIncidentFirstCreateRetriesAfterReceiptTransactionFailure(t *testing.T) {
+	_, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	store := &hostedIncidentFixture{mutations: make(map[string]incidents.CreateMutation), items: make(map[string]incidents.Incident)}
+	if err := service.ConfigureIncidents(store, "detective-incidents"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "incident-first-receipt-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "incident-first-receipt", Type: "create", Environment: "demo", Title: "Delayed order"}
+	baseDB := project.db
+	audits := 0
+	project.db = incidentFaultDB{DB: baseDB, wrapRW: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return &failSecondIncidentAuditTx{ReadwriteTransaction: tx, audits: &audits}
+	}}
+	if _, err := service.IncidentAction(ctx, "actor", request); err == nil || store.calls != 1 {
+		t.Fatalf("expected finalization failure after Incident creation, calls=%d err=%v", store.calls, err)
+	}
+	project.db = baseDB
+	result, err := service.IncidentAction(ctx, "actor", request)
+	if err != nil || result.Incident.Ref.IncidentID != "INC-1" || result.Case != nil || store.calls != 2 || len(store.mutations) != 1 {
+		t.Fatalf("retry created new Incident or Case: %+v calls=%d mutations=%d err=%v", result, store.calls, len(store.mutations), err)
+	}
+}
+
+type failSecondIncidentAuditTx struct {
+	dal.ReadwriteTransaction
+	audits *int
+}
+
+func (tx *failSecondIncidentAuditTx) Insert(ctx context.Context, item record.Record, opts ...dal.InsertOption) error {
+	if item.Key() != nil && strings.Contains(item.Key().String(), models4datatug.DetectiveAuditCollection) {
+		*tx.audits++
+		if *tx.audits == 2 {
+			return errors.New("final incident audit failed")
+		}
+	}
+	return tx.ReadwriteTransaction.Insert(ctx, item, opts...)
 }
 
 func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {

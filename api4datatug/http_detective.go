@@ -34,6 +34,8 @@ type DetectiveRouteService interface {
 	KnowledgeProposals(context.Context, string, string, string, string) (facade4datatug.HostedKnowledgePage, error)
 	KnowledgeAction(context.Context, string, facade4datatug.HostedKnowledgeAction) (facade4datatug.HostedKnowledgeResponse, error)
 	LinkedIncidents(context.Context, string, string, string, string) (facade4datatug.HostedIncidentLinks, error)
+	ProjectIncidents(context.Context, string, string, string, string) (facade4datatug.HostedProjectIncidents, error)
+	ProjectIncident(context.Context, string, string, string, string, string) (facade4datatug.HostedProjectIncident, error)
 	IncidentAction(context.Context, string, facade4datatug.HostedIncidentAction) (facade4datatug.HostedIncidentResponse, error)
 	CreateOrResumeDemo(context.Context, string, facade4datatug.DetectiveDemoProjectRequest) (models4datatug.SharedProjectRef, error)
 	AIProposals(context.Context, string, string, string, string) (facade4datatug.HostedAIPage, error)
@@ -143,6 +145,38 @@ func httpGetDetectiveIncidents(options DetectiveRouteOptions) http.HandlerFunc {
 			return
 		}
 		result, err := options.Service.LinkedIncidents(r.Context(), actor, space, project, r.URL.Query().Get("caseId"))
+		if err != nil {
+			detectiveHTTPError(w, err)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, result)
+	})
+}
+
+func httpGetDetectiveProjectIncidents(options DetectiveRouteOptions) http.HandlerFunc {
+	return withDetectiveRead(options, []string{"storage", "spaceID", "project", "environment"}, func(w http.ResponseWriter, r *http.Request, actor, space, project string) {
+		values := r.URL.Query()
+		if !singleQueryValue(values, "environment") || models4datatug.ValidateSharedProjectIdentifier(values.Get("environment")) != nil {
+			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
+			return
+		}
+		result, err := options.Service.ProjectIncidents(r.Context(), actor, space, project, values.Get("environment"))
+		if err != nil {
+			detectiveHTTPError(w, err)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, result)
+	})
+}
+
+func httpGetDetectiveProjectIncident(options DetectiveRouteOptions) http.HandlerFunc {
+	return withDetectiveRead(options, []string{"storage", "spaceID", "project", "environment", "incidentRef"}, func(w http.ResponseWriter, r *http.Request, actor, space, project string) {
+		values := r.URL.Query()
+		if !singleQueryValue(values, "environment") || models4datatug.ValidateSharedProjectIdentifier(values.Get("environment")) != nil || !singleQueryValue(values, "incidentRef") {
+			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
+			return
+		}
+		result, err := options.Service.ProjectIncident(r.Context(), actor, space, project, values.Get("environment"), values.Get("incidentRef"))
 		if err != nil {
 			detectiveHTTPError(w, err)
 			return
