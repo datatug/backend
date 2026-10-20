@@ -62,7 +62,7 @@ func TestGitHubProjectCreateDiagnosticPreservesPublicClassificationAndRedactsCau
 		t.Run(test.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			githubProjectDiagnosticWriter = &logs
-			original := errors.Join(test.cause, transport, status.Error(codes.PermissionDenied, secret), errors.New(secret), &json.SyntaxError{Offset: 47})
+			original := errors.Join(test.cause, &contract4paymentus.CurrentSpaceEvidenceError{Stage: "legacy_refresh", Reason: "provider"}, &contract4paymentus.CurrentEvidenceReadError{Stage: "subscription", Reason: "http_status", HTTPStatus: 429}, transport, status.Error(codes.PermissionDenied, secret), errors.New(secret), &json.SyntaxError{Offset: 47})
 			failure := facade4datatug.WrapGitHubProjectCreateError("reservation", facade4datatug.ClassifyGitHubProjectCreateError("current_service", test.classification, original))
 			if !errors.Is(failure, original) || !errors.Is(failure, test.cause) {
 				t.Fatal("original chain discarded")
@@ -109,7 +109,7 @@ func TestGitHubProjectCreateDiagnosticPreservesPublicClassificationAndRedactsCau
 					found["json"] = true
 				}
 			}
-			for _, key := range []string{"reservation", "current_service", "PermissionDenied", "transport", "deadline_exceeded", "redacted", "json"} {
+			for _, key := range []string{"reservation", "current_service", "PermissionDenied", "transport", "deadline_exceeded", "redacted", "json", "legacy_refresh", "provider", "subscription", "http_status"} {
 				if !found[key] {
 					t.Fatalf("missing useful safe cause %s: %+v", key, record)
 				}
@@ -306,5 +306,67 @@ func TestActualCreateRepositoryHTTPStatusReachesTerminalDiagnostic(t *testing.T)
 	}
 	if !stages["destination_head"] || !stages["destination_ref"] || !stages["github_status"] || !foundStatus || strings.Contains(logs.String(), "private-provider-body-token") {
 		t.Fatalf("actual typedcause missing/leaked: %s", logs.String())
+	}
+}
+
+func TestGitHubProjectDiagnosticEvidenceEnumsAreExplicitlyAllowlisted(t *testing.T) {
+	for _, stage := range []string{"current_read", "legacy_refresh"} {
+		for _, reason := range []string{"configuration", "clock", "namespace", "owner", "first_proof", "first_source", "first_ticket", "proof", "resolution", "epochs", "source", "ticket", "pending", "refresh_fact", "freshness", "test_clock", "capture", "provider", "normalization", "write", "conflict"} {
+			err := &contract4paymentus.CurrentSpaceEvidenceError{Stage: contract4paymentus.CurrentSpaceEvidenceStage(stage), Reason: contract4paymentus.CurrentSpaceEvidenceReason(reason)}
+			got := githubProjectSafeCause(err)
+			if got.Stage != stage || got.Reason != reason {
+				t.Fatalf("safe metadata missing: %+v", got)
+			}
+		}
+	}
+	for _, stage := range []string{"request", "account", "subscription", "customer", "test_clock", "price", "invoices", "payment", "charge", "associations", "refunds", "disputes"} {
+		for _, reason := range []string{"shape", "read", "request", "transport", "http_status", "decode"} {
+			got := githubProjectSafeCause(&contract4paymentus.CurrentEvidenceReadError{Stage: contract4paymentus.CurrentEvidenceReadStage(stage), Reason: contract4paymentus.CurrentEvidenceReadReason(reason)})
+			if got.Stage != stage || got.Reason != reason {
+				t.Fatalf("safe provider metadata missing: %+v", got)
+			}
+		}
+	}
+	for _, code := range []int{-1, 0, 99, 100, 429, 599, 600} {
+		got := githubProjectSafeCause(&contract4paymentus.CurrentEvidenceReadError{HTTPStatus: code})
+		want := 0
+		if code >= 100 && code <= 599 {
+			want = code
+		}
+		if got.HTTPStatus != want {
+			t.Fatalf("status %d became %d", code, got.HTTPStatus)
+		}
+	}
+	previous := githubProjectDiagnosticWriter
+	t.Cleanup(func() { githubProjectDiagnosticWriter = previous })
+	var logs bytes.Buffer
+	githubProjectDiagnosticWriter = &logs
+	secret := "https://private.example/account?token=SEED_SECRET"
+	space := &contract4paymentus.CurrentSpaceEvidenceError{Stage: contract4paymentus.CurrentSpaceEvidenceStage(secret), Reason: contract4paymentus.CurrentSpaceEvidenceReason(secret)}
+	provider := &contract4paymentus.CurrentEvidenceReadError{Stage: contract4paymentus.CurrentEvidenceReadStage(secret), Reason: contract4paymentus.CurrentEvidenceReadReason(secret), HTTPStatus: 999}
+	failure := errors.Join(contract4paymentus.ErrCurrentSpaceServiceUnavailable, space, provider, &githubDiagnosticCycle{})
+	reportGitHubProjectCreateError(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "service_evidence", 503, "github_unavailable", failure)
+	if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), "SEED_SECRET") {
+		t.Fatal("untrusted evidence metadata leaked")
+	}
+	var record githubProjectDiagnostic
+	if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+		t.Fatal(err)
+	}
+	evidenceTypes := make(map[string]bool)
+	for _, c := range record.Causes {
+		if c.Type == "*subscriptions.CurrentSpaceEvidenceError" || c.Type == "*stripeplumbing.CurrentEvidenceReadError" {
+			evidenceTypes[c.Type] = true
+			if c.Stage != "unclassified" || c.Reason != "redacted" || c.HTTPStatus != 0 {
+				t.Fatalf("untrusted metadata accepted: %+v", c)
+			}
+		}
+	}
+	if len(evidenceTypes) != 2 {
+		t.Fatalf("both concrete evidence causes must be observed: %v", evidenceTypes)
+	}
+	var retained *contract4paymentus.CurrentEvidenceReadError
+	if !errors.Is(failure, contract4paymentus.ErrCurrentSpaceServiceUnavailable) || !errors.As(failure, &retained) || retained != provider {
+		t.Fatal("diagnostics changed original error chain")
 	}
 }
