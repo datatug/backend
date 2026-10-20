@@ -346,7 +346,7 @@ func (r *createRepository) readFileAtHead(ctx context.Context, head, path string
 
 func setupWorkflow(folder, base string) string {
 	qFolder, qBase, qGlob := yamlQuote(folder), yamlQuote(base), yamlQuote(folder+"/**")
-	return "name: DataTug verification\n\non:\n  pull_request:\n    paths:\n      - " + qGlob + "\n      - .github/workflows/**\n  push:\n    branches: [" + qBase + "]\n    paths:\n      - " + qGlob + "\n      - .github/workflows/**\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n        with:\n          persist-credentials: false\n      - uses: datatug/datatug-action@06e8462c8c2534d91badbcce548869c06f752cd8\n        with:\n          dir: " + qFolder + "\n"
+	return "name: DataTug verification\n\non:\n  pull_request:\n    paths:\n      - " + qGlob + "\n      - .github/workflows/**\n  push:\n    branches: [" + qBase + "]\n    paths:\n      - " + qGlob + "\n      - .github/workflows/**\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n        with:\n          persist-credentials: false\n      - uses: datatug/datatug-action@06e8462c8c2534d91badbcce548869c06f752cd8\n        with:\n          dir: " + qFolder + "\n"
 }
 
 func setupWorkflowPath(folder string) string {
