@@ -2,6 +2,7 @@
 package facade4datatug
 
 import (
+	"context"
 	"reflect"
 	"time"
 
@@ -53,7 +54,7 @@ func newProBusinessSharedProjectService(db dal.DB, ids IDGenerator, authority Sh
 	pro := snapshotPaidSharedProjectOptions(options.Pro)
 	return &SharedProjectService{
 		db: db, ids: ids, authority: authority, now: now, paid: &pro,
-		business: business, ownerLinks: ownerLinks, activation: activation,
+		business: business, businessEvidence: options.Business.EvidenceEnsurer, ownerLinks: ownerLinks, activation: activation,
 		recordQueryEditCandidates: options.Pro.EnableQueryEditCandidates,
 	}, nil
 }
@@ -78,10 +79,17 @@ func NewActivatingProBusinessSharedProjectService(db dal.DB, ids IDGenerator, no
 // BusinessSharedProjectOptions are trusted host composition. The caller's
 // existing Space authority remains required for each create command; current
 // paid access is separately read from Paymentus in that same transaction.
+// BusinessSpaceEvidenceEnsurer refreshes only server-resolved current evidence.
+// It is separate from the transaction-only reader and is called after create authority.
+type BusinessSpaceEvidenceEnsurer interface {
+	EnsureCurrentSpaceEvidence(context.Context, contract4paymentus.ServicePurchaseScope) error
+}
+
 type BusinessSharedProjectOptions struct {
-	AccessPolicy  BusinessProjectAccessPolicy
-	ServiceReader contract4paymentus.CurrentSpaceServiceReader
-	ContactLinks  *PaidProjectOwnerLinksOptions
+	EvidenceEnsurer BusinessSpaceEvidenceEnsurer
+	AccessPolicy    BusinessProjectAccessPolicy
+	ServiceReader   contract4paymentus.CurrentSpaceServiceReader
+	ContactLinks    *PaidProjectOwnerLinksOptions
 }
 
 // NewBusinessSharedProjectService enables only the DataTug Business shared
@@ -109,6 +117,7 @@ func NewBusinessSharedProjectService(
 		return nil, err
 	}
 	s.business = access
+	s.businessEvidence = options.EvidenceEnsurer
 	s.ownerLinks = ownerLinks
 	return s, nil
 }
@@ -141,7 +150,7 @@ func NewActivatingBusinessSharedProjectService(
 		return nil, ErrSharedProjectActivationUnavailable
 	}
 	return &SharedProjectService{
-		db: db, ids: ids, now: now, business: access, ownerLinks: ownerLinks,
+		db: db, ids: ids, now: now, business: access, businessEvidence: options.EvidenceEnsurer, ownerLinks: ownerLinks,
 		activation: activationSnapshot,
 	}, nil
 }

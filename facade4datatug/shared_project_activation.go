@@ -189,19 +189,9 @@ func (s *SharedProjectService) PlanExplicitProjectCreateActivationInTransaction(
 	observedAt time.Time,
 ) (contract4spaceus.PreparedRoleCapabilityActivation, error) {
 	var empty contract4spaceus.PreparedRoleCapabilityActivation
-	if s == nil || s.activation == nil || (s.paid == nil && s.business == nil) || sharedProjectPortAbsent(ctx) || sharedProjectPortAbsent(ctx.User()) || sharedProjectPortAbsent(tx) || observedAt.IsZero() {
-		return empty, ErrSharedProjectActivationUnavailable
-	}
-	validBinding := isBusinessProjectBinding(binding) && s.business != nil && binding.Mode == string(s.business.Mode())
-	if !validBinding {
-		validBinding = s.paid != nil && binding.Mode == s.paid.Mode && binding.Product == s.paid.Product && binding.Mode == "live" && binding.Product == "datatug" && models4datatug.ValidateSharedProjectIdentifier(binding.PayerID) == nil
-	}
-	if ctx.User().GetUserID() == "" || ctx.User().GetUserID() != binding.ActorID || !validBinding || models4datatug.ValidateSharedProjectIdentifier(binding.SpaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(binding.PayerID) != nil {
-		return empty, ErrSharedProjectUnauthorized
-	}
-	requestDigest, err := hex.DecodeString(binding.RequestDigest)
-	if err != nil || len(requestDigest) != sha256.Size || binding.RequestDigest != strings.ToLower(binding.RequestDigest) {
-		return empty, ErrSharedProjectUnauthorized
+	request, err := s.explicitCreateRoleRequest(ctx, tx, binding, observedAt)
+	if err != nil {
+		return empty, err
 	}
 	var businessAccess *SpaceServiceAccess
 	if isBusinessProjectBinding(binding) && s.business != nil && binding.Mode == string(s.business.Mode()) {
@@ -223,15 +213,6 @@ func (s *SharedProjectService) PlanExplicitProjectCreateActivationInTransaction(
 		if _, err := readCurrentPaidProjectAccess(ctx, tx, *s.paid, binding.ActorID, binding.PayerID, observedAt); err != nil {
 			return empty, err
 		}
-	}
-	command := sha256.Sum256([]byte("datatug.explicit-shared-project-activation.v1:" + binding.RequestDigest))
-	request := contract4spaceus.ReserveRoleCapabilityRequest{
-		ReserveCapabilityRequest: contract4spaceus.ReserveCapabilityRequest{
-			SpaceID: coretypes.SpaceID(binding.SpaceID), Capability: "datatug",
-			Purpose: "shared-project-create", Stage: "enable-datatug",
-			CommandID: hex.EncodeToString(command[:]),
-		},
-		RequiredRoles: append([]string(nil), s.activation.requiredRoles...),
 	}
 	prepared, err := s.activation.activator.PlanRoleCapabilityActivationInTransaction(ctx, tx, request, observedAt)
 	if err != nil || sharedProjectPortAbsent(prepared) {
@@ -349,4 +330,33 @@ func (a activationProtectedProjectBasisAuthority) VerifyInitialProtectedProjectB
 	}
 	_, err := a.service.PlanExplicitProjectCreateActivationInTransaction(a.user, tx, a.binding, a.at)
 	return err
+}
+
+// explicitCreateRoleRequest is shared by the authority-only preflight and final activation.
+func (s *SharedProjectService) explicitCreateRoleRequest(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, binding SharedProjectCreateBinding, observedAt time.Time) (contract4spaceus.ReserveRoleCapabilityRequest, error) {
+	var empty contract4spaceus.ReserveRoleCapabilityRequest
+	if s == nil || s.activation == nil || (s.paid == nil && s.business == nil) || sharedProjectPortAbsent(ctx) || sharedProjectPortAbsent(ctx.User()) || sharedProjectPortAbsent(tx) || observedAt.IsZero() {
+		return empty, ErrSharedProjectActivationUnavailable
+	}
+	validBinding := isBusinessProjectBinding(binding) && s.business != nil && binding.Mode == string(s.business.Mode())
+	if !validBinding {
+		validBinding = s.paid != nil && binding.Mode == s.paid.Mode && binding.Product == s.paid.Product && binding.Mode == "live" && binding.Product == "datatug" && models4datatug.ValidateSharedProjectIdentifier(binding.PayerID) == nil
+	}
+	if ctx.User().GetUserID() == "" || ctx.User().GetUserID() != binding.ActorID || !validBinding || models4datatug.ValidateSharedProjectIdentifier(binding.SpaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(binding.PayerID) != nil {
+		return empty, ErrSharedProjectUnauthorized
+	}
+	requestDigest, err := hex.DecodeString(binding.RequestDigest)
+	if err != nil || len(requestDigest) != sha256.Size || binding.RequestDigest != strings.ToLower(binding.RequestDigest) {
+		return empty, ErrSharedProjectUnauthorized
+	}
+	command := sha256.Sum256([]byte("datatug.explicit-shared-project-activation.v1:" + binding.RequestDigest))
+	request := contract4spaceus.ReserveRoleCapabilityRequest{
+		ReserveCapabilityRequest: contract4spaceus.ReserveCapabilityRequest{
+			SpaceID: coretypes.SpaceID(binding.SpaceID), Capability: "datatug",
+			Purpose: "shared-project-create", Stage: "enable-datatug",
+			CommandID: hex.EncodeToString(command[:]),
+		},
+		RequiredRoles: append([]string(nil), s.activation.requiredRoles...),
+	}
+	return request, nil
 }

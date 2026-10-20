@@ -16,7 +16,7 @@ require (
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/openvaultdb/openvaultdb-go v0.25.8-0.20261019044937-64e07ec41c4b
 	github.com/sneat-co/contactus/backend v0.6.1
-	github.com/sneat-co/paymentus/backend v0.56.0
+	github.com/sneat-co/paymentus/backend v0.56.4
 	github.com/sneat-co/sneat-core-modules v0.98.3
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
 	github.com/sneat-co/sneat-go-core v0.71.6

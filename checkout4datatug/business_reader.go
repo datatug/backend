@@ -5,8 +5,11 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/datatug/backend/facade4datatug"
+	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/sneat-co/paymentus/backend/subscriptions"
 )
 
@@ -75,8 +78,33 @@ func BusinessReaderConfigFromEnv() (cfg BusinessReaderConfig, armed bool, err er
 // It performs no provider request at construction and never mounts a checkout
 // route or webhook. Every value is validated before any client is built.
 func NewBusinessCurrentSubscriptionReader(db dal.DB, cfg BusinessReaderConfig) (*subscriptions.PurchaseSpaceReader, error) {
+	reader, _, err := newBusinessCurrentSubscriptionComponents(db, cfg)
+	return reader, err
+}
+
+// NewBusinessCurrentSubscriptionAccess composes a provider-free reader and a
+// separate bounded, GET-only evidence capability. Construction performs no
+// database or provider reads; explicit authorized commands invoke the ensurer.
+func NewBusinessCurrentSubscriptionAccess(db dal.DB, cfg BusinessReaderConfig) (*subscriptions.PurchaseSpaceReader, facade4datatug.BusinessSpaceEvidenceEnsurer, error) {
+	reader, current, err := newBusinessCurrentSubscriptionComponents(db, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	ensurer, err := newBusinessEvidenceEnsurerFunc(subscriptions.PurchaseSpaceEvidenceEnsurerConfig{
+		Reader: reader, Legacy: current, Gateway: stripeplumbing.NewClient(cfg.SecretKey),
+		Quotes: subscriptions.NewDalgoOfferLedger(db).(subscriptions.AccountQuoteLookup), Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return reader, ensurer, nil
+}
+
+var newBusinessEvidenceEnsurerFunc = subscriptions.NewPurchaseSpaceEvidenceEnsurer
+
+func newBusinessCurrentSubscriptionComponents(db dal.DB, cfg BusinessReaderConfig) (*subscriptions.PurchaseSpaceReader, *subscriptions.CurrentSpaceServiceAuthority, error) {
 	if db == nil {
-		return nil, errBusinessReaderConfig
+		return nil, nil, errBusinessReaderConfig
 	}
 	var current *subscriptions.CurrentSpaceServiceAuthority
 	var purchase subscriptions.ServicePurchaseConfig
@@ -87,18 +115,18 @@ func NewBusinessCurrentSubscriptionReader(db dal.DB, cfg BusinessReaderConfig) (
 	case subscriptions.ModeTest:
 		if !strings.HasPrefix(cfg.SecretKey, "sk_test_") || len(cfg.SecretKey) <= len("sk_test_") ||
 			!validBusinessLiveIdentifier(cfg.AccountID) || !strings.HasPrefix(cfg.AccountID, "acct_") {
-			return nil, errBusinessReaderConfig
+			return nil, nil, errBusinessReaderConfig
 		}
 		if err = validateBusinessTestCouponID(cfg.CouponID); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		_, current, purchase, err = buildBusinessTestCurrentAuthority(db, cfg.SecretKey, cfg.AccountID, cfg.CouponID)
 	default:
-		return nil, errBusinessReaderConfig
+		return nil, nil, errBusinessReaderConfig
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_, reader, err := newBusinessPurchaseAccountsFunc(db, cfg.Mode, current, purchase.ProviderAccountID)
-	return reader, err
+	return reader, current, err
 }

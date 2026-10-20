@@ -4,7 +4,9 @@ package checkout4datatug
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/paymentus/backend/subscriptions"
@@ -110,6 +112,9 @@ func TestNewBusinessCurrentSubscriptionReaderBindsOneModeWithoutCheckoutKeys(t *
 		if reader, err := NewBusinessCurrentSubscriptionReader(bad.db, bad.cfg); err == nil || reader != nil {
 			t.Fatalf("%s: reader=%v err=%v", name, reader, err)
 		}
+		if reader, ensurer, err := NewBusinessCurrentSubscriptionAccess(bad.db, bad.cfg); err == nil || reader != nil || ensurer != nil {
+			t.Fatalf("%s: access construction did not fail closed", name)
+		}
 	}
 }
 
@@ -189,5 +194,84 @@ func TestBusinessCurrentSubscriptionReaderReadsLikeTheCheckoutHostReader(t *test
 	// A scope of another mode is never answered by this reader.
 	if err := read(reader, subscriptions.ServicePurchaseScope{Mode: subscriptions.ModeTest, SpaceID: "space-without-owner", ServiceID: "datatug"}); !errors.Is(err, subscriptions.ErrUntrustedFact) {
 		t.Fatalf("TEST scope on a LIVE reader: %v", err)
+	}
+}
+
+// No database operation can escape construction through this intentionally
+// empty embedded port. Any accidental startup read or transaction panics.
+type businessConstructorNoReadsDB struct{ dal.DB }
+type businessConstructorTransport func(*http.Request) (*http.Response, error)
+
+func (f businessConstructorTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBusinessCurrentSubscriptionAccessConstructsOfflineForBothModes(t *testing.T) {
+	clearReaderEnv(t)
+	previousClient := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: businessConstructorTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("provider call during construction")
+		return nil, errors.New("forbidden startup call")
+	})}
+	t.Cleanup(func() { http.DefaultClient = previousClient })
+	previousEnsurer := newBusinessEvidenceEnsurerFunc
+	t.Cleanup(func() { newBusinessEvidenceEnsurerFunc = previousEnsurer })
+	for _, mode := range []subscriptions.Mode{subscriptions.ModeTest, subscriptions.ModeLive} {
+		t.Run(string(mode), func(t *testing.T) {
+			cfg := BusinessReaderConfig{Mode: mode, SecretKey: "sk_" + string(mode) + "_reader", AccountID: "acct_reader", CouponID: "coupon-reader"}
+			called := 0
+			var captured subscriptions.PurchaseSpaceEvidenceEnsurerConfig
+			newBusinessEvidenceEnsurerFunc = func(c subscriptions.PurchaseSpaceEvidenceEnsurerConfig) (*subscriptions.PurchaseSpaceEvidenceEnsurer, error) {
+				called++
+				captured = c
+				return previousEnsurer(c)
+			}
+			reader, ensurer, err := NewBusinessCurrentSubscriptionAccess(businessConstructorNoReadsDB{}, cfg)
+			if err != nil || reader == nil || ensurer == nil || reader.Mode() != mode || called != 1 {
+				t.Fatalf("offline construction failed: mode=%s err=%v calls=%d", mode, err, called)
+			}
+			if captured.Reader != reader || captured.Legacy.Mode() != mode || captured.Gateway == nil || captured.Quotes == nil || captured.Timeout != 10*time.Second {
+				t.Fatal("reader/legacy/gateway/quote/timeout binding lost")
+			}
+		})
+	}
+}
+
+func TestBusinessCurrentSubscriptionAccessPreservesConstructorErrors(t *testing.T) {
+	clearReaderEnv(t)
+	previousAuthority := newCurrentSpaceServiceAuthorityFunc
+	previousAccounts := newBusinessPurchaseAccountsFunc
+	previousEnsurer := newBusinessEvidenceEnsurerFunc
+	t.Cleanup(func() {
+		newCurrentSpaceServiceAuthorityFunc = previousAuthority
+		newBusinessPurchaseAccountsFunc = previousAccounts
+		newBusinessEvidenceEnsurerFunc = previousEnsurer
+	})
+	fault := errors.New("private constructor failure")
+	for _, stage := range []string{"authority", "accounts", "ensurer"} {
+		for _, mode := range []subscriptions.Mode{subscriptions.ModeTest, subscriptions.ModeLive} {
+			t.Run(stage+"/"+string(mode), func(t *testing.T) {
+				newCurrentSpaceServiceAuthorityFunc = previousAuthority
+				newBusinessPurchaseAccountsFunc = previousAccounts
+				newBusinessEvidenceEnsurerFunc = previousEnsurer
+				switch stage {
+				case "authority":
+					newCurrentSpaceServiceAuthorityFunc = func(dal.DB, subscriptions.CurrentSpaceServiceGateway, subscriptions.CurrentSpaceServiceConfig) (*subscriptions.CurrentSpaceServiceAuthority, error) {
+						return nil, fault
+					}
+				case "accounts":
+					newBusinessPurchaseAccountsFunc = func(dal.DB, subscriptions.Mode, *subscriptions.CurrentSpaceServiceAuthority, string) (*subscriptions.PurchaseAccounts, *subscriptions.PurchaseSpaceReader, error) {
+						return nil, nil, fault
+					}
+				case "ensurer":
+					newBusinessEvidenceEnsurerFunc = func(subscriptions.PurchaseSpaceEvidenceEnsurerConfig) (*subscriptions.PurchaseSpaceEvidenceEnsurer, error) {
+						return nil, fault
+					}
+				}
+				cfg := BusinessReaderConfig{Mode: mode, SecretKey: "sk_" + string(mode) + "_reader", AccountID: "acct_reader", CouponID: "coupon-reader"}
+				reader, ensurer, err := NewBusinessCurrentSubscriptionAccess(businessConstructorNoReadsDB{}, cfg)
+				if !errors.Is(err, fault) || reader != nil || ensurer != nil {
+					t.Fatalf("%s/%s failure lost or partial capability returned", stage, mode)
+				}
+			})
+		}
 	}
 }

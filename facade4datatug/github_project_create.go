@@ -167,6 +167,9 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 	if activationCtx == nil {
 		activationCtx = preparedActivationCtx
 	}
+	if err := s.ensureBusinessCreateEvidence(ctx, createBinding, prepared, observedAt, activationCtx); err != nil {
+		return zero, err
+	}
 	// Materialize the source only after destination scope, payer and prepared
 	// creation authority pass. Replays still reauthorize the source each attempt.
 	if command.Source.Project != nil {
