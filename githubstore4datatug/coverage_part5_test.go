@@ -106,13 +106,14 @@ func TestProjectSetupPR_AdditionalBranches(t *testing.T) {
 	fakePR.blobs["readme-oid"] = []byte("## DataTug projects\ndatatug-readme-entry:entry")
 	fakePR.trees["custom-tree"] = []githubauth4datatug.GitHubTreeEntry{treeEntry, readmeEntry}
 	fakePR.commits[head] = githubauth4datatug.GitHubCommit{OID: head, TreeOID: "custom-tree"}
-	// manifestOID not in fakePR.blobs -> GetBlob fails
+	// Only the shared README needs a body read; copied files use exact Git object proof.
+	delete(fakePR.blobs, "readme-oid")
 	if err := repo.VerifySetupFiles(ctx, head, filesToVerify); !errors.Is(err, facade4datatug.ErrGitHubSetupVerificationUnavailable) {
 		t.Errorf("expected ErrGitHubSetupVerificationUnavailable on GetBlob failure, got %v", err)
 	}
 
-	// VerifySetupFiles: content mismatch
-	fakePR.blobs[manifestOID] = []byte(`{"id":"different"}`)
+	// VerifySetupFiles: managed README entry mismatch
+	fakePR.blobs["readme-oid"] = []byte("## DataTug projects\nunrelated text")
 	if err := repo.VerifySetupFiles(ctx, head, filesToVerify); !errors.Is(err, facade4datatug.ErrGitHubSetupFilesMismatch) {
 		t.Errorf("expected ErrGitHubSetupFilesMismatch on content mismatch, got %v", err)
 	}

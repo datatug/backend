@@ -237,25 +237,27 @@ func (r *createRepository) VerifySetupFiles(ctx context.Context, commitOID strin
 		return facade4datatug.ErrGitHubSetupVerificationUnavailable
 	}
 	for path, expected := range files {
+		if ctx.Err() != nil {
+			return facade4datatug.ErrGitHubSetupVerificationUnavailable
+		}
 		entry, exists := entries[path]
 		if !exists || entry.Type != "blob" || entry.Mode != "100644" || path != "README.md" && (entry.Size != int64(len(expected)) || !gitBlobOIDMatches(entry.OID, expected)) {
 			return facade4datatug.ErrGitHubSetupFilesMismatch
+		}
+		if path != "README.md" {
+			// The immutable commit's tree already proves the exact Git blob
+			// object and size. Fetching each copied file repeats that proof.
+			continue
 		}
 		actual, err := reader.GetBlob(ctx, entry.OID)
 		if err != nil {
 			return facade4datatug.ErrGitHubSetupVerificationUnavailable
 		}
-		if path == "README.md" {
-			// README is shared with other repository changes. Prove our
-			// managed section and operation entry survived without requiring
-			// unrelated concurrent edits to match the old whole-file bytes.
-			entryProof := readmeSetupEntryProof(expected)
-			if entryProof == "" || !bytes.Contains(actual, []byte(entryProof)) || !bytes.Contains(actual, []byte("## DataTug projects")) {
-				return facade4datatug.ErrGitHubSetupFilesMismatch
-			}
-			continue
-		}
-		if string(actual) != string(expected) {
+		// README is shared with other repository changes. Prove our managed
+		// section and operation entry without requiring unrelated edits to
+		// match the old whole-file bytes.
+		entryProof := readmeSetupEntryProof(expected)
+		if entryProof == "" || !bytes.Contains(actual, []byte(entryProof)) || !bytes.Contains(actual, []byte("## DataTug projects")) {
 			return facade4datatug.ErrGitHubSetupFilesMismatch
 		}
 	}
