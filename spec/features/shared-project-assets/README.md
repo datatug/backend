@@ -67,6 +67,8 @@ Independent exact-head implementation review accepted and fixed the recursive Wi
 
 Independent composition review accepted and fixed the Cloud wiring gap: an actorless paid-provider wrapper cannot infer Demo authority from owner records or project prefixes. The service owns the positive, private actor-proven route; Cloud only selects the exported composition method.
 
+Production-verifier composition review accepted and fixed the POST body-options defect: POST uses authenticated bounded-content options while GET remains no-content. Real verifier tests keep positive Content-Length intact and exercise the host token-adapter seam; declared and streamed oversized bodies, malformed/duplicate/unknown JSON and signed-out calls refuse. Missing Content-Length is permitted only with the same bounded actual-body read.
+
 ## Open Questions
 
 This slice does not establish shared renderer/UI completion, physical MeaningGraph publication, shipping source hosting, correction/replay or Resolve. The complete75-second journey remains pending those owning capabilities and deployed acceptance.

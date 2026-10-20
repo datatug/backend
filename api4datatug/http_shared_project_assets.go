@@ -60,7 +60,7 @@ func sharedAssetRead(options SharedProjectAssetRouteOptions, kind string, list b
 			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
 			return
 		}
-		ctx, ok := assetVerifiedActor(w, r)
+		ctx, ok := assetVerifiedActor(w, r, verify.NoContentAuthRequired)
 		if !ok {
 			return
 		}
@@ -111,8 +111,8 @@ func sharedAssetRead(options SharedProjectAssetRouteOptions, kind string, list b
 		_, _ = w.Write(append(encoded, '\n'))
 	}
 }
-func assetVerifiedActor(w http.ResponseWriter, r *http.Request) (facade.ContextWithUser, bool) {
-	ctx, err := verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+func assetVerifiedActor(w http.ResponseWriter, r *http.Request, options verify.RequestOptions) (facade.ContextWithUser, bool) {
+	ctx, err := verifyAuthenticatedRequest(w, r, options)
 	if err != nil {
 		return nil, false
 	}
@@ -141,16 +141,17 @@ func httpPostSharedProjectAsset(options SharedProjectAssetRouteOptions, kind str
 			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
 			return
 		}
+		ctx, ok := assetVerifiedActor(w, r, verify.Request(verify.AuthenticationRequired(true), verify.MaximumContentLength(256<<10)))
+		if !ok {
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		body, err := io.ReadAll(r.Body)
 		if err != nil || validateUniqueJSONMembers(body) != nil {
 			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
 			return
 		}
-		ctx, ok := assetVerifiedActor(w, r)
-		if !ok {
-			return
-		}
+
 		actor, err := verifiedFirebaseUID(ctx)
 		if err != nil {
 			detectiveHTTPError(w, facade4datatug.ErrDetectiveUnauthorized)
