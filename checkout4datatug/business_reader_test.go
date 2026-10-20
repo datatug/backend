@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
@@ -218,12 +219,30 @@ func TestBusinessCurrentSubscriptionAccessConstructsOfflineForBothModes(t *testi
 	})}
 	t.Cleanup(func() { http.DefaultClient = previousClient })
 	previousEnsurer := newBusinessEvidenceEnsurerFunc
-	t.Cleanup(func() { newBusinessEvidenceEnsurerFunc = previousEnsurer })
+	previousRecovery := newBusinessAccountExpiryRecoveryFunc
+	t.Cleanup(func() {
+		newBusinessEvidenceEnsurerFunc = previousEnsurer
+		newBusinessAccountExpiryRecoveryFunc = previousRecovery
+	})
 	for _, mode := range []subscriptions.Mode{subscriptions.ModeTest, subscriptions.ModeLive} {
 		t.Run(string(mode), func(t *testing.T) {
 			cfg := BusinessReaderConfig{Mode: mode, SecretKey: "sk_" + string(mode) + "_reader", AccountID: "acct_reader", CouponID: "coupon-reader"}
 			called := 0
 			var captured subscriptions.PurchaseSpaceEvidenceEnsurerConfig
+			var recoveryConfig subscriptions.AccountExpiredSessionRecoveryConfig
+			var recovery *subscriptions.AccountExpiredSessionRecovery
+			recoveryCalls := 0
+			newBusinessAccountExpiryRecoveryFunc = func(c subscriptions.AccountExpiredSessionRecoveryConfig) (*subscriptions.AccountExpiredSessionRecovery, error) {
+				recoveryCalls++
+				recoveryConfig = c
+				var err error
+				recovery, err = previousRecovery(c)
+				return recovery, err
+			}
+			// The compatibility reader must not construct the recovery capability.
+			if oldReader, err := NewBusinessCurrentSubscriptionReader(businessConstructorNoReadsDB{}, cfg); err != nil || oldReader == nil || recoveryCalls != 0 {
+				t.Fatal("read-only constructor enabled expiry recovery")
+			}
 			newBusinessEvidenceEnsurerFunc = func(c subscriptions.PurchaseSpaceEvidenceEnsurerConfig) (*subscriptions.PurchaseSpaceEvidenceEnsurer, error) {
 				called++
 				captured = c
@@ -236,6 +255,11 @@ func TestBusinessCurrentSubscriptionAccessConstructsOfflineForBothModes(t *testi
 			if captured.Reader != reader || captured.Legacy.Mode() != mode || captured.Gateway == nil || captured.Quotes == nil || captured.Timeout != 10*time.Second {
 				t.Fatal("reader/legacy/gateway/quote/timeout binding lost")
 			}
+			if recoveryCalls != 1 || recovery == nil || captured.AccountExpiryRecovery != recovery ||
+				!recoveryConfig.Enabled || recoveryConfig.Mode != mode || recoveryConfig.Current != captured.Legacy ||
+				recoveryConfig.Gateway == nil || recoveryConfig.Gateway.Mode() != stripeplumbing.ServiceMode(mode) {
+				t.Fatal("explicit mode/current/gateway recovery binding lost")
+			}
 		})
 	}
 }
@@ -245,18 +269,21 @@ func TestBusinessCurrentSubscriptionAccessPreservesConstructorErrors(t *testing.
 	previousAuthority := newCurrentSpaceServiceAuthorityFunc
 	previousAccounts := newBusinessPurchaseAccountsFunc
 	previousEnsurer := newBusinessEvidenceEnsurerFunc
+	previousRecovery := newBusinessAccountExpiryRecoveryFunc
 	t.Cleanup(func() {
 		newCurrentSpaceServiceAuthorityFunc = previousAuthority
 		newBusinessPurchaseAccountsFunc = previousAccounts
 		newBusinessEvidenceEnsurerFunc = previousEnsurer
+		newBusinessAccountExpiryRecoveryFunc = previousRecovery
 	})
 	fault := errors.New("private constructor failure")
-	for _, stage := range []string{"authority", "accounts", "ensurer"} {
+	for _, stage := range []string{"authority", "accounts", "recovery", "ensurer"} {
 		for _, mode := range []subscriptions.Mode{subscriptions.ModeTest, subscriptions.ModeLive} {
 			t.Run(stage+"/"+string(mode), func(t *testing.T) {
 				newCurrentSpaceServiceAuthorityFunc = previousAuthority
 				newBusinessPurchaseAccountsFunc = previousAccounts
 				newBusinessEvidenceEnsurerFunc = previousEnsurer
+				newBusinessAccountExpiryRecoveryFunc = previousRecovery
 				switch stage {
 				case "authority":
 					newCurrentSpaceServiceAuthorityFunc = func(dal.DB, subscriptions.CurrentSpaceServiceGateway, subscriptions.CurrentSpaceServiceConfig) (*subscriptions.CurrentSpaceServiceAuthority, error) {
@@ -265,6 +292,10 @@ func TestBusinessCurrentSubscriptionAccessPreservesConstructorErrors(t *testing.
 				case "accounts":
 					newBusinessPurchaseAccountsFunc = func(dal.DB, subscriptions.Mode, *subscriptions.CurrentSpaceServiceAuthority, string) (*subscriptions.PurchaseAccounts, *subscriptions.PurchaseSpaceReader, error) {
 						return nil, nil, fault
+					}
+				case "recovery":
+					newBusinessAccountExpiryRecoveryFunc = func(subscriptions.AccountExpiredSessionRecoveryConfig) (*subscriptions.AccountExpiredSessionRecovery, error) {
+						return nil, fault
 					}
 				case "ensurer":
 					newBusinessEvidenceEnsurerFunc = func(subscriptions.PurchaseSpaceEvidenceEnsurerConfig) (*subscriptions.PurchaseSpaceEvidenceEnsurer, error) {

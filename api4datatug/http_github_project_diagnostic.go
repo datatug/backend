@@ -151,7 +151,7 @@ func githubProjectSafeCause(err error) githubProjectCause {
 		// enum text or call Error to obtain a diagnostic label.
 		c.Stage, c.Reason = "unclassified", "redacted"
 		switch e.Stage {
-		case "current_read", "legacy_refresh":
+		case "current_read", "legacy_refresh", "account_expiry_recovery":
 			c.Stage = string(e.Stage)
 		}
 		switch e.Reason {
