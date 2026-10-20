@@ -237,8 +237,8 @@ func (r *createRepository) VerifySetupFiles(ctx context.Context, commitOID strin
 		return facade4datatug.ErrGitHubSetupVerificationUnavailable
 	}
 	for path, expected := range files {
-		if ctx.Err() != nil {
-			return facade4datatug.ErrGitHubSetupVerificationUnavailable
+		if err := ctx.Err(); err != nil {
+			return errors.Join(facade4datatug.ErrGitHubSetupVerificationUnavailable, err)
 		}
 		entry, exists := entries[path]
 		if !exists || entry.Type != "blob" || entry.Mode != "100644" || path != "README.md" && (entry.Size != int64(len(expected)) || !gitBlobOIDMatches(entry.OID, expected)) {

@@ -107,7 +107,7 @@ func TestVerifySetupFilesCancelledAfterTreeDoesNotFetchBlobs(t *testing.T) {
 	}
 	commit := strings.Repeat("c", 40)
 	f.addCommit("merged", commit, "merged", nil)
-	if err := (&createRepository{client: f}).VerifySetupFiles(ctx, commit, files); !errors.Is(err, facade4datatug.ErrGitHubSetupVerificationUnavailable) {
+	if err := (&createRepository{client: f}).VerifySetupFiles(ctx, commit, files); !errors.Is(err, facade4datatug.ErrGitHubSetupVerificationUnavailable) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled proof accepted: %v", err)
 	}
 	if len(f.blobReads) != 0 {
