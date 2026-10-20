@@ -16,7 +16,7 @@ func (o GitHubProjectRouteOptions) readCloneSource(ctx context.Context, actor st
 	if publicDemo {
 		files, err := githubstore4datatug.ClonePublicDemo(ctx, source.Commit, source.Tree)
 		if err != nil {
-			return nil, facade4datatug.ErrGitHubProjectInvalid
+			return nil, facade4datatug.ClassifyGitHubProjectCreateError("public_source_read", facade4datatug.ErrGitHubProjectInvalid, err)
 		}
 		return files, nil
 	}
@@ -26,12 +26,12 @@ func (o GitHubProjectRouteOptions) readCloneSource(ctx context.Context, actor st
 	}
 	if !publicDemo {
 		if _, err := o.service().ResolveGitHubProject(ctx, actor, source.RepositoryID, source.Owner, source.Name, source.Folder); err != nil {
-			return nil, facade4datatug.ErrSharedProjectUnauthorized
+			return nil, facade4datatug.ClassifyGitHubProjectCreateError("source_membership", facade4datatug.ErrSharedProjectUnauthorized, err)
 		}
 	}
 	client, err := provider.AuthorizeReadRepository(ctx, actor, githubauth4datatug.RepositoryRef{ID: source.RepositoryID, Owner: source.Owner, Name: source.Name})
 	if err != nil {
-		return nil, facade4datatug.ErrSharedProjectUnauthorized
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("source_authorization", facade4datatug.ErrSharedProjectUnauthorized, err)
 	}
 	scope := client.Scope()
 	if scope.FirebaseUID != actor || scope.Repository.ID != source.RepositoryID || !strings.EqualFold(scope.Repository.Owner, source.Owner) || !strings.EqualFold(scope.Repository.Name, source.Name) {
@@ -39,14 +39,14 @@ func (o GitHubProjectRouteOptions) readCloneSource(ctx context.Context, actor st
 	}
 	snapshot, err := githubstore4datatug.OpenProjectSnapshotAtHead(ctx, client, source.Folder, source.Branch, source.Commit)
 	if err != nil {
-		return nil, facade4datatug.ErrGitHubProjectInvalid
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("source_snapshot", facade4datatug.ErrGitHubProjectInvalid, err)
 	}
 	files, err := snapshot.PrivateCloneFiles(ctx, source.Tree)
 	if errors.Is(err, githubstore4datatug.ErrCloneSourceTooLarge) {
-		return nil, facade4datatug.ErrGitHubSourceTooLarge
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("source_files", facade4datatug.ErrGitHubSourceTooLarge, err)
 	}
 	if err != nil {
-		return nil, facade4datatug.ErrGitHubProjectInvalid
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("source_files", facade4datatug.ErrGitHubProjectInvalid, err)
 	}
 	return files, nil
 }

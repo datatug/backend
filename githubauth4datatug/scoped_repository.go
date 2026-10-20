@@ -55,7 +55,10 @@ func (r *AuthorizedGitHubRepository) getRef(ctx context.Context, branch string) 
 		} `json:"object"`
 	}
 	path := "/repos/" + url.PathEscape(r.repository.Owner) + "/" + url.PathEscape(r.repository.Name) + "/git/ref/heads/" + url.PathEscape(branch)
-	if err := r.getJSON(ctx, path, &wire); err != nil || wire.Ref != "refs/heads/"+branch || !validOID(wire.Object.SHA) {
+	if err := r.getJSON(ctx, path, &wire); err != nil {
+		return GitHubRef{}, err
+	}
+	if wire.Ref != "refs/heads/"+branch || !validOID(wire.Object.SHA) {
 		return GitHubRef{}, ErrGitHubRepositoryDenied
 	}
 	return GitHubRef{Name: branch, OID: wire.Object.SHA}, nil
@@ -76,7 +79,10 @@ func (r *AuthorizedGitHubRepository) getCommit(ctx context.Context, oid string) 
 		} `json:"tree"`
 	}
 	path := "/repos/" + url.PathEscape(r.repository.Owner) + "/" + url.PathEscape(r.repository.Name) + "/git/commits/" + url.PathEscape(oid)
-	if err := r.getJSON(ctx, path, &wire); err != nil || !validOID(wire.SHA) || !strings.EqualFold(wire.SHA, oid) || !validOID(wire.Tree.SHA) {
+	if err := r.getJSON(ctx, path, &wire); err != nil {
+		return GitHubCommit{}, err
+	}
+	if !validOID(wire.SHA) || !strings.EqualFold(wire.SHA, oid) || !validOID(wire.Tree.SHA) {
 		return GitHubCommit{}, ErrGitHubRepositoryDenied
 	}
 	parents := make([]string, 0, len(wire.Parents))
@@ -104,7 +110,10 @@ func (r *AuthorizedGitHubRepository) getTree(ctx context.Context, rootOID string
 		} `json:"tree"`
 	}
 	path := "/repos/" + url.PathEscape(r.repository.Owner) + "/" + url.PathEscape(r.repository.Name) + "/git/trees/" + url.PathEscape(rootOID)
-	if err := r.getJSON(ctx, path+"?recursive=1", &wire); err != nil || wire.Truncated {
+	if err := r.getJSON(ctx, path+"?recursive=1", &wire); err != nil {
+		return nil, err
+	}
+	if wire.Truncated {
 		return nil, ErrGitHubRepositoryDenied
 	}
 	entries := make([]GitHubTreeEntry, 0, len(wire.Tree))
@@ -127,7 +136,10 @@ func (r *AuthorizedGitHubRepository) getBlob(ctx context.Context, oid string) ([
 		Content  string `json:"content"`
 	}
 	path := "/repos/" + url.PathEscape(r.repository.Owner) + "/" + url.PathEscape(r.repository.Name) + "/git/blobs/" + url.PathEscape(oid)
-	if err := r.getJSON(ctx, path, &wire); err != nil || wire.SHA != oid || wire.Encoding != "base64" {
+	if err := r.getJSON(ctx, path, &wire); err != nil {
+		return nil, err
+	}
+	if wire.SHA != oid || wire.Encoding != "base64" {
 		return nil, ErrGitHubRepositoryDenied
 	}
 	content, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(wire.Content), ""))
@@ -178,7 +190,10 @@ func (r *AuthorizedGitHubRepository) createCommitOnBranch(ctx context.Context, b
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	if err := r.graphQL(ctx, "CreateCommitOnBranch", query, variables, &response); err != nil || len(response.Errors) != 0 || !validOID(response.Data.Create.Commit.OID) || !validOID(response.Data.Create.Commit.Tree.OID) {
+	if err := r.graphQL(ctx, "CreateCommitOnBranch", query, variables, &response); err != nil {
+		return GitHubCommit{}, err
+	}
+	if len(response.Errors) != 0 || !validOID(response.Data.Create.Commit.OID) || !validOID(response.Data.Create.Commit.Tree.OID) {
 		return GitHubCommit{}, ErrGitHubRepositoryDenied
 	}
 	return GitHubCommit{OID: response.Data.Create.Commit.OID, TreeOID: response.Data.Create.Commit.Tree.OID, Message: response.Data.Create.Commit.Message}, nil
@@ -207,7 +222,10 @@ func (r *AuthorizedGitHubRepository) updateRefs(ctx context.Context, updates []G
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	if err := r.graphQL(ctx, "UpdateRefs", query, variables, &response); err != nil || len(response.Errors) != 0 || len(response.Data.UpdateRefs) == 0 || string(response.Data.UpdateRefs) == "null" {
+	if err := r.graphQL(ctx, "UpdateRefs", query, variables, &response); err != nil {
+		return err
+	}
+	if len(response.Errors) != 0 || len(response.Data.UpdateRefs) == 0 || string(response.Data.UpdateRefs) == "null" {
 		return ErrGitHubRepositoryDenied
 	}
 	return nil
@@ -219,20 +237,20 @@ func (r *AuthorizedGitHubRepository) getJSON(ctx context.Context, path string, t
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubAPIURL+path, nil)
 	if err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_request", ErrGitHubRepositoryDenied, err, 0)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_transport", ErrGitHubRepositoryDenied, err, 0)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_status", ErrGitHubRepositoryDenied, nil, resp.StatusCode)
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, maxGitHubResponseBytes)).Decode(target); err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_decode", ErrGitHubRepositoryDenied, err, 0)
 	}
 	return nil
 }
@@ -243,25 +261,25 @@ func (r *AuthorizedGitHubRepository) graphQL(ctx context.Context, operationName,
 	}
 	body, err := json.Marshal(map[string]any{"operationName": operationName, "query": query, "variables": variables})
 	if err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_request", ErrGitHubRepositoryDenied, err, 0)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, githubAPIURL+"/graphql", strings.NewReader(string(body)))
 	if err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_request", ErrGitHubRepositoryDenied, err, 0)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_transport", ErrGitHubRepositoryDenied, err, 0)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_status", ErrGitHubRepositoryDenied, nil, resp.StatusCode)
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, maxGitHubResponseBytes)).Decode(target); err != nil {
-		return ErrGitHubRepositoryDenied
+		return requestFailure("github_decode", ErrGitHubRepositoryDenied, err, 0)
 	}
 	return nil
 }

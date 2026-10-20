@@ -537,11 +537,11 @@ func (p *Provider) ResolveRepositoryByName(ctx context.Context, firebaseUID, own
 	client := p.app.UserClient(tokens)
 	actor, err := client.CurrentUser(ctx)
 	if err != nil || actor.ID != snapshot.ActorID || !strings.EqualFold(actor.Login, snapshot.ActorLogin) {
-		return GitHubRepository{}, ErrGitHubActorMismatch
+		return GitHubRepository{}, requestFailure("provider_actor", ErrGitHubActorMismatch, err, 0)
 	}
 	repo, err := client.RepositoryByName(ctx, owner, name)
 	if err != nil || repo.ID <= 0 || repo.NodeID == "" || !strings.EqualFold(repo.Owner, owner) || !strings.EqualFold(repo.Name, name) {
-		return GitHubRepository{}, ErrGitHubRepositoryDenied
+		return GitHubRepository{}, requestFailure("provider_repository", ErrGitHubRepositoryDenied, err, 0)
 	}
 	return repo, nil
 }
@@ -632,11 +632,11 @@ func (p *Provider) AuthorizeRepositoryWithScopes(ctx context.Context, firebaseUI
 	userClient := p.app.UserClient(tokens)
 	actor, err := userClient.CurrentUser(ctx)
 	if err != nil || actor.ID != snapshot.ActorID || !strings.EqualFold(actor.Login, snapshot.ActorLogin) {
-		return nil, ErrGitHubActorMismatch
+		return nil, requestFailure("provider_actor", ErrGitHubActorMismatch, err, 0)
 	}
 	repo, err := userClient.Repository(ctx, repoRef)
 	if err != nil || !repositoryMatches(repo, repoRef) {
-		return nil, ErrGitHubRepositoryDenied
+		return nil, requestFailure("provider_repository", ErrGitHubRepositoryDenied, err, 0)
 	}
 	if !repo.Permissions.Pull {
 		return nil, ErrGitHubPermissionDenied
@@ -647,7 +647,7 @@ func (p *Provider) AuthorizeRepositoryWithScopes(ctx context.Context, firebaseUI
 	if p.mode == providerModeGitHubApp {
 		appAccess, err := p.installation.AuthorizeDataTugAppRepository(ctx, repoRef)
 		if err != nil || appAccess.InstallationID <= 0 || appAccess.RepositoryID != repoRef.ID || !appAccess.ContentsRead {
-			return nil, ErrGitHubRepositoryDenied
+			return nil, requestFailure("provider_installation", ErrGitHubRepositoryDenied, err, 0)
 		}
 		if operation == RepositoryWrite && !appAccess.ContentsWrite {
 			return nil, ErrGitHubPermissionDenied
@@ -659,7 +659,7 @@ func (p *Provider) AuthorizeRepositoryWithScopes(ctx context.Context, firebaseUI
 		}
 		scopedActor, scopes, scopeErr := scopeClient.CurrentUserScopes(ctx)
 		if scopeErr != nil || scopedActor.ID != actor.ID || !strings.EqualFold(scopedActor.Login, actor.Login) || !hasRequiredOAuthScopes(scopes, requiredScopes) {
-			return nil, ErrGitHubScopesDenied
+			return nil, requestFailure("provider_scopes", ErrGitHubScopesDenied, scopeErr, 0)
 		}
 	}
 	repo.EffectivePermission = operation
@@ -838,4 +838,34 @@ func (p *Provider) String() string {
 		return "DataTug GitHub actor provider [unconfigured]"
 	}
 	return fmt.Sprintf("DataTug GitHub actor provider [%s]", DataTugGitHubAppSlug)
+}
+
+// RequestFailure retains the original provider failure without exposing its
+// URL/body through diagnostics or changing the established public sentinel.
+type RequestFailure struct {
+	Stage          string
+	Status         int
+	Cause          error
+	classification error
+}
+
+func (e *RequestFailure) Error() string               { return e.Stage + ": " + e.Cause.Error() }
+func (e *RequestFailure) Unwrap() error               { return e.Cause }
+func (e *RequestFailure) PublicClassification() error { return e.classification }
+func requestFailure(stage string, classification, cause error, status int) error {
+	if cause == nil && status == 0 {
+		return classification
+	}
+	return &RequestFailure{Stage: stage, Status: status, Cause: errors.Join(classification, cause), classification: classification}
+}
+
+// PublicError reads only explicit replacement boundaries. Original causes are
+// still available to errors.Is/As and private, sanitized diagnostics.
+func PublicError(err error) error {
+	for next := err; next != nil; next = errors.Unwrap(next) {
+		if classified, ok := next.(interface{ PublicClassification() error }); ok && classified.PublicClassification() != nil {
+			return classified.PublicClassification()
+		}
+	}
+	return err
 }

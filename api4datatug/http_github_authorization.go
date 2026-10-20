@@ -391,6 +391,7 @@ func verifiedFirebaseUID(ctx facade.ContextWithUser) (string, error) {
 }
 
 func githubAuthorizationStatus(err error) (int, string) {
+	err = githubauth4datatug.PublicError(err)
 	switch {
 	case errors.Is(err, githubauth4datatug.ErrGitHubScopesDenied):
 		return http.StatusConflict, "workflow_scope_required"

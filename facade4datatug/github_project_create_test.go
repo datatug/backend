@@ -1190,3 +1190,39 @@ func TestGitHubProjectReadRequiresReadyLocatorAndCurrentLinkedContact(t *testing
 		t.Fatalf("revoked contact accepted: %v", err)
 	}
 }
+
+func TestGitHubCreateStageErrorsKeepOriginalCausesAndPublicPolicy(t *testing.T) {
+	cause := &githubCreateTypedCause{message: "private provider detail"}
+	err := WrapGitHubProjectCreateError("reservation", ClassifyGitHubProjectCreateError("setup_record", ErrGitHubOutcomeUncertain, errors.Join(ErrGitHubProjectConflict, cause)))
+	var got *githubCreateTypedCause
+	if !errors.As(err, &got) || got != cause || !errors.Is(err, ErrGitHubProjectConflict) || !errors.Is(err, ErrGitHubOutcomeUncertain) {
+		t.Fatal("original causal chain lost")
+	}
+	if GitHubProjectCreatePublicError(err) != ErrGitHubOutcomeUncertain {
+		t.Fatal("underlying conflict overrode uncertain public policy")
+	}
+	if WrapGitHubProjectCreateError("unused", nil) != nil || GitHubProjectCreatePublicError(cause) != cause || GitHubProjectCreatePublicError(nil) != nil {
+		t.Fatal("plain/nil error changed")
+	}
+	if !strings.Contains(err.Error(), cause.message) {
+		t.Fatal("internal cause text discarded")
+	}
+	db, service, _ := paidCreateFixture(t)
+	repo := githubRepo()
+	repo.findError = cause
+	_, failure := service.CreateGitHubProject(context.Background(), githubCommand(), repo)
+	if !errors.As(failure, &got) || got != cause || !errors.Is(failure, ErrGitHubOutcomeUncertain) {
+		t.Fatalf("actual commit lookup dropped cause: %v", failure)
+	}
+	var staged *GitHubProjectCreateStageError
+	if !errors.As(failure, &staged) || staged.Stage != "commit_lookup" || GitHubProjectCreatePublicError(failure) != ErrGitHubOutcomeUncertain {
+		t.Fatalf("wrong stage/policy: %v", failure)
+	}
+	if repo.commitCount != 0 || paidQuota(t, db).Allocated != 1 {
+		t.Fatal("failure changed reservation semantics")
+	}
+}
+
+type githubCreateTypedCause struct{ message string }
+
+func (e *githubCreateTypedCause) Error() string { return e.message }
