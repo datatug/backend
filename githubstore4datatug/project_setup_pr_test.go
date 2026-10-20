@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -464,5 +465,46 @@ func TestReusedWorkflowRemainsPartOfMergeProofWithoutBeingRewritten(t *testing.T
 	f.addCommit("merge-with-workflow-removed", changed, "workflow removed before merge", []string{pr.Commit})
 	if err := repo.VerifySetupFiles(context.Background(), changed, proof); !errors.Is(err, facade4datatug.ErrGitHubSetupFilesMismatch) {
 		t.Fatalf("removed compatible workflow passed proof: %v", err)
+	}
+}
+
+type setupPRRecoveryCauseFake struct {
+	*setupPRFake
+	lookups     int
+	recoveryErr error
+}
+
+func (f *setupPRRecoveryCauseFake) FindPullRequest(context.Context, string, string, string) (githubauth4datatug.GitHubPullRequest, error) {
+	f.lookups++
+	if f.lookups == 1 {
+		return githubauth4datatug.GitHubPullRequest{}, nil
+	}
+	return githubauth4datatug.GitHubPullRequest{}, f.recoveryErr
+}
+func TestSetupPullRequestFailureKeepsMutationAndRecoveryCauses(t *testing.T) {
+	for _, recoveryErr := range []error{errors.New("private recovery failure"), nil} {
+		t.Run(fmt.Sprint(recoveryErr == nil), func(t *testing.T) {
+			mutation := &url.Error{Op: "Post", URL: "https://private.invalid/?token=private", Err: context.DeadlineExceeded}
+			client := &setupPRRecoveryCauseFake{setupPRFake: newSetupPRFake(), recoveryErr: recoveryErr}
+			client.createPRErr = mutation
+			repo := &createRepository{client: client}
+			scope := repo.Scope()
+			_, _, err := repo.CreateSetupPullRequest(context.Background(), scope, "main", createExpectedHead, "operation", "marker", false, map[string][]byte{"datatug/datatug-project.json": []byte(`{"id":"demo","title":"Demo","access":"protected"}`)})
+			if !errors.Is(err, ErrGitHubCreateProof) || !errors.Is(err, mutation) || (recoveryErr != nil && !errors.Is(err, recoveryErr)) {
+				t.Fatalf("original/recovery cause discarded: %v", err)
+			}
+			var retained *url.Error
+			if !errors.As(err, &retained) || retained != mutation {
+				t.Fatal("typed mutation cause lost")
+			}
+			var stage *facade4datatug.GitHubProjectCreateStageError
+			if !errors.As(err, &stage) || stage.Stage != "setup_recovery" || client.lookups != 2 {
+				t.Fatalf("recovery stage/calls: %v calls=%d", err, client.lookups)
+			}
+			outward := facade4datatug.ClassifyGitHubProjectCreateError("setup_pull_request", facade4datatug.ErrGitHubOutcomeUncertain, err)
+			if facade4datatug.GitHubProjectCreatePublicError(outward) != facade4datatug.ErrGitHubOutcomeUncertain || !errors.Is(outward, mutation) {
+				t.Fatal("uncertain policy or mutation chain lost")
+			}
+		})
 	}
 }

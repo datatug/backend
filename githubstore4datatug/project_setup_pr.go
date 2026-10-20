@@ -178,9 +178,10 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 		body := "DataTug project setup. This pull request adds the " + what + ".\n\nDataTug-Setup: " + marker
 		pr, err = api.CreatePullRequest(ctx, "Set up DataTug project", body, branch, base)
 		if err != nil {
+			createErr := err
 			pr, err = api.FindPullRequest(ctx, branch, base, marker)
 			if err != nil || pr.Number == 0 {
-				return empty, nil, ErrGitHubCreateProof
+				return empty, nil, createProofCause("setup_recovery", errors.Join(createErr, err))
 			}
 		}
 	}
