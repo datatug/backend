@@ -24,7 +24,9 @@ type HostedIncidentAction struct {
 	Project     string                          `json:"project"`
 	OperationID string                          `json:"operationId"`
 	IfMatch     int64                           `json:"ifMatch,omitempty"`
-	Type        string                          `json:"type"` // create | link | start-case
+	ExpectedSeq *uint64                         `json:"expectedSeq,omitempty"`
+	Message     *HostedIncidentMessage          `json:"message,omitempty"`
+	Type        string                          `json:"type"` // create | link | start-case | append-message
 	CaseID      string                          `json:"caseId,omitempty"`
 	IncidentRef string                          `json:"incidentRef,omitempty"`
 	Environment string                          `json:"environment"`
@@ -34,7 +36,15 @@ type HostedIncidentAction struct {
 	Case        *detective.Case                 `json:"case,omitempty"`
 }
 
+type HostedIncidentMessage struct {
+	Body      string                  `json:"body"`
+	Assertion incidents.AssertionKind `json:"assertion,omitempty"`
+	Refs      []incidents.ArtifactRef `json:"refs,omitempty"`
+}
+
 type HostedIncidentResponse struct {
+	Event             *incidents.Event       `json:"event,omitempty"`
+	Replayed          bool                   `json:"replayed,omitempty"`
 	Incident          incidents.IncidentView `json:"incident"`
 	Case              *detective.Case        `json:"case,omitempty"`
 	Receipt           string                 `json:"receipt"`
@@ -227,6 +237,9 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 	}
 	if request.Storage != models4datatug.FirestoreStoreID || detectiveScope(actor, request.SpaceID, request.Project) != nil || !detectiveID(request.OperationID) || request.Environment == "" || request.IfMatch < 0 || !incidentActionShape(request) {
 		return result, ErrDetectiveInvalid
+	}
+	if request.Type == "append-message" {
+		return s.appendIncidentMessage(ctx, actor, request)
 	}
 	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "incident:"+request.Type, request)
 	var existing bool
@@ -463,7 +476,12 @@ func incidentActionShape(r HostedIncidentAction) bool {
 	if len(r.Description) > 4000 || len(r.Title) > 200 || strings.TrimSpace(r.Environment) != r.Environment {
 		return false
 	}
+	if r.Type != "append-message" && (r.Message != nil || r.ExpectedSeq != nil) {
+		return false
+	}
 	switch r.Type {
+	case "append-message":
+		return r.Message != nil && r.ExpectedSeq != nil && *r.ExpectedSeq > 0 && r.IfMatch == 0 && r.IncidentRef != "" && r.CaseID == "" && r.Case == nil && r.Context == nil && r.Title == "" && r.Description == "" && validIncidentMessage(*r.Message)
 	case "create":
 		return (r.CaseID == "" && r.IfMatch == 0 || detectiveID(r.CaseID) && r.Context == nil) && r.IncidentRef == "" && r.Case == nil && strings.TrimSpace(r.Title) != ""
 	case "link":

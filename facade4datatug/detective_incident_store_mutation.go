@@ -23,6 +23,11 @@ func (s *HostedIncidentStore) Append(ctx context.Context, mutation incidents.Mut
 		if err := s.authorize(txCtx, tx, scope, true); err != nil {
 			return err
 		}
+		if mutation.Event.Type == incidents.EventNoteAdded && len(mutation.Event.Refs) > 0 && s.service != nil {
+			if err := s.service.authorizeIncidentRefs(txCtx, tx, scope.actor, scope.space, scope.project, scope.environment, mutation.Event.Refs); err != nil {
+				return err
+			}
+		}
 		if prior, found, err := s.readReceipt(txCtx, tx, scope, mutation.MutationID); err != nil {
 			return err
 		} else if found {

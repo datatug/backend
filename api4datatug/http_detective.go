@@ -14,6 +14,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/detectiveai"
+	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/aichat/ai"
@@ -36,6 +37,7 @@ type DetectiveRouteService interface {
 	LinkedIncidents(context.Context, string, string, string, string) (facade4datatug.HostedIncidentLinks, error)
 	ProjectIncidents(context.Context, string, string, string, string) (facade4datatug.HostedProjectIncidents, error)
 	ProjectIncident(context.Context, string, string, string, string, string) (facade4datatug.HostedProjectIncident, error)
+	IncidentEvents(context.Context, string, string, string, string, string, uint64, int) (facade4datatug.HostedIncidentEvents, error)
 	IncidentAction(context.Context, string, facade4datatug.HostedIncidentAction) (facade4datatug.HostedIncidentResponse, error)
 	CreateOrResumeDemo(context.Context, string, facade4datatug.DetectiveDemoProjectRequest) (models4datatug.SharedProjectRef, error)
 	AIProposals(context.Context, string, string, string, string) (facade4datatug.HostedAIPage, error)
@@ -438,7 +440,7 @@ func detectiveHTTPError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "execution_unavailable"
 	case errors.Is(err, facade4datatug.ErrDetectiveInterrupted):
 		status, code = http.StatusConflict, "execution_interrupted"
-	case errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, detective.ErrConflict), errors.Is(err, detectiveai.ErrStale):
+	case errors.Is(err, incidents.ErrMutationConflict), errors.Is(err, incidents.ErrSequenceConflict), errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, detective.ErrConflict), errors.Is(err, detectiveai.ErrStale):
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, facade4datatug.ErrDetectiveCapacity), errors.Is(err, detective.ErrCapacity):
 		status, code = http.StatusConflict, "capacity"
