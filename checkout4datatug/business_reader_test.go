@@ -192,7 +192,8 @@ func TestBusinessCurrentSubscriptionReaderReadsLikeTheCheckoutHostReader(t *test
 	var gotEvidence, wantEvidence *subscriptions.CurrentSpaceEvidenceError
 	if !errors.Is(got, subscriptions.ErrCurrentSpaceServiceUnavailable) ||
 		!errors.As(got, &gotEvidence) || !errors.As(want, &wantEvidence) ||
-		gotEvidence.Stage != wantEvidence.Stage || gotEvidence.Reason != wantEvidence.Reason {
+		gotEvidence.Stage != wantEvidence.Stage || gotEvidence.Reason != wantEvidence.Reason ||
+		gotEvidence.Stage != "current_read" || gotEvidence.Reason != "namespace" {
 		t.Fatalf("secret-key-only reader answered %v, the checkout host reader %v", got, want)
 	}
 	// A scope of another mode is never answered by this reader.
