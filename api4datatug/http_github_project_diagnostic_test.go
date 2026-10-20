@@ -58,11 +58,14 @@ func TestGitHubProjectCreateDiagnosticPreservesPublicClassificationAndRedactsCau
 		{"uncertain keeps precedence over invalid", facade4datatug.ErrGitHubProjectInvalid, facade4datatug.ErrGitHubOutcomeUncertain, 409, "outcome_uncertain"},
 		{"source invalid keeps precedence over quota", facade4datatug.ErrProtectedProjectQuota, facade4datatug.ErrGitHubProjectInvalid, 400, "invalid"},
 		{"unauthorized keeps precedence", facade4datatug.ErrGitHubProjectInvalid, facade4datatug.ErrSharedProjectUnauthorized, 403, "unauthorized"},
+		{"evidence unavailable is retryable and distinct", githubauth4datatug.ErrGitHubRepositoryDenied, contract4paymentus.ErrCurrentSpaceServiceUnavailable, 503, "service_evidence_unavailable"},
+		{"classified GitHub failure stays GitHub unavailable", contract4paymentus.ErrCurrentSpaceServiceUnavailable, githubstore4datatug.ErrGitHubCreateProof, 503, "github_unavailable"},
+		{"conflict keeps precedence over evidence", contract4paymentus.ErrCurrentSpaceServiceUnavailable, facade4datatug.ErrGitHubProjectConflict, 409, "conflict"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			githubProjectDiagnosticWriter = &logs
-			original := errors.Join(test.cause, &contract4paymentus.CurrentSpaceEvidenceError{Stage: "legacy_refresh", Reason: "provider"}, &contract4paymentus.CurrentEvidenceReadError{Stage: "subscription", Reason: "http_status", HTTPStatus: 429}, transport, status.Error(codes.PermissionDenied, secret), errors.New(secret), &json.SyntaxError{Offset: 47})
+			original := errors.Join(test.cause, contract4paymentus.ErrCurrentSpaceServiceUnavailable, &contract4paymentus.CurrentSpaceEvidenceError{Stage: "legacy_refresh", Reason: "provider"}, &contract4paymentus.CurrentEvidenceReadError{Stage: "subscription", Reason: "http_status", HTTPStatus: 429}, transport, status.Error(codes.PermissionDenied, secret), errors.New(secret), &json.SyntaxError{Offset: 47})
 			failure := facade4datatug.WrapGitHubProjectCreateError("reservation", facade4datatug.ClassifyGitHubProjectCreateError("current_service", test.classification, original))
 			if !errors.Is(failure, original) || !errors.Is(failure, test.cause) {
 				t.Fatal("original chain discarded")
@@ -310,7 +313,7 @@ func TestActualCreateRepositoryHTTPStatusReachesTerminalDiagnostic(t *testing.T)
 }
 
 func TestGitHubProjectDiagnosticEvidenceEnumsAreExplicitlyAllowlisted(t *testing.T) {
-	for _, stage := range []string{"current_read", "legacy_refresh"} {
+	for _, stage := range []string{"current_read", "legacy_refresh", "account_expiry_recovery"} {
 		for _, reason := range []string{"configuration", "clock", "namespace", "owner", "first_proof", "first_source", "first_ticket", "proof", "resolution", "epochs", "source", "ticket", "pending", "refresh_fact", "freshness", "test_clock", "capture", "provider", "normalization", "write", "conflict"} {
 			err := &contract4paymentus.CurrentSpaceEvidenceError{Stage: contract4paymentus.CurrentSpaceEvidenceStage(stage), Reason: contract4paymentus.CurrentSpaceEvidenceReason(reason)}
 			got := githubProjectSafeCause(err)

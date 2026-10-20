@@ -14,6 +14,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
+	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/strongo/validation"
 )
@@ -301,6 +302,8 @@ func httpPostCreateGitHubProject(options GitHubProjectRouteOptions) http.Handler
 				status, code = http.StatusConflict, "conflict"
 			case errors.Is(publicErr, facade4datatug.ErrGitHubOutcomeUncertain):
 				status, code = http.StatusConflict, "outcome_uncertain"
+			case errors.Is(publicErr, contract4paymentus.ErrCurrentSpaceServiceUnavailable):
+				code = "service_evidence_unavailable"
 			}
 			reportGitHubProjectCreateError(w, r, "create", status, code, err)
 			sharedProjectError(w, status, code)
