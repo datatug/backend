@@ -24,10 +24,7 @@ func TestPaidEnvironmentRequiresExactAdmittedProjectAndSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	queries := embeddedDemoQueries()
 	query := queries[0]
 	save := sharedQuerySaveRequest(ref.ProjectID, "paid-query")
 	save.Query = query

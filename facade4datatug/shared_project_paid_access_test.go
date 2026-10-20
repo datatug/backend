@@ -155,3 +155,43 @@ func TestSharedProjectReadTransactionDoesNotExposeWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type mockReadTx struct {
+	dal.ReadTransaction
+	getErrOnKey string
+}
+
+func (m *mockReadTx) Get(ctx context.Context, r record.Record) error {
+	if r.Key().String() == m.getErrOnKey {
+		return errors.New("injected get error")
+	}
+	return m.ReadTransaction.Get(ctx, r)
+}
+
+func TestCurrentPaidProjectAccess_Errors(t *testing.T) {
+	db, _, options := paidCreateFixture(t)
+
+	failAppTx := &mockReadTx{
+		getErrOnKey: models4datatug.NewPlanApplicationKey("live", "datatug", "personal-1").String(),
+	}
+	_ = db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+		failAppTx.ReadTransaction = tx
+		_, err := readCurrentPaidProjectAccess(ctx, failAppTx, options, "actor", "personal-1", sharedTestTime)
+		if err == nil || err.Error() != "injected get error" {
+			t.Fatalf("expected injected get error, got %v", err)
+		}
+		return nil
+	})
+
+	failPlanTx := &mockReadTx{
+		getErrOnKey: models4datatug.NewCurrentPlanKey("personal-1").String(),
+	}
+	_ = db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+		failPlanTx.ReadTransaction = tx
+		_, err := readCurrentPaidProjectAccess(ctx, failPlanTx, options, "actor", "personal-1", sharedTestTime)
+		if err == nil || err.Error() != "injected get error" {
+			t.Fatalf("expected injected get error, got %v", err)
+		}
+		return nil
+	})
+}

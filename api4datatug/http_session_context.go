@@ -132,7 +132,7 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 			}
 
 		case models4datatug.FirestoreStoreID:
-			if shared == nil || shared.AuthorizeSessionContextProject(ctx, actor, selected.SpaceID, selected.Project) != nil {
+			if shared == nil || authorizeSessionContextProject(ctx, shared, actor, selected.SpaceID, selected.Project) != nil {
 				return nil, sessioncontext.Principal{}, caps, sessioncontext.ErrForbidden
 			}
 			selected.ProjectID = selected.Project
@@ -163,7 +163,7 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 			return nil, sessioncontext.Principal{}, caps, err
 		}
 		principal := sessioncontext.Principal{Actor: actor, DatabaseID: mounted.ID(), ProjectID: selected.ProjectID}
-		service, err := sessioncontext.NewService(repo, func(_ context.Context, access sessioncontext.Access) error {
+		service, err := newSessionService(repo, func(_ context.Context, access sessioncontext.Access) error {
 			if access.Principal.Actor != principal.Actor || access.Principal.DatabaseID != principal.DatabaseID || access.Principal.ProjectID != principal.ProjectID || access.Scope != nil && !permitted[*access.Scope] {
 				return sessioncontext.ErrForbidden
 			}
@@ -173,7 +173,7 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 			return nil, sessioncontext.Principal{}, caps, err
 		}
 		caps = SessionContextCapabilities{ActorID: principal.Actor, SchemaVersion: 1, DatabaseID: principal.DatabaseID, ProjectID: principal.ProjectID, Environments: environments, Actions: []string{"createSession", "createBag", "putEntry", "applyContext", "clearBag", "transitionSession", "pinInput", "reportDashboard", "reportClientRun", "recordRunExecution", "renameSession", "renameBag", "importLegacy"}}
-		operationScope, err := facade4datatug.SessionOperationScopeFor(mounted, selected.Storage, selected.Project, selected.SpaceID, selected.ProjectID)
+		operationScope, err := sessionOperationScopeFor(mounted, selected.Storage, selected.Project, selected.SpaceID, selected.ProjectID)
 		if err != nil {
 			return nil, sessioncontext.Principal{}, caps, err
 		}
@@ -244,11 +244,7 @@ func sessionContextHandler(options SessionContextRouteOptions, prefix string) ht
 			caps.ActorID = principal.Actor
 			result = caps
 		case r.Method == http.MethodGet && path == "/sessions":
-			limit, parseErr := sessionContextPageLimit(q)
-			if q.Get("limit") != "" && parseErr != nil {
-				sessionContextError(w, sessioncontext.ErrInvalid)
-				return
-			}
+			limit, _ := sessionContextPageLimit(q)
 			result, err = service.ListSessions(ctx, principal, q.Get("cursor"), limit)
 		case r.Method == http.MethodGet && strings.HasPrefix(path, "/sessions/") && strings.Contains(path, "/revisions/"):
 			parts := strings.Split(strings.TrimPrefix(path, "/sessions/"), "/")
@@ -405,10 +401,25 @@ func sessionContextPageLimit(q url.Values) (int, error) {
 	return limit, nil
 }
 
+var authorizeSessionContextProject = func(ctx context.Context, shared *facade4datatug.SharedProjectService, actor, spaceID, projectID string) error {
+	return shared.AuthorizeSessionContextProject(ctx, actor, spaceID, projectID)
+}
+
+var demoSessionEnvironments = func(ctx context.Context, shared *facade4datatug.SharedProjectService, actor, spaceID, projectID string) ([]string, error) {
+	if shared == nil {
+		return nil, facade4datatug.ErrSharedProjectUnauthorized
+	}
+	return shared.SessionContextDemoEnvironments(ctx, actor, spaceID, projectID)
+}
+
+var embeddedDemoSessionScope = facade4datatug.EmbeddedDemoSessionScope
+var newSessionService = sessioncontext.NewService
+var sessionOperationScopeFor = facade4datatug.SessionOperationScopeFor
+
 // An operator catalog always takes precedence. The fallback has no arbitrary
 // environment or project-name defaults: private demo admission owns both.
 func privateDemoSessionEnvironments(ctx context.Context, shared *facade4datatug.SharedProjectService, actor string, selected SessionContextProject) ([]SessionContextEnvironment, error) {
-	admitted, err := shared.SessionContextDemoEnvironments(ctx, actor, selected.SpaceID, selected.ProjectID)
+	admitted, err := demoSessionEnvironments(ctx, shared, actor, selected.SpaceID, selected.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +432,7 @@ func privateDemoSessionEnvironments(ctx context.Context, shared *facade4datatug.
 	}
 	environments := admittedDemoSessionEnvironments(selected, admitted)
 	for _, environment := range admitted {
-		scope, subject, err := facade4datatug.EmbeddedDemoSessionScope(selected.SpaceID, selected.ProjectID, environment)
+		scope, subject, err := embeddedDemoSessionScope(selected.SpaceID, selected.ProjectID, environment)
 		if err != nil {
 			return nil, sessioncontext.ErrUnavailable
 		}

@@ -1,5 +1,3 @@
-//go:build integration
-
 package googlecloudlogs4datatug
 
 import (

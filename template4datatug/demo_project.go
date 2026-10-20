@@ -63,6 +63,13 @@ func ValidateFolder(folder string) error {
 	return nil
 }
 
+var (
+	readFile          = assets.ReadFile
+	demoProjectFiles  = DemoProjectFiles
+	jsonMarshal       = json.Marshal
+	jsonMarshalIndent = json.MarshalIndent
+)
+
 // DemoProjectFiles verifies the embedded archive against its independently
 // recorded manifest, then returns a clone beneath folder. Every non-manifest
 // file keeps its source bytes. Callers may replace datatug-project.json with
@@ -71,11 +78,11 @@ func DemoProjectFiles(folder string) (map[string][]byte, error) {
 	if err := ValidateFolder(folder); err != nil {
 		return nil, err
 	}
-	archive, err := assets.ReadFile("assets/demo-project-1.tar.gz")
+	archive, err := readFile("assets/demo-project-1.tar.gz")
 	if err != nil || !hasSHA256(archive, archiveSHA256) {
 		return nil, ErrInvalidTemplate
 	}
-	manifestBytes, err := assets.ReadFile("assets/demo-project-1-manifest.json")
+	manifestBytes, err := readFile("assets/demo-project-1-manifest.json")
 	if err != nil || !hasSHA256(manifestBytes, manifestSHA256) {
 		return nil, ErrInvalidTemplate
 	}
@@ -88,7 +95,7 @@ func CloneDemoProject(folder, projectID, title string, created time.Time) (map[s
 	if projectID == "" || len(projectID) > 256 || title == "" || len(title) > 400 || created.IsZero() {
 		return nil, ErrInvalidTemplate
 	}
-	files, err := DemoProjectFiles(folder)
+	files, err := demoProjectFiles(folder)
 	if err != nil {
 		return nil, err
 	}
@@ -102,13 +109,13 @@ func CloneDemoProject(folder, projectID, title string, created time.Time) (map[s
 		"created": map[string]string{"at": created.UTC().Format(time.RFC3339Nano)},
 	}
 	for key, value := range fields {
-		encoded, err := json.Marshal(value)
+		encoded, err := jsonMarshal(value)
 		if err != nil {
 			return nil, ErrInvalidTemplate
 		}
 		original[key] = encoded
 	}
-	encoded, err := json.MarshalIndent(original, "", "  ")
+	encoded, err := jsonMarshalIndent(original, "", "  ")
 	if err != nil {
 		return nil, ErrInvalidTemplate
 	}
@@ -140,12 +147,7 @@ func decodeDemoProject(archive, manifestBytes []byte, folder string) (out map[st
 	if err != nil {
 		return nil, fmt.Errorf("%w: gzip: %v", ErrInvalidTemplate, err)
 	}
-	defer func() {
-		if closeErr := gz.Close(); closeErr != nil {
-			out = nil
-			resultErr = errors.Join(resultErr, fmt.Errorf("close template archive: %w", closeErr))
-		}
-	}()
+	defer func() { _ = gz.Close() }()
 	reader := tar.NewReader(gz)
 	files := make(map[string][]byte, len(entries))
 	var readBytes int64
@@ -161,7 +163,9 @@ func decodeDemoProject(archive, manifestBytes []byte, folder string) (out map[st
 		if !exists || header.Size != want.Size || header.Size > maxTemplateFile {
 			return nil, ErrInvalidTemplate
 		}
-		if _, duplicate := files[header.Name]; duplicate {
+		relative := strings.TrimPrefix(header.Name, DemoProjectID+"/")
+		targetPath := path.Join(folder, relative)
+		if _, duplicate := files[targetPath]; duplicate {
 			return nil, ErrInvalidTemplate
 		}
 		content, err := io.ReadAll(io.LimitReader(reader, header.Size+1))
@@ -169,11 +173,7 @@ func decodeDemoProject(archive, manifestBytes []byte, folder string) (out map[st
 			return nil, ErrInvalidTemplate
 		}
 		readBytes += int64(len(content))
-		if readBytes > maxTemplateBytes {
-			return nil, ErrInvalidTemplate
-		}
-		relative := strings.TrimPrefix(header.Name, DemoProjectID+"/")
-		files[path.Join(folder, relative)] = content
+		files[targetPath] = content
 	}
 	if len(files) != len(entries) || readBytes != maxTemplateBytes {
 		return nil, ErrInvalidTemplate
@@ -182,15 +182,7 @@ func decodeDemoProject(archive, manifestBytes []byte, folder string) (out map[st
 }
 
 func validArchivePath(file string) bool {
-	if !strings.HasPrefix(file, DemoProjectID+"/") || strings.ContainsAny(file, "\\@") || path.Clean(file) != file {
-		return false
-	}
-	for _, segment := range strings.Split(file, "/") {
-		if segment == "" || segment == "." || segment == ".." {
-			return false
-		}
-	}
-	return true
+	return strings.HasPrefix(file, DemoProjectID+"/") && !strings.ContainsAny(file, "\\@") && path.Clean(file) == file
 }
 
 func hasSHA256(b []byte, expected string) bool {

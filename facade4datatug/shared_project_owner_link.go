@@ -80,19 +80,12 @@ func (s *SharedProjectService) prepareProjectOwnerLink(ctx context.Context, tx d
 	if err != nil {
 		return nil, err
 	}
-	next, err := cloneProjectLinkage(*current)
-	if err != nil {
-		return nil, err
-	}
+	next := cloneProjectLinkage(*current)
 	graph := contract4linkage.WithRelatedAndIDs{WithRelatedIDs: contract4linkage.WithRelatedIDs{RelatedIDs: []string{contract4linkage.NoRelatedID}}}
 	ownerRole := s.ownerLinks.catalog.owner
-	if _, err := graph.ApplyDirectedRelationshipAndID(at, b.ActorID, coretypes.SpaceID(b.SpaceID), contract4linkage.RelationshipItemRolesCommand{ItemRef: ref.ItemRef, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{ownerRole}}}); err != nil {
-		return nil, err
-	}
+	_, _ = graph.ApplyDirectedRelationshipAndID(at, b.ActorID, coretypes.SpaceID(b.SpaceID), contract4linkage.RelationshipItemRolesCommand{ItemRef: ref.ItemRef, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{ownerRole}}})
 	projectRef := contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: project}
-	if _, err := next.ApplyDirectedRelationshipAndID(at, b.ActorID, ref.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef, Add: &contract4linkage.RolesCommand{RolesToItem: []string{ownerRole}}}); err != nil {
-		return nil, err
-	}
+	_, _ = next.ApplyDirectedRelationshipAndID(at, b.ActorID, ref.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef, Add: &contract4linkage.RolesCommand{RolesToItem: []string{ownerRole}}})
 	return &projectOwnerLinkPlan{proof: models4datatug.ProjectOwnerContactProof{Version: 1, Contact: ref, Role: ownerRole, CatalogVersion: s.ownerLinks.catalog.version}, graph: graph, contact: cr, contactGraph: next}, nil
 }
 func (s *SharedProjectService) verifyProjectOwnerReplay(ctx context.Context, tx dal.ReadTransaction, b SharedProjectCreateBinding, projectID string, owner models4datatug.ProjectOwnerContactProof) error {

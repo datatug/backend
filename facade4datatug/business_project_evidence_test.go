@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,5 +194,62 @@ func TestBusinessEvidenceRefreshCreateAuthorityAndFinalRecheck(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestEnsureBusinessCreateEvidence_MoreBranches(t *testing.T) {
+	ctx := context.Background()
+	userCtx := facade.NewContextWithUserID(ctx, "actor")
+	at := time.Now().UTC()
+	binding := SharedProjectCreateBinding{
+		Mode:          "live",
+		SpaceID:       "space1",
+		ActorID:       "actor",
+		PayerID:       "space1",
+		Product:       BusinessProjectProductID,
+		RequestDigest: strings.Repeat("0", 64),
+	}
+	prepared := PreparedSharedProjectCreate{Binding: binding}
+
+	// 1. s.business == nil
+	s1 := &SharedProjectService{businessEvidence: evidenceEnsurerFunc(func(context.Context, contract4paymentus.ServicePurchaseScope) error { return nil })}
+	if err := s1.ensureBusinessCreateEvidence(ctx, binding, prepared, at, userCtx); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized on nil business, got %v", err)
+	}
+
+	// 2. binding.Mode != string(s.business.Mode())
+	raw := sneatcoretesting.NewMemoryDB()
+	s2 := &SharedProjectService{
+		db:               raw,
+		businessEvidence: evidenceEnsurerFunc(func(context.Context, contract4paymentus.ServicePurchaseScope) error { return nil }),
+		business:         &BusinessProjectAccessVerifier{mode: contract4paymentus.ModeTest},
+	}
+	if err := s2.ensureBusinessCreateEvidence(ctx, binding, prepared, at, userCtx); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized on mode mismatch, got %v", err)
+	}
+
+	// 3. explicitCreateRoleRequest error (userCtx == nil triggers ErrSharedProjectActivationUnavailable at line 25-26)
+	s3 := &SharedProjectService{
+		db:               raw,
+		businessEvidence: evidenceEnsurerFunc(func(context.Context, contract4paymentus.ServicePurchaseScope) error { return nil }),
+		business:         &BusinessProjectAccessVerifier{mode: contract4paymentus.ModeLive},
+		activation:       &sharedProjectActivation{},
+	}
+	err3 := s3.ensureBusinessCreateEvidence(ctx, binding, prepared, at, nil)
+	if !errors.Is(err3, ErrSharedProjectActivationUnavailable) {
+		t.Fatalf("expected ErrSharedProjectActivationUnavailable on nil userCtx, got %v", err3)
+	}
+
+	// 4. sharedProjectPortAbsent(plan) (line 32-33)
+	fakeActivator := &transactionalActivatorProbe{plan: nil, err: nil}
+	s4 := &SharedProjectService{
+		db:               raw,
+		businessEvidence: evidenceEnsurerFunc(func(context.Context, contract4paymentus.ServicePurchaseScope) error { return nil }),
+		business:         &BusinessProjectAccessVerifier{mode: contract4paymentus.ModeLive},
+		activation:       &sharedProjectActivation{activator: fakeActivator},
+	}
+	err4 := s4.ensureBusinessCreateEvidence(ctx, binding, prepared, at, userCtx)
+	if !errors.Is(err4, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized on nil plan, got %v", err4)
 	}
 }

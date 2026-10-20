@@ -123,4 +123,15 @@ func TestSessionContextDemoEnvironmentsDoNotGrantOrdinaryProjects(t *testing.T) 
 			t.Fatalf("non-demo=%s environments=%v err=%v", project, envs, err)
 		}
 	}
+	if envs, err := (*SharedProjectService)(nil).SessionContextDemoEnvironments(ctx, "actor", created.SpaceID, created.ProjectID); !errors.Is(err, ErrSharedProjectUnauthorized) || len(envs) != 0 {
+		t.Fatalf("nil service=%v err=%v", envs, err)
+	}
+	if envs, err := service.SessionContextDemoEnvironments(ctx, "", created.SpaceID, created.ProjectID); !errors.Is(err, ErrSharedProjectUnauthorized) || len(envs) != 0 {
+		t.Fatalf("empty actor=%v err=%v", envs, err)
+	}
+	noLinksService := *service
+	noLinksService.ownerLinks = nil
+	if envs, err := noLinksService.SessionContextDemoEnvironments(ctx, "actor", created.SpaceID, created.ProjectID); !errors.Is(err, ErrSharedProjectUnauthorized) || len(envs) != 0 {
+		t.Fatalf("nil ownerLinks=%v err=%v", envs, err)
+	}
 }

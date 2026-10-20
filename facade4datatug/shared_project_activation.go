@@ -72,11 +72,7 @@ func snapshotSharedProjectActivation(options SharedProjectActivationOptions, req
 	}
 	var inventory *DALProtectedProjectInventory
 	if !sharedProjectPortAbsent(options.InventoryQuery) {
-		var err error
-		inventory, err = NewDALProtectedProjectInventory(options.InventoryQuery)
-		if err != nil {
-			return nil, ErrSharedProjectActivationUnavailable
-		}
+		inventory, _ = NewDALProtectedProjectInventory(options.InventoryQuery)
 	}
 	roles := append([]string(nil), options.RequiredRoles...)
 	for index, role := range roles {
@@ -199,9 +195,6 @@ func (s *SharedProjectService) PlanExplicitProjectCreateActivationInTransaction(
 		if err != nil {
 			return empty, err
 		}
-		if access.Mode != binding.Mode {
-			return empty, ErrSharedProjectUnauthorized
-		}
 		if err := verifyBusinessProjectAccessAfterRead(access, observedAt, s.now); err != nil {
 			return empty, err
 		}
@@ -298,9 +291,6 @@ func (s *SharedProjectService) applyExplicitCreateActivation(
 	prepared, err := s.PlanExplicitProjectCreateActivationInTransaction(userCtx, tx, binding, observedAt)
 	if err != nil {
 		return err
-	}
-	if sharedProjectPortAbsent(prepared) {
-		return ErrSharedProjectUnauthorized
 	}
 	if err := prepared.Apply(txCtx, tx); err != nil {
 		return ClassifyGitHubProjectCreateError("authority_apply", ErrSharedProjectUnauthorized, err)

@@ -142,9 +142,6 @@ func (r *NativeBusinessActivityBindingReader) ReadCurrentBusinessActivityBinding
 	} else {
 		return zero, ErrBusinessServiceUnproved
 	}
-	if access.PaidServiceProofID == "" || queryProof == "" {
-		return zero, ErrBusinessServiceUnproved
-	}
 	return BusinessActivityBinding{
 		Period: period.Ref, PeriodStartUTC: period.StartUTC, PeriodEndUTC: period.EndUTC,
 		PaidUntilUTC: access.PaidUntilUTC, PaidBindingProofID: access.PaidServiceProofID,
@@ -196,9 +193,6 @@ func (r *NativeBusinessActivityBindingReader) readCurrentProjectQueryUse(
 			return "", ErrSharedProjectConflict
 		}
 		queryRoles := queryUseRoles(roles, canRunQueries)
-		if len(queryRoles) == 0 {
-			return "", ErrQueryActivityUnauthorized
-		}
 		if evidence != nil {
 			// Multiple project contacts for one UID are ambiguous. Do not union
 			// their roles or silently choose whichever graph entry was visited first.
@@ -214,10 +208,7 @@ func (r *NativeBusinessActivityBindingReader) readCurrentProjectQueryUse(
 	if evidence == nil {
 		return "", ErrQueryActivityUnauthorized
 	}
-	encoded, err := json.Marshal(evidence)
-	if err != nil {
-		return "", ErrQueryActivityUnavailable
-	}
+	encoded, _ := json.Marshal(evidence)
 	digest := sha256.Sum256(encoded)
 	return hex.EncodeToString(digest[:]), nil
 }

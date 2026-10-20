@@ -54,12 +54,15 @@ func (d *memoryDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Qu
 		return nil, fmt.Errorf("unsupported memory query %T", query)
 	}
 	collection := structured.From().Base().(dal.CollectionRef).Name()
-	comparison, ok := structured.Where().(dal.Comparison)
-	if !ok {
-		return nil, fmt.Errorf("unsupported memory where clause %T", structured.Where())
+	var comparison dal.Comparison
+	hasWhere := false
+	if structured.Where() != nil {
+		comparison, ok = structured.Where().(dal.Comparison)
+		if !ok {
+			return nil, fmt.Errorf("unsupported memory where clause %T", structured.Where())
+		}
+		hasWhere = true
 	}
-	field := comparison.Left.(dal.FieldRef).Name()
-	value := comparison.Right.(dal.Constant).Value
 	prototype := structured.IntoRecord()
 	dataType := reflect.TypeOf(prototype.Data())
 	if dataType.Kind() != reflect.Pointer {
@@ -75,19 +78,45 @@ func (d *memoryDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Qu
 	}
 	sort.Strings(keys)
 	results := make([]record.Record, 0, structured.Limit())
+	after := string(structured.StartAfter())
 	for _, storedKey := range keys {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		id := strings.TrimPrefix(storedKey, collection+"/")
+		if after != "" && id <= after {
+			continue
 		}
 		data := reflect.New(dataType.Elem())
 		if err := json.Unmarshal(d.rows[storedKey], data.Interface()); err != nil {
 			return nil, err
 		}
-		fieldValue, found := memoryFieldValue(data.Elem(), field)
-		if !found || comparison.Operator != dal.Equal || !reflect.DeepEqual(fieldValue.Interface(), value) {
-			continue
+		if hasWhere {
+			field := comparison.Left.(dal.FieldRef).Name()
+			value := comparison.Right.(dal.Constant).Value
+			fieldValue, found := memoryFieldValue(data.Elem(), field)
+			if !found {
+				continue
+			}
+			switch comparison.Operator {
+			case dal.Equal:
+				if !reflect.DeepEqual(fieldValue.Interface(), value) {
+					continue
+				}
+			case dal.LessOrEqual:
+				tVal, isTimeVal := value.(time.Time)
+				tField, isTimeField := fieldValue.Interface().(time.Time)
+				if isTimeVal && isTimeField {
+					if tField.After(tVal) {
+						continue
+					}
+				} else {
+					return nil, fmt.Errorf("unsupported LessOrEqual comparison between %T and %T", fieldValue.Interface(), value)
+				}
+			default:
+				return nil, fmt.Errorf("unsupported memory comparison operator %v", comparison.Operator)
+			}
 		}
-		id := strings.TrimPrefix(storedKey, collection+"/")
 		results = append(results, record.NewRecordWithData(record.NewKeyWithID(collection, id), data.Interface()))
 		if structured.Limit() > 0 && len(results) >= structured.Limit() {
 			break

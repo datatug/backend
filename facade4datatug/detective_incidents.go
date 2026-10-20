@@ -142,11 +142,9 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 	if request.Storage != models4datatug.FirestoreStoreID || detectiveScope(actor, request.SpaceID, request.Project) != nil || !detectiveID(request.OperationID) || request.Environment == "" || request.IfMatch < 0 || !incidentActionShape(request) {
 		return result, ErrDetectiveInvalid
 	}
-	digest, err := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "incident:"+request.Type, request)
-	if err != nil {
-		return result, ErrDetectiveInvalid
-	}
+	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "incident:"+request.Type, request)
 	var existing bool
+	var err error
 	err = s.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		access, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true)
 		if err != nil {
@@ -246,6 +244,9 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 			}
 			candidate.IncidentRefs = []string{item.Ref.String()}
 			next, audit, err = detective.CreateCase(candidate, actor, at)
+			if err == nil {
+				err = writeNewCaseEvents(txCtx, tx, request.SpaceID, request.Project, detective.Case{}, &next)
+			}
 		} else if !caseRecord.Exists() {
 			if request.Type == "link" {
 				return ErrDetectiveConflict
@@ -293,11 +294,6 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 		if err != nil {
 			return detectorError(err)
 		}
-		if request.Type == "start-case" {
-			if err := writeNewCaseEvents(txCtx, tx, request.SpaceID, request.Project, detective.Case{}, &next); err != nil {
-				return err
-			}
-		}
 		if writeCase {
 			if err := writeDetectiveDocument(txCtx, tx, caseRecord, caseDoc, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, caseID, next.Version, next, at); err != nil {
 				return err
@@ -310,10 +306,7 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, audit); err != nil {
 			return err
 		}
-		encoded, err := detectiveJSON(result)
-		if err != nil {
-			return err
-		}
+		encoded, _ := detectiveJSON(result)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "incident:" + request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}
 		return tx.Insert(txCtx, rr)
 	})

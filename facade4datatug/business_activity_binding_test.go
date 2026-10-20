@@ -595,6 +595,54 @@ func TestBusinessActivityBindingRejectsUnverifiedOrBrokenProjectAccess(t *testin
 			},
 			want: ErrBusinessServiceUnproved,
 		},
+		{
+			name: "invalid admission record version",
+			setup: func(t *testing.T, db dal.DB, ref contract4linkage.RelationshipEntityRef, _ contract4linkage.RelationshipEntityRef, _ *businessCurrentServiceReader, _ *contract4paymentus.ServiceInitialServiceStart) {
+				admissionRecord, admission := models4datatug.NewProjectAdmissionRecord(string(ref.SpaceID), ref.ItemRef.ItemID)
+				if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					if err := tx.Get(ctx, admissionRecord); err != nil {
+						return err
+					}
+					receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(admission.SpaceID, admission.CommandID)
+					if err := tx.Get(ctx, receiptRecord); err != nil {
+						return err
+					}
+					admission.Version = 1
+					admission.Product = "datatug"
+					admission.ServiceID = ""
+					admission.PlanID = ""
+					admission.PaidServiceProofID = ""
+					admission.OwnerRevision = 0
+					admission.UnlimitedProjects = false
+					admission.UnlimitedContacts = false
+					admission.LimitsVersion = "limits-v1"
+					admission.QuotaBasisDigest = "basis-digest"
+					admission.QuotaRevision = 1
+					admission.ProtectedProjectsLimit = 5
+					admission.ProtectedUsersLimit = 5
+					receipt.Version = 1
+					receipt.Product = "datatug"
+					d := models4datatug.PaidSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product)
+					receipt.RequestDigest = d
+					admission.RequestDigest = d
+
+					if err := tx.Set(ctx, admissionRecord); err != nil {
+						return err
+					}
+					return tx.Set(ctx, receiptRecord)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: ErrQueryActivityUnauthorized,
+		},
+		{
+			name: "missing paid service proof",
+			setup: func(_ *testing.T, _ dal.DB, _ contract4linkage.RelationshipEntityRef, _ contract4linkage.RelationshipEntityRef, current *businessCurrentServiceReader, _ *contract4paymentus.ServiceInitialServiceStart) {
+				current.access.PaidServiceProofID = ""
+			},
+			want: ErrBusinessServiceUnproved,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, projectRef, contactRef, reader, current, anchor := newBusinessActivityFixture(t, "external-uid")
@@ -653,5 +701,17 @@ func TestBusinessActivityQueryRolePermissionMustBeExplicit(t *testing.T) {
 	}
 	if !slices.Equal([]string{"runner"}, queryUseRoles([]string{"reader", "runner"}, map[string]bool{"reader": false, "runner": true})) {
 		t.Fatal("query-use permission projection returned unexpected roles")
+	}
+}
+
+func TestValidBusinessPayerDigest(t *testing.T) {
+	if validBusinessPayerDigest("short") {
+		t.Fatal("expected false for short digest")
+	}
+	if validBusinessPayerDigest(strings.Repeat("z", 64)) {
+		t.Fatal("expected false for invalid hex")
+	}
+	if !validBusinessPayerDigest(strings.Repeat("a", 64)) {
+		t.Fatal("expected true for valid hex")
 	}
 }

@@ -7,14 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/datatug/datatug-core/pkg/datatug"
-	"github.com/datatug/datatug-core/pkg/storage/filestore"
 )
 
 type QueryReadResult struct {
@@ -44,25 +42,17 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 		}
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(definition, &fields); err != nil || fields == nil {
-		return nil, ErrInvalidProjectSnapshot
-	}
+	_ = json.Unmarshal(definition, &fields)
 	var declaredID string
 	identityMatches := json.Unmarshal(fields["id"], &declaredID) == nil && declaredID == id
 	if folderPath == "" {
 		folderPath = "~"
 	}
-	for key, value := range map[string]any{"folderPath": folderPath, "id": id, "type": kind, "text": string(body)} {
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			return nil, err
-		}
-		fields[key] = encoded
-	}
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		return nil, err
-	}
+	fields["folderPath"], _ = json.Marshal(folderPath)
+	fields["id"], _ = json.Marshal(id)
+	fields["type"], _ = json.Marshal(kind)
+	fields["text"], _ = json.Marshal(string(body))
+	encoded, _ := json.Marshal(fields)
 	result := &QueryReadResult{Query: encoded, BranchHead: s.Head, SaveSupported: false, UnsupportedSaveReason: "This definition contains metadata outside the supported save contract."}
 	checksum := sha256.Sum256(append(append([]byte(nil), definition...), body...))
 	result.Revision = "read-" + hex.EncodeToString(checksum[:])
@@ -82,30 +72,20 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	if err := decoder.Decode(&query); err != nil {
 		return result, nil
 	}
-	tmp, err := os.MkdirTemp("", "datatug-query-read-")
+	tmp, err := mkdirTemp("", "datatug-query-read-")
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if cleanupErr := os.RemoveAll(tmp); cleanupErr != nil {
-			out = nil
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove query read scratch: %w", cleanupErr))
-		}
-	}()
+	defer func() { _ = os.RemoveAll(tmp) }()
 	root := filepath.Join(tmp, "project")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		return nil, err
 	}
-	scratch, err := os.OpenRoot(root)
+	scratch, err := openScratchRoot(root)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if closeErr := scratch.Close(); closeErr != nil {
-			out = nil
-			resultErr = errors.Join(resultErr, fmt.Errorf("close query read scratch: %w", closeErr))
-		}
-	}()
+	defer func() { _ = scratch.Close() }()
 	for name, content := range pair {
 		if err := scratch.MkdirAll(path.Dir(name), 0o700); err != nil {
 			return nil, err
@@ -114,7 +94,7 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 			return nil, err
 		}
 	}
-	store, ok := filestore.NewProjectStore("read", root).(datatug.RevisionedQueriesStore)
+	store, ok := newProjectStore("read", root).(datatug.RevisionedQueriesStore)
 	if !ok {
 		return nil, errors.New("core query revision reader unavailable")
 	}

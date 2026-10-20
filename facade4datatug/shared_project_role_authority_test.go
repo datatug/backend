@@ -157,3 +157,134 @@ func roleContactSpace(space, id string, exists, active bool, userID string) Proj
 		Exists: exists, Active: active, UserID: userID,
 	}
 }
+
+func TestNativeProjectRoleManager_Coverage(t *testing.T) {
+	var nilManager *NativeProjectRoleManager
+	withRoleAuthorizationTx(t, func(tx dal.ReadTransaction) {
+		req := roleAuthorization("user1", nil)
+		if err := nilManager.AuthorizeProjectRoleMutation(context.Background(), tx, req); !errors.Is(err, ErrSharedProjectUnavailable) {
+			t.Fatalf("expected ErrSharedProjectUnavailable on nil manager, got %v", err)
+		}
+
+		emptyMgr := &NativeProjectRoleManager{}
+		if err := emptyMgr.AuthorizeProjectRoleMutation(context.Background(), tx, req); !errors.Is(err, ErrSharedProjectUnavailable) {
+			t.Fatalf("expected ErrSharedProjectUnavailable on empty manager, got %v", err)
+		}
+
+		validMgr, err := NewNativeProjectRoleManager(activityActorVerifierFunc(func(_ context.Context, _ dal.ReadTransaction, _ string) error {
+			return nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// nil ctx
+		var nilCtx context.Context
+		if err := validMgr.AuthorizeProjectRoleMutation(nilCtx, tx, req); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on nil ctx, got %v", err)
+		}
+		// nil tx
+		if err := validMgr.AuthorizeProjectRoleMutation(context.Background(), nil, req); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on nil tx, got %v", err)
+		}
+
+		// empty ActorContacts (len(seen) == 0)
+		if err := validMgr.AuthorizeProjectRoleMutation(context.Background(), tx, req); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on empty ActorContacts, got %v", err)
+		}
+
+		// Duplicate contact in ActorContacts
+		contact := roleContact("c1", true, true, "user1")
+		dupReq := roleAuthorization("user1", []ProjectRoleEvidence{
+			{Contact: contact, Roles: []string{"owner"}},
+			{Contact: contact, Roles: []string{"owner"}},
+		})
+		if err := validMgr.AuthorizeProjectRoleMutation(context.Background(), tx, dupReq); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on dup contact, got %v", err)
+		}
+
+		// Invalid role set (duplicate role in single evidence)
+		dupRoleReq := roleAuthorization("user1", []ProjectRoleEvidence{
+			{Contact: contact, Roles: []string{"owner", "owner"}},
+		})
+		if err := validMgr.AuthorizeProjectRoleMutation(context.Background(), tx, dupRoleReq); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on dup role in evidence, got %v", err)
+		}
+
+		// Invalid project scope
+		badScopeReq := req
+		badScopeReq.Project.StoreID = "other_store"
+		badScopeReq.ActorContacts = []ProjectRoleEvidence{{Contact: contact, Roles: []string{"owner"}}}
+		if err := validMgr.AuthorizeProjectRoleMutation(context.Background(), tx, badScopeReq); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on bad store ID, got %v", err)
+		}
+	})
+}
+
+func TestNativeProjectContactRoleTarget_Coverage(t *testing.T) {
+	var nilTarget *NativeProjectContactRoleTarget
+	withRoleAuthorizationTx(t, func(tx dal.ReadTransaction) {
+		req := roleAuthorization("owner-user", []ProjectRoleEvidence{{Contact: roleContact("owner-contact", true, true, "owner-user"), Roles: []string{"owner"}}})
+		change := ProjectContactRoleChange{Contact: roleContact("c1", true, true, "u1"), Proposed: []string{"viewer"}}
+		if err := nilTarget.AuthorizeProjectContactRoleChange(context.Background(), tx, req, change); !errors.Is(err, ErrSharedProjectUnavailable) {
+			t.Fatalf("expected ErrSharedProjectUnavailable on nil target, got %v", err)
+		}
+
+		emptyTarget := &NativeProjectContactRoleTarget{}
+		if err := emptyTarget.AuthorizeProjectContactRoleChange(context.Background(), tx, req, change); !errors.Is(err, ErrSharedProjectUnavailable) {
+			t.Fatalf("expected ErrSharedProjectUnavailable on empty target, got %v", err)
+		}
+
+		actor := activityActorVerifierFunc(func(context.Context, dal.ReadTransaction, string) error { return nil })
+		state := roleContact("c1", true, true, "u1")
+		contacts := businessActivityContactReaderFunc(func(_ context.Context, _ dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef) (ProjectContactState, error) {
+			if ref.ItemRef.ItemID == "err-contact" {
+				return ProjectContactState{}, errors.New("read error")
+			}
+			return state, nil
+		})
+		target, err := NewNativeProjectContactRoleTarget(contacts, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// ReadCurrentProjectContact error
+		errChange := ProjectContactRoleChange{Contact: roleContact("err-contact", true, true, "u1"), Proposed: []string{"viewer"}}
+		if err := target.AuthorizeProjectContactRoleChange(context.Background(), tx, req, errChange); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on read contact error, got %v", err)
+		}
+
+		// Mismatched current != change.Contact
+		mismatchChange := ProjectContactRoleChange{Contact: roleContact("c1", false, false, "u2"), Proposed: []string{"viewer"}}
+		if err := target.AuthorizeProjectContactRoleChange(context.Background(), tx, req, mismatchChange); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on contact mismatch, got %v", err)
+		}
+
+		// equalRoleSets (before == proposed)
+		sameChange := ProjectContactRoleChange{Contact: state, Before: []string{"viewer"}, Proposed: []string{"viewer"}}
+		if err := target.AuthorizeProjectContactRoleChange(context.Background(), tx, req, sameChange); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on equal roles, got %v", err)
+		}
+
+		// Invalid before or proposed roles
+		badRoleChange := ProjectContactRoleChange{Contact: state, Before: []string{"invalid_role"}, Proposed: []string{"viewer"}}
+		if err := target.AuthorizeProjectContactRoleChange(context.Background(), tx, req, badRoleChange); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on bad before role, got %v", err)
+		}
+
+		// verifyProjectRoleMutationActor error
+		badReq := roleAuthorization("owner-user", nil)
+		if err := target.AuthorizeProjectContactRoleChange(context.Background(), tx, badReq, change); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on bad actor req, got %v", err)
+		}
+	})
+}
+
+func TestEqualRoleSets_EdgeCases(t *testing.T) {
+	// equalRoleSets with same size but different elements
+	a := map[string]struct{}{"viewer": {}}
+	b := map[string]struct{}{"contributor": {}}
+	if equalRoleSets(a, b) {
+		t.Fatal("expected false for different keys of same length")
+	}
+}

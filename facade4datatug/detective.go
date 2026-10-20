@@ -57,6 +57,7 @@ type HostedDetectiveResponse struct {
 type DetectiveService struct {
 	project          *SharedProjectService
 	now              func() time.Time
+	newProposalID    func() (string, error)
 	execute          HostedDetectiveQueryExecutor
 	demoSpace        DemoPersonalSpaceProvisioner
 	demoAuthority    SharedProjectCreateAuthority
@@ -316,7 +317,7 @@ func (s *SharedProjectService) readDemoProjectAccess(ctx context.Context, tx dal
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), assigned) {
 			return zero, true, ErrDetectiveUnauthorized
 		}
-		current := sharedProjectQueryAccess{Demo: true, Environments: append([]string(nil), demo.Environments...)}
+		current := sharedProjectQueryAccess{Demo: true, TemplateCommit: demo.TemplateCommit, Environments: append([]string(nil), demo.Environments...)}
 		for _, role := range assigned {
 			for _, definition := range models4datatug.ProjectRoleCatalog().Roles {
 				if string(definition.ID) == role {
@@ -450,7 +451,10 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 
 func listDetectiveDocuments(ctx context.Context, tx dal.ReadTransaction, space, project, collection, after string, limit int, decode func([]byte) error) error {
 	return listDetectiveDocumentsWithID(ctx, tx, space, project, collection, after, limit, func(_ string, raw []byte) error {
-		return decode(raw)
+		if err := decode(raw); err != nil {
+			return ErrDetectiveUnavailable
+		}
+		return nil
 	})
 }
 
@@ -487,7 +491,7 @@ func listDetectiveDocumentsWithID(ctx context.Context, tx dal.ReadTransaction, s
 			return ErrDetectiveUnavailable
 		}
 		if err := decode(id, doc.Payload); err != nil {
-			return ErrDetectiveUnavailable
+			return err
 		}
 	}
 }

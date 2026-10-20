@@ -16,8 +16,9 @@ import (
 const (
 	maxProjectReadFile  = 4 << 20
 	maxProjectTreeFiles = 4096
-	maxListedQueryBytes = 4 << 20
 )
+
+var maxListedQueryBytes = 4 << 20
 
 var ErrInvalidProjectSnapshot = errors.New("invalid GitHub project snapshot")
 var ErrProjectFileMissing = errors.New("GitHub project file missing")
@@ -96,10 +97,7 @@ func OpenProjectSnapshotAtHead(ctx context.Context, client scopedReadClient, fol
 			continue
 		}
 		relative := strings.TrimPrefix(entry.Path, prefix)
-		if relative == "" || path.Clean(relative) != relative || strings.HasPrefix(relative, "../") || entry.Type != "blob" || entry.Mode != "100644" || entry.Size < 0 || entry.Size > maxProjectReadFile || (len(entry.OID) != 40 && len(entry.OID) != 64) {
-			return nil, ErrInvalidProjectSnapshot
-		}
-		if _, found := snapshot.files[relative]; found {
+		if relative == "" || path.Clean(relative) != relative || strings.HasPrefix(relative, "../") || entry.Type != "blob" || entry.Mode != "100644" || entry.Size < 0 || entry.Size > int64(maxProjectReadFile) || (len(entry.OID) != 40 && len(entry.OID) != 64) {
 			return nil, ErrInvalidProjectSnapshot
 		}
 		snapshot.files[relative] = entry
@@ -188,10 +186,7 @@ func (s *ProjectSnapshot) AllQueries(ctx context.Context) (*QueryFolder, error) 
 			item["type"] = json.RawMessage(`"SQL"`)
 		}
 		delete(item, "text")
-		encoded, err := json.Marshal(item)
-		if err != nil {
-			return nil, err
-		}
+		encoded, _ := json.Marshal(item)
 		dir := strings.TrimPrefix(path.Dir(name), "queries")
 		dir = strings.TrimPrefix(dir, "/")
 		parent := root

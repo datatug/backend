@@ -14,13 +14,11 @@ import (
 
 type projectContactRoles map[contract4linkage.RelationshipEntityRef][]string
 
-func cloneProjectLinkage(graph contract4linkage.WithRelatedAndIDs) (contract4linkage.WithRelatedAndIDs, error) {
+func cloneProjectLinkage(graph contract4linkage.WithRelatedAndIDs) contract4linkage.WithRelatedAndIDs {
 	var copy contract4linkage.WithRelatedAndIDs
-	data, err := json.Marshal(graph)
-	if err == nil {
-		err = json.Unmarshal(data, &copy)
-	}
-	return copy, err
+	data, _ := json.Marshal(graph)
+	_ = json.Unmarshal(data, &copy)
+	return copy
 }
 func contactRefFromGraphKey(space coretypes.SpaceID, key string) (contract4linkage.RelationshipEntityRef, error) {
 	id, suffix, explicit := strings.Cut(key, "@")
@@ -100,24 +98,16 @@ func rolesOf(item *contract4linkage.RelatedItem, ofItem bool) []string {
 	sort.Strings(names)
 	return names
 }
-func withoutProjectContacts(graph contract4linkage.WithRelatedAndIDs) (contract4linkage.RelatedModules, error) {
-	copy, err := cloneProjectLinkage(graph)
-	if err != nil {
-		return nil, err
-	}
+func withoutProjectContacts(graph contract4linkage.WithRelatedAndIDs) contract4linkage.RelatedModules {
+	copy := cloneProjectLinkage(graph)
 	if module := copy.Related["contactus"]; module != nil {
 		delete(module, "contacts")
 		if len(module) == 0 {
 			delete(copy.Related, "contactus")
 		}
 	}
-	return copy.Related, nil
+	return copy.Related
 }
 func onlyProjectContactsChanged(before, after contract4linkage.WithRelatedAndIDs) bool {
-	a, err := withoutProjectContacts(before)
-	if err != nil {
-		return false
-	}
-	b, err := withoutProjectContacts(after)
-	return err == nil && reflect.DeepEqual(a, b)
+	return reflect.DeepEqual(withoutProjectContacts(before), withoutProjectContacts(after))
 }

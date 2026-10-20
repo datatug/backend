@@ -285,3 +285,148 @@ func TestSharedProjectQuerySaveHTTPUsesVerifiedActorAndBoundsBody(t *testing.T) 
 		})
 	}
 }
+
+func TestWriteSharedProjectQueryError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code int
+		body string
+	}{
+		{facade4datatug.ErrSharedProjectUnauthorized, http.StatusForbidden, "project_denied"},
+		{facade4datatug.ErrBusinessServiceEnded, http.StatusForbidden, "project_denied"},
+		{facade4datatug.ErrSharedProjectQueryInvalid, http.StatusBadRequest, "invalid_query"},
+		{dto.ErrUnsupportedCapability, http.StatusBadRequest, "invalid_query"},
+		{facade4datatug.ErrSharedProjectQueryConflict, http.StatusConflict, "conflict"},
+		{dto.ErrOperationConflict, http.StatusConflict, "conflict"},
+		{dto.ErrQueryRevisionConflict, http.StatusConflict, "conflict"},
+		{context.Canceled, http.StatusRequestTimeout, "request_canceled"},
+		{errors.New("other"), http.StatusServiceUnavailable, "shared_query_unavailable"},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			writeSharedProjectQueryError(rec, tc.err)
+			if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.body) {
+				t.Fatalf("expected code=%d body=%s, got %d %s", tc.code, tc.body, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestSharedProjectQueryEndpoints_Coverage(t *testing.T) {
+	verifySharedQueryActor(t)
+	service := &sharedQueryRouteServiceFake{}
+	opts := SharedProjectQueryRouteOptions{Service: service}
+
+	// 1. httpGetSharedProjectQueryRevision
+	revHandler := httpGetSharedProjectQueryRevision(opts)
+
+	// Invalid location
+	rec := httptest.NewRecorder()
+	revHandler(rec, httptest.NewRequest(http.MethodGet, "/?storage=firestore&spaceID=space&project=project&id=/bad/path/", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bad location, got %d", rec.Code)
+	}
+
+	// Service error
+	service.err = errors.New("read failed")
+	rec = httptest.NewRecorder()
+	revHandler(rec, httptest.NewRequest(http.MethodGet, "/?storage=firestore&spaceID=space&project=project&id=valid_id", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on service error, got %d", rec.Code)
+	}
+
+	// Success
+	service.err = nil
+	rec = httptest.NewRecorder()
+	revHandler(rec, httptest.NewRequest(http.MethodGet, "/?storage=firestore&spaceID=space&project=project&id=subfolder/valid_id", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on success, got %d", rec.Code)
+	}
+
+	// 2. httpGetSharedProjectConnectionCatalog
+	catHandler := httpGetSharedProjectConnectionCatalog(opts)
+
+	// Capabilities error
+	service.err = errors.New("caps failed")
+	rec = httptest.NewRecorder()
+	catHandler(rec, httptest.NewRequest(http.MethodGet, "/?storage=firestore&spaceID=space&project=project", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on caps error, got %d", rec.Code)
+	}
+
+	// Public catalog error
+	service.err = nil
+	oldCat := sharedPublicConnectionCatalog
+	t.Cleanup(func() { sharedPublicConnectionCatalog = oldCat })
+	sharedPublicConnectionCatalog = func() ([]byte, error) {
+		return nil, errors.New("no catalog")
+	}
+	rec = httptest.NewRecorder()
+	catHandler(rec, httptest.NewRequest(http.MethodGet, "/?storage=firestore&spaceID=space&project=project", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on catalog error, got %d", rec.Code)
+	}
+
+	// Catalog success
+	sharedPublicConnectionCatalog = oldCat
+	rec = httptest.NewRecorder()
+	catHandler(rec, httptest.NewRequest(http.MethodGet, "/?storage=firestore&spaceID=space&project=project", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on catalog success, got %d", rec.Code)
+	}
+
+	// 3. sharedQueryLocation and sharedQueryPathSegment branches
+	for _, bad := range []string{"", "/a", "a/", "a\\b", "a/../b", "a/!bad"} {
+		if _, _, ok := sharedQueryLocation(bad); ok {
+			t.Fatalf("expected bad location %q rejected", bad)
+		}
+	}
+	if sharedQueryPathSegment("") {
+		t.Fatal("expected empty segment rejected")
+	}
+	if !sharedQueryPathSegment("valid-Segment_123") {
+		t.Fatal("expected valid-Segment_123 accepted")
+	}
+
+	// 4. httpPostSaveQuery routing
+	saveHandler := httpPostSaveQuery(GitHubProjectRouteOptions{}, opts)
+
+	// Content-Length too large
+	reqLarge := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`))
+	reqLarge.ContentLength = maxSaveGitHubQueryRequestBytes + 1
+	rec = httptest.NewRecorder()
+	saveHandler(rec, reqLarge)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d", rec.Code)
+	}
+
+	// Duplicate JSON members
+	rec = httptest.NewRecorder()
+	saveHandler(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"a":1,"a":2}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for duplicate members, got %d", rec.Code)
+	}
+
+	// Storage firestore routing
+	rec = httptest.NewRecorder()
+	saveHandler(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"storage":"firestore"}`)))
+	// Passes to httpPostSharedProjectQuery, which checks Content-Type
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 from shared post, got %d", rec.Code)
+	}
+
+	// Combined handlers: httpGetProjectAllQueries and httpGetProjectQueryRevision
+	allQueriesHandler := httpGetProjectAllQueries(GitHubProjectRouteOptions{}, opts)
+	rec = httptest.NewRecorder()
+	allQueriesHandler(rec, httptest.NewRequest(http.MethodGet, "/?storage=firestore&spaceID=space&project=project", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from all queries, got %d", rec.Code)
+	}
+
+	queryRevHandler := httpGetProjectQueryRevision(GitHubProjectRouteOptions{}, opts)
+	rec = httptest.NewRecorder()
+	queryRevHandler(rec, httptest.NewRequest(http.MethodGet, "/?storage=firestore&spaceID=space&project=project&id=valid", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from query rev, got %d", rec.Code)
+	}
+}

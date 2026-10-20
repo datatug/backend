@@ -1,6 +1,7 @@
 package api4datatug
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,10 +16,13 @@ import (
 // the legacy route registration leaves shared-project routes unmounted. A
 // configured service proves current linked membership and sponsor status for
 // AI eligibility, while project writes still require mutation-time paid checks.
-// Host activation also requires reviewed Firebase rules: today's broad Space
-// member grants do not make the separate create-receipt subtree private.
+type SharedProjectRouteService interface {
+	Create(context.Context, facade4datatug.SharedProjectCreateCommand) (models4datatug.SharedProjectRef, error)
+	ReadSharedProjectAIEligibility(context.Context, string, string, string) (facade4datatug.ProjectAIEligibility, error)
+}
+
 type SharedProjectRouteOptions struct {
-	Service *facade4datatug.SharedProjectService
+	Service SharedProjectRouteService
 }
 
 type CreateSharedProjectRequest struct {

@@ -11,6 +11,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"reflect"
 	"sync"
@@ -147,11 +148,7 @@ func TestBusinessTestLinkageMutationUsesFixedTestModeAndRejectsLiveRead(t *testi
 
 func cloneFixtureGraph(t *testing.T, g contract4linkage.WithRelatedAndIDs) contract4linkage.WithRelatedAndIDs {
 	t.Helper()
-	c, err := cloneProjectLinkage(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
+	return cloneProjectLinkage(g)
 }
 func fixtureGraphRecord(ref contract4linkage.RelationshipEntityRef) (record.Record, *contract4linkage.WithRelatedAndIDs) {
 	if isProjectRelationshipRef(ref) {
@@ -679,4 +676,373 @@ func TestPaidProjectLinkageZeroValueAndNilReceiverFailClosed(t *testing.T) {
 	if f.authority.managerCalls != 0 || f.authority.targetCalls != 0 {
 		t.Fatal("invalid callback reached authority")
 	}
+}
+
+func TestSharedProjectLinkageGraph_EdgeCases(t *testing.T) {
+	// 1. contactRefFromGraphKey with explicit space
+	ref, err := contactRefFromGraphKey("space", "contact-1@other-space")
+	if err != nil || ref.SpaceID != "other-space" || ref.ItemRef.ItemID != "contact-1" {
+		t.Fatalf("contactRefFromGraphKey: %v, %v", ref, err)
+	}
+
+	catalog := projectRoleCatalog{version: "v1", owner: "role-a", roles: map[string]struct{}{"role-a": {}}}
+
+	// 2. readProjectContactRoles with RolesToItem non-empty
+	g1 := contract4linkage.WithRelatedAndIDs{
+		WithRelatedIDs: contract4linkage.WithRelatedIDs{RelatedIDs: []string{contract4linkage.NoRelatedID}},
+		Related: contract4linkage.RelatedModules{
+			"contactus": {"contacts": {"contact-1": &contract4linkage.RelatedItem{
+				RolesToItem: contract4linkage.RelationshipRoles{"role-a": &contract4linkage.RelationshipRole{}},
+			}}},
+		},
+	}
+	if _, err := readProjectContactRoles("space", g1, catalog); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict, got %v", err)
+	}
+
+	// 3. readProjectContactRoles with duplicate aliased key
+	g2 := contract4linkage.WithRelatedAndIDs{
+		WithRelatedIDs: contract4linkage.WithRelatedIDs{RelatedIDs: []string{contract4linkage.NoRelatedID}},
+		Related: contract4linkage.RelatedModules{
+			"contactus": {"contacts": {
+				"contact-1":       &contract4linkage.RelatedItem{},
+				"contact-1@space": &contract4linkage.RelatedItem{},
+			}},
+		},
+	}
+	if _, err := readProjectContactRoles("space", g2, catalog); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict for duplicate alias, got %v", err)
+	}
+
+	// 4. graphItem with explicit space
+	refExplicit := contract4linkage.RelationshipEntityRef{
+		SpaceID: "other-space",
+		ItemRef: coretypes.ItemRef{ExtID: "contactus", Collection: "contacts", ItemID: "c1"},
+	}
+	g3 := contract4linkage.WithRelatedAndIDs{
+		Related: contract4linkage.RelatedModules{
+			"contactus": {"contacts": {"c1@other-space": &contract4linkage.RelatedItem{}}},
+		},
+	}
+	item, err := graphItem(g3, "space", refExplicit)
+	if err != nil || item == nil {
+		t.Fatalf("expected item found, got %v, err=%v", item, err)
+	}
+
+	// 5. graphItem with SubPaths
+	g4 := contract4linkage.WithRelatedAndIDs{
+		Related: contract4linkage.RelatedModules{
+			"contactus": {"contacts": {"c1": &contract4linkage.RelatedItem{
+				SubPaths: map[string]*contract4linkage.RelatedItem{"sub": {}},
+			}}},
+		},
+	}
+	if _, err := graphItem(g4, "space", contactFixtureRef("space", "c1")); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict for SubPaths, got %v", err)
+	}
+}
+
+func TestProjectContactRefLess(t *testing.T) {
+	r1 := contactFixtureRef("space-a", "c1")
+	r2 := contactFixtureRef("space-b", "c1")
+	if !projectContactRefLess(r1, r2) {
+		t.Fatal("expected r1 < r2")
+	}
+	if projectContactRefLess(r2, r1) {
+		t.Fatal("expected r2 !< r1")
+	}
+}
+
+func TestVerifyProjectContactReciprocal_Branches(t *testing.T) {
+	projRef := projectFixtureRef("space", "proj1")
+	contactRef := contactFixtureRef("space", "c1")
+	otherRef := contactFixtureRef("space", "c2")
+
+	projMut := contract4linkage.RelationshipEntityMutation{Ref: projRef}
+	contactMut := contract4linkage.RelationshipEntityMutation{Ref: contactRef}
+
+	// 1. contact.Ref != ref
+	if err := verifyProjectContactReciprocal(projMut, otherRef, contactMut, nil, nil); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict, got %v", err)
+	}
+
+	// 2. graphItem on contact.Before returns error
+	badBefore := contract4linkage.RelationshipEntityMutation{
+		Ref: contactRef,
+		Before: contract4linkage.WithRelatedAndIDs{
+			Related: contract4linkage.RelatedModules{
+				"datatug": {"projects": {"proj1": &contract4linkage.RelatedItem{
+					SubPaths: map[string]*contract4linkage.RelatedItem{"sub": {}},
+				}}},
+			},
+		},
+	}
+	if err := verifyProjectContactReciprocal(projMut, contactRef, badBefore, nil, nil); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict on SubPaths in Before, got %v", err)
+	}
+
+	// 3. graphItem on contact.Proposed returns error
+	badProposed := contract4linkage.RelationshipEntityMutation{
+		Ref: contactRef,
+		Proposed: contract4linkage.WithRelatedAndIDs{
+			Related: contract4linkage.RelatedModules{
+				"datatug": {"projects": {"proj1": &contract4linkage.RelatedItem{
+					SubPaths: map[string]*contract4linkage.RelatedItem{"sub": {}},
+				}}},
+			},
+		},
+	}
+	if err := verifyProjectContactReciprocal(projMut, contactRef, badProposed, nil, nil); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict on SubPaths in Proposed, got %v", err)
+	}
+}
+
+type faultContactsPort struct {
+	err   error
+	state ProjectContactState
+}
+
+func (p faultContactsPort) ReadCurrentProjectContact(_ context.Context, _ dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef) (ProjectContactState, error) {
+	if p.err != nil {
+		return ProjectContactState{}, p.err
+	}
+	if p.state.Ref.SpaceID != "" || p.state.Active || p.state.UserID != "" {
+		return p.state, nil
+	}
+	return ProjectContactState{Ref: ref, Exists: true, Active: true, UserID: "actor"}, nil
+}
+
+func (faultContactsPort) ResolveProjectOwnerContact(_ context.Context, _ dal.ReadTransaction, _ SharedProjectCreateBinding) (contract4linkage.RelationshipEntityRef, error) {
+	return contract4linkage.RelationshipEntityRef{}, nil
+}
+
+func TestPaidProjectLinkagePolicy_AuthorizeProject_Coverage(t *testing.T) {
+	// 1. tx.Get error on project
+	t.Run("tx_get_error_on_project", func(t *testing.T) {
+		f := newLinkagePolicyFixture(t)
+		f.addContact("contact-1", "user-1", true)
+		err := f.change("contact-1", []string{"role-b"}, nil, false, false, func(b *contract4linkage.RelationshipMutationBatch) {
+			b.Entities[0].Ref = projectFixtureRef("space", "non-existent-proj")
+			b.Source = b.Entities[0].Ref
+		})
+		if err == nil {
+			t.Fatal("expected error on missing project")
+		}
+	})
+
+	// 2. readProjectContactRoles error (e.g. unallowed role in before)
+	t.Run("read_project_contact_roles_error", func(t *testing.T) {
+		f := newLinkagePolicyFixture(t)
+		f.addContact("contact-1", "user-1", true)
+		r, _ := models4datatug.NewSharedLinkedProjectRecord(string(f.project.SpaceID), f.project.ItemRef.ItemID)
+		err := f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			var proj models4datatug.SharedLinkedProject
+			if err := tx.Get(ctx, record.NewRecordWithData(r.Key(), &proj)); err != nil {
+				return err
+			}
+			proj.Related["contactus"]["contacts"]["owner-contact"].RolesOfItem["unallowed-role"] = &contract4linkage.RelationshipRole{}
+			return tx.Set(ctx, record.NewRecordWithData(r.Key(), &proj))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, func(b *contract4linkage.RelationshipMutationBatch) {
+			b.Entities[0].Before.Related["contactus"]["contacts"]["owner-contact"].RolesOfItem["unallowed-role"] = &contract4linkage.RelationshipRole{}
+		})
+		if !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on unallowed role in before, got %v", err)
+		}
+	})
+
+	// 3. Admission Version 2 edge cases
+	t.Run("business_version_2_edge_cases", func(t *testing.T) {
+		f := newBusinessTestLinkagePolicyFixture(t)
+		f.addContact("test-team", "teammate", true)
+
+		// 3a. p.business == nil, but p.paid is valid, on a LIVE business project
+		liveDB := sneatcoretesting.NewMemoryDB()
+		seedPaidOwnerContact(t, liveDB, "space")
+		liveAccess := validPaymentusBusinessAccess(sharedTestTime)
+		liveAccess.Scope.SpaceID, liveAccess.PayerSpaceID = "space", "space"
+		liveReader := &businessCurrentServiceReader{access: liveAccess, mode: contract4paymentus.ModeLive}
+		liveService, err := NewBusinessSharedProjectService(liveDB, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{
+			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-live-v1", Mode: contract4paymentus.ModeLive},
+			ServiceReader: liveReader, ContactLinks: paidFixtureOwnerLinks(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		liveRef, err := liveService.Create(context.Background(), sharedCommand())
+		if err != nil {
+			t.Fatal(err)
+		}
+		liveFixture := &linkagePolicyFixture{
+			t: t, db: liveDB, service: liveService, authority: f.authority,
+			project: projectFixtureRef(liveRef.SpaceID, liveRef.ProjectID),
+		}
+		liveFixture.addContact("test-team", "teammate", true)
+		_, _, o := paidCreateFixture(t)
+		p, err := NewPaidProjectLinkagePolicy(PaidProjectLinkageOptions{
+			Paid: o, Roles: paidFixtureOwnerLinks().Roles, Contacts: projectContactFixturePort{},
+			Manager: f.authority, Targets: f.authority, Now: func() time.Time { return sharedTestTime },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		liveFixture.policy = p
+		err = liveFixture.change("test-team", []string{"role-b"}, nil, false, false, nil)
+		if !errors.Is(err, ErrBusinessServiceUnproved) {
+			t.Fatalf("expected ErrBusinessServiceUnproved when business is nil, got %v", err)
+		}
+
+		// Recreate fixture for next subtests
+		f = newBusinessTestLinkagePolicyFixture(t)
+		f.addContact("test-team", "teammate", true)
+
+		// 3b. access expired -> verifyBusinessProjectAccessAfterRead returns error
+		access := validPaymentusBusinessAccess(sharedTestTime)
+		access.Scope.Mode = contract4paymentus.ModeTest
+		access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
+		access.PaidThroughUTC = sharedTestTime.Add(5 * time.Minute)
+		access.EffectiveEndUTC = sharedTestTime.Add(5 * time.Minute)
+		access.EvidenceValidUntilUTC = sharedTestTime.Add(5 * time.Minute)
+		reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+		business, _ := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest}, func() time.Time { return sharedTestTime })
+		f.policy.business = business
+		f.policy.now = func() time.Time { return sharedTestTime.Add(10 * time.Minute) }
+		err = f.change("test-team", []string{"role-b"}, nil, false, false, nil)
+		if !errors.Is(err, ErrBusinessServiceEnded) {
+			t.Fatalf("expected ErrBusinessServiceEnded on expired business access, got %v", err)
+		}
+	})
+
+	// 4. Admission Version 1 (paid) edge cases
+	t.Run("paid_version_1_edge_cases", func(t *testing.T) {
+		f := newLinkagePolicyFixture(t)
+		f.addContact("contact-1", "user-1", true)
+
+		// 4a. p.paid.validate() != nil, but p.business != nil
+		access := validPaymentusBusinessAccess(sharedTestTime)
+		access.Scope.Mode = contract4paymentus.ModeTest
+		access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
+		reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+		business, _ := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest}, func() time.Time { return sharedTestTime })
+		f.policy.business = business
+		f.policy.paid.Mode = "invalid-mode"
+		err := f.change("contact-1", []string{"role-b"}, nil, false, false, nil)
+		if !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on invalid paid mode, got %v", err)
+		}
+		f.policy.paid.Mode = "live"
+		f.policy.business = nil
+
+		// 4b. Missing owner contact role in after
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, func(b *contract4linkage.RelationshipMutationBatch) {
+			delete(b.Entities[0].Proposed.Related["contactus"]["contacts"]["owner-contact"].RolesOfItem, "role-a")
+		})
+		if !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized when owner role missing, got %v", err)
+		}
+
+		// 4c. b.Source != e.Ref && models4datatug.ValidateProjectContactRef(b.Source) != nil
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, func(b *contract4linkage.RelationshipMutationBatch) {
+			otherProj := projectFixtureRef("space", "other-proj")
+			b.Source = otherProj
+			b.Entities = append(b.Entities, contract4linkage.RelationshipEntityMutation{Ref: otherProj})
+		})
+		if !errors.Is(err, ErrSharedProjectInvalid) {
+			t.Fatalf("expected ErrSharedProjectInvalid on other project as b.Source, got %v", err)
+		}
+
+		// 4d. p.contacts.ReadCurrentProjectContact returns error
+		f.policy.contacts = faultContactsPort{err: errors.New("read contact fail")}
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, nil)
+		if err == nil || err.Error() != "read contact fail" {
+			t.Fatalf("expected 'read contact fail', got %v", err)
+		}
+
+		// 4e. state.Ref != ref
+		f.policy.contacts = faultContactsPort{state: ProjectContactState{Ref: contactFixtureRef("other-space", "c1")}}
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, nil)
+		if !errors.Is(err, ErrSharedProjectConflict) {
+			t.Fatalf("expected ErrSharedProjectConflict on state.Ref mismatch, got %v", err)
+		}
+
+		// 4f. !state.Exists && state.Active
+		f.policy.contacts = faultContactsPort{state: ProjectContactState{Ref: contactFixtureRef("space", "contact-1"), Exists: false, Active: true}}
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, nil)
+		if !errors.Is(err, ErrSharedProjectConflict) {
+			t.Fatalf("expected ErrSharedProjectConflict on !Exists && Active, got %v", err)
+		}
+		f.policy.contacts = projectContactFixturePort{}
+
+		// 4g. counterpart.Before != *currentGraph (line 234)
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, func(b *contract4linkage.RelationshipMutationBatch) {
+			b.Entities[1].Before.RelatedIDs = []string{"other-id"}
+		})
+		if !errors.Is(err, ErrSharedProjectConflict) {
+			t.Fatalf("expected ErrSharedProjectConflict when counterpart.Before != currentGraph, got %v", err)
+		}
+
+		// 4h. Missing linkage record for unchanged contact in before (line 214)
+		f.policy.contacts = faultContactsPort{}
+		err = f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			ownerRef := contactFixtureRef(string(f.project.SpaceID), "owner-contact")
+			r, _ := models4datatug.NewProjectContactLinkageRecord(ownerRef)
+			return tx.Delete(ctx, r.Key())
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, nil)
+		if !record.IsNotFound(err) {
+			t.Fatalf("expected record.ErrNotFound on missing owner linkage, got %v", err)
+		}
+
+		// 4i. Corrupt currentGraph (line 217)
+		f = newLinkagePolicyFixture(t)
+		f.addContact("contact-1", "user-1", true)
+		ownerRef := contactFixtureRef(string(f.project.SpaceID), "owner-contact")
+		rOwner, _ := models4datatug.NewProjectContactLinkageRecord(ownerRef)
+		err = f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			corrupt := map[string]any{"userID": "actor", "active": true, "relatedIDs": []string{""}}
+			return tx.Set(ctx, record.NewRecordWithData(rOwner.Key(), corrupt))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.change("contact-1", []string{"role-b"}, nil, false, false, nil)
+		if !errors.Is(err, ErrSharedProjectConflict) {
+			t.Fatalf("expected ErrSharedProjectConflict on corrupt currentGraph, got %v", err)
+		}
+
+		// 4j. graphErr != nil on changed contact (line 231)
+		f = newLinkagePolicyFixture(t)
+		f.addContact("contact-1", "user-1", true)
+		contact1Ref := contactFixtureRef(string(f.project.SpaceID), "contact-1")
+		r1, _ := models4datatug.NewProjectContactLinkageRecord(contact1Ref)
+		var b contract4linkage.RelationshipMutationBatch
+		err = f.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+			var batchErr error
+			b, batchErr = f.batch(ctx, tx, "contact-1", []string{"role-b"}, nil, false)
+			return batchErr
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Delete(ctx, r1.Key())
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+			read := sharedProjectReadTransaction{tx}
+			f.authority.expectedTX = sharedProjectReadTransaction{read}
+			return f.policy.AuthorizeRelationshipMutation(ctx, read, b)
+		})
+		if !record.IsNotFound(err) {
+			t.Fatalf("expected record.ErrNotFound on changed contact missing linkage, got %v", err)
+		}
+	})
 }

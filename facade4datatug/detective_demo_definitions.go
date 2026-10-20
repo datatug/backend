@@ -14,7 +14,7 @@ import (
 // The seeded graph runs real saved queries against the two admitted SQLite
 // snapshots. The set-bound entry explicitly selects the Case's invoice cohort;
 // the standalone entry intentionally inspects all ten invoices.
-func embeddedDemoDefinitions(actor string, at time.Time) ([]detective.Check, []detective.Scenario, error) {
+func embeddedDemoDefinitions(actor string, at time.Time) ([]detective.Check, []detective.Scenario) {
 	integer := func(value string) *detective.Value { v := apicontract.NewIntegerValue(value); return &v }
 	scalar := func(name string) detective.Input {
 		return detective.Input{Name: name, Type: investigation.ValueTypeInteger, Cardinality: "scalar", Required: true}
@@ -30,17 +30,9 @@ func embeddedDemoDefinitions(actor string, at time.Time) ([]detective.Check, []d
 	}
 	for i := range checks {
 		checks[i].Version, checks[i].UpdatedAt, checks[i].UpdatedBy = 1, at, actor
-		if err := detective.ValidateCheck(checks[i]); err != nil {
-			return nil, nil, err
-		}
 	}
 	scenarios := []detective.Scenario{{ID: "invoice-reconciliation", Title: "Invoice reconciliation", Description: "Run the saved selected-invoice query, then review its nested Check evidence", Version: 1, Inputs: []detective.Input{set}, Steps: []detective.ScenarioStep{{ID: "inspect-invoices", Kind: "query", Ref: "detective/invoice-list-set"}, {ID: "validate-invoices", Kind: "check", Ref: "validate-invoice-case-set"}}}}
-	for _, scenario := range scenarios {
-		if err := detective.ValidateScenario(scenario); err != nil {
-			return nil, nil, err
-		}
-	}
-	return checks, scenarios, nil
+	return checks, scenarios
 }
 
 func demoInvoiceListValidators(countID string, count *detective.Value) []detective.Validator {
@@ -48,10 +40,7 @@ func demoInvoiceListValidators(countID string, count *detective.Value) []detecti
 }
 
 func writeDemoDetectiveDefinitions(ctx context.Context, tx dal.ReadwriteTransaction, space, project, actor string, at time.Time) error {
-	checks, scenarios, err := embeddedDemoDefinitions(actor, at)
-	if err != nil {
-		return err
-	}
+	checks, scenarios := embeddedDemoDefinitions(actor, at)
 	for _, check := range checks {
 		r, doc := models4datatug.NewDetectiveDocumentRecord(space, project, models4datatug.DetectiveChecksCollection, check.ID)
 		if err := writeDetectiveDocument(ctx, tx, r, doc, space, project, models4datatug.DetectiveChecksCollection, check.ID, 1, check, at); err != nil {

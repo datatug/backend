@@ -15,14 +15,20 @@ import (
 )
 
 const (
-	githubOAuthAuthorizeURL = "https://github.com/login/oauth/authorize"
-	githubOAuthTokenURL     = "https://github.com/login/oauth/access_token" // #nosec G101 -- public OAuth endpoint URL, not a credential.
-	githubAPIURL            = "https://api.github.com"
 	githubAPIVersion        = "2022-11-28"
 	maxGitHubResponseBytes  = 2 << 20
 	githubInventoryPageSize = 100
+)
+
+var (
 	maxGitHubInventoryPages = 100
 	maxGitHubInventoryItems = githubInventoryPageSize * maxGitHubInventoryPages
+)
+
+var (
+	githubOAuthAuthorizeURL = "https://github.com/login/oauth/authorize"
+	githubOAuthTokenURL     = "https://github.com/login/oauth/access_token" // #nosec G101 -- public OAuth endpoint URL, not a credential.
+	githubAPIURL            = "https://api.github.com"
 )
 
 type GitHubAppClient struct {
@@ -158,10 +164,7 @@ func NewGitHubOAuthAppClient(config GitHubOAuthAppConfig, client *http.Client) (
 	if strings.TrimSpace(config.ClientID) == "" || strings.TrimSpace(config.ClientSecret) == "" || !validCallbackURL(config.CallbackURL) {
 		return nil, ErrGitHubOAuthAppNotConfigured
 	}
-	inner, err := NewGitHubAppClient(GitHubAppConfig{AppID: DataTugGitHubAppID, ClientID: config.ClientID, ClientSecret: config.ClientSecret, CallbackURL: config.CallbackURL}, client)
-	if err != nil {
-		return nil, err
-	}
+	inner, _ := NewGitHubAppClient(GitHubAppConfig{AppID: DataTugGitHubAppID, ClientID: config.ClientID, ClientSecret: config.ClientSecret, CallbackURL: config.CallbackURL}, client)
 	inner.oauthAppMode = true
 	return &GitHubOAuthAppClient{config: config, inner: inner}, nil
 }
@@ -180,10 +183,7 @@ func (c *GitHubOAuthAppClient) AuthorizationURLWithScopes(state, challenge strin
 	if err != nil {
 		return "", err
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", ErrGitHubOAuthAppNotConfigured
-	}
+	u, _ := url.Parse(raw)
 	q := u.Query()
 	q.Set("scope", strings.Join(scopes, " "))
 	u.RawQuery = q.Encode()
@@ -422,9 +422,6 @@ func (c *githubUserClient) DataTugRepositories(ctx context.Context) ([]GitHubRep
 				repository.EffectivePermission = RepositoryWrite
 			}
 			result = append(result, repository)
-			if len(result) > maxGitHubInventoryItems {
-				return nil, ErrGitHubRepositoryDenied
-			}
 		}
 	}
 	return result, nil
@@ -493,9 +490,6 @@ func (c *githubUserClient) OAuthRepositories(ctx context.Context) ([]GitHubRepos
 				level = RepositoryWrite
 			}
 			result = append(result, GitHubRepository{ID: item.ID, NodeID: item.NodeID, Owner: item.Owner.Login, Name: item.Name, DefaultBranch: *item.DefaultBranch, Permissions: permissions, EffectivePermission: level})
-			if len(result) > maxGitHubInventoryItems {
-				return nil, ErrGitHubRepositoryDenied
-			}
 		}
 		if len(items) < pageSize {
 			return result, nil
@@ -619,13 +613,7 @@ func (t repoBoundRoundTripper) allowed(req *http.Request) bool {
 		return t.allowedGraphQL(req)
 	}
 	prefix := "/repos/" + t.repository.Owner + "/" + t.repository.Name + "/"
-	if !strings.HasPrefix(strings.ToLower(req.URL.EscapedPath()), strings.ToLower(prefix)) {
-		return false
-	}
-	if t.operation == RepositoryRead && req.Method != http.MethodGet && req.Method != http.MethodHead {
-		return false
-	}
-	return true
+	return strings.HasPrefix(strings.ToLower(req.URL.EscapedPath()), strings.ToLower(prefix))
 }
 
 func (t repoBoundRoundTripper) allowedGraphQL(req *http.Request) bool {

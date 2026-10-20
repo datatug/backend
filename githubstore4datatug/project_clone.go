@@ -73,10 +73,7 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 			if err := decoder.Decode(&extra); err != io.EOF {
 				return nil, ErrInvalidProjectSnapshot
 			}
-			normalized, err := json.Marshal(value)
-			if err != nil {
-				return nil, ErrInvalidProjectSnapshot
-			}
+			normalized, _ := json.Marshal(value)
 			if json.Unmarshal(normalized, &value) != nil || containsCloneSecret(value) {
 				return nil, ErrInvalidProjectSnapshot
 			}

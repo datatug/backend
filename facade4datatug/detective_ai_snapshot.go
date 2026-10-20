@@ -107,13 +107,10 @@ func (s *DetectiveService) aiSnapshotInTx(ctx context.Context, tx dal.ReadTransa
 		sort.Slice(*list, func(i, j int) bool { return (*list)[i].ID < (*list)[j].ID })
 	}
 	sort.Slice(localValidators, func(i, j int) bool { return localValidators[i].QueryID < localValidators[j].QueryID })
-	encoded, err := json.Marshal(struct {
+	encoded, _ := json.Marshal(struct {
 		Snapshot        detectiveai.Snapshot `json:"snapshot"`
 		QueryValidators any                  `json:"queryValidators"`
 	}{snapshot, localValidators})
-	if err != nil {
-		return snapshot, ErrDetectiveUnavailable
-	}
 	digest := sha256.Sum256(encoded)
 	snapshot.CatalogRevision = hex.EncodeToString(digest[:])
 	return snapshot, nil

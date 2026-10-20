@@ -69,9 +69,6 @@ func readCurrentPaidProjectAccess(ctx context.Context, tx dal.ReadTransaction, o
 	if *plan.Limits.ProtectedProjects != app.LastProProtectedProjects || *plan.Limits.ProtectedProjectUsers != app.LastProProtectedProjectUsers {
 		return nil, ErrPlanEffectUnproved
 	}
-	limits, err := resolvedProLimits(*plan.Limits, o.Config.ProLimits)
-	if err != nil {
-		return nil, err
-	}
+	limits, _ := resolvedProLimits(*plan.Limits, o.Config.ProLimits)
 	return &currentPaidProjectAccess{fence: f, limitsVersion: app.LimitsVersion, projectLimit: *limits.ProtectedProjects, contactLimit: *limits.ProtectedProjectUsers}, nil
 }

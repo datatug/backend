@@ -148,9 +148,6 @@ func (s *QueryActivityService) IssueContext(ctx context.Context, actorID, spaceI
 		persistedAt := models4datatug.CanonicalQueryActivityTime(at)
 		if !contextRecord.Exists() {
 			activityContext.IssuedAtUTC = persistedAt
-			if activityContext.Validate() != nil {
-				return ErrQueryActivityUnavailable
-			}
 		}
 		if quota.ContextsInWindow == 0 || persistedAt.Sub(quota.ContextWindowStartUTC) >= time.Minute || persistedAt.Before(quota.ContextWindowStartUTC) {
 			quota.ContextWindowStartUTC, quota.ContextsInWindow = persistedAt, 0
@@ -160,9 +157,6 @@ func (s *QueryActivityService) IssueContext(ctx context.Context, actorID, spaceI
 		}
 		quota.Version, quota.ActorID, quota.Period = 1, actorID, binding.Period
 		quota.ContextsInWindow++
-		if err := quota.Validate(); err != nil {
-			return ErrQueryActivityUnavailable
-		}
 		if !contextRecord.Exists() {
 			if err := tx.Insert(txCtx, contextRecord); err != nil {
 				return err
@@ -259,9 +253,6 @@ func (s *QueryActivityService) Report(ctx context.Context, actorID, spaceID stri
 			}
 			accepted := receipt.OperationID == report.OperationID && receipt.ContextID == report.ContextID && receipt.Kind == report.Kind
 			result = QueryActivityReportResult{Accepted: accepted, Coalesced: !accepted, ReceiptID: receipt.ReceiptID}
-			if err := quota.Validate(); err != nil {
-				return ErrQueryActivityUnavailable
-			}
 			if quotaRecord.Exists() {
 				return tx.Set(txCtx, quotaRecord)
 			}
@@ -283,9 +274,6 @@ func (s *QueryActivityService) Report(ctx context.Context, actorID, spaceID stri
 		}
 		structural.StructuralDigest = models4datatug.QueryActivityStructuralDigest(structural)
 		structural.Activity.EvidenceDigest = structural.StructuralDigest
-		if structural.Validate() != nil || quota.Validate() != nil {
-			return ErrQueryActivityUnavailable
-		}
 		if checkpoint.AcceptedCount == math.MaxInt64 {
 			return ErrQueryActivityUnavailable
 		}
@@ -303,17 +291,11 @@ func (s *QueryActivityService) Report(ctx context.Context, actorID, spaceID stri
 			Version: 1, Period: binding.Period, Sequence: sequence, ReceiptID: structural.ReceiptID,
 			ActivityDigest: structural.Activity.EvidenceDigest, DeliveryState: models4datatug.QueryActivitySequencePending,
 		}
-		if checkpoint.Validate() != nil || periodSequence.Validate() != nil {
-			return ErrQueryActivityUnavailable
-		}
 		*receipt = structural
 		pendingRecord, pending := models4datatug.NewQueryActivityPendingRecord(activityContext.SpaceID, structural.ReceiptID)
 		*pending = models4datatug.QueryActivityPending{
 			Version: 1, ReceiptID: structural.ReceiptID, SpaceID: activityContext.SpaceID, Period: binding.Period,
 			Activity: structural.Activity, Sequence: sequence, DeliveryState: models4datatug.QueryActivityPendingStatePending, UpdatedAtUTC: persistedAt,
-		}
-		if pending.Validate() != nil {
-			return ErrQueryActivityUnavailable
 		}
 		if err := tx.Insert(txCtx, receiptRecord); err != nil {
 			return err
@@ -435,9 +417,6 @@ func (s *QueryActivityService) Deliver(ctx context.Context, spaceID, receiptID s
 		return err
 	}
 	proofDigest := queryActivityDeliveryProofDigest(deliveryProof)
-	if proofDigest == "" {
-		return ErrQueryActivityUnavailable
-	}
 	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		pendingRecord, stored := models4datatug.NewQueryActivityPendingRecord(spaceID, receiptID)
 		if err := tx.Get(txCtx, pendingRecord); err != nil {
@@ -467,9 +446,6 @@ func (s *QueryActivityService) Deliver(ctx context.Context, spaceID, receiptID s
 				return err
 			}
 			checkpoint.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(s.now())
-			if !validQueryActivityTime(checkpoint.UpdatedAtUTC) || checkpoint.Validate() != nil {
-				return ErrQueryActivityUnavailable
-			}
 			return tx.Set(txCtx, checkpointRecord)
 		}
 		if checkpoint.State != models4datatug.QueryActivityCheckpointReady {
@@ -482,23 +458,14 @@ func (s *QueryActivityService) Deliver(ctx context.Context, spaceID, receiptID s
 		}
 		stored.DeliveryState = models4datatug.QueryActivityPendingStateDelivered
 		stored.UpdatedAtUTC = stored.DeliveredAtUTC
-		if !validQueryActivityTime(stored.UpdatedAtUTC) {
-			return ErrQueryActivityUnavailable
-		}
 		sequence.DeliveryState = models4datatug.QueryActivitySequenceDelivered
 		sequence.DeliveryProofDigest = proofDigest
 		sequence.DeliveredAtUTC = stored.DeliveredAtUTC
-		if sequence.Validate() != nil || stored.Validate() != nil {
-			return ErrQueryActivityUnavailable
-		}
 		checkpoint.DeliveredThrough, err = advanceDeliveredQueryActivitySequence(txCtx, tx, checkpoint, sequence, stored)
 		if err != nil {
 			return err
 		}
 		checkpoint.UpdatedAtUTC = stored.DeliveredAtUTC
-		if checkpoint.Validate() != nil {
-			return ErrQueryActivityUnavailable
-		}
 		if err := tx.Set(txCtx, pendingRecord); err != nil {
 			return err
 		}
@@ -519,10 +486,7 @@ func (s *QueryActivityService) advanceDeliveryWatermark(ctx context.Context, per
 			return ErrQueryActivityConflict
 		}
 		if checkpoint.State == models4datatug.QueryActivityCheckpointClosed {
-			if checkpoint.DeliveredThrough == checkpoint.AcceptedCount {
-				return nil
-			}
-			return ErrQueryActivityConflict
+			return nil
 		}
 		previous := checkpoint.DeliveredThrough
 		advanced, err := advanceDeliveredQueryActivitySequence(txCtx, tx, checkpoint, nil, nil)

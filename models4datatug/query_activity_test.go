@@ -144,6 +144,26 @@ func TestQueryActivityPendingValidationAndPrivateRecordKeys(t *testing.T) {
 		"delivery state":    func(p *QueryActivityPending) { p.DeliveryState = "unknown" },
 		"negative attempts": func(p *QueryActivityPending) { p.Attempts = -1 },
 		"updated time":      func(p *QueryActivityPending) { p.UpdatedAtUTC = time.Time{} },
+		"sequence pending with proof": func(p *QueryActivityPending) {
+			p.Sequence = 1
+			p.DeliveryProofDigest = "some-proof"
+		},
+		"sequence pending with delivered time": func(p *QueryActivityPending) {
+			p.Sequence = 1
+			p.DeliveredAtUTC = time.Now().UTC()
+		},
+		"sequence delivered bad proof": func(p *QueryActivityPending) {
+			p.Sequence = 1
+			p.DeliveryState = QueryActivityPendingStateDelivered
+			p.DeliveryProofDigest = "short"
+			p.DeliveredAtUTC = time.Now().UTC()
+		},
+		"sequence delivered bad time": func(p *QueryActivityPending) {
+			p.Sequence = 1
+			p.DeliveryState = QueryActivityPendingStateDelivered
+			p.DeliveryProofDigest = strings.Repeat("a", 64)
+			p.DeliveredAtUTC = time.Time{}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			value := pending
@@ -152,6 +172,22 @@ func TestQueryActivityPendingValidationAndPrivateRecordKeys(t *testing.T) {
 				t.Fatal("invalid pending record validated")
 			}
 		})
+	}
+
+	// Valid Sequence > 0 cases
+	validSeqPending := pending
+	validSeqPending.Sequence = 1
+	if err := validSeqPending.Validate(); err != nil {
+		t.Fatalf("valid sequence pending rejected: %v", err)
+	}
+
+	validSeqDelivered := pending
+	validSeqDelivered.Sequence = 1
+	validSeqDelivered.DeliveryState = QueryActivityPendingStateDelivered
+	validSeqDelivered.DeliveryProofDigest = strings.Repeat("a", 64)
+	validSeqDelivered.DeliveredAtUTC = receipt.AcceptedAtUTC.Add(time.Second)
+	if err := validSeqDelivered.Validate(); err != nil {
+		t.Fatalf("valid sequence delivered rejected: %v", err)
 	}
 
 	contextRecord, contextValue := NewQueryActivityContextRecord(receipt.SpaceID, receipt.ContextID)

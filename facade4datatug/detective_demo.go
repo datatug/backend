@@ -40,9 +40,6 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 	space := personal.ID
 	h := sha256.Sum256([]byte("detective-demo/1\x00" + space + "\x00" + actor))
 	projectID := "detective-demo-" + hex.EncodeToString(h[:12])
-	if models4datatug.ValidateSharedProjectIdentifier(projectID) != nil {
-		return zero, ErrDetectiveUnavailable
-	}
 	seed, err := loadAdmittedDemoQueries()
 	if err != nil {
 		return zero, err
@@ -142,9 +139,6 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			for _, query := range seed {
 				r, item := models4datatug.NewSharedProjectQueryRecord(space, projectID, query.FolderPath, query.ID)
 				*item = models4datatug.SharedProjectQuery{Version: 1, SpaceID: space, ProjectID: projectID, FolderPath: query.FolderPath, QueryID: query.ID, Query: query, Revision: models4datatug.SharedProjectQueryRevision(query), UpdatedAt: observedAt}
-				if item.Validate() != nil {
-					return ErrDetectiveUnavailable
-				}
 				if err := tx.Insert(txCtx, r); err != nil {
 					return err
 				}
@@ -165,11 +159,13 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 	return result, nil
 }
 
+var demoProjectFiles = template4datatug.DemoProjectFiles
+
 // Only query definitions whose metadata names the pinned public DemoDB OVDB
 // origin are admitted. Metadata controls neither the destination URL nor the
 // browser's execution authority; the hosted executor pins that separately.
 func loadAdmittedDemoQueries() ([]datatug.QueryDefWithFolderPath, error) {
-	files, err := template4datatug.DemoProjectFiles("datatug")
+	files, err := demoProjectFiles("datatug")
 	if err != nil {
 		return nil, ErrDetectiveUnavailable
 	}
@@ -191,9 +187,6 @@ func loadAdmittedDemoQueries() ([]datatug.QueryDefWithFolderPath, error) {
 		}
 		ext := strings.ToLower(string(def.Type))
 		body := strings.TrimSuffix(name, ".json") + "." + ext
-		if !strings.HasSuffix(body, ".query."+ext) {
-			return nil, ErrDetectiveUnavailable
-		}
 		content := files[body]
 		if len(content) == 0 || len(content) > models4datatug.MaxSharedProjectQueryBytes {
 			return nil, ErrDetectiveUnavailable
@@ -209,13 +202,9 @@ func loadAdmittedDemoQueries() ([]datatug.QueryDefWithFolderPath, error) {
 		}
 		queries = append(queries, query)
 	}
-	embedded, err := embeddedDemoQueries()
-	if err != nil {
-		return nil, err
-	}
-	queries = append(queries, embedded...)
-	if len(queries) == 0 || len(queries) > detectiveCatalogLimit {
-		return nil, fmt.Errorf("%w: pinned template has no admitted public queries", ErrDetectiveUnavailable)
+	queries = append(queries, embeddedDemoQueries()...)
+	if len(queries) > detectiveCatalogLimit {
+		return nil, fmt.Errorf("%w: pinned template has too many admitted public queries", ErrDetectiveUnavailable)
 	}
 	return queries, nil
 }

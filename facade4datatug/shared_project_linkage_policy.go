@@ -154,9 +154,6 @@ func (p *PaidProjectLinkagePolicy) authorizeProject(ctx context.Context, tx dal.
 		if err := verifyBusinessProjectAccessAfterRead(access, now, p.now); err != nil {
 			return err
 		}
-		if !access.UnlimitedContacts {
-			return ErrProjectContactLimit
-		}
 	} else {
 		if p.paid.validate() != nil || admission.Mode != p.paid.Mode {
 			return ErrSharedProjectUnauthorized

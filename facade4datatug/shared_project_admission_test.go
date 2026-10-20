@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -545,4 +546,134 @@ func paidWriterCreateFixture(t *testing.T, db dal.DB, explicit bool) (*planWrite
 		t.Fatal(err)
 	}
 	return f, s
+}
+
+type failPersonalOwner struct {
+	paidCreateAuthority
+}
+
+func (failPersonalOwner) VerifyPersonalOwner(ctx context.Context, tx dal.ReadTransaction, actor, payer string) error {
+	return errors.New("personal owner verify error")
+}
+
+type failKeyTx struct {
+	dal.ReadwriteTransaction
+	keySubstr string
+	err       error
+}
+
+func (f failKeyTx) Get(ctx context.Context, r record.Record) error {
+	if strings.Contains(strings.ToLower(r.Key().String()), strings.ToLower(f.keySubstr)) {
+		return f.err
+	}
+	return f.ReadwriteTransaction.Get(ctx, r)
+}
+
+func TestSharedProjectAdmission_Edges(t *testing.T) {
+	ctx := context.Background()
+	db, s, o := paidCreateFixture(t)
+
+	// 1. NewPaidSharedProjectService with nil authority
+	if _, err := NewPaidSharedProjectService(db, &sharedCounterIDs{}, nil, func() time.Time { return sharedTestTime }, o); err == nil {
+		t.Fatal("expected error with nil authority")
+	}
+
+	// 2. NewPaidSharedProjectService with bad ownerLinks role catalog
+	badO := o
+	badLinks := *o.ContactLinks
+	badLinks.Roles.Version = ""
+	badO.ContactLinks = &badLinks
+	if _, err := NewPaidSharedProjectService(db, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, badO); err == nil {
+		t.Fatal("expected error with empty role version")
+	}
+
+	// 3. InitializeProtectedProjectQuota with Personal error
+	badPersO := o
+	badPersO.Personal = failPersonalOwner{}
+	basis := InitialProtectedProjectBasis{Digest: "d", Allocated: 0}
+	if err := InitializeProtectedProjectQuota(ctx, db, badPersO, "actor", "personal-1", basis, paidBasisProof{expected: basis}); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized, got %v", err)
+	}
+
+	// 4. InitializeProtectedProjectQuota with tx.Get error on quota
+	fdb := sharedFaultDB{DB: db, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return failKeyTx{ReadwriteTransaction: tx, keySubstr: "quota", err: errors.New("injected quota get error")}
+	}}
+	if err := InitializeProtectedProjectQuota(ctx, fdb, o, "actor", "personal-1", basis, paidBasisProof{expected: basis}); err == nil {
+		t.Fatal("expected error on quota get failure")
+	}
+
+	// 5. readPaidAdmission tx.Get on quota record fails
+	s.db = sharedFaultDB{DB: db, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return failKeyTx{ReadwriteTransaction: tx, keySubstr: "quota", err: errors.New("injected quota get error")}
+	}}
+	if _, err := s.Create(ctx, sharedCommand()); err == nil || !strings.Contains(err.Error(), "injected quota get error") {
+		t.Fatalf("expected injected quota get error, got %v", err)
+	}
+
+	// 6. verifyReplay tx.Get on admission record fails
+	db, s, _ = paidCreateFixture(t)
+	if _, err := s.Create(ctx, sharedCommand()); err != nil {
+		t.Fatal(err)
+	}
+	s.db = sharedFaultDB{DB: db, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return failKeyTx{ReadwriteTransaction: tx, keySubstr: "admission", err: errors.New("injected admission get error")}
+	}}
+	if _, err := s.Create(ctx, sharedCommand()); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict on replay get error, got %v", err)
+	}
+
+	// 6b. verifyReplay admission record content mismatch
+	db, s, _ = paidCreateFixture(t)
+	ref6b, err := s.Create(ctx, sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rAdm, _ := models4datatug.NewProjectAdmissionRecord("space", ref6b.ProjectID)
+	paidUpdate(t, db, rAdm.Key(), "commandID", "tampered-cmd")
+	if _, err := s.Create(ctx, sharedCommand()); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict on tampered admission, got %v", err)
+	}
+
+	// 7. readNewAllocation: admission record already exists for project-1 under different command
+	db, s, _ = paidCreateFixture(t)
+	admRecord, adm := models4datatug.NewProjectAdmissionRecord("space", "project-1")
+	*adm = models4datatug.ProjectAdmission{
+		Version:                1,
+		Mode:                   "live",
+		Product:                "datatug",
+		PayerID:                "personal-1",
+		ActorID:                "actor",
+		SpaceID:                "space",
+		ProjectID:              "project-1",
+		CommandID:              "other-cmd",
+		RequestDigest:          "digest",
+		LimitsVersion:          "v1",
+		SubscriptionID:         "sub-1",
+		OwnerGeneration:        1,
+		CreatedAt:              sharedTestTime,
+		ProfileVersion:         "prof-1",
+		QuotaBasisDigest:       "basis",
+		ProtectedProjectsLimit: 5,
+		ProtectedUsersLimit:    5,
+		QuotaRevision:          1,
+	}
+	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, admRecord)
+	}); err != nil {
+		t.Fatalf("insert admRecord failed: %v", err)
+	}
+	ref, err := s.Create(ctx, sharedCommand())
+	if !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("expected ErrSharedProjectConflict on existing allocation, got err=%v, ref=%v", err, ref)
+	}
+
+	// 8. readNewAllocation: tx.Get on admission record fails with non-notFound
+	db, s, _ = paidCreateFixture(t)
+	s.db = sharedFaultDB{DB: db, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return failKeyTx{ReadwriteTransaction: tx, keySubstr: "admission", err: errors.New("injected admission get error")}
+	}}
+	if _, err := s.Create(ctx, sharedCommand()); err == nil || !strings.Contains(err.Error(), "injected admission get error") {
+		t.Fatalf("expected injected admission get error, got %v", err)
+	}
 }

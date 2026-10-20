@@ -63,3 +63,56 @@ func TestSharedProjectQueryReceiptValidatesResultRevisionAndScope(t *testing.T) 
 		t.Fatal("receipt key escaped actor/Space scope")
 	}
 }
+
+func TestSharedProjectQuery_Validate(t *testing.T) {
+	q := modelSharedQuery()
+	now := time.Now().UTC()
+	spq := SharedProjectQuery{
+		Version:    1,
+		SpaceID:    "space-a",
+		ProjectID:  "proj-a",
+		FolderPath: "~",
+		QueryID:    "customers",
+		Query:      q,
+		Revision:   SharedProjectQueryRevision(q),
+		UpdatedAt:  now,
+	}
+	if err := spq.Validate(); err != nil {
+		t.Fatalf("valid query rejected: %v", err)
+	}
+
+	for name, mutate := range map[string]func(*SharedProjectQuery){
+		"version":             func(v *SharedProjectQuery) { v.Version = 0 },
+		"spaceID":             func(v *SharedProjectQuery) { v.SpaceID = "invalid space!" },
+		"projectID":           func(v *SharedProjectQuery) { v.ProjectID = "invalid proj!" },
+		"query invalid":       func(v *SharedProjectQuery) { v.Query.ID = "" },
+		"queryID mismatch":    func(v *SharedProjectQuery) { v.QueryID = "other" },
+		"folderPath mismatch": func(v *SharedProjectQuery) { v.FolderPath = "other" },
+		"revision mismatch":   func(v *SharedProjectQuery) { v.Revision = "bad-rev" },
+		"updated zero":        func(v *SharedProjectQuery) { v.UpdatedAt = time.Time{} },
+		"updated non-UTC":     func(v *SharedProjectQuery) { v.UpdatedAt = time.Now().In(time.FixedZone("EST", -5*3600)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			copy := spq
+			mutate(&copy)
+			if err := copy.Validate(); err == nil {
+				t.Fatalf("expected error for %s, got nil", name)
+			}
+		})
+	}
+}
+
+func TestSharedProjectQuery_ErrorPaths(t *testing.T) {
+	badQuery := modelSharedQuery()
+	badQuery.Parameters = datatug.Parameters{{ID: "p1", DefaultValue: make(chan int)}}
+	rev := SharedProjectQueryRevision(badQuery)
+	if rev != "" {
+		t.Fatalf("expected empty revision for unmarshalable query, got %s", rev)
+	}
+
+	req := dto.SaveQueryRequest{Query: badQuery}
+	_, err := SharedProjectQueryRequestDigest("space", req)
+	if err == nil {
+		t.Fatal("expected error from PayloadDigest for unmarshalable query")
+	}
+}

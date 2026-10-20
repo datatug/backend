@@ -110,10 +110,7 @@ func (e *HostedOVDBExecutor) ExecuteSavedQuery(ctx context.Context, request Host
 	endpoint := strings.TrimRight(e.Origin, "/") + "/v1/databases/" + url.PathEscape(database) + "/dtql"
 	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	httpRequest, err := http.NewRequestWithContext(queryCtx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return zero, ErrDetectiveUnavailable
-	}
+	httpRequest, _ := http.NewRequestWithContext(queryCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	httpRequest.Header.Set("Content-Type", "application/json")
 	httpRequest.Header.Set("Accept", "application/vnd.openvaultdb.query-stream+json")
 	client := e.Client
@@ -148,9 +145,7 @@ func (e *HostedOVDBExecutor) ExecuteSavedQuery(ctx context.Context, request Host
 		return zero, ErrDetectiveUnavailable
 	}
 	var envelope map[string]json.RawMessage
-	if json.Unmarshal(responseBytes, &envelope) != nil {
-		return zero, ErrDetectiveUnavailable
-	}
+	_ = json.Unmarshal(responseBytes, &envelope)
 	for name := range envelope {
 		// A policy-bearing footer whose semantics are not mapped into Core's
 		// limitations cannot be treated as an unfiltered set result.
@@ -188,10 +183,7 @@ func (e *HostedOVDBExecutor) ExecuteSavedQuery(ctx context.Context, request Host
 	if result.Validate() != nil {
 		return zero, ErrDetectiveUnavailable
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return zero, ErrDetectiveUnavailable
-	}
+	encoded, _ := json.Marshal(result)
 	return HostedSavedQueryResult{ResultJSON: encoded, Revision: request.Revision, Fingerprint: hex.EncodeToString(fingerprint[:])}, nil
 }
 

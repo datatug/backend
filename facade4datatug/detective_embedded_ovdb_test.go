@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/openvaultdb/openvaultdb-go/pkg/core"
+	"github.com/openvaultdb/openvaultdb-go/pkg/mount"
+	"github.com/openvaultdb/openvaultdb-go/pkg/server"
 )
 
 func TestHostedEmbeddedDemoExecutorReadsTwoActualSQLiteSnapshots(t *testing.T) {
@@ -21,10 +24,7 @@ func TestHostedEmbeddedDemoExecutorReadsTwoActualSQLiteSnapshots(t *testing.T) {
 	}
 	dir := executor.dir
 	t.Cleanup(func() { _ = executor.Close() })
-	definitions, err := embeddedDemoQueries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	definitions := embeddedDemoQueries()
 	byID := make(map[string]apicontract.Result)
 	for _, query := range definitions {
 		encoded, err := json.Marshal(query)
@@ -155,6 +155,44 @@ func TestHostedEmbeddedDemoRejectsAssetCorruptionAndCleansPrivateExtraction(t *t
 		entries, err := os.ReadDir(privateDir)
 		if err != nil || len(entries) != 0 {
 			t.Fatalf("failed extraction left private source material behind: %+v %v", entries, err)
+		}
+	})
+	t.Run("asset-read-failure", func(t *testing.T) {
+		want := errors.New("read asset failed")
+		orig := demoAssetReadFile
+		demoAssetReadFile = func(string) ([]byte, error) { return nil, want }
+		t.Cleanup(func() { demoAssetReadFile = orig })
+		if _, err := NewHostedEmbeddedDemoExecutor(time.Now); !errors.Is(err, want) {
+			t.Fatalf("expected error %v, got %v", want, err)
+		}
+	})
+	t.Run("file-write-failure", func(t *testing.T) {
+		want := errors.New("write asset failed")
+		orig := demoOSWriteFile
+		demoOSWriteFile = func(string, []byte, os.FileMode) error { return want }
+		t.Cleanup(func() { demoOSWriteFile = orig })
+		if _, err := NewHostedEmbeddedDemoExecutor(time.Now); !errors.Is(err, want) {
+			t.Fatalf("expected error %v, got %v", want, err)
+		}
+	})
+	t.Run("mount-failure", func(t *testing.T) {
+		want := errors.New("mount failed")
+		orig := demoMountFile
+		demoMountFile = func(string, mount.Options) (*core.Database, error) { return nil, want }
+		t.Cleanup(func() { demoMountFile = orig })
+		if _, err := NewHostedEmbeddedDemoExecutor(time.Now); !errors.Is(err, want) {
+			t.Fatalf("expected error %v, got %v", want, err)
+		}
+	})
+	t.Run("server-failure", func(t *testing.T) {
+		want := errors.New("server failed")
+		orig := demoServerNewChecked
+		demoServerNewChecked = func(string, map[string]*core.Database, ...server.Option) (*server.Server, error) {
+			return nil, want
+		}
+		t.Cleanup(func() { demoServerNewChecked = orig })
+		if _, err := NewHostedEmbeddedDemoExecutor(time.Now); !errors.Is(err, want) {
+			t.Fatalf("expected error %v, got %v", want, err)
 		}
 	})
 }

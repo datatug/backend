@@ -11,10 +11,12 @@ import (
 	"github.com/datatug/backend/models4datatug"
 )
 
+var clonePublicDemo = githubstore4datatug.ClonePublicDemo
+
 func (o GitHubProjectRouteOptions) readCloneSource(ctx context.Context, actor string, source models4datatug.GitHubProjectCloneSource) (map[string][]byte, error) {
 	publicDemo := source.RepositoryID == 330379815 && source.Owner == "datatug" && source.Name == "datatug-demo-project" && source.Folder == "demo-project-1"
 	if publicDemo {
-		files, err := githubstore4datatug.ClonePublicDemo(ctx, source.Commit, source.Tree)
+		files, err := clonePublicDemo(ctx, source.Commit, source.Tree)
 		if err != nil {
 			return nil, facade4datatug.ClassifyGitHubProjectCreateError("public_source_read", facade4datatug.ErrGitHubProjectInvalid, err)
 		}
@@ -24,10 +26,8 @@ func (o GitHubProjectRouteOptions) readCloneSource(ctx context.Context, actor st
 	if provider == nil {
 		return nil, facade4datatug.ErrSharedProjectUnauthorized
 	}
-	if !publicDemo {
-		if _, err := o.service().ResolveGitHubProject(ctx, actor, source.RepositoryID, source.Owner, source.Name, source.Folder); err != nil {
-			return nil, facade4datatug.ClassifyGitHubProjectCreateError("source_membership", facade4datatug.ErrSharedProjectUnauthorized, err)
-		}
+	if _, err := o.service().ResolveGitHubProject(ctx, actor, source.RepositoryID, source.Owner, source.Name, source.Folder); err != nil {
+		return nil, facade4datatug.ClassifyGitHubProjectCreateError("source_membership", facade4datatug.ErrSharedProjectUnauthorized, err)
 	}
 	client, err := provider.AuthorizeReadRepository(ctx, actor, githubauth4datatug.RepositoryRef{ID: source.RepositoryID, Owner: source.Owner, Name: source.Name})
 	if err != nil {

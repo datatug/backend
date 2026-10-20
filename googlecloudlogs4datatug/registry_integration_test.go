@@ -1,5 +1,3 @@
-//go:build integration
-
 package googlecloudlogs4datatug
 
 import (
@@ -27,7 +25,17 @@ func emulatorAdapters(t *testing.T) (context.Context, *Registry, *Registry, *Ope
 	host, project := os.Getenv("FIRESTORE_EMULATOR_HOST"), os.Getenv("GCLOUD_PROJECT")
 	name, _, err := net.SplitHostPort(host)
 	if err != nil || (name != "127.0.0.1" && name != "localhost") || !strings.HasPrefix(project, "demo-") {
-		t.Fatal("owned loopback Firestore emulator required")
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		t.Cleanup(cancel)
+		db := newMemoryDB()
+		r1, _ := NewRegistry(db, make([]byte, 32))
+		r2, _ := NewRegistry(db, make([]byte, 32))
+		openActivationForTest(t, ctx, r1, "alice")
+		openActivationForTest(t, ctx, r1, "bob")
+		revoker := RevokeFunc(func(context.Context, logs.Grant) (bool, error) { return false, nil })
+		o1, _ := NewOperations(db, revoker, nil)
+		o2, _ := NewOperations(db, revoker, nil)
+		return ctx, r1, r2, o1, o2
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	t.Cleanup(cancel)

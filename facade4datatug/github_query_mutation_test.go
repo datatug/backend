@@ -12,6 +12,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
+	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 )
 
 const querySavedHead = "cccccccccccccccccccccccccccccccccccccccc"
@@ -28,16 +29,22 @@ func querySaveFixture(t *testing.T) (dal.DB, *SharedProjectService, PaidSharedPr
 }
 
 type fakeGitHubQueryRepo struct {
-	scope        GitHubCreateRepositoryScope
-	head         string
-	marker       string
-	commits      int
-	loseResponse bool
-	findError    error
-	commitError  error
-	invalidPlan  bool
-	metadataOnly bool
-	onPrepare    func()
+	scope            GitHubCreateRepositoryScope
+	head             string
+	marker           string
+	commits          int
+	loseResponse     bool
+	findError        error
+	commitError      error
+	invalidPlan      bool
+	metadataOnly     bool
+	prepareError     error
+	headError        error
+	createdCommit    string
+	currentHeadCalls int
+	failHeadAtCall   int
+	headAtCall2      string
+	onPrepare        func()
 }
 
 type queryFinalizeFaultDB struct {
@@ -55,6 +62,9 @@ func (db *queryFinalizeFaultDB) RunReadwriteTransaction(ctx context.Context, f d
 
 func (r *fakeGitHubQueryRepo) Scope() GitHubCreateRepositoryScope { return r.scope }
 func (r *fakeGitHubQueryRepo) PrepareQuerySave(_ context.Context, folder, projectID, branch string, request dto.SaveQueryRequest) (*GitHubQuerySavePlan, error) {
+	if r.prepareError != nil {
+		return nil, r.prepareError
+	}
 	if r.invalidPlan {
 		return &GitHubQuerySavePlan{}, nil
 	}
@@ -72,6 +82,16 @@ func (r *fakeGitHubQueryRepo) PrepareQuerySave(_ context.Context, folder, projec
 	return &GitHubQuerySavePlan{Changes: changes, Response: dto.SaveQueryResponse{Query: request.Query, Revision: "query-revision"}, BodyChanged: !r.metadataOnly}, nil
 }
 func (r *fakeGitHubQueryRepo) CurrentHead(_ context.Context, _ string) (string, error) {
+	r.currentHeadCalls++
+	if r.failHeadAtCall > 0 && r.currentHeadCalls == r.failHeadAtCall {
+		return "", errors.New("current head fail")
+	}
+	if r.headAtCall2 != "" && r.currentHeadCalls == 2 {
+		return r.headAtCall2, nil
+	}
+	if r.headError != nil {
+		return "", r.headError
+	}
 	return r.head, nil
 }
 func (r *fakeGitHubQueryRepo) CreateQueryCommit(_ context.Context, _, expectedHead, message string, _ *GitHubQuerySavePlan) (string, error) {
@@ -86,6 +106,9 @@ func (r *fakeGitHubQueryRepo) CreateQueryCommit(_ context.Context, _, expectedHe
 	r.marker = strings.TrimPrefix(message[strings.LastIndex(message, "DataTug-Operation: "):], "DataTug-Operation: ")
 	if r.loseResponse {
 		return "", errors.New("lost response")
+	}
+	if r.createdCommit != "" {
+		return r.createdCommit, nil
 	}
 	return querySavedHead, nil
 }
@@ -346,4 +369,443 @@ func TestGitHubQueryReceiptReplayRechecksCurrentContact(t *testing.T) {
 	if repo.commits != 1 {
 		t.Fatalf("revoked actor caused extra commit: %d", repo.commits)
 	}
+}
+
+func TestVerifyGitHubQueryCandidateGrant_Direct(t *testing.T) {
+	ctx := context.Background()
+	db, service, _ := querySaveFixture(t)
+	created, err := service.CreateGitHubProject(ctx, githubCommand(), githubRepo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := GitHubProjectAccess{
+		SharedProjectID: created.SharedProjectID,
+		SpaceID:         "space",
+		Binding: models4datatug.GitHubProjectBinding{
+			RepositoryID: 123,
+			Owner:        "owner",
+			Name:         "repo",
+			Folder:       "datatug",
+		},
+	}
+
+	// 1. Missing ownerLinks / paid
+	sNoLinks := &SharedProjectService{}
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := sNoLinks.verifyGitHubQueryCandidateGrant(txCtx, tx, access, "actor", 123, "datatug", sharedTestTime); !errors.Is(err, ErrSharedProjectUnavailable) {
+			t.Fatalf("expected ErrSharedProjectUnavailable on nil ownerLinks, got %v", err)
+		}
+		return nil
+	})
+
+	// 2. Locator not found
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := service.verifyGitHubQueryCandidateGrant(txCtx, tx, access, "actor", 9999, "unknown", sharedTestTime); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on missing locator, got %v", err)
+		}
+		return nil
+	})
+
+	// 3. Locator DB error
+	faultDB := sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &sharedFaultTx{ReadwriteTransaction: tx, failGet: 1}
+		},
+	}
+	_ = faultDB.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := service.verifyGitHubQueryCandidateGrant(txCtx, tx, access, "actor", 123, "datatug", sharedTestTime); err == nil {
+			t.Fatal("expected error on locator DB error, got nil")
+		}
+		return nil
+	})
+
+	// 4. Locator status not ready
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		locRec, loc := models4datatug.NewGitHubProjectLocatorRecord(123, "datatug")
+		if err := tx.Get(txCtx, locRec); err != nil {
+			return err
+		}
+		loc.Status = "pending"
+		return tx.Set(txCtx, locRec)
+	})
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := service.verifyGitHubQueryCandidateGrant(txCtx, tx, access, "actor", 123, "datatug", sharedTestTime); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on pending locator, got %v", err)
+		}
+		return nil
+	})
+
+	// Restore locator status to ready
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		locRec, loc := models4datatug.NewGitHubProjectLocatorRecord(123, "datatug")
+		if err := tx.Get(txCtx, locRec); err != nil {
+			return err
+		}
+		loc.Status = models4datatug.GitHubProjectReady
+		return tx.Set(txCtx, locRec)
+	})
+
+	// 5. Project not found in access
+	accessMissingProj := access
+	accessMissingProj.SharedProjectID = "missing-project"
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := service.verifyGitHubQueryCandidateGrant(txCtx, tx, accessMissingProj, "actor", 123, "datatug", sharedTestTime); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on missing project, got %v", err)
+		}
+		return nil
+	})
+
+	// 5b. Project record deleted from DB (locator matches access, projectRecord not found)
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		projRec, _ := models4datatug.NewSharedLinkedProjectRecord(access.SpaceID, access.SharedProjectID)
+		return tx.Delete(txCtx, projRec.Key())
+	})
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := service.verifyGitHubQueryCandidateGrant(txCtx, tx, access, "actor", 123, "datatug", sharedTestTime); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on deleted project, got %v", err)
+		}
+		return nil
+	})
+
+	// 6. Project DB error (locator read succeeds at #1, project read fails at #2)
+	faultDB2 := sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &sharedFaultTx{ReadwriteTransaction: tx, failGet: 2}
+		},
+	}
+	_ = faultDB2.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := service.verifyGitHubQueryCandidateGrant(txCtx, tx, access, "actor", 123, "datatug", sharedTestTime); err == nil {
+			t.Fatal("expected error on project DB error, got nil")
+		}
+		return nil
+	})
+
+	// 7. Project status not ready
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		projRec, proj := models4datatug.NewSharedLinkedProjectRecord(access.SpaceID, access.SharedProjectID)
+		if err := tx.Get(txCtx, projRec); err != nil {
+			return err
+		}
+		proj.Status = "pending"
+		return tx.Set(txCtx, projRec)
+	})
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := service.verifyGitHubQueryCandidateGrant(txCtx, tx, access, "actor", 123, "datatug", sharedTestTime); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on pending project, got %v", err)
+		}
+		return nil
+	})
+}
+
+func TestSaveGitHubQuery_EdgeCases(t *testing.T) {
+	ctx := context.Background()
+	db, service, _ := querySaveFixture(t)
+	if _, err := service.CreateGitHubProject(ctx, githubCommand(), githubRepo()); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := &fakeGitHubQueryRepo{scope: GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 123, Owner: "owner", Name: "repo", Permission: "write"}, head: createNewHead}
+	req := querySaveRequest()
+
+	// 1. Invalid args
+	var nilService *SharedProjectService
+	if _, err := nilService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", req, repo); !errors.Is(err, ErrGitHubQueryInvalid) {
+		t.Fatalf("expected ErrGitHubQueryInvalid on nil service, got %v", err)
+	}
+	if _, err := service.SaveGitHubQuery(ctx, "", 123, "owner", "repo", "datatug", req, repo); !errors.Is(err, ErrGitHubQueryInvalid) {
+		t.Fatalf("expected ErrGitHubQueryInvalid on empty actorID, got %v", err)
+	}
+	badReq := req
+	badReq.StoreID = "other"
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", badReq, repo); !errors.Is(err, ErrGitHubQueryInvalid) {
+		t.Fatalf("expected ErrGitHubQueryInvalid on bad store, got %v", err)
+	}
+	badReq = req
+	badReq.ProjectID = "other"
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", badReq, repo); !errors.Is(err, ErrGitHubQueryInvalid) {
+		t.Fatalf("expected ErrGitHubQueryInvalid on bad projectID, got %v", err)
+	}
+	badReq = req
+	badReq.ExpectedBranchHead = "bad-oid"
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", badReq, repo); !errors.Is(err, ErrGitHubQueryInvalid) {
+		t.Fatalf("expected ErrGitHubQueryInvalid on bad branch head, got %v", err)
+	}
+	badReq = req
+	badReq.Branch = ""
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", badReq, repo); !errors.Is(err, ErrGitHubQueryInvalid) {
+		t.Fatalf("expected ErrGitHubQueryInvalid on empty branch, got %v", err)
+	}
+
+	// 2. repo.PrepareQuerySave returns error
+	failPrepareRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead, prepareError: errors.New("prepare fail")}
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", req, failPrepareRepo); err == nil {
+		t.Fatal("expected error on PrepareQuerySave failure, got nil")
+	}
+
+	// 3. request.Query.FolderPath != "~" (covers line 79)
+	subfolderReq := querySaveRequest()
+	subfolderReq.OperationID = "subfolder-op"
+	subfolderReq.Query.FolderPath = "sub"
+	subRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead}
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", subfolderReq, subRepo); err != nil {
+		t.Fatalf("SaveGitHubQuery with subfolder failed: %v", err)
+	}
+
+	// 4. db.Get(previousRecord) DB error (line 89)
+	faultDB := sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &sharedFaultTx{ReadwriteTransaction: tx}
+		},
+	}
+	serviceFault := *service
+	serviceFault.db = queryFailingGetDB{DB: db, failKeyPrefix: "datatugGithubQueryOperations"}
+	if _, err := serviceFault.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", querySaveRequest(), repo); err == nil {
+		t.Fatal("expected error on previousRecord get failure, got nil")
+	}
+
+	// 5. repo.CurrentHead returns error when checking previous operation (line 93)
+	errHeadRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead, headError: errors.New("current head fail")}
+	freshReq := querySaveRequest()
+	freshReq.OperationID = "fresh-head-err"
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", freshReq, errHeadRepo); !errors.Is(err, ErrGitHubQueryOutcomeUncertain) {
+		t.Fatalf("expected ErrGitHubQueryOutcomeUncertain, got %v", err)
+	}
+
+	// 6. Project create operation exists with same operation ID -> ErrGitHubQueryConflict (line 132)
+	conflictCreateReq := querySaveRequest()
+	conflictCreateReq.OperationID = "conflict-create-op"
+	createRec, createOp := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "conflict-create-op")
+	createOp.Version = 1
+	createOp.ActorID = "actor"
+	createOp.OperationID = "conflict-create-op"
+	createOp.SpaceID = "space"
+	createOp.ProjectID = "project"
+	createOp.RequestDigest = "digest"
+	createOp.ExpectedHead = "1111111111111111111111111111111111111111"
+	createOp.TemplateID = "template"
+	createOp.TemplateCommit = "commit"
+	createOp.CreatedAt = sharedTestTime
+	createOp.Binding = models4datatug.GitHubProjectBinding{
+		RepositoryID: 123,
+		Owner:        "owner",
+		Name:         "repo",
+		Folder:       "datatug",
+		Branch:       "main",
+	}
+	createOp.Status = models4datatug.GitHubProjectInitializing
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(txCtx, createRec)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", conflictCreateReq, repo); !errors.Is(err, ErrGitHubQueryConflict) {
+		t.Fatalf("expected ErrGitHubQueryConflict on existing create op, got %v", err)
+	}
+
+	// 7. Replay with candidateRecord corrupted / missing -> ErrGitHubQueryConflict (line 123)
+	// Delete the candidateRecord from the subfolder-op save
+	candRec, _ := models4datatug.NewQueryEditCandidateRecord("space", "actor", "subfolder-op")
+	_ = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(txCtx, candRec.Key())
+	})
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", subfolderReq, subRepo); !errors.Is(err, ErrGitHubQueryConflict) {
+		t.Fatalf("expected ErrGitHubQueryConflict on missing candidate during replay, got %v", err)
+	}
+
+	// 8. Commit returns invalid commit or same as ExpectedBranchHead -> ErrGitHubQueryOutcomeUncertain (line 189)
+	badCommitReq := querySaveRequest()
+	badCommitReq.OperationID = "bad-commit-op"
+	badCommitRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead, createdCommit: "not-a-valid-commit-oid"}
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", badCommitReq, badCommitRepo); !errors.Is(err, ErrGitHubQueryOutcomeUncertain) {
+		t.Fatalf("expected ErrGitHubQueryOutcomeUncertain on invalid commit oid, got %v", err)
+	}
+
+	// 9. Commit returns same as ExpectedBranchHead -> ErrGitHubQueryOutcomeUncertain (line 189)
+	sameHeadReq := querySaveRequest()
+	sameHeadReq.OperationID = "same-head-op"
+	sameHeadRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead, createdCommit: createNewHead}
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", sameHeadReq, sameHeadRepo); !errors.Is(err, ErrGitHubQueryOutcomeUncertain) {
+		t.Fatalf("expected ErrGitHubQueryOutcomeUncertain on same head, got %v", err)
+	}
+
+	// 10. Database fault during intent insert (line 150)
+	insertFaultService := *service
+	insertFaultService.db = sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &sharedFaultTx{ReadwriteTransaction: tx, failInsert: 1}
+		},
+	}
+	faultInsertReq := querySaveRequest()
+	faultInsertReq.OperationID = "fault-insert-op"
+	if _, err := insertFaultService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", faultInsertReq, repo); err == nil {
+		t.Fatal("expected error on intent insert fault, got nil")
+	}
+
+	// 11. recheck Get fails with error when head changed (line 96)
+	diffHeadReq := querySaveRequest()
+	diffHeadReq.OperationID = "diff-head-recheck-fail"
+	diffHeadRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: "other-branch-head-11111111111111111111111"}
+	diffHeadService := *service
+	diffHeadService.db = &failNthGetDB{DB: db, failAt: 2}
+	if _, err := diffHeadService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", diffHeadReq, diffHeadRepo); err == nil {
+		t.Fatal("expected error on recheck failure, got nil")
+	}
+
+	// 12. business service candidate grant fails during transaction (line 106)
+	_, bizService, bizReader := newBusinessProjectFixture(t)
+	if _, err := bizService.CreateGitHubProject(ctx, githubCommand(), githubRepo()); err != nil {
+		t.Fatal(err)
+	}
+	bizRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead}
+	bizRepo.onPrepare = func() {
+		bizReader.access.State = contract4paymentus.ServiceCurrentFinancialRefunded
+	}
+	bizReq := querySaveRequest()
+	bizReq.OperationID = "biz-revoke-in-tx"
+	if _, err := bizService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", bizReq, bizRepo); !errors.Is(err, ErrBusinessServiceEnded) {
+		t.Fatalf("expected ErrBusinessServiceEnded on revoked business grant in tx, got %v", err)
+	}
+
+	// 13. tx.Get(opRecord) inside transaction fails (line 111)
+	txFaultService := *service
+	txFaultService.db = sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &sharedFaultTx{ReadwriteTransaction: tx, failGet: 1}
+		},
+	}
+	txFaultReq := querySaveRequest()
+	txFaultReq.OperationID = "tx-fault-op"
+	if _, err := txFaultService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", txFaultReq, repo); err == nil {
+		t.Fatal("expected error on tx.Get(opRecord) fault, got nil")
+	}
+
+	// 14. tx.Get(createRecord) inside transaction fails (line 131)
+	createFaultService := *service
+	createFaultService.db = sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &sharedFaultTx{ReadwriteTransaction: tx, failGet: 2}
+		},
+	}
+	createFaultReq := querySaveRequest()
+	createFaultReq.OperationID = "create-fault-op"
+	if _, err := createFaultService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", createFaultReq, repo); err == nil {
+		t.Fatal("expected error on tx.Get(createRecord) fault, got nil")
+	}
+
+	// 15. repo.CurrentHead error before creating commit (line 167)
+	head2ErrRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead, failHeadAtCall: 2}
+	head2Req := querySaveRequest()
+	head2Req.OperationID = "head2-err-op"
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", head2Req, head2ErrRepo); !errors.Is(err, ErrGitHubQueryOutcomeUncertain) {
+		t.Fatalf("expected ErrGitHubQueryOutcomeUncertain on call 2 head error, got %v", err)
+	}
+
+	// 16. currentHead != request.ExpectedBranchHead before creating commit (line 170)
+	head2DiffRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead, headAtCall2: "other-branch-head-22222222222222222222222"}
+	head2DiffReq := querySaveRequest()
+	head2DiffReq.OperationID = "head2-diff-op"
+	if _, err := service.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", head2DiffReq, head2DiffRepo); !errors.Is(err, dto.ErrBranchHeadConflict) {
+		t.Fatalf("expected ErrBranchHeadConflict on call 2 head mismatch, got %v", err)
+	}
+
+	// 17. Finalization transaction error / mismatch (line 186)
+	finMismatchService := *service
+	finMismatchService.db = sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &finalizationCorruptTx{ReadwriteTransaction: tx, mode: "bad-digest"}
+		},
+	}
+	finMismatchReq := querySaveRequest()
+	finMismatchReq.OperationID = "fin-mismatch-op"
+	finMismatchRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead}
+	if _, err := finMismatchService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", finMismatchReq, finMismatchRepo); err == nil {
+		t.Fatal("expected error on finalization mismatch, got nil")
+	}
+
+	// 18. Finalization transaction different committedHead (line 189)
+	finDiffService := *service
+	finDiffService.db = sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &finalizationCorruptTx{ReadwriteTransaction: tx, mode: "different-head"}
+		},
+	}
+	finDiffReq := querySaveRequest()
+	finDiffReq.OperationID = "fin-diff-op"
+	finDiffRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead}
+	if _, err := finDiffService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", finDiffReq, finDiffRepo); err == nil {
+		t.Fatal("expected error on finalization diff committedHead, got nil")
+	}
+
+	// 19. Finalization transaction same committedHead (line 192)
+	finSameService := *service
+	finSameService.db = sharedFaultDB{
+		DB: db,
+		wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &finalizationCorruptTx{ReadwriteTransaction: tx, mode: "same-head"}
+		},
+	}
+	finSameReq := querySaveRequest()
+	finSameReq.OperationID = "fin-same-op"
+	finSameRepo := &fakeGitHubQueryRepo{scope: repo.scope, head: createNewHead}
+	if res, err := finSameService.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", finSameReq, finSameRepo); err != nil || res.BranchHead != querySavedHead {
+		t.Fatalf("expected success on same committedHead, got res=%v err=%v", res, err)
+	}
+
+	_ = faultDB
+}
+
+type queryFailingGetDB struct {
+	dal.DB
+	failKeyPrefix string
+}
+
+func (db queryFailingGetDB) Get(ctx context.Context, r record.Record) error {
+	if strings.HasPrefix(r.Key().String(), db.failKeyPrefix) {
+		return errors.New("failing get error")
+	}
+	return db.DB.Get(ctx, r)
+}
+
+type failNthGetDB struct {
+	dal.DB
+	call   int
+	failAt int
+}
+
+func (db *failNthGetDB) Get(ctx context.Context, r record.Record) error {
+	db.call++
+	if db.call == db.failAt {
+		return errors.New("fail get")
+	}
+	return db.DB.Get(ctx, r)
+}
+
+type finalizationCorruptTx struct {
+	dal.ReadwriteTransaction
+	mode string
+}
+
+func (tx *finalizationCorruptTx) Get(ctx context.Context, r record.Record) error {
+	err := tx.ReadwriteTransaction.Get(ctx, r)
+	if err == nil {
+		if op, ok := r.Data().(*models4datatug.GitHubQueryOperation); ok && op != nil {
+			switch tx.mode {
+			case "different-head":
+				op.CommittedHead = "other-head-99999999999999999999999999999999"
+			case "same-head":
+				op.CommittedHead = querySavedHead
+			case "bad-digest":
+				op.RequestDigest = "corrupted-digest"
+			}
+		}
+	}
+	return err
 }

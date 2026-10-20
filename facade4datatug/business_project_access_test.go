@@ -270,3 +270,74 @@ func TestProLinkedProjectReaderCannotTreatBusinessAdmissionAsPro(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBusinessProjectAccess_AdditionalCoverage(t *testing.T) {
+	// Nil receiver Mode()
+	var nilVerifier *BusinessProjectAccessVerifier
+	if m := nilVerifier.Mode(); m != "" {
+		t.Fatalf("nilVerifier.Mode() = %q, want empty", m)
+	}
+
+	at := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	future := at.Add(24 * time.Hour)
+
+	// verifyBusinessProjectAccessAt error cases
+	if err := verifyBusinessProjectAccessAt(SpaceServiceAccess{State: "ended", PaidUntilUTC: future}, at); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for state=ended, got %v", err)
+	}
+	if err := verifyBusinessProjectAccessAt(SpaceServiceAccess{State: "active", PaidUntilUTC: time.Time{}}, at); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for zero PaidUntilUTC, got %v", err)
+	}
+	if err := verifyBusinessProjectAccessAt(SpaceServiceAccess{State: "active", PaidUntilUTC: future}, time.Time{}); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for zero at, got %v", err)
+	}
+	if err := verifyBusinessProjectAccessAt(SpaceServiceAccess{State: "active", PaidUntilUTC: future, checkedAtUTC: at.Add(time.Hour)}, at); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for at before checkedAt, got %v", err)
+	}
+	if err := verifyBusinessProjectAccessAt(SpaceServiceAccess{State: "active", PaidUntilUTC: at}, at); !errors.Is(err, ErrBusinessServiceEnded) {
+		t.Fatalf("expected ErrBusinessServiceEnded when at == PaidUntilUTC, got %v", err)
+	}
+
+	// verifyBusinessProjectAccessAfterRead error cases
+	access := SpaceServiceAccess{State: "active", PaidUntilUTC: future, checkedAtUTC: at}
+	if err := verifyBusinessProjectAccessAfterRead(access, at, nil); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for nil now, got %v", err)
+	}
+	if err := verifyBusinessProjectAccessAfterRead(access, at, func() time.Time { return time.Time{} }); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for zero now, got %v", err)
+	}
+	if err := verifyBusinessProjectAccessAfterRead(access, time.Time{}, func() time.Time { return at }); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for zero observedAt, got %v", err)
+	}
+	if err := verifyBusinessProjectAccessAfterRead(access, at, func() time.Time { return at.Add(-time.Hour) }); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for checkedAt before observedAt, got %v", err)
+	}
+	if err := verifyBusinessProjectAccessAfterRead(SpaceServiceAccess{State: "active", PaidUntilUTC: future, checkedAtUTC: at.Add(time.Hour)}, at, func() time.Time { return at }); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for checkedAt before access.checkedAtUTC, got %v", err)
+	}
+
+	// verifyCurrentProjectService error cases
+	ctx := context.Background()
+	var tx dal.ReadTransaction
+	var nilService *SharedProjectService
+	adm := &models4datatug.ProjectAdmission{Version: 1}
+	if err := nilService.verifyCurrentProjectService(ctx, tx, adm, at); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized for nil service, got %v", err)
+	}
+	svc := &SharedProjectService{}
+	if err := svc.verifyCurrentProjectService(ctx, tx, nil, at); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized for nil admission, got %v", err)
+	}
+	// Version 1 with s.paid == nil
+	if err := svc.verifyCurrentProjectService(ctx, tx, &models4datatug.ProjectAdmission{Version: 1}, at); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized for v1 nil paid, got %v", err)
+	}
+	// Version 2 with s.business == nil
+	if err := svc.verifyCurrentProjectService(ctx, tx, &models4datatug.ProjectAdmission{Version: 2}, at); !errors.Is(err, ErrBusinessServiceUnproved) {
+		t.Fatalf("expected ErrBusinessServiceUnproved for v2 nil business, got %v", err)
+	}
+	// Default version (e.g. version 0 or 3)
+	if err := svc.verifyCurrentProjectService(ctx, tx, &models4datatug.ProjectAdmission{Version: 99}, at); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized for v99, got %v", err)
+	}
+}

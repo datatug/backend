@@ -22,7 +22,10 @@ type pendingSetupQueryDB struct {
 	readErr  error
 }
 
-func (d *pendingSetupQueryDB) ExecuteQueryToRecordsReader(context.Context, dal.Query) (dal.RecordsReader, error) {
+func (d *pendingSetupQueryDB) ExecuteQueryToRecordsReader(_ context.Context, query dal.Query) (dal.RecordsReader, error) {
+	if sq, ok := query.(dal.StructuredQuery); ok {
+		_ = sq.IntoRecord()
+	}
 	if d.queryErr != nil {
 		return nil, d.queryErr
 	}

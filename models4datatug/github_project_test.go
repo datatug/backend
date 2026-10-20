@@ -70,6 +70,34 @@ func TestGitHubQueryOperationIDIsActorWideAndPrivateKeySafe(t *testing.T) {
 	if err := op.Validate(); err == nil {
 		t.Fatal("operation with no creation time accepted")
 	}
+
+	for name, mutate := range map[string]func(*GitHubQueryOperation){
+		"version 0":      func(o *GitHubQueryOperation) { o.Version = 0 },
+		"version 3":      func(o *GitHubQueryOperation) { o.Version = 3 },
+		"actor empty":    func(o *GitHubQueryOperation) { o.ActorID = "" },
+		"op empty":       func(o *GitHubQueryOperation) { o.OperationID = "" },
+		"digest empty":   func(o *GitHubQueryOperation) { o.RequestDigest = "" },
+		"folder empty":   func(o *GitHubQueryOperation) { o.Folder = "" },
+		"branch empty":   func(o *GitHubQueryOperation) { o.Branch = "" },
+		"head empty":     func(o *GitHubQueryOperation) { o.ExpectedHead = "" },
+		"path empty":     func(o *GitHubQueryOperation) { o.QueryPath = "" },
+		"non-UTC time":   func(o *GitHubQueryOperation) { o.CreatedAt = time.Now().In(time.FixedZone("EST", -5*3600)) },
+		"v2 bad space":   func(o *GitHubQueryOperation) { o.Version = 2; o.SpaceID = "invalid space!"; o.ProjectID = "proj" },
+		"v2 bad project": func(o *GitHubQueryOperation) { o.Version = 2; o.SpaceID = "space"; o.ProjectID = "invalid proj!" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			copy := GitHubQueryOperation{Version: 1, ActorID: "actor", OperationID: "retry-id", RequestDigest: "digest", RepositoryID: 123, Folder: "datatug", Branch: "work", ExpectedHead: "head", QueryPath: "queries/q", CreatedAt: time.Now().UTC()}
+			mutate(&copy)
+			if err := copy.Validate(); err == nil {
+				t.Fatalf("expected error for %s, got nil", name)
+			}
+		})
+	}
+
+	v2Valid := GitHubQueryOperation{Version: 2, SpaceID: "space", ProjectID: "proj", ActorID: "actor", OperationID: "retry-id", RequestDigest: "digest", RepositoryID: 123, Folder: "datatug", Branch: "work", ExpectedHead: "head", QueryPath: "queries/q", CreatedAt: time.Now().UTC()}
+	if err := v2Valid.Validate(); err != nil {
+		t.Fatalf("valid v2 operation rejected: %v", err)
+	}
 }
 
 func TestGitHubBindingAndLocatorRejectAmbiguousPaths(t *testing.T) {
@@ -180,6 +208,72 @@ func TestGitHubOperationRejectsChangedScopeAndUnfinishedReadyState(t *testing.T)
 	invalid.Status = "unknown"
 	if err := invalid.Validate(); err == nil {
 		t.Fatal("operation with an unknown state was accepted")
+	}
+
+	for name, mutate := range map[string]func(*GitHubProjectCreateOperation){
+		"version 0":        func(o *GitHubProjectCreateOperation) { o.Version = 0 },
+		"actor too long":   func(o *GitHubProjectCreateOperation) { o.ActorID = strings.Repeat("a", 129) },
+		"op empty":         func(o *GitHubProjectCreateOperation) { o.OperationID = "" },
+		"op too long":      func(o *GitHubProjectCreateOperation) { o.OperationID = strings.Repeat("o", 129) },
+		"bad space":        func(o *GitHubProjectCreateOperation) { o.SpaceID = "invalid space!" },
+		"bad project":      func(o *GitHubProjectCreateOperation) { o.ProjectID = "invalid proj!" },
+		"digest empty":     func(o *GitHubProjectCreateOperation) { o.RequestDigest = "" },
+		"head empty":       func(o *GitHubProjectCreateOperation) { o.ExpectedHead = "" },
+		"tpl id empty":     func(o *GitHubProjectCreateOperation) { o.TemplateID = "" },
+		"tpl commit empty": func(o *GitHubProjectCreateOperation) { o.TemplateCommit = "" },
+		"zero created":     func(o *GitHubProjectCreateOperation) { o.CreatedAt = time.Time{} },
+		"non-UTC created":  func(o *GitHubProjectCreateOperation) { o.CreatedAt = time.Now().In(time.FixedZone("EST", -5*3600)) },
+		"bad binding":      func(o *GitHubProjectCreateOperation) { o.Binding.RepositoryID = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			copy := op
+			mutate(&copy)
+			if err := copy.Validate(); err == nil {
+				t.Fatalf("expected error for %s, got nil", name)
+			}
+		})
+	}
+
+	validPR := GitHubProjectSetupPR{
+		Number:       42,
+		URL:          "https://github.com/owner/repo/pull/42",
+		HeadBranch:   "datatug/setup",
+		BaseBranch:   op.Binding.Branch,
+		Commit:       strings.Repeat("a", 40),
+		RepositoryID: op.Binding.RepositoryID,
+	}
+
+	prOp := op
+	prOp.Status = GitHubProjectPendingMerge
+	prOp.SetupPR = validPR
+	prOp.SetupFiles = map[string][]byte{"datatug.yaml": []byte("project: test")}
+	prOp.SetupDigest = "setup-digest"
+	if err := prOp.Validate(); err != nil {
+		t.Fatalf("valid pending merge operation rejected: %v", err)
+	}
+
+	for _, st := range []string{GitHubProjectClosedUnmerged, GitHubProjectNeedsReview, GitHubProjectReady} {
+		stOp := prOp
+		stOp.Status = st
+		if err := stOp.Validate(); err != nil {
+			t.Fatalf("valid %s operation rejected: %v", st, err)
+		}
+	}
+
+	for name, mutate := range map[string]func(*GitHubProjectCreateOperation){
+		"bad PR":             func(o *GitHubProjectCreateOperation) { o.SetupPR.Number = 0 },
+		"PR repo mismatch":   func(o *GitHubProjectCreateOperation) { o.SetupPR.RepositoryID = 9999 },
+		"PR branch mismatch": func(o *GitHubProjectCreateOperation) { o.SetupPR.BaseBranch = "other-branch" },
+		"empty setup files":  func(o *GitHubProjectCreateOperation) { o.SetupFiles = nil },
+		"empty setup digest": func(o *GitHubProjectCreateOperation) { o.SetupDigest = "" },
+	} {
+		t.Run("PR "+name, func(t *testing.T) {
+			copy := prOp
+			mutate(&copy)
+			if err := copy.Validate(); err == nil {
+				t.Fatalf("expected error for %s, got nil", name)
+			}
+		})
 	}
 }
 

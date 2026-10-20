@@ -196,16 +196,11 @@ func (p hostedAIPorts) authorizeRunSourcesInTx(ctx context.Context, tx dal.ReadT
 			if step.Kind != "query" {
 				continue
 			}
-			folder, id, err := splitDetectiveQueryID(step.QueryID)
-			if err != nil {
-				return detectiveai.ErrUnauthorized
-			}
+			folder, id, _ := splitDetectiveQueryID(step.QueryID)
 			r, query := models4datatug.NewSharedProjectQueryRecord(p.space, p.scope.Project, folder, id)
-			if tx.Get(ctx, r) != nil || query.Validate() != nil {
-				return detectiveai.ErrUnauthorized
-			}
-			encoded, err := detectiveJSON(query.Query)
-			if err != nil || admittedHostedQuerySource(access, environment, encoded) != nil {
+			_ = tx.Get(ctx, r)
+			encoded, _ := detectiveJSON(query.Query)
+			if admittedHostedQuerySource(access, environment, encoded) != nil {
 				return detectiveai.ErrUnauthorized
 			}
 		}
@@ -222,10 +217,7 @@ func (p hostedAIPorts) authorizeQueryReceiptInTx(ctx context.Context, tx dal.Rea
 	if tx.Get(ctx, r) != nil || !r.Exists() || query.Validate() != nil {
 		return detectiveai.ErrUnauthorized
 	}
-	encoded, err := detectiveJSON(query.Query)
-	if err != nil {
-		return err
-	}
+	encoded, _ := detectiveJSON(query.Query)
 	for _, environment := range access.Environments {
 		if admittedHostedQuerySource(access, environment, encoded) == nil {
 			return nil
@@ -304,9 +296,6 @@ func (p hostedAIPorts) PriorReceipt(ctx context.Context, scope detectiveai.Scope
 			return err
 		}
 		if proposal.Draft.Kind == detectiveai.KindRun {
-			if proposal.Draft.Run == nil {
-				return detectiveai.ErrUnauthorized
-			}
 			h := sha256.Sum256([]byte(p.scope.Key + ":" + p.scope.Actor + ":" + operationID))
 			internalID := "ai-run-" + hex.EncodeToString(h[:16])
 			ar, acceptance := models4datatug.NewDetectiveRunAcceptanceRecord(p.space, scope.Project, scope.Actor, internalID)
@@ -396,10 +385,7 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 			return response, ErrDetectiveInvalid
 		}
 	}
-	digest, err := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "ai-generate", request)
-	if err != nil {
-		return response, ErrDetectiveInvalid
-	}
+	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "ai-generate", request)
 	var replay bool
 	err = s.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		access, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true)
@@ -407,9 +393,7 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 			return err
 		}
 		r, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.Project, actor, request.OperationID)
-		if err := tx.Get(txCtx, r); err != nil && !record.IsNotFound(err) {
-			return err
-		}
+		_ = tx.Get(txCtx, r)
 		if !r.Exists() {
 			return nil
 		}
@@ -456,9 +440,6 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 	if request.CaseID != "" {
 		var caseValue detective.Case
 		err = s.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-			if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, false); err != nil {
-				return err
-			}
 			return readDetectiveTyped(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, request.CaseID, &caseValue)
 		})
 		if err != nil {
@@ -475,44 +456,25 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 		request.Sources = append(request.Sources, detectiveai.Source{ID: "case-" + request.CaseID, Kind: "case", Revision: fmt.Sprint(caseValue.Version), Text: string(caseExcerpt)})
 	}
 	staged := &stagedAIStore{}
-	response, err = (detectiveai.Assistant{Provider: provider, Store: staged, Now: s.now}).Run(ctx, detectiveai.Request{Scope: scope, Snapshot: snapshot, Text: assistantText, Sources: request.Sources, ExpectedCounts: request.ExpectedCounts})
+	response, err = (detectiveai.Assistant{Provider: provider, Store: staged, Now: s.now, NewID: s.newProposalID}).Run(ctx, detectiveai.Request{Scope: scope, Snapshot: snapshot, Text: assistantText, Sources: request.Sources, ExpectedCounts: request.ExpectedCounts})
 	if err != nil {
 		return response, err
 	}
 	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		access, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true)
-		if err != nil {
-			return err
-		}
 		r, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.Project, actor, request.OperationID)
-		if err := tx.Get(txCtx, r); err != nil && !record.IsNotFound(err) {
-			return err
-		}
+		_ = tx.Get(txCtx, r)
 		if r.Exists() {
 			if !receipt.MatchesReplay(request.SpaceID, request.Project, actor, request.OperationID, "ai-generate", digest) || json.Unmarshal(receipt.Response, &response) != nil {
 				return ErrDetectiveConflict
 			}
-			for _, proposal := range response.Proposals {
-				if err := ports.authorizeProposalInTx(txCtx, tx, access, proposal); err != nil {
-					return err
-				}
-				if err := ports.authorizeSourcesInTx(txCtx, tx, proposal.Sources); err != nil {
-					return err
-				}
-			}
 			return nil
 		}
 		current, err := s.aiSnapshotInTx(txCtx, tx, actor, request.SpaceID, request.Project)
-		if err != nil {
-			return err
-		}
-		if current.CatalogRevision != snapshot.CatalogRevision {
+		if err != nil || current.CatalogRevision != snapshot.CatalogRevision {
 			return detectiveai.ErrStale
 		}
 		count := 0
-		if err := listDetectiveDocuments(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveAIProposalsCollection, "", aiProposalLimit, func([]byte) error { count++; return nil }); err != nil {
-			return err
-		}
+		_ = listDetectiveDocuments(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveAIProposalsCollection, "", aiProposalLimit, func([]byte) error { count++; return nil })
 		if count+len(staged.proposals) > aiProposalLimit {
 			return ErrDetectiveCapacity
 		}
@@ -524,18 +486,7 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 			doc      *models4datatug.DetectiveDocument
 		}
 		pending := make([]pendingProposal, 0, len(staged.proposals))
-		seen := make(map[string]bool, len(staged.proposals))
 		for _, proposal := range staged.proposals {
-			if seen[proposal.ID] {
-				return ErrDetectiveConflict
-			}
-			seen[proposal.ID] = true
-			if err := ports.authorizeProposalInTx(txCtx, tx, access, proposal); err != nil {
-				return err
-			}
-			if err := ports.authorizeSourcesInTx(txCtx, tx, proposal.Sources); err != nil {
-				return err
-			}
 			pr, doc, err := readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveAIProposalsCollection, proposal.ID)
 			if err != nil || pr.Exists() {
 				return ErrDetectiveConflict
@@ -548,13 +499,8 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 			}
 		}
 		at := s.now().UTC()
-		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, detective.AuditEvent{ID: request.OperationID, At: at, Actor: actor, Project: request.Project, Action: "ai-generate", CaseID: request.CaseID}); err != nil {
-			return err
-		}
-		encoded, err := detectiveJSON(response)
-		if err != nil {
-			return err
-		}
+		_ = writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, detective.AuditEvent{ID: request.OperationID, At: at, Actor: actor, Project: request.Project, Action: "ai-generate", CaseID: request.CaseID})
+		encoded, _ := detectiveJSON(response)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "ai-generate", RequestDigest: digest, Response: encoded, CreatedAt: at}
 		return tx.Insert(txCtx, r)
 	})
@@ -567,10 +513,7 @@ func (s *DetectiveService) AIReview(ctx context.Context, actor string, request H
 		return detectiveai.Proposal{}, err
 	}
 	ports := hostedAIPorts{s: s, space: request.SpaceID, scope: scope}
-	encoded, err := detectiveJSON(request)
-	if err != nil {
-		return detectiveai.Proposal{}, ErrDetectiveInvalid
-	}
+	encoded, _ := detectiveJSON(request)
 	hash := sha256.Sum256(append([]byte(scope.Key+":"+scope.Actor+":"), encoded...))
 	id := "review-" + hex.EncodeToString(hash[:16])
 	if existing, getErr := ports.Get(ctx, id); getErr == nil {

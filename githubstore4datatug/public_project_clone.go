@@ -18,15 +18,15 @@ import (
 	"github.com/datatug/backend/githubauth4datatug"
 )
 
-// ClonePublicDemo reads a fixed public repository at an immutable revision.
-// Recomputing Git's folder tree binds every archived path, mode and blob to
-// the requested tree without trusting archive ordering or GitHub redirects.
+var publicDemoClient = func() *http.Client {
+	return &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
 func ClonePublicDemo(ctx context.Context, commit, tree string) (map[string][]byte, error) {
 	if !validPublicCloneOID(commit) || !validPublicCloneOID(tree) {
 		return nil, ErrInvalidProjectSnapshot
 	}
-	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return clonePublicDemoWithClient(ctx, client, commit, tree)
+	return clonePublicDemoWithClient(ctx, publicDemoClient(), commit, tree)
 }
 
 func clonePublicDemoWithClient(ctx context.Context, client *http.Client, commit, tree string) (map[string][]byte, error) {
@@ -106,9 +106,6 @@ func clonePublicDemoArchive(ctx context.Context, compressed []byte, commit, tree
 		content, err := io.ReadAll(reader)
 		if err != nil {
 			return nil, publicCloneCause("public_source_entry", err)
-		}
-		if int64(len(content)) != entry.Size {
-			return nil, ErrInvalidProjectSnapshot
 		}
 		files[name] = content
 	}

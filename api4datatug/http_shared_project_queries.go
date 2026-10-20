@@ -312,10 +312,11 @@ func httpPostSaveQuery(githubOptions GitHubProjectRouteOptions, sharedOptions Sh
 var sharedCatalogOnce sync.Once
 var sharedCatalog []byte
 var sharedCatalogErr error
+var demoProjectFiles = template4datatug.DemoProjectFiles
 
-func sharedPublicConnectionCatalog() ([]byte, error) {
+var sharedPublicConnectionCatalog = func() ([]byte, error) {
 	sharedCatalogOnce.Do(func() {
-		files, err := template4datatug.DemoProjectFiles("datatug")
+		files, err := demoProjectFiles("datatug")
 		if err != nil {
 			sharedCatalogErr = err
 			return

@@ -35,6 +35,31 @@ func TestPaidAdmissionRecordsRefuseUnknownOrUnattributedState(t *testing.T) {
 	if err := quota.Validate(); err == nil {
 		t.Fatal("quota without complete basis accepted")
 	}
+	quota.BasisDigest = "proven-inventory"
+	quota.Product = "invalid product!"
+	if err := quota.Validate(); err == nil {
+		t.Fatal("quota with invalid product accepted")
+	}
+	quota.Product = "datatug"
+	quota.PayerID = "invalid payer!"
+	if err := quota.Validate(); err == nil {
+		t.Fatal("quota with invalid payer accepted")
+	}
+	quota.PayerID = "payer"
+	quota.Mode = "invalid"
+	if err := quota.Validate(); err == nil {
+		t.Fatal("quota with invalid mode accepted")
+	}
+	quota.Mode = "live"
+	quota.Revision = 0
+	if err := quota.Validate(); err == nil {
+		t.Fatal("quota with invalid revision accepted")
+	}
+	quota.Revision = 1
+	quota.Version = 0
+	if err := quota.Validate(); err == nil {
+		t.Fatal("quota with invalid version accepted")
+	}
 	admission := ProjectAdmission{Version: 1, Mode: "live", Product: "datatug", PayerID: "payer", ActorID: "actor", SpaceID: "space", ProjectID: "project", CommandID: "op", RequestDigest: "digest", LimitsVersion: "v1", SubscriptionID: "sub", ProfileVersion: "v1", QuotaBasisDigest: "basis", ProtectedProjectsLimit: 5, ProtectedUsersLimit: 5, QuotaRevision: 1, OwnerGeneration: 1, CreatedAt: time.Now().UTC()}
 	if err := admission.Validate(); err != nil {
 		t.Fatal(err)

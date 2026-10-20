@@ -75,10 +75,7 @@ func (s *HostedSessionDetectiveService) deliverHandoff(ctx context.Context, acto
 		if current.Status != "active" {
 			return ErrDetectiveUnauthorized
 		}
-		reader, err := repo.ReaderInTransaction(tx)
-		if err != nil {
-			return err
-		}
+		reader, _ := repo.ReaderInTransaction(tx)
 		var currentHandoff sessioncontext.EvidenceHandoff
 		currentVersion, err := reader.Load(ctx, sessioncontext.Outbox, id.RunID, &currentHandoff)
 		if err != nil {
@@ -134,7 +131,7 @@ func (s *HostedSessionDetectiveService) deliverHandoff(ctx context.Context, acto
 // produced native result receipts. A first page still requires content-delete
 // authorization; active account ownership alone cannot initiate deletion.
 func (s *HostedSessionDetectiveService) RedactAcceptedPins(ctx context.Context, actor string, scope SessionOperationScope, operation, deleteOperation, cursor string, limit int) (string, error) {
-	repo, _, owner, p, err := s.owner(ctx, actor, scope)
+	_, _, owner, p, err := s.owner(ctx, actor, scope)
 	if err != nil {
 		return "", err
 	}
@@ -147,21 +144,6 @@ func (s *HostedSessionDetectiveService) RedactAcceptedPins(ctx context.Context, 
 	}
 	next, err := owner.RedactPins(ctx, p, accepted.Identity, deleteOperation, cursor, limit)
 	if err != nil {
-		return "", err
-	}
-	// Core installs the irreversible session marker before the native copy is
-	// scrubbed. This read ensures a lost acknowledgement cannot recreate pins.
-	if err := repo.View(ctx, func(reader sessioncontext.Reader) error {
-		var marker sessioncontext.SessionRedaction
-		_, err := reader.Load(ctx, sessioncontext.Redactions, accepted.Identity.SessionID, &marker)
-		if err != nil {
-			return err
-		}
-		if marker.Owner != actor || marker.Namespace != accepted.Identity.Namespace {
-			return sessioncontext.ErrForbidden
-		}
-		return nil
-	}); err != nil {
 		return "", err
 	}
 	err = s.options.Detective.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {

@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -381,4 +383,425 @@ func TestHostedIncidentStoreUsesCurrentPaidProjectAuthority(t *testing.T) {
 	if _, err := store.Projection(withHostedIncidentScope(ctx, "actor", ref.SpaceID, ref.ProjectID, "other"), linked.Incident.Ref, nil); !errors.Is(err, ErrDetectiveUnauthorized) {
 		t.Fatalf("Incident read escaped current paid environment: %v", err)
 	}
+}
+
+func TestHostedIncidentStore_EdgeCasesAndCoverage(t *testing.T) {
+	ctx := context.Background()
+	db, project := sharedProjectQueryServiceFixture(t)
+	store, err := NewHostedIncidentStore(project, "detective-incidents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureIncidents(store, "detective-incidents"); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "edge-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped := withHostedIncidentScope(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo")
+
+	// Unscoped calls
+	incRef := incidents.IncidentRef{StoreID: store.scopedStoreID(scopeFromStore(store, scoped)), IncidentID: "INC-1"}
+	if _, err := store.Events(ctx, incRef, 0); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("unscoped Events = %v", err)
+	}
+	if _, err := store.List(ctx, incidents.CandidateListQuery{}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("unscoped List = %v", err)
+	}
+	if _, err := store.Watch(ctx, incidents.WatchQuery{Incident: &incRef}); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("unscoped Watch = %v", err)
+	}
+
+	// Invalid Watch queries
+	if _, err := store.Watch(scoped, incidents.WatchQuery{Incident: nil}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("nil Incident Watch = %v", err)
+	}
+	wrongStoreRef := incidents.IncidentRef{StoreID: "other", IncidentID: "INC-1"}
+	if _, err := store.Watch(scoped, incidents.WatchQuery{Incident: &wrongStoreRef}); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("wrong store Watch = %v", err)
+	}
+	// Watch failure on Events (non-existent incident)
+	nonExistentRef := incidents.IncidentRef{StoreID: store.scopedStoreID(scopeFromStore(store, scoped)), IncidentID: "INC-999"}
+	if _, err := store.Watch(scoped, incidents.WatchQuery{Incident: &nonExistentRef}); err == nil {
+		t.Fatalf("Watch on non-existent incident succeeded")
+	}
+
+	// Create with large description > MaxDetectiveRecordBytes
+	createMut := incidents.CreateMutation{
+		MutationID:     "mut-large-desc",
+		StoreID:        store.scopedStoreID(scopeFromStore(store, scoped)),
+		UID:            "uid-1",
+		Title:          "title",
+		Description:    strings.Repeat("a", models4datatug.MaxDetectiveRecordBytes+1),
+		At:             time.Now().UTC(),
+		Reporter:       incidents.Actor{Kind: incidents.ActorHuman, ID: "actor", Via: incidents.ActorViaWeb},
+		PrimaryProject: store.projectRef(scopeFromStore(store, scoped)),
+	}
+	if _, err := store.Create(scoped, createMut); !errors.Is(err, ErrDetectiveInvalid) {
+		t.Fatalf("Create with huge description err = %v, want ErrDetectiveInvalid", err)
+	}
+
+	setDoc := func(collection, id string, payload []byte) {
+		if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			r, doc := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, collection, id)
+			*doc = models4datatug.DetectiveDocument{
+				Version:   1,
+				SpaceID:   ref.SpaceID,
+				ProjectID: ref.ProjectID,
+				Kind:      collection,
+				ID:        id,
+				Revision:  1,
+				Payload:   payload,
+				UpdatedAt: time.Now().UTC(),
+			}
+			return tx.Set(txCtx, r)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Create with corrupt counter doc
+	setDoc(models4datatug.DetectiveIncidentCountersCollection, "counter", []byte("{corrupt-json"))
+	validCreateMut := incidents.CreateMutation{
+		MutationID:     "mut-valid-1",
+		StoreID:        store.scopedStoreID(scopeFromStore(store, scoped)),
+		UID:            "uid-1",
+		Title:          "title",
+		At:             time.Now().UTC(),
+		Reporter:       incidents.Actor{Kind: incidents.ActorHuman, ID: "actor", Via: incidents.ActorViaWeb},
+		PrimaryProject: store.projectRef(scopeFromStore(store, scoped)),
+	}
+	if _, err := store.Create(scoped, validCreateMut); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("Create with corrupt counter err = %v, want ErrDetectiveUnavailable", err)
+	}
+
+	// Create with counter capacity reached (Next = 0 or Next > 5000)
+	for _, nextVal := range []uint64{0, 5001} {
+		payload, _ := json.Marshal(hostedIncidentCounter{Next: nextVal})
+		setDoc(models4datatug.DetectiveIncidentCountersCollection, "counter", payload)
+		if _, err := store.Create(scoped, validCreateMut); !errors.Is(err, ErrDetectiveCapacity) {
+			t.Fatalf("Create with counter %d err = %v, want ErrDetectiveCapacity", nextVal, err)
+		}
+	}
+
+	// Reset counter and create valid incident
+	payload, _ := json.Marshal(hostedIncidentCounter{Next: 1})
+	setDoc(models4datatug.DetectiveIncidentCountersCollection, "counter", payload)
+	createdRes, err := store.Create(scoped, validCreateMut)
+	if err != nil {
+		t.Fatalf("valid Create failed: %v", err)
+	}
+	incRef = createdRes.Projection.Ref
+
+	// Create replay failure when event 1 is deleted
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(incRef.IncidentID, 1))
+		return tx.Delete(txCtx, r.Key())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create(scoped, validCreateMut); err == nil {
+		t.Fatal("expected Create replay to fail when event 1 is deleted")
+	}
+
+	// Re-insert event 1 so state is clean
+	rawEvent1, _ := json.Marshal(createdRes.Event)
+	setDoc(models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(incRef.IncidentID, 1), rawEvent1)
+
+	// Append: fold failure (e.g. status closed without outcome)
+	statusPayload, _ := json.Marshal(incidents.StatusPayload{Status: incidents.StatusClosed})
+	seq1 := uint64(1)
+	statusMut := incidents.Mutation{
+		MutationID:  "mut-status-closed-fail",
+		Incident:    incRef,
+		ExpectedSeq: &seq1,
+		Event: incidents.EventDraft{
+			At:        time.Now().UTC(),
+			Actor:     incidents.Actor{Kind: incidents.ActorHuman, ID: "actor", Via: incidents.ActorViaWeb},
+			Type:      incidents.EventIncidentStatus,
+			Assertion: incidents.Assertion{Kind: incidents.AssertionClaim},
+			Payload:   statusPayload,
+		},
+	}
+	if _, err := store.Append(scoped, statusMut); err == nil {
+		t.Fatal("expected Append with StatusClosed and no outcome to fail Fold")
+	}
+
+	// Append: capacity reached (current.LastSeq >= hostedIncidentMaxEvents)
+	projAtCap := createdRes.Projection
+	projAtCap.LastSeq = hostedIncidentMaxEvents
+	rawProjCap, _ := json.Marshal(projAtCap)
+	setDoc(models4datatug.DetectiveIncidentRecordsCollection, incRef.IncidentID, rawProjCap)
+
+	notePayload, _ := json.Marshal(incidents.NoteAddedPayload{Body: "Note"})
+	noteMut := incidents.Mutation{
+		MutationID: "mut-note-cap",
+		Incident:   incRef,
+		Event: incidents.EventDraft{
+			At:        time.Now().UTC(),
+			Actor:     incidents.Actor{Kind: incidents.ActorHuman, ID: "actor", Via: incidents.ActorViaWeb},
+			Type:      incidents.EventNoteAdded,
+			Assertion: incidents.Assertion{Kind: incidents.AssertionClaim},
+			Payload:   notePayload,
+		},
+	}
+	if _, err := store.Append(scoped, noteMut); !errors.Is(err, ErrDetectiveCapacity) {
+		t.Fatalf("Append at capacity err = %v, want ErrDetectiveCapacity", err)
+	}
+
+	// Restore projection
+	rawProj, _ := json.Marshal(createdRes.Projection)
+	setDoc(models4datatug.DetectiveIncidentRecordsCollection, incRef.IncidentID, rawProj)
+
+	// Append valid note
+	appended, err := store.Append(scoped, noteMut)
+	if err != nil {
+		t.Fatalf("Append failed: %v", err)
+	}
+
+	// Append replay failure when event 2 is deleted
+	if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewDetectiveDocumentRecord(ref.SpaceID, ref.ProjectID, models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(incRef.IncidentID, 2))
+		return tx.Delete(txCtx, r.Key())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Append(scoped, noteMut); err == nil {
+		t.Fatal("expected Append replay to fail when event 2 is deleted")
+	}
+
+	// Re-insert event 2
+	rawEvent2, _ := json.Marshal(appended.Event)
+	setDoc(models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(incRef.IncidentID, 2), rawEvent2)
+
+	// Events: capacity error (projection.LastSeq - afterSeq > hostedIncidentMaxEvents)
+	projOverCap := appended.Projection
+	projOverCap.LastSeq = hostedIncidentMaxEvents + 10
+	rawOverCap, _ := json.Marshal(projOverCap)
+	setDoc(models4datatug.DetectiveIncidentRecordsCollection, incRef.IncidentID, rawOverCap)
+
+	if _, err := store.Events(scoped, incRef, 0); !errors.Is(err, ErrDetectiveCapacity) {
+		t.Fatalf("Events over capacity err = %v, want ErrDetectiveCapacity", err)
+	}
+
+	// Restore projection
+	rawAppendedProj, _ := json.Marshal(appended.Projection)
+	setDoc(models4datatug.DetectiveIncidentRecordsCollection, incRef.IncidentID, rawAppendedProj)
+
+	// List: corrupt incident record in list
+	corruptProjID := "INC-999"
+	setDoc(models4datatug.DetectiveIncidentRecordsCollection, corruptProjID, []byte(`{"uid":"bad"}`))
+	listQ := incidents.CandidateListQuery{
+		ProjectStoreID: store.projectRef(scopeFromStore(store, scoped)).StoreID,
+		ProjectID:      store.projectRef(scopeFromStore(store, scoped)).ProjectID,
+		Environment:    store.projectRef(scopeFromStore(store, scoped)).Environment,
+	}
+	if _, err := store.List(scoped, listQ); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("List with corrupt record err = %v, want ErrDetectiveUnavailable", err)
+	}
+
+	// Restore corrupt doc with valid incident
+	validIncident := appended.Projection
+	validIncident.Ref.IncidentID = corruptProjID
+	rawValid, _ := json.Marshal(validIncident)
+	setDoc(models4datatug.DetectiveIncidentRecordsCollection, corruptProjID, rawValid)
+
+	// Direct tests on readProjection and readEvent with invalid data
+	var readProjErr error
+	_ = db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		_, readProjErr = store.readProjection(txCtx, tx, scopeFromStore(store, scoped), incidents.IncidentRef{})
+		return nil
+	})
+	if !errors.Is(readProjErr, ErrDetectiveUnauthorized) {
+		t.Fatalf("readProjection(invalid ref) = %v, want ErrDetectiveUnauthorized", readProjErr)
+	}
+
+	var readEvtErr error
+	_ = db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		_, readEvtErr = store.readEvent(txCtx, tx, scopeFromStore(store, scoped), incRef, 999)
+		return nil
+	})
+	if readEvtErr == nil {
+		t.Fatal("readEvent(non-existent seq) succeeded")
+	}
+
+	// Watch with > 100 events to hit page limit truncation
+	for seq := uint64(3); seq <= 103; seq++ {
+		evt := incidents.Event{
+			ID:        fmt.Sprintf("evt-%d", seq),
+			Seq:       seq,
+			At:        time.Now().UTC(),
+			VisibleAt: time.Now().UTC(),
+			Incident:  incRef,
+			Actor:     incidents.Actor{Kind: incidents.ActorHuman, ID: "actor", Via: incidents.ActorViaWeb},
+			Type:      incidents.EventNoteAdded,
+			Assertion: incidents.Assertion{Kind: incidents.AssertionClaim},
+			Payload:   notePayload,
+		}
+		rawEvt, _ := json.Marshal(evt)
+		setDoc(models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(incRef.IncidentID, seq), rawEvt)
+	}
+	proj103 := appended.Projection
+	proj103.LastSeq = 103
+	raw103, _ := json.Marshal(proj103)
+	setDoc(models4datatug.DetectiveIncidentRecordsCollection, incRef.IncidentID, raw103)
+
+	stream, err := store.Watch(scoped, incidents.WatchQuery{Incident: &incRef})
+	if err != nil {
+		t.Fatalf("Watch with 103 events failed: %v", err)
+	}
+	if hs, ok := stream.(*hostedIncidentStream); !ok || len(hs.events) != hostedIncidentWatchPage {
+		t.Fatalf("expected stream to truncate to %d events, got %v", hostedIncidentWatchPage, stream)
+	}
+
+	// DB errors: mock DB
+	mockDB := mockTxDB{DB: db, txErr: errors.New("tx failure")}
+	mockProject := *project
+	mockProject.db = mockDB
+	mockStore, _ := NewHostedIncidentStore(&mockProject, "detective-incidents")
+	if _, err := mockStore.Create(scoped, validCreateMut); err == nil {
+		t.Fatal("Create with txErr succeeded")
+	}
+	if _, err := mockStore.Append(scoped, noteMut); err == nil {
+		t.Fatal("Append with txErr succeeded")
+	}
+
+	mockRODB := mockTxDB{DB: db, roErr: errors.New("ro failure")}
+	mockROProject := *project
+	mockROProject.db = mockRODB
+	mockROStore, _ := NewHostedIncidentStore(&mockROProject, "detective-incidents")
+	if _, err := mockROStore.Events(scoped, incRef, 0); err == nil {
+		t.Fatal("Events with roErr succeeded")
+	}
+	if _, err := mockROStore.List(scoped, listQ); err == nil {
+		t.Fatal("List with roErr succeeded")
+	}
+
+	// DB auth error in authorize
+	mockAuthDB := mockTxDB{DB: db, getErr: errors.New("auth error")}
+	mockAuthProj := *project
+	mockAuthProj.db = mockAuthDB
+	mockAuthStore, _ := NewHostedIncidentStore(&mockAuthProj, "detective-incidents")
+	newValidCreateMut := validCreateMut
+	newValidCreateMut.MutationID = "mut-auth-fail"
+	if _, err := mockAuthStore.Create(scoped, newValidCreateMut); err == nil {
+		t.Fatal("Create with auth error succeeded")
+	}
+	if _, err := mockAuthStore.Append(scoped, noteMut); err == nil {
+		t.Fatal("Append with auth error succeeded")
+	}
+	if _, err := mockAuthStore.Events(scoped, incRef, 0); err == nil {
+		t.Fatal("Events with auth error succeeded")
+	}
+	if _, err := mockAuthStore.List(scoped, listQ); err == nil {
+		t.Fatal("List with auth error succeeded")
+	}
+
+	// Append: readReceipt failure (fail 2nd get in Append)
+	mockReadReceiptDB := mockTxDB{DB: db, failNthGet: 2}
+	mockReadReceiptProj := *project
+	mockReadReceiptProj.db = mockReadReceiptDB
+	mockReadReceiptStore, _ := NewHostedIncidentStore(&mockReadReceiptProj, "detective-incidents")
+	mockReadReceiptStore.service = service
+	newNoteMutReceipt := noteMut
+	newNoteMutReceipt.MutationID = "mut-read-receipt-fail"
+	if _, err := mockReadReceiptStore.Append(scoped, newNoteMutReceipt); err == nil {
+		t.Fatal("Append with readReceipt failure succeeded")
+	}
+
+	// Append: writeEventAndProjection failure (1st set fails)
+	mockInsert1DB := mockTxDB{DB: db, failNthSet: 1}
+	mockInsert1Proj := *project
+	mockInsert1Proj.db = mockInsert1DB
+	mockInsert1Store, _ := NewHostedIncidentStore(&mockInsert1Proj, "detective-incidents")
+	mockInsert1Store.service = service
+	newNoteMut1 := noteMut
+	newNoteMut1.MutationID = "mut-note-insert1-fail"
+	if _, err := mockInsert1Store.Append(scoped, newNoteMut1); err == nil {
+		t.Fatal("Append with event insert failure succeeded")
+	}
+
+	// Append: writeReceipt failure (3rd set fails)
+	mockInsert2DB := mockTxDB{DB: db, failNthSet: 3}
+	mockInsert2Proj := *project
+	mockInsert2Proj.db = mockInsert2DB
+	mockInsert2Store, _ := NewHostedIncidentStore(&mockInsert2Proj, "detective-incidents")
+	mockInsert2Store.service = service
+	newNoteMut2 := noteMut
+	newNoteMut2.MutationID = "mut-note-insert2-fail"
+	if _, err := mockInsert2Store.Append(scoped, newNoteMut2); err == nil {
+		t.Fatal("Append with receipt insert failure succeeded")
+	}
+
+	// Append: receipt read failure (fail 5th get in Append)
+	mockReceiptGetDB := mockTxDB{DB: db, failNthGet: 5}
+	mockReceiptGetProj := *project
+	mockReceiptGetProj.db = mockReceiptGetDB
+	mockReceiptGetStore, _ := NewHostedIncidentStore(&mockReceiptGetProj, "detective-incidents")
+	mockReceiptGetStore.service = service
+	newAppendMutReceipt := noteMut
+	newAppendMutReceipt.MutationID = "mut-receipt-get-fail"
+	if _, err := mockReceiptGetStore.Append(scoped, newAppendMutReceipt); err == nil {
+		t.Fatal("Append with receipt get failure succeeded")
+	}
+
+	// Create: counter read failure (fail 5th get in Create)
+	mockCounterGetDB := mockTxDB{DB: db, failNthGet: 5}
+	mockCounterGetProj := *project
+	mockCounterGetProj.db = mockCounterGetDB
+	mockCounterGetStore, _ := NewHostedIncidentStore(&mockCounterGetProj, "detective-incidents")
+	mockCounterGetStore.service = service
+	newCreateMutCounter := validCreateMut
+	newCreateMutCounter.MutationID = "mut-counter-get-fail"
+	if _, err := mockCounterGetStore.Create(scoped, newCreateMutCounter); err == nil {
+		t.Fatal("Create with counter get failure succeeded")
+	}
+
+	// Create: counter unmarshal failure (corrupt counter payload with valid JSON string where number expected)
+	setDoc(models4datatug.DetectiveIncidentCountersCollection, "counter", []byte(`{"next": "invalid"}`))
+	newCreateMutUnmarshal := validCreateMut
+	newCreateMutUnmarshal.MutationID = "mut-counter-unmarshal-fail"
+	if _, err := store.Create(scoped, newCreateMutUnmarshal); !errors.Is(err, ErrDetectiveUnavailable) {
+		t.Fatalf("Create with unmarshal error = %v, want ErrDetectiveUnavailable", err)
+	}
+
+	// List capacity exceeded
+	oldMax := hostedIncidentListMaxIncidents
+	oldPage := hostedIncidentListPageSize
+	hostedIncidentListMaxIncidents = 0
+	hostedIncidentListPageSize = 1
+	defer func() {
+		hostedIncidentListMaxIncidents = oldMax
+		hostedIncidentListPageSize = oldPage
+	}()
+	if _, err := store.List(scoped, listQ); !errors.Is(err, ErrDetectiveCapacity) {
+		t.Fatalf("List capacity err = %v, want ErrDetectiveCapacity", err)
+	}
+
+	// readEvent with event validation error / seq mismatch
+	wrongSeqEvt := appended.Event
+	wrongSeqEvt.Seq = 999
+	rawWrongSeq, _ := json.Marshal(wrongSeqEvt)
+	setDoc(models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(incRef.IncidentID, 50), rawWrongSeq)
+	var readWrongEvtErr error
+	_ = db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		_, readWrongEvtErr = store.readEvent(txCtx, tx, scopeFromStore(store, scoped), incRef, 50)
+		return nil
+	})
+	if !errors.Is(readWrongEvtErr, ErrDetectiveUnavailable) {
+		t.Fatalf("readEvent seq mismatch err = %v, want ErrDetectiveUnavailable", readWrongEvtErr)
+	}
+}
+
+func scopeFromStore(s *HostedIncidentStore, ctx context.Context) hostedIncidentScope {
+	sc, _ := s.scope(ctx)
+	return sc
 }

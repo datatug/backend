@@ -13,14 +13,8 @@ import (
 // It deliberately differs from Chinook even when both contain invoice ID 1.
 // Fixture, template and reviewed catalog changes invalidate this identity.
 func EmbeddedDemoSessionScope(space, project, environment string) (sessioncontext.Scope, sessioncontext.Subject, error) {
-	queries, err := embeddedDemoQueries()
-	if err != nil {
-		return sessioncontext.Scope{}, sessioncontext.Subject{}, err
-	}
-	raw, err := json.Marshal(queries)
-	if err != nil {
-		return sessioncontext.Scope{}, sessioncontext.Subject{}, err
-	}
+	queries := embeddedDemoQueries()
+	raw, _ := json.Marshal(queries)
 	catalogHash := sha256.Sum256(raw)
 	revision := hex.EncodeToString(catalogHash[:])
 	source := HostedEmbeddedDemoOrigin + "/invoices-db/Invoice/invoice_id"

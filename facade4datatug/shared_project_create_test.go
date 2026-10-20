@@ -12,7 +12,10 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
@@ -219,23 +222,46 @@ func (db sharedFaultDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxW
 type sharedFaultTx struct {
 	dal.ReadwriteTransaction
 	failRead   bool
+	failGet    int
+	gets       int
 	failInsert int
 	inserts    int
+	failSet    int
+	sets       int
+	failUpdate int
+	updates    int
 }
 
 func (tx *sharedFaultTx) Get(ctx context.Context, r record.Record) error {
-	if tx.failRead {
-		return errors.New("receipt read failed")
+	tx.gets++
+	if tx.failRead || (tx.failGet > 0 && tx.gets == tx.failGet) {
+		return errors.New("read failed")
 	}
 	return tx.ReadwriteTransaction.Get(ctx, r)
 }
 
 func (tx *sharedFaultTx) Insert(ctx context.Context, r record.Record, opts ...dal.InsertOption) error {
 	tx.inserts++
-	if tx.inserts == tx.failInsert {
+	if tx.failInsert > 0 && tx.inserts == tx.failInsert {
 		return errors.New("insert failed")
 	}
 	return tx.ReadwriteTransaction.Insert(ctx, r, opts...)
+}
+
+func (tx *sharedFaultTx) Set(ctx context.Context, r record.Record) error {
+	tx.sets++
+	if tx.failSet > 0 && tx.sets == tx.failSet {
+		return errors.New("set failed")
+	}
+	return tx.ReadwriteTransaction.Set(ctx, r)
+}
+
+func (tx *sharedFaultTx) Update(ctx context.Context, key *record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	tx.updates++
+	if tx.failUpdate > 0 && tx.updates == tx.failUpdate {
+		return errors.New("update failed")
+	}
+	return tx.ReadwriteTransaction.Update(ctx, key, updates, preconditions...)
 }
 
 func TestSharedProjectCreateTransactionFaultsAndResponseLoss(t *testing.T) {
@@ -445,4 +471,250 @@ func TestSharedProjectCreateMissingPortsAndInvalidCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestSharedProjectCreate_Coverage(t *testing.T) {
+	// 1. Validate control char in ActorID (line 56)
+	cmd := sharedCommand()
+	cmd.ActorID = "actor\x01actor"
+	if err := cmd.Validate(); !errors.Is(err, ErrSharedProjectInvalid) {
+		t.Fatalf("expected ErrSharedProjectInvalid on control char, got %v", err)
+	}
+
+	// 1b. Activating paid service with invalid context (line 133)
+	_, sAct, _ := activatingPaidCreateFixture(t, const4contactus.SpaceMemberRoleOwner)
+	if _, err := sAct.Create(context.Background(), sharedCommand()); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized on missing user context, got %v", err)
+	}
+
+	// 2. NewDetectiveSharedProjectService edge cases
+	if _, err := NewDetectiveSharedProjectService(nil, fakeIDGenerator{}, time.Now, nil); !errors.Is(err, ErrSharedProjectUnavailable) {
+		t.Fatalf("expected ErrSharedProjectUnavailable on nil db, got %v", err)
+	}
+	db := sneatcoretesting.NewMemoryDB()
+	if _, err := NewDetectiveSharedProjectService(db, fakeIDGenerator{}, time.Now, &PaidProjectOwnerLinksOptions{Roles: ProjectRoleCatalog{Roles: []string{""}}}); err == nil {
+		t.Fatal("expected error from snapshotProjectOwnerLinks")
+	}
+	detectiveSvc, err := NewDetectiveSharedProjectService(db, fakeIDGenerator{}, time.Now, paidFixtureOwnerLinks())
+	if err != nil || detectiveSvc == nil {
+		t.Fatalf("expected success, got %v", err)
+	}
+
+	// 3. s.Create nil receiver
+	var nilSvc *SharedProjectService
+	if _, err := nilSvc.Create(context.Background(), sharedCommand()); !errors.Is(err, ErrSharedProjectUnavailable) {
+		t.Fatalf("expected ErrSharedProjectUnavailable on nil service, got %v", err)
+	}
+
+	// 4. resolveSharedProjectCreateBinding error
+	s := newSharedService(t, db, fakeIDGenerator{next: "project"}, &sharedAuthority{})
+	cmdWithIntent := sharedCommand()
+	cmdWithIntent.BillingIntent = BillingIntentPersonalPro
+	if _, err := s.Create(context.Background(), cmdWithIntent); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized on intent with unconfigured service, got %v", err)
+	}
+
+	// 5. Invalid generated project ID
+	sBadID := newSharedService(t, db, fakeIDGenerator{next: "bad id with spaces"}, &sharedAuthority{})
+	if _, err := sBadID.Create(context.Background(), sharedCommand()); err == nil {
+		t.Fatal("expected error on invalid generated project ID")
+	}
+
+	// 6. ID generation failure during create (line 222)
+	sErrID := newSharedService(t, db, fakeIDGenerator{err: errors.New("id generator failed")}, &sharedAuthority{})
+	if _, err := sErrID.Create(context.Background(), sharedCommand()); err == nil || !strings.Contains(err.Error(), "id generator failed") {
+		t.Fatalf("expected id generator failed error, got %v", err)
+	}
+
+	// 7. Paid service: paidAt in past (line 164)
+	_, sPaid, _ := paidCreateFixture(t)
+	calls7 := 0
+	sPaid.now = func() time.Time {
+		calls7++
+		if calls7 > 1 {
+			return sharedTestTime.Add(-time.Hour)
+		}
+		return sharedTestTime
+	}
+	_, paidCreateErr := sPaid.Create(context.Background(), sharedCommand())
+	t.Logf("subtest 7 err: %v", paidCreateErr)
+	if !errors.Is(paidCreateErr, ErrSharedProjectUnauthorized) {
+		t.Fatalf("expected ErrSharedProjectUnauthorized on past paidAt, got %v", paidCreateErr)
+	}
+
+	// 8. Business service edge cases
+	t.Run("business_service_edges", func(t *testing.T) {
+		dbBiz := sneatcoretesting.NewMemoryDB()
+		seedPaidOwnerContact(t, dbBiz, "space")
+		access := validPaymentusBusinessAccess(sharedTestTime)
+		access.Scope.Mode = contract4paymentus.ModeTest
+		access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
+		reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+		sBiz, err := NewBusinessSharedProjectService(dbBiz, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{
+			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest},
+			ServiceReader: reader, ContactLinks: paidFixtureOwnerLinks(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 8a. paidAt before observedAt (line 173)
+		calls8a := 0
+		sBiz.now = func() time.Time {
+			calls8a++
+			if calls8a > 1 {
+				return sharedTestTime.Add(-time.Hour)
+			}
+			return sharedTestTime
+		}
+		if _, err := sBiz.Create(context.Background(), sharedCommand()); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on past business paidAt, got %v", err)
+		}
+		sBiz.now = func() time.Time { return sharedTestTime }
+
+		// 8c. Successful create, then replay with receipt field mismatch (line 196)
+		ref, err := sBiz.Create(context.Background(), sharedCommand())
+		if err != nil {
+			t.Fatalf("failed to create business project: %v", err)
+		}
+		_ = ref
+
+		// Corrupt receipt Mode in DB
+		receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord("space", "command")
+		err = dbBiz.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			if err := tx.Get(ctx, receiptRecord); err != nil {
+				return err
+			}
+			receipt.Mode = "live"
+			receipt.RequestDigest = models4datatug.PaidSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product)
+			return tx.Set(ctx, receiptRecord)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sBiz.Create(context.Background(), sharedCommand()); !errors.Is(err, ErrSharedProjectConflict) {
+			t.Fatalf("expected ErrSharedProjectConflict on receipt mode mismatch, got %v", err)
+		}
+
+		// Replay with receipt ActorID mismatch (line 193)
+		err = dbBiz.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			if err := tx.Get(ctx, receiptRecord); err != nil {
+				return err
+			}
+			receipt.Mode = string(contract4paymentus.ModeTest)
+			receipt.ActorID = "another-actor"
+			receipt.RequestDigest = models4datatug.PaidSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product)
+			return tx.Set(ctx, receiptRecord)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sBiz.Create(context.Background(), sharedCommand()); !errors.Is(err, ErrSharedProjectConflict) {
+			t.Fatalf("expected ErrSharedProjectConflict on receipt actor mismatch, got %v", err)
+		}
+
+		// Replay with owner contact mismatch in receipt (line 211)
+		err = dbBiz.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			if err := tx.Get(ctx, receiptRecord); err != nil {
+				return err
+			}
+			receipt.ActorID = "actor"
+			receipt.OwnerContact.Role = "mismatched-role"
+			receipt.RequestDigest = models4datatug.PaidSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product)
+			return tx.Set(ctx, receiptRecord)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sBiz.Create(context.Background(), sharedCommand()); err == nil {
+			t.Fatal("expected error on owner contact mismatch replay")
+		}
+
+		// 8d. Replay: restore mode, but corrupt admission to cause verifyBusinessProjectAdmissionReplay error (line 207)
+		err = dbBiz.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			receipt.Mode = string(contract4paymentus.ModeTest)
+			receipt.OwnerContact.Role = "role-a"
+			receipt.RequestDigest = models4datatug.PaidSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product)
+			if err := tx.Set(ctx, receiptRecord); err != nil {
+				return err
+			}
+			rAdm, _ := models4datatug.NewProjectAdmissionRecord("space", receipt.ProjectID)
+			return tx.Delete(ctx, rAdm.Key())
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sBiz.Create(context.Background(), sharedCommand()); err == nil {
+			t.Fatal("expected error on deleted admission replay")
+		}
+
+		// 8e. readNewBusinessProjectAllocation fails (line 230)
+		sBizNew := newBusinessTestLinkagePolicyFixture(t).service
+		cmdNew := sharedCommand()
+		cmdNew.CommandID = "cmd-new-alloc"
+		sBizNew.ids = fakeIDGenerator{next: "project-allocated"}
+		rExistingAdm, _ := models4datatug.NewProjectAdmissionRecord("space", "project-allocated")
+		err = sBizNew.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Insert(ctx, record.NewRecordWithData(rExistingAdm.Key(), map[string]any{"version": 2}))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sBizNew.Create(context.Background(), cmdNew); !errors.Is(err, ErrSharedProjectConflict) {
+			t.Fatalf("expected ErrSharedProjectConflict on duplicate allocation, got %v", err)
+		}
+
+		// 8f. verifyBusinessProjectAccessAt expired during create (line 240)
+		sBizNew2 := newBusinessTestLinkagePolicyFixture(t).service
+		cmdNew2 := sharedCommand()
+		cmdNew2.CommandID = "cmd-advance-clock"
+		calls := 0
+		sBizNew2.now = func() time.Time {
+			calls++
+			if calls > 1 {
+				return sharedTestTime.Add(2 * time.Hour)
+			}
+			return sharedTestTime
+		}
+		if _, err := sBizNew2.Create(context.Background(), cmdNew2); !errors.Is(err, ErrBusinessServiceEnded) {
+			t.Fatalf("expected ErrBusinessServiceEnded on expired access during create, got %v", err)
+		}
+
+		// 8g. writeBusinessProjectAdmission error (line 278)
+		sBizFault := newBusinessTestLinkagePolicyFixture(t).service
+		cmdFault := sharedCommand()
+		cmdFault.CommandID = "cmd-fault-write"
+		sBizFault.db = detectivePersistenceFaultDB{
+			DB: sBizFault.db, collection: models4datatug.ProjectAdmissionCollection, write: true, err: errors.New("write admission failed"),
+		}
+		if _, err := sBizFault.Create(context.Background(), cmdFault); err == nil || !strings.Contains(err.Error(), "write admission failed") {
+			t.Fatalf("expected write admission failed error, got %v", err)
+		}
+	})
+
+	// 9. applyExplicitCreateActivation failure on new create (line 244) and replay (line 211)
+	t.Run("apply_explicit_activation_failure", func(t *testing.T) {
+		_, sAct2, userCtx := activatingPaidCreateFixture(t, const4contactus.SpaceMemberRoleOwner)
+		// First, successfully create the project
+		if _, err := sAct2.Create(userCtx, sharedCommand()); err != nil {
+			t.Fatalf("successful create failed: %v", err)
+		}
+		// Now inject activator failure on replay (line 211)
+		sAct2.activation.activator = &transactionalActivatorProbe{plan: errorActivationProbe{err: errors.New("activation failed")}}
+		if _, err := sAct2.Create(userCtx, sharedCommand()); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on replay activation failure, got %v", err)
+		}
+		// Also failure on new create (line 244)
+		cmdNew := sharedCommand()
+		cmdNew.CommandID = "cmd-new-activation-fail"
+		if _, err := sAct2.Create(userCtx, cmdNew); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("expected ErrSharedProjectUnauthorized on new create activation failure, got %v", err)
+		}
+	})
+}
+
+type errorActivationProbe struct{ err error }
+
+func (p errorActivationProbe) Apply(context.Context, dal.ReadwriteTransaction) error {
+	return p.err
 }

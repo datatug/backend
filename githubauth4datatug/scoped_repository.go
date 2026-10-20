@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const maxGitHubPages = 1000
+var maxGitHubPages = 1000
 
 func (r *AuthorizedGitHubRepository) listBranches(ctx context.Context) ([]GitHubBranch, error) {
 	if err := r.requireRead(); err != nil {

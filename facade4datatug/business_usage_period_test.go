@@ -335,18 +335,18 @@ func TestEmptyBusinessCapacityDigestBindsTheExactPeriod(t *testing.T) {
 	basis := contract4paymentus.CapacityBasis{Owner: contract4paymentus.CapacityOwner{
 		Mode: contract4paymentus.ModeLive, SpaceID: "space-a", ProductID: BusinessProjectProductID, PayerID: "space-a",
 	}}
-	first, err := emptyBusinessCapacityDigest(period, basis)
-	if err != nil || first == "" {
-		t.Fatalf("empty basis has no evidence digest: %q / %v", first, err)
+	first := emptyBusinessCapacityDigest(period, basis)
+	if first == "" {
+		t.Fatalf("empty basis has no evidence digest: %q", first)
 	}
-	second, err := emptyBusinessCapacityDigest(period, basis)
-	if err != nil || first != second {
-		t.Fatalf("empty basis digest is not stable: %q / %q / %v", first, second, err)
+	second := emptyBusinessCapacityDigest(period, basis)
+	if first != second {
+		t.Fatalf("empty basis digest is not stable: %q / %q", first, second)
 	}
 	otherPeriod := validBusinessUsageTestSnapshot(t, period.Config, anchor, anchor.AddDate(0, 1, 0))
-	third, err := emptyBusinessCapacityDigest(otherPeriod, basis)
-	if err != nil || first == third {
-		t.Fatalf("capacity digest was not bound to period: %q / %q / %v", first, third, err)
+	third := emptyBusinessCapacityDigest(otherPeriod, basis)
+	if first == third {
+		t.Fatalf("capacity digest was not bound to period: %q / %q", first, third)
 	}
 }
 

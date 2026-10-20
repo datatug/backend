@@ -44,7 +44,7 @@ jobs:
     with:
       tag_prefix: v
       code_coverage: true
-      min_test_coverage_percent: 88
+      min_test_coverage_percent: 100
       go_version: '1.27.2'
       # Existing Sneat Releaser App; private-module tokens request read-only
       # access to these exact repositories. Checkout/release still use GITHUB_TOKEN.

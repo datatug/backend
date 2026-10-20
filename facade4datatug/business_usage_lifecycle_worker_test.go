@@ -1290,6 +1290,12 @@ func TestBusinessQueryActivityCompositionOpensBeforeContextAndFailsClosed(t *tes
 	if _, err := NewBusinessQueryActivityService(nil, lifecycleQueryActivityService{order: &order}); !errors.Is(err, ErrBusinessUsagePeriodUnavailable) {
 		t.Fatalf("composition accepted missing Open authority: %v", err)
 	}
+	if _, err := (*BusinessQueryActivityService)(nil).IssueContext(ctx, "actor", "space-a", "project"); !errors.Is(err, ErrQueryActivityUnavailable) {
+		t.Fatalf("expected ErrQueryActivityUnavailable on nil IssueContext: %v", err)
+	}
+	if _, err := (*BusinessQueryActivityService)(nil).Report(ctx, "actor", "space-a", QueryActivityReport{}); !errors.Is(err, ErrQueryActivityUnavailable) {
+		t.Fatalf("expected ErrQueryActivityUnavailable on nil Report: %v", err)
+	}
 }
 
 func lifecycleTestPeriod(t *testing.T, spaceID string, anchor time.Time) contract4paymentus.UsagePeriodSnapshot {

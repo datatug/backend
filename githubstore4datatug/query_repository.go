@@ -25,11 +25,15 @@ type queryRepository struct{ client scopedQueryClient }
 
 var _ facade4datatug.GitHubQueryRepository = (*queryRepository)(nil)
 
+var authorizeQueryClient = func(ctx context.Context, provider *githubauth4datatug.Provider, uid string, ref githubauth4datatug.RepositoryRef, op githubauth4datatug.RepositoryOperation) (scopedQueryClient, error) {
+	return provider.AuthorizeRepository(ctx, uid, ref, op)
+}
+
 func AuthorizeQueryRepository(ctx context.Context, provider *githubauth4datatug.Provider, firebaseUID string, repositoryID int64, owner, name string) (facade4datatug.GitHubQueryRepository, error) {
 	if provider == nil {
 		return nil, githubauth4datatug.ErrGitHubAppNotConfigured
 	}
-	client, err := provider.AuthorizeRepository(ctx, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryWrite)
+	client, err := authorizeQueryClient(ctx, provider, firebaseUID, githubauth4datatug.RepositoryRef{ID: repositoryID, Owner: owner, Name: name}, githubauth4datatug.RepositoryWrite)
 	if err != nil {
 		return nil, err
 	}
