@@ -2,6 +2,7 @@ package api4datatug
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -27,7 +28,7 @@ func TestIncidentHistoryHTTPBoundsAndAttribution(t *testing.T) {
 	service := new(detectiveContractRecorder)
 	options := DetectiveRouteOptions{Service: service}
 	const base = "/v0/datatug/detective/incident_events?storage=firestore&spaceID=space&project=demo&environment=demo&incidentRef=store%2FINC-1"
-	for _, query := range []string{"&afterSeq=-1", "&afterSeq=x", "&afterSeq=1&afterSeq=2", "&limit=101", "&limit=0", "&limit=-1", "&limit=x", "&limit=2&limit=3", "&actor=forged"} {
+	for _, query := range []string{"&afterSeq=-1", "&afterSeq=x", "&afterSeq=1&afterSeq=2", "&limit=101", "&limit=0", "&limit=-1", "&limit=x", "&limit=2&limit=3", "&actor=forged", "&environment=other"} {
 		w := httptest.NewRecorder()
 		httpGetDetectiveIncidentEvents(options)(w, httptest.NewRequest("GET", base+query, nil))
 		if w.Code != 400 {
@@ -39,6 +40,13 @@ func TestIncidentHistoryHTTPBoundsAndAttribution(t *testing.T) {
 	if w.Code != 200 || service.actor != "verified-actor" || service.cursor != "demo:store/INC-1:2:10" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("history binding %d %+v", w.Code, service)
 	}
+	service.err = errors.New("provider unavailable")
+	failed := httptest.NewRecorder()
+	httpGetDetectiveIncidentEvents(options)(failed, httptest.NewRequest("GET", base, nil))
+	if failed.Code != 503 {
+		t.Fatalf("provider failure %d", failed.Code)
+	}
+
 }
 
 func TestIncidentMessageHTTPRejectsForgedAttribution(t *testing.T) {

@@ -91,7 +91,11 @@ func (s *DetectiveService) ProjectIncidents(ctx context.Context, actor, space, p
 		if !incidentBelongsToProject(item, scope) || item.Ref.StoreID != hostedIncidentStoreID(s.incidentStoreID, space, project) {
 			return HostedProjectIncidents{}, ErrDetectiveUnauthorized
 		}
-		result.Incidents = append(result.Incidents, hostedIncidentView(item, scope))
+		view, err := s.currentHostedIncidentView(ctx, actor, space, project, environment, item)
+		if err != nil {
+			return HostedProjectIncidents{}, err
+		}
+		result.Incidents = append(result.Incidents, view)
 	}
 	return result, nil
 }
@@ -120,7 +124,10 @@ func (s *DetectiveService) ProjectIncident(ctx context.Context, actor, space, pr
 	if !incidentBelongsToProject(item, scope) {
 		return result, ErrDetectiveUnauthorized
 	}
-	result.Incident = hostedIncidentView(item, scope)
+	result.Incident, err = s.currentHostedIncidentView(ctx, actor, space, project, environment, item)
+	if err != nil {
+		return HostedProjectIncident{}, err
+	}
 	return result, nil
 }
 
@@ -215,7 +222,11 @@ func (s *DetectiveService) LinkedIncidents(ctx context.Context, actor, space, pr
 		for _, environment := range environments {
 			item, err := s.incidentStore.Projection(withHostedIncidentScope(ctx, actor, space, project, environment), ref, nil)
 			if err == nil && incidentBelongsToProject(item, hostedIncidentProject(space, project, environment)) {
-				result.Incidents = append(result.Incidents, hostedIncidentView(item, hostedIncidentProject(space, project, environment)))
+				view, viewErr := s.currentHostedIncidentView(ctx, actor, space, project, environment, item)
+				if viewErr != nil {
+					return result, viewErr
+				}
+				result.Incidents = append(result.Incidents, view)
 				matched = true
 				break
 			}
@@ -298,7 +309,10 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 	if !incidentBelongsToProject(item, scope) {
 		return result, ErrDetectiveUnauthorized
 	}
-	result.Incident = hostedIncidentView(item, scope)
+	result.Incident, err = s.currentHostedIncidentView(ctx, actor, request.SpaceID, request.Project, request.Environment, item)
+	if err != nil {
+		return result, err
+	}
 	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		// Transaction implementations may replay this callback after a
 		// concurrent write. A previous attempt's Case projection must never

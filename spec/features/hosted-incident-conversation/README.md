@@ -31,7 +31,7 @@ Typed attachments currently admit Core query/check definition refs and execution
 
 ### REQ: bounded-history
 
-GET `/v0/datatug/detective/incident_events` requires storage/spaceID/project/environment/incidentRef and optionally afterSeq/limit. Default limit50, maximum100. Return `events`, `nextAfterSeq`, `hasMore` in ascending sequence. Cursor means last scanned sequence, including withheld events. Reject future/invalid cursors and repeated or unknown parameters. Apply current scoped fact policy and recheck typed attachment visibility; withhold events with revoked/unavailable referenced resources. Do not expose caches or browser-direct writes.
+GET `/v0/datatug/detective/incident_events` requires storage/spaceID/project/environment/incidentRef and optionally afterSeq/limit. Default limit50, maximum100. Return `events`, `nextAfterSeq`, `hasMore` in ascending sequence. Cursor means last scanned sequence, including withheld events. Reject future/invalid cursors and repeated or unknown parameters. Apply current scoped fact policy and recheck typed attachment visibility; withhold events with revoked/unavailable referenced resources. The same withheld-event policy removes body/backlinks from compatibility Notes/AssetRefs in incident lists, details and action replies. Deduplicate repeated ref admission within each bounded incident stream. Do not expose caches or browser-direct writes.
 
 ### REQ: preserve-boundaries
 

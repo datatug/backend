@@ -127,6 +127,14 @@ func TestHostedIncidentConversationTypedRefsRecheckOnRetryAndRead(t *testing.T) 
 	if err != nil || len(page.Events) != 0 || page.NextAfterSeq != 2 || page.HasMore {
 		t.Fatalf("withheld cursor %+v %v", page, err)
 	}
+	detail, err := s.ProjectIncident(ctx, "actor", r.SpaceID, r.Project, "demo", r.IncidentRef)
+	if err != nil || len(detail.Incident.Notes) != 0 || len(detail.Incident.AssetRefs) != 0 {
+		t.Fatalf("revoked detail leaked %+v %v", detail, err)
+	}
+	summaries, err := s.ProjectIncidents(ctx, "actor", r.SpaceID, r.Project, "demo")
+	if err != nil || len(summaries.Incidents) != 1 || len(summaries.Incidents[0].Notes) != 0 || len(summaries.Incidents[0].AssetRefs) != 0 {
+		t.Fatalf("revoked summary leaked %+v %v", summaries, err)
+	}
 	r.OperationID = "different-refs"
 	r.Message.Refs = []incidents.ArtifactRef{{Kind: incidents.RefQuery, Artifact: &incidents.ProjectArtifactRef{StoreID: "firestore", ProjectID: "foreign", Environment: "demo", ID: "query"}}}
 	if _, err = s.IncidentAction(ctx, "actor", r); !errors.Is(err, ErrDetectiveUnauthorized) {

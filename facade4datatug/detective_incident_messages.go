@@ -125,7 +125,11 @@ func (s *DetectiveService) appendIncidentMessage(ctx context.Context, actor stri
 	if err != nil {
 		return result, err
 	}
-	result.Incident, result.Event, result.Replayed, result.Receipt = hostedIncidentView(appended.Projection, scope), &appended.Event, appended.Replayed, request.OperationID
+	result.Incident, err = s.currentHostedIncidentView(ctx, actor, request.SpaceID, request.Project, request.Environment, appended.Projection, appended.Event.ID)
+	if err != nil {
+		return result, err
+	}
+	result.Event, result.Replayed, result.Receipt = &appended.Event, appended.Replayed, request.OperationID
 	return result, nil
 }
 
@@ -277,4 +281,59 @@ func (s *DetectiveService) IncidentEvents(ctx context.Context, actor, space, pro
 		return HostedIncidentEvents{}, err
 	}
 	return page, nil
+}
+
+// currentHostedIncidentView applies the same event visibility to compatibility
+// summary fields as to conversation history. A note cannot leak through Notes
+// or AssetRefs after its referenced resource becomes unavailable.
+func (s *DetectiveService) currentHostedIncidentView(ctx context.Context, actor, space, project, environment string, item incidents.Incident, requireVisible ...string) (incidents.IncidentView, error) {
+	scope := hostedIncidentProject(space, project, environment)
+	policy := incidents.ViewPolicy{Facts: map[investigation.FactKey]incidents.FactVisibility{}, WithheldEvents: map[string]bool{}}
+	for _, fact := range item.CanonicalContext.Facts {
+		if fact.Scope != nil && *fact.Scope == scope {
+			policy.Facts[fact.Key()] = incidents.FactVisible
+		}
+	}
+	if len(item.Notes) == 0 && len(item.AssetRefs) == 0 {
+		return incidents.ApplyIncidentView(item, policy), nil
+	}
+	events, err := s.incidentStore.Events(withHostedIncidentScope(ctx, actor, space, project, environment), item.Ref, 0)
+	if err != nil {
+		return incidents.IncidentView{}, err
+	}
+	err = s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		if _, err := s.detectiveAccess(ctx, tx, actor, space, project, false); err != nil {
+			return err
+		}
+		// Repeated attachments in a conversation share one current-policy lookup.
+		decisions := map[string]error{}
+		for _, event := range events {
+			for _, ref := range event.Refs {
+				keyBytes, _ := json.Marshal(ref)
+				key := string(keyBytes)
+				denied, seen := decisions[key]
+				if !seen {
+					denied = s.authorizeIncidentRefs(ctx, tx, actor, space, project, environment, []incidents.ArtifactRef{ref})
+					decisions[key] = denied
+				}
+				if denied != nil {
+					if errors.Is(denied, ErrDetectiveUnauthorized) || errors.Is(denied, ErrDetectiveSnapshot) || errors.Is(denied, ErrDetectiveInvalid) || record.IsNotFound(denied) {
+						policy.WithheldEvents[event.ID] = true
+						break
+					}
+					return denied
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return incidents.IncidentView{}, err
+	}
+	for _, id := range requireVisible {
+		if policy.WithheldEvents[id] {
+			return incidents.IncidentView{}, ErrDetectiveUnauthorized
+		}
+	}
+	return incidents.ApplyIncidentView(item, policy), nil
 }
