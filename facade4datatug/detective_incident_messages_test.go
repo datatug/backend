@@ -9,6 +9,8 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 )
 
@@ -33,7 +35,8 @@ func incidentMessageFixture(t *testing.T) (*DetectiveService, HostedIncidentActi
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := s.IncidentAction(context.Background(), "actor", HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "conversation-create", Type: "create", Environment: "demo", Title: "Shipping request"})
+	order := apicontract.NewIntegerValue("11045")
+	created, err := s.IncidentAction(context.Background(), "actor", HostedIncidentAction{Context: map[string]detective.InputValue{"order_id": {Scalar: &order}}, Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, OperationID: "conversation-create", Type: "create", Environment: "demo", Title: "Shipping request"})
 	if err != nil {
 		t.Fatal(err)
 	}

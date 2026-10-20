@@ -180,16 +180,6 @@ func incidentBelongsToProject(item incidents.Incident, project incidents.Project
 	return true
 }
 
-func hostedIncidentView(item incidents.Incident, project incidents.ProjectRef) incidents.IncidentView {
-	policy := incidents.ViewPolicy{Facts: make(map[investigation.FactKey]incidents.FactVisibility)}
-	for _, fact := range item.CanonicalContext.Facts {
-		if fact.Scope != nil && *fact.Scope == project {
-			policy.Facts[fact.Key()] = incidents.FactVisible
-		}
-	}
-	return incidents.ApplyIncidentView(item, policy)
-}
-
 // LinkedIncidents independently checks current project authorization, Case
 // ownership, and each Incidentius projection before exposing a policy view.
 func (s *DetectiveService) LinkedIncidents(ctx context.Context, actor, space, project, caseID string) (HostedIncidentLinks, error) {

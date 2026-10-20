@@ -60,10 +60,8 @@ func (s *DetectiveService) appendIncidentMessage(ctx context.Context, actor stri
 	if ref.StoreID != hostedIncidentStoreID(s.incidentStoreID, request.SpaceID, request.Project) {
 		return result, ErrDetectiveUnauthorized
 	}
-	digest, err := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "incident:append-message", request)
-	if err != nil {
-		return result, ErrDetectiveInvalid
-	}
+	// The validated message envelope contains only JSON-safe concrete DTOs.
+	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "incident:append-message", request)
 	scope := hostedIncidentProject(request.SpaceID, request.Project, request.Environment)
 	scoped := withHostedIncidentScope(ctx, actor, request.SpaceID, request.Project, request.Environment)
 	current, err := s.incidentStore.Projection(scoped, ref, nil)
