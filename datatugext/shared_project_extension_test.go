@@ -12,7 +12,7 @@ import (
 
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 55})
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 57})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -39,6 +39,8 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		{method: http.MethodPost, path: "/v0/datatug/detective/demo_project"},
 		{method: http.MethodPost, path: "/v0/datatug/queries/run_query"},
 		{method: http.MethodGet, path: "/v0/datatug/detective/incidents"},
+		{method: http.MethodGet, path: "/v0/datatug/detective/project_incidents"},
+		{method: http.MethodGet, path: "/v0/datatug/detective/incident"},
 		{method: http.MethodPost, path: "/v0/datatug/detective/incident_action"},
 		{method: http.MethodGet, path: "/v0/datatug/detective/knowledge_proposals"},
 		{method: http.MethodPost, path: "/v0/datatug/detective/knowledge_proposal_action"},
@@ -51,12 +53,12 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		key := route.method + " " + route.path
 		handler := routes[key]
 		if handler == nil {
-			t.Fatalf("missing query-activity route %s", key)
+			t.Fatalf("missing extension route %s", key)
 		}
 		response := httptest.NewRecorder()
 		handler(response, httptest.NewRequest(route.method, route.path, nil))
 		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != "no-store" {
-			t.Errorf("unconfigured query-activity route %s returned status=%d headers=%v; want fail-closed 503 with no-store", key, response.Code, response.Header())
+			t.Errorf("unconfigured extension route %s returned status=%d headers=%v; want fail-closed 503 with no-store", key, response.Code, response.Header())
 		}
 	}
 }
