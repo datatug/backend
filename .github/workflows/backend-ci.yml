@@ -309,7 +309,9 @@ jobs:
           GOWORK: 'off'
         run: |
           set -euo pipefail
-          go test ./checkout4datatug/... ./host4datatug/... ./testsupport4datatug/... ./personalcloudlogs4datatug/... -count=1 -coverprofile=cover.out
+          # The API consumer exercises the genuine host account reader inside
+          # native fences. Instrument only these four owned package scopes.
+          go test ./checkout4datatug/... ./host4datatug/... ./testsupport4datatug/... ./personalcloudlogs4datatug/... ./api4datatug/... -count=1 -coverpkg=./checkout4datatug/...,./host4datatug/...,./testsupport4datatug/...,./personalcloudlogs4datatug/... -coverprofile=cover.out
           go tool cover -func=cover.out | tail -n 1
           # Same zero-hit check as strongo/cicd workflow.yml: a block with
           # statements and no hits in any run fails the build.
