@@ -35,6 +35,9 @@ func (c GitHubProjectCreateCommand) cloneFiles(ctx context.Context, id string, a
 	if err != nil {
 		return nil, err
 	}
+	if err := template4datatug.StampClonedQueryCreation(files, at); err != nil {
+		return nil, ErrGitHubProjectInvalid
+	}
 	var manifest map[string]json.RawMessage
 	if json.Unmarshal(files["datatug-project.json"], &manifest) != nil || manifest == nil {
 		return nil, ErrGitHubProjectInvalid

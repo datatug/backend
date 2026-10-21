@@ -45,6 +45,7 @@ type fakeGitHubQueryRepo struct {
 	failHeadAtCall   int
 	headAtCall2      string
 	onPrepare        func()
+	creationRevision bool
 }
 
 type queryFinalizeFaultDB struct {
@@ -61,7 +62,7 @@ func (db *queryFinalizeFaultDB) RunReadwriteTransaction(ctx context.Context, f d
 }
 
 func (r *fakeGitHubQueryRepo) Scope() GitHubCreateRepositoryScope { return r.scope }
-func (r *fakeGitHubQueryRepo) PrepareQuerySave(_ context.Context, folder, projectID, branch string, request dto.SaveQueryRequest) (*GitHubQuerySavePlan, error) {
+func (r *fakeGitHubQueryRepo) PrepareQuerySave(ctx context.Context, folder, projectID, branch string, request dto.SaveQueryRequest) (*GitHubQuerySavePlan, error) {
 	if r.prepareError != nil {
 		return nil, r.prepareError
 	}
@@ -79,7 +80,12 @@ func (r *fakeGitHubQueryRepo) PrepareQuerySave(_ context.Context, folder, projec
 	if !r.metadataOnly {
 		changes = append(changes, GitHubQueryFileChange{Path: "datatug/queries/customers.query.dtql", Content: []byte(request.Query.Text)})
 	}
-	return &GitHubQuerySavePlan{Changes: changes, Response: dto.SaveQueryResponse{Query: request.Query, Revision: "query-revision"}, BodyChanged: !r.metadataOnly}, nil
+	revision := "query-revision"
+	if r.creationRevision {
+		request.Query.CreatedAt = datatug.QueryCreationTime(ctx).Format(time.RFC3339Nano)
+		revision = models4datatug.SharedProjectQueryRevision(request.Query)
+	}
+	return &GitHubQuerySavePlan{Changes: changes, Response: dto.SaveQueryResponse{Query: request.Query, Revision: revision}, BodyChanged: !r.metadataOnly}, nil
 }
 func (r *fakeGitHubQueryRepo) CurrentHead(_ context.Context, _ string) (string, error) {
 	r.currentHeadCalls++
@@ -195,6 +201,8 @@ func TestGitHubQuerySaveRecoversResponseLossAndBindsActorWideOperation(t *testin
 	if err != nil || created.SharedProjectID == "" {
 		t.Fatalf("create %+v %v", created, err)
 	}
+	ticks := 0
+	service.now = func() time.Time { ticks++; return sharedTestTime.Add(time.Duration(ticks) * time.Millisecond) }
 	repo := &fakeGitHubQueryRepo{scope: GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 123, Owner: "owner", Name: "repo", Permission: "write"}, head: createNewHead, loseResponse: true}
 	request := querySaveRequest()
 	first, err := service.SaveGitHubQuery(context.Background(), "actor", 123, "owner", "repo", "datatug", request, repo)
@@ -808,4 +816,29 @@ func (tx *finalizationCorruptTx) Get(ctx context.Context, r record.Record) error
 		}
 	}
 	return err
+}
+
+func TestGitHubQueryConcurrentFirstPreviewReconcilesWinningCreation(t *testing.T) {
+	_, s, _ := querySaveFixture(t)
+	ctx := context.Background()
+	if _, err := s.CreateGitHubProject(ctx, githubCommand(), githubRepo()); err != nil {
+		t.Fatal(err)
+	}
+	ticks := 0
+	s.now = func() time.Time { ticks++; return sharedTestTime.Add(time.Duration(ticks) * time.Millisecond) }
+	scope := GitHubCreateRepositoryScope{ActorID: "actor", RepositoryID: 123, Owner: "owner", Name: "repo", Permission: "write"}
+	winner := &fakeGitHubQueryRepo{scope: scope, head: createNewHead, creationRevision: true}
+	loser := &fakeGitHubQueryRepo{scope: scope, head: createNewHead, creationRevision: true}
+	var winning *dto.SaveQueryResponse
+	loser.onPrepare = func() {
+		var err error
+		winning, err = s.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", querySaveRequest(), winner)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	replay, err := s.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", querySaveRequest(), loser)
+	if err != nil || winning == nil || replay == nil || replay.Revision != winning.Revision || replay.Query.CreatedAt != winning.Query.CreatedAt || winner.commits != 1 || loser.commits != 0 {
+		t.Fatalf("concurrent duplicate winning=%+v replay=%+v err=%v commits=%d/%d", winning, replay, err, winner.commits, loser.commits)
+	}
 }

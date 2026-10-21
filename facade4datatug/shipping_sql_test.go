@@ -18,6 +18,7 @@ import (
 
 func shippingSQLDefinition(text string) datatug.QueryDefWithFolderPath {
 	q := datatug.QueryDefWithFolderPath{FolderPath: "shipping"}
+	q.CreatedAt = "2026-10-01T00:00:00Z"
 	q.ID = "receipt"
 	q.Title = "Receipt"
 	q.Type = datatug.QueryTypeSQL

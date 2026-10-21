@@ -9,6 +9,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -137,6 +138,7 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 				return err
 			}
 			for _, query := range seed {
+				query.CreatedAt = observedAt.UTC().Format(time.RFC3339Nano)
 				r, item := models4datatug.NewSharedProjectQueryRecord(space, projectID, query.FolderPath, query.ID)
 				*item = models4datatug.SharedProjectQuery{Version: 1, SpaceID: space, ProjectID: projectID, FolderPath: query.FolderPath, QueryID: query.ID, Query: query, Revision: models4datatug.SharedProjectQueryRevision(query), UpdatedAt: observedAt}
 				if err := tx.Insert(txCtx, r); err != nil {

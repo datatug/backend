@@ -64,6 +64,7 @@ func TestQuickSearchHostedMetadataExactProjection(t *testing.T) {
 		t.Fatal("revoked environment admitted")
 	}
 	q := embeddedDemoQueries()[0]
+	q.CreatedAt = "2026-10-01T00:00:00Z"
 	for _, folder := range []string{q.FolderPath, "~"} {
 		rec, stored := models4datatug.NewSharedProjectQueryRecord(space, r.ProjectID, folder, q.ID)
 		stored.Query = q

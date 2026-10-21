@@ -217,13 +217,14 @@ func (p hostedAIPorts) saveConfirmedQueryInTx(ctx context.Context, tx dal.Readwr
 			return "", audit, err
 		}
 		candidate.FolderPath = folder
+		candidate.CreatedAt = p.s.now().UTC().Format(time.RFC3339Nano)
 	}
 	candidate.ID, candidate.Title, candidate.Type, candidate.Text = id, draft.Title, datatug.QueryType(draft.Type), draft.Text
 	candidate.Parameters = make(datatug.Parameters, len(draft.Inputs))
 	for i, input := range draft.Inputs {
 		candidate.Parameters[i] = datatug.ParameterDef{ID: input.Name, Type: string(input.Type), IsRequired: input.Required, IsMultiValue: input.Cardinality == "set"}
 	}
-	if candidate.Validate() != nil {
+	if candidate.Validate() != nil || candidate.ValidateCreationMetadata() != nil {
 		return "", audit, detectiveai.ErrInvalid
 	}
 	if err := validateAIQuerySource(candidate); err != nil {

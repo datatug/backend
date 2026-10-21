@@ -43,6 +43,9 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	}
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(definition, &fields)
+	if err := validateQueryCreationFields(fields); err != nil {
+		return nil, err
+	}
 	var declaredID string
 	identityMatches := json.Unmarshal(fields["id"], &declaredID) == nil && declaredID == id
 	if folderPath == "" {
@@ -61,7 +64,7 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	}
 	for key := range fields {
 		switch key {
-		case "folderPath", "id", "title", "type", "text", "draft", "federation", "connectionId":
+		case "folderPath", "id", "title", "type", "text", "draft", "federation", "connectionId", "createdAt":
 		default:
 			return result, nil
 		}

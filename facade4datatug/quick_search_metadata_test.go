@@ -12,6 +12,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/dto"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestQuickSearchHostedPreviewCurrentMetadataAndCheckAdmission(t *testing.T) {
@@ -31,6 +32,7 @@ func TestQuickSearchHostedPreviewCurrentMetadataAndCheckAdmission(t *testing.T) 
 		t.Fatal(e)
 	}
 	q := embeddedDemoQueries()[0]
+	q.CreatedAt = s.now().UTC().Format(time.RFC3339Nano)
 	for _, folder := range []string{"~", q.FolderPath} {
 		rec, stored := models4datatug.NewSharedProjectQueryRecord(space, r.ProjectID, folder, q.ID)
 		stored.Query = q

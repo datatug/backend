@@ -22,6 +22,7 @@ func TestIncidentMessageActualQueryAndExecutionAdmission(t *testing.T) {
 	s, r := incidentMessageFixture(t)
 	ctx := context.Background()
 	query := embeddedDemoQueries()[0]
+	query.CreatedAt = "2026-10-01T00:00:00Z"
 	query.FolderPath = "~"
 	query.ID = "orders"
 	err := s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -262,6 +263,7 @@ func TestIncidentReferenceCorruptionAndSourceAdmission(t *testing.T) {
 			s, r := incidentMessageFixture(t)
 			ctx := context.Background()
 			query := embeddedDemoQueries()[0]
+			query.CreatedAt = "2026-10-01T00:00:00Z"
 			query.FolderPath = "~"
 			query.ID = "orders"
 			if variant == "foreign-origin" {
@@ -419,6 +421,7 @@ func TestIncidentReferencePaidSourceAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	query := embeddedDemoQueries()[0]
+	query.CreatedAt = "2026-10-01T00:00:00Z"
 	query.FolderPath = "~"
 	query.ID = "orders"
 	save := sharedQuerySaveRequest(ref.ProjectID, "incident-source-definition")
