@@ -167,6 +167,7 @@ type DetectiveDemoAdmission struct {
 // immutable private pin; public receipts and audit remain metadata-only. A stale worker
 // cannot finalize after another accepted generation takes over.
 type DetectiveRunAcceptance struct {
+	Root     *DetectiveRootAcceptance `json:"root,omitempty" firestore:"root"`
 	Manifest *ShippingAppliedManifest `json:"manifest,omitempty" firestore:"manifest"`
 	// SessionFence is trusted native ownership, never decoded from an action.
 	SessionFence       *sessioncontext.DetectiveFence    `json:"sessionFence,omitempty" firestore:"sessionFence"`
