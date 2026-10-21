@@ -154,3 +154,46 @@ func TestEnvironmentHostedViewerAndCanonicalMembershipFence(t *testing.T) {
 		t.Fatalf("canonical %+v %v", latest, err)
 	}
 }
+
+type environmentLostResponseDB struct {
+	dal.DB
+	lose bool
+}
+
+func (db *environmentLostResponseDB) RunReadwriteTransaction(ctx context.Context, fn dal.RWTxWorker, options ...dal.TransactionOption) error {
+	err := db.DB.RunReadwriteTransaction(ctx, fn, options...)
+	if err == nil && db.lose {
+		db.lose = false
+		return errors.New("lost response after durable commit")
+	}
+	return err
+}
+func TestEnvironmentHostedLostResponseReconcilesOriginalID(t *testing.T) {
+	ctx := context.Background()
+	db, service := sharedProjectQueryServiceFixture(t)
+	created, err := service.Create(ctx, sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.ReadEnvironmentState(ctx, "actor", dto.EnvironmentScope{StoreID: "firestore", ProjectID: created.ProjectID, SpaceID: &created.SpaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := dto.CreateEnvironmentRequest{EnvironmentMutation: dto.EnvironmentMutation{Scope: state.Scope, IfRevision: state.Revision, OperationID: state.ScopeBinding + ".11111111-1111-4111-8111-111111111111"}, Name: "QA"}
+	service.db = &environmentLostResponseDB{DB: db, lose: true}
+	if result, err := service.CreateEnvironment(ctx, "actor", request); err == nil || result != nil {
+		t.Fatal("response loss was not injected")
+	}
+	status, err := service.EnvironmentOperationStatus(ctx, "actor", dto.EnvironmentOperationStatusRequest{Scope: state.Scope, OperationID: request.OperationID})
+	if err != nil || status.Status != "committed" || status.EnvironmentID != "qa" {
+		t.Fatalf("status %+v %v", status, err)
+	}
+	replayed, err := service.CreateEnvironment(ctx, "actor", request)
+	if err != nil || !reflect.DeepEqual(status, replayed) {
+		t.Fatalf("replay %+v %v", replayed, err)
+	}
+	after, err := service.ReadEnvironmentState(ctx, "actor", state.Scope)
+	if err != nil || len(after.Environments) != 1 || after.Environments[0].ID != "qa" {
+		t.Fatalf("duplicate create %+v %v", after, err)
+	}
+}
