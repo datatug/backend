@@ -31,9 +31,9 @@ func hostedEnvironmentFixture(t *testing.T) (dal.DB, *SharedProjectService, dto.
 }
 func TestEnvironmentHostedInvalidScopeAndIDCollision(t *testing.T) {
 	for _, name := range []string{"世界", "QA", "Q A", "---", strings.Repeat("a", 100)} {
-		id, err := environmentNewID(name, []dto.EnvironmentBrief{{ID: "qa"}})
-		if err != nil || id == "" || id == "qa" || len(id) > 113 {
-			t.Fatalf("identity %q %q %v", name, id, err)
+		id := environmentNewID(name, []dto.EnvironmentBrief{{ID: "qa"}})
+		if id == "" || id == "qa" || len(id) > 113 {
+			t.Fatalf("identity %q %q", name, id)
 		}
 	}
 	_, s, state := hostedEnvironmentFixture(t)

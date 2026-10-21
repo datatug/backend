@@ -75,10 +75,7 @@ func (s *SharedProjectService) MutateGitHubEnvironment(ctx context.Context, acto
 					return nil, ErrEnvironmentDuplicate
 				}
 			}
-			result.EnvironmentID, err = environmentNewID(name, state.Environments)
-			if err != nil {
-				return nil, err
-			}
+			result.EnvironmentID = environmentNewID(name, state.Environments)
 		} else {
 			result.EnvironmentOrder = order
 		}

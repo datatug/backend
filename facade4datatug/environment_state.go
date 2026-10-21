@@ -151,7 +151,7 @@ func (s *SharedProjectService) ReadEnvironmentState(ctx context.Context, actor s
 	})
 	return state, err
 }
-func environmentNewID(name string, envs []dto.EnvironmentBrief) (string, error) {
+func environmentNewID(name string, envs []dto.EnvironmentBrief) string {
 	var b strings.Builder
 	for _, r := range name {
 		if r >= 'A' && r <= 'Z' {
@@ -173,15 +173,14 @@ func environmentNewID(name string, envs []dto.EnvironmentBrief) (string, error) 
 	}
 	if collision {
 		var raw [16]byte
-		if _, err := rand.Read(raw[:]); err != nil {
-			return "", err
-		}
+		// Go 1.24+ guarantees crypto/rand.Read fills the buffer and never returns an error.
+		_, _ = rand.Read(raw[:])
 		if id == "" {
 			id = "environment"
 		}
 		id += "-" + hex.EncodeToString(raw[:])
 	}
-	return id, nil
+	return id
 }
 func (s *SharedProjectService) CreateEnvironment(ctx context.Context, actor string, request dto.CreateEnvironmentRequest) (*dto.EnvironmentOperationResult, error) {
 	name := strings.TrimSpace(request.Name)
@@ -253,10 +252,7 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 					return ErrEnvironmentDuplicate
 				}
 			}
-			id, err := environmentNewID(name, envs)
-			if err != nil {
-				return err
-			}
+			id := environmentNewID(name, envs)
 			newEnv := new(datatug.Environment)
 			newEnv.ID = id
 			newEnv.Title = name
