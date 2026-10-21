@@ -34,3 +34,13 @@ type ShippingPublicationReceipt struct {
 	RequestSHA256 string              `firestore:"requestSHA256"`
 	Publication   ShippingPublication `firestore:"publication"`
 }
+
+// ShippingPublicationState reports current authorized metadata, never an old receipt.
+type ShippingPublicationState struct {
+	Exists      bool                       `json:"exists"`
+	Publication *ShippingPublicationStatus `json:"publication,omitempty"`
+}
+type ShippingPublicationStatus struct {
+	Revision int64 `json:"revision"`
+	Enabled  bool  `json:"enabled"`
+}
