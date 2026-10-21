@@ -3,7 +3,6 @@ package githubstore4datatug
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	qs "github.com/datatug/backend/quicksearch4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"path"
@@ -20,14 +19,9 @@ func (s *ProjectSnapshot) SearchMetadata(ctx context.Context) (qs.MetadataSnapsh
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	total := 0
-	read := func(p string) ([]byte, error) {
-		b, e := s.ReadFile(ctx, p)
-		total += len(b)
-		if total > 16<<20 {
-			return nil, qs.ErrCapacity
-		}
-		return b, e
+	read, err := s.prefetchSearchMetadata(ctx, paths)
+	if err != nil {
+		return out, err
 	}
 	manifestBody, err := read("datatug-project.json")
 	if err != nil {
@@ -84,7 +78,7 @@ func (s *ProjectSnapshot) SearchMetadata(ctx context.Context) (qs.MetadataSnapsh
 				if !ok {
 					continue
 				}
-				if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") || strings.Contains(folder, "\\") {
+				if !validMetadataIdentity(id, folder) {
 					failure = qs.ErrUnavailable
 					break
 				}
@@ -175,9 +169,6 @@ func (s *ProjectSnapshot) SearchMetadata(ctx context.Context) (qs.MetadataSnapsh
 		}
 		coverage := qs.Coverage{Kind: kind, Status: "complete", Count: len(docs)}
 		if failure != nil {
-			if errors.Is(failure, qs.ErrCapacity) {
-				return qs.MetadataSnapshot{}, qs.ErrCapacity
-			}
 			docs = nil
 			coverage.Status = "unavailable"
 			coverage.Count = 0
@@ -314,4 +305,8 @@ func projectTagDocuments(raw json.RawMessage) ([]qs.Document, error) {
 		docs = append(docs, d)
 	}
 	return docs, nil
+}
+
+func validMetadataIdentity(id, folder string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\") && !strings.Contains(folder, "\\")
 }

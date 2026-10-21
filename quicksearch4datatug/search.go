@@ -49,7 +49,17 @@ func (s *Service) Search(ctx context.Context, actor string, scope Scope, q Query
 			return empty, ErrProvider
 		}
 		seen[hit.Key] = true
-		if s.authority.Admit(ctx, actor, a, hit.Document) != nil {
+	}
+	documents := make([]Document, len(docs))
+	for i, hit := range docs {
+		documents[i] = hit.Document
+	}
+	outcomes := s.admitDocuments(ctx, actor, a, documents)
+	if err := ctx.Err(); err != nil {
+		return empty, err
+	}
+	for i, hit := range docs {
+		if outcomes[i] != nil {
 			continue
 		}
 		d := hit.Document

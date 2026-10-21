@@ -100,7 +100,17 @@ func (s *Service) currentStatus(ctx context.Context, actor string, scope Scope) 
 				return Status{}, ErrProvider
 			}
 			seen[doc.Key] = true
-			if s.authority.Admit(ctx, actor, a, doc.Document) == nil {
+		}
+		documents := make([]Document, len(docs))
+		for i, doc := range docs {
+			documents[i] = doc.Document
+		}
+		outcomes := s.admitDocuments(ctx, actor, a, documents)
+		if err := ctx.Err(); err != nil {
+			return Status{}, err
+		}
+		for i, doc := range docs {
+			if outcomes[i] == nil {
 				result.DocumentCount++
 				counts[doc.Kind]++
 			}
@@ -163,10 +173,13 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 	if enable && (!snapshot.Consent || snapshot.ConsentVersion != ConsentVersion) {
 		return Status{}, ErrConsent
 	}
-	for _, d := range snapshot.Documents {
-		if e = s.authority.Admit(ctx, actor, a, d); e != nil {
+	for _, admission := range s.admitDocuments(ctx, actor, a, snapshot.Documents) {
+		if admission != nil {
 			return Status{}, ErrDenied
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
 	}
 	key := a.Scope.Key()
 	op := token()
@@ -365,7 +378,16 @@ func remove(values []string, value string) []string {
 }
 func (s *Service) Disable(ctx context.Context, actor string, scope Scope) (Status, error) {
 	if scope.Storage == "github.com" {
-		return s.disableRepository(ctx, actor, scope)
+		result, err := s.disableRepository(ctx, actor, scope)
+		if err == nil && result.State == "disabled" {
+			// Cleanup authority survives source loss. An optional current read
+			// improves the response without making completed deletion depend on it.
+			fresh, readErr := s.Status(ctx, actor, scope)
+			if readErr == nil && (fresh.Eligible || fresh.State != "disabled") {
+				return fresh, nil
+			}
+		}
+		return result, err
 	}
 	a, e := s.resolve(ctx, actor, scope, true, false)
 	if e != nil {

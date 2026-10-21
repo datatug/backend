@@ -9,62 +9,9 @@ import (
 )
 
 func (a quickSearchAuthority) admitGitHub(ctx context.Context, actor string, access qs.Access, d qs.Document) error {
-	// Current visibility is proved independently before every operation. An
-	// anonymous proof never falls back to a client public flag or cached hits.
-	scope := access.Scope
-	owner, name := access.GitHubOwner, access.GitHubName
-	folder := scope.Project
-	var read func(string) ([]byte, error)
-	cache, _ := ctx.Value(quickSearchCacheKey{}).(*quickSearchRequestCache)
-	if cache != nil {
-		read = cache.readers[scope.Key()]
-	}
-	if read == nil {
-		if access.Audience == "public" {
-			repo, e := a.public.Resolve(ctx, owner, name, folder, scope.Branch)
-			if e != nil || repo.RepositoryID != scope.RepositoryID {
-				return qs.ErrDenied
-			}
-			read = func(file string) ([]byte, error) { return a.public.ReadFile(ctx, repo, scope.Branch, folder+"/"+file) }
-		} else {
-			selected, client, registered, e := authorizeRegisteredGitHubProject(ctx, a.github, actor, name, owner, folder)
-			if e != nil || selected.ID != scope.RepositoryID {
-				return qs.ErrDenied
-			}
-			snapshot, e := githubstore4datatug.OpenProjectSnapshot(ctx, client, folder, scope.Branch)
-			if e != nil {
-				return qs.ErrDenied
-			}
-			summary, e := snapshot.ProjectSummary(ctx)
-			var manifest struct {
-				ID string `json:"id"`
-			}
-			if e != nil || json.Unmarshal(summary, &manifest) != nil || manifest.ID != registered.SharedProjectID {
-				return qs.ErrDenied
-			}
-			read = func(file string) ([]byte, error) { return snapshot.ReadFile(ctx, file) }
-		}
-		if cache != nil {
-			sourceRead := read
-			files := map[string][]byte{}
-			fileErrors := map[string]error{}
-			read = func(file string) ([]byte, error) {
-				if body, ok := files[file]; ok {
-					return body, nil
-				}
-				if e, ok := fileErrors[file]; ok {
-					return nil, e
-				}
-				body, e := sourceRead(file)
-				if e != nil {
-					fileErrors[file] = e
-					return nil, e
-				}
-				files[file] = body
-				return body, nil
-			}
-			cache.readers[scope.Key()] = read
-		}
+	read, err := a.gitHubReader(ctx, actor, access)
+	if err != nil {
+		return err
 	}
 
 	r := d.Reference
@@ -183,4 +130,53 @@ func admitGitHubSchema(read func(string) ([]byte, error), d qs.Document) error {
 }
 func schemaMetadataDocument(body []byte, d qs.Document, _ string) (qs.Document, error) {
 	return qs.InlineSchemaDocument(body, d)
+}
+
+func (a quickSearchAuthority) gitHubReader(ctx context.Context, actor string, access qs.Access) (func(string) ([]byte, error), error) {
+	create := func() (func(string) ([]byte, error), error) {
+		scope := access.Scope
+		owner, name, folder := access.GitHubOwner, access.GitHubName, scope.Project
+		if access.Audience == "public" {
+			repo, err := a.public.Resolve(ctx, owner, name, folder, scope.Branch)
+			if err != nil || repo.RepositoryID != scope.RepositoryID {
+				return nil, qs.ErrDenied
+			}
+			return func(file string) ([]byte, error) { return a.public.ReadFile(ctx, repo, scope.Branch, folder+"/"+file) }, nil
+		}
+		selected, client, registered, err := authorizeRegisteredGitHubProject(ctx, a.github, actor, name, owner, folder)
+		if err != nil || selected.ID != scope.RepositoryID {
+			return nil, qs.ErrDenied
+		}
+		snapshot, err := githubstore4datatug.OpenProjectSnapshot(ctx, client, folder, scope.Branch)
+		if err != nil {
+			return nil, qs.ErrDenied
+		}
+		summary, err := snapshot.ProjectSummary(ctx)
+		var manifest struct {
+			ID string `json:"id"`
+		}
+		if err != nil || json.Unmarshal(summary, &manifest) != nil || manifest.ID != registered.SharedProjectID {
+			return nil, qs.ErrDenied
+		}
+		return func(file string) ([]byte, error) { return snapshot.ReadFile(ctx, file) }, nil
+	}
+	if cache, _ := ctx.Value(quickSearchCacheKey{}).(*quickSearchRequestCache); cache != nil {
+		return cache.reader(ctx, access.Scope.Key(), create)
+	}
+	return create()
+}
+
+// AdmitBatch opts GitHub into bounded reads; hosted authorities stay sequential.
+func (a quickSearchAuthority) AdmitBatch(ctx context.Context, actor string, access qs.Access, docs []qs.Document) []error {
+	if access.Scope.Storage != "github.com" {
+		out := make([]error, len(docs))
+		for i, d := range docs {
+			out[i] = a.Admit(ctx, actor, access, d)
+		}
+		return out
+	}
+	if cache, _ := ctx.Value(quickSearchCacheKey{}).(*quickSearchRequestCache); cache == nil {
+		ctx = context.WithValue(ctx, quickSearchCacheKey{}, &quickSearchRequestCache{})
+	}
+	return qs.ReadBatch(ctx, len(docs), func(i int) error { return a.Admit(ctx, actor, access, docs[i]) })
 }

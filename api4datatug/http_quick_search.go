@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 type QuickSearchRouteOptions struct{ Service *qs.Service }
@@ -215,7 +216,9 @@ type quickSearchCacheKey struct{}
 // Request-only readers share a verified source snapshot across columns. No
 // permission/visibility evidence is cached across requests or final Resolve.
 type quickSearchRequestCache struct {
+	mu      sync.Mutex
 	readers map[string]func(string) ([]byte, error)
+	pending map[string]*quickSearchReaderCall
 }
 
 // ResolveCleanup proves current repository administration without reading project contents.
