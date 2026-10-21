@@ -273,7 +273,7 @@ func TestClonePublishedMeaningsDemo(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			defer response.Body.Close()
+			defer func() { _ = response.Body.Close() }()
 			archive, err = io.ReadAll(response.Body)
 			if err != nil {
 				return nil, err
@@ -291,7 +291,7 @@ func TestClonePublishedMeaningsDemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	reader := tar.NewReader(gz)
 	source := map[string][]byte{}
 	prefix := "datatug-demo-project-" + meaningCloneCommit + "/demo-project-1/"
