@@ -14,6 +14,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/detectiveai"
+	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/aichat/ai"
@@ -34,6 +35,9 @@ type DetectiveRouteService interface {
 	KnowledgeProposals(context.Context, string, string, string, string) (facade4datatug.HostedKnowledgePage, error)
 	KnowledgeAction(context.Context, string, facade4datatug.HostedKnowledgeAction) (facade4datatug.HostedKnowledgeResponse, error)
 	LinkedIncidents(context.Context, string, string, string, string) (facade4datatug.HostedIncidentLinks, error)
+	ProjectIncidents(context.Context, string, string, string, string) (facade4datatug.HostedProjectIncidents, error)
+	ProjectIncident(context.Context, string, string, string, string, string) (facade4datatug.HostedProjectIncident, error)
+	IncidentEvents(context.Context, string, string, string, string, string, uint64, int) (facade4datatug.HostedIncidentEvents, error)
 	IncidentAction(context.Context, string, facade4datatug.HostedIncidentAction) (facade4datatug.HostedIncidentResponse, error)
 	CreateOrResumeDemo(context.Context, string, facade4datatug.DetectiveDemoProjectRequest) (models4datatug.SharedProjectRef, error)
 	AIProposals(context.Context, string, string, string, string) (facade4datatug.HostedAIPage, error)
@@ -143,6 +147,38 @@ func httpGetDetectiveIncidents(options DetectiveRouteOptions) http.HandlerFunc {
 			return
 		}
 		result, err := options.Service.LinkedIncidents(r.Context(), actor, space, project, r.URL.Query().Get("caseId"))
+		if err != nil {
+			detectiveHTTPError(w, err)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, result)
+	})
+}
+
+func httpGetDetectiveProjectIncidents(options DetectiveRouteOptions) http.HandlerFunc {
+	return withDetectiveRead(options, []string{"storage", "spaceID", "project", "environment"}, func(w http.ResponseWriter, r *http.Request, actor, space, project string) {
+		values := r.URL.Query()
+		if !singleQueryValue(values, "environment") || models4datatug.ValidateSharedProjectIdentifier(values.Get("environment")) != nil {
+			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
+			return
+		}
+		result, err := options.Service.ProjectIncidents(r.Context(), actor, space, project, values.Get("environment"))
+		if err != nil {
+			detectiveHTTPError(w, err)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, result)
+	})
+}
+
+func httpGetDetectiveProjectIncident(options DetectiveRouteOptions) http.HandlerFunc {
+	return withDetectiveRead(options, []string{"storage", "spaceID", "project", "environment", "incidentRef"}, func(w http.ResponseWriter, r *http.Request, actor, space, project string) {
+		values := r.URL.Query()
+		if !singleQueryValue(values, "environment") || models4datatug.ValidateSharedProjectIdentifier(values.Get("environment")) != nil || !singleQueryValue(values, "incidentRef") {
+			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
+			return
+		}
+		result, err := options.Service.ProjectIncident(r.Context(), actor, space, project, values.Get("environment"), values.Get("incidentRef"))
 		if err != nil {
 			detectiveHTTPError(w, err)
 			return
@@ -332,6 +368,13 @@ func detectivePostBody(w http.ResponseWriter, r *http.Request, out any) (facade.
 		}
 		return nil, false
 	}
+	if handled, err := decodeShippingEnvelope(body, out); handled {
+		if err != nil {
+			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
+			return nil, false
+		}
+		return ctx, true
+	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(out) != nil || ensureJSONEnd(decoder) != nil {
@@ -404,7 +447,7 @@ func detectiveHTTPError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "execution_unavailable"
 	case errors.Is(err, facade4datatug.ErrDetectiveInterrupted):
 		status, code = http.StatusConflict, "execution_interrupted"
-	case errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, detective.ErrConflict), errors.Is(err, detectiveai.ErrStale):
+	case errors.Is(err, incidents.ErrMutationConflict), errors.Is(err, incidents.ErrSequenceConflict), errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, detective.ErrConflict), errors.Is(err, detectiveai.ErrStale):
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, facade4datatug.ErrDetectiveCapacity), errors.Is(err, detective.ErrCapacity):
 		status, code = http.StatusConflict, "capacity"

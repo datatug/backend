@@ -71,7 +71,7 @@ func NewHostedSessionDetectiveService(options HostedSessionDetectiveOptions) (*H
 }
 func (s *HostedSessionDetectiveService) Enabled() bool { return s != nil && s.options.Enabled }
 func (s *HostedSessionDetectiveService) ProviderAvailable() bool {
-	return s != nil && s.options.Detective != nil && s.options.Detective.execute != nil
+	return s != nil && s.options.Detective != nil && (s.options.Detective.execute != nil || s.options.Detective.shippingSQL)
 }
 func (s *HostedSessionDetectiveService) RequireActiveAccount(ctx context.Context, actor string) error {
 	if s == nil || s.options.ActiveAccount == nil {
@@ -271,3 +271,29 @@ func sortSessionAttachments(refs []sessioncontext.EntryRef) {
 
 // Keep binding comparators typed so a forged same-generation native operation
 // cannot borrow another session's finalization fence.
+
+// AuthoringService uses the same native owner/repository as evidence capture,
+// but gives HTTP authoring no executor authority. Content is reauthorized by
+// the configured current-authority delegate on every operation.
+func (s *HostedSessionDetectiveService) AuthoringService(ctx context.Context, actor string, scope SessionOperationScope) (*sessioncontext.Service, sessioncontext.Principal, error) {
+	if err := s.RequireActiveAccount(ctx, actor); err != nil {
+		return nil, sessioncontext.Principal{}, err
+	}
+	repo, err := SessionNativeRepository(s.options.Mounted, scope)
+	if err != nil {
+		return nil, sessioncontext.Principal{}, err
+	}
+	n := repo.NativeNamespace()
+	principal := sessioncontext.Principal{Actor: actor, DatabaseID: n.DatabaseID, ProjectID: n.ProjectID}
+	// Native repository identity and nonnil authorizer are established above.
+	service, _ := sessioncontext.NewNativePinService(repo, func(ctx context.Context, access sessioncontext.Access) error {
+		if access.Principal != principal {
+			return sessioncontext.ErrForbidden
+		}
+		if err := s.RequireActiveAccount(ctx, actor); err != nil {
+			return err
+		}
+		return s.options.AuthorizeContent(ctx, actor, scope, access.Scope)
+	})
+	return service, principal, nil
+}

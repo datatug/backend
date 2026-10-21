@@ -1,6 +1,6 @@
 module github.com/datatug/backend
 
-go 1.27.2
+go 1.27.3
 
 require (
 	cloud.google.com/go/auth v0.24.1-0.20261001053825-dbc26066f70a
@@ -9,12 +9,13 @@ require (
 	firebase.google.com/go/v4 v4.22.0
 	github.com/crediterra/money v0.4.2
 	github.com/dal-go/dalgo v0.95.1
-	github.com/dal-go/dalgo2firestore v0.10.37
+	github.com/dal-go/dalgo2firestore v0.10.40
 	github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-core v0.60.1
+	github.com/datatug/datatug-core v0.66.1
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/openvaultdb/openvaultdb-go v0.25.8-0.20261019044937-64e07ec41c4b
+	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.6.1
 	github.com/sneat-co/paymentus/backend v0.56.6
 	github.com/sneat-co/sneat-core-modules v0.98.3
@@ -30,6 +31,7 @@ require (
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
+	modernc.org/sqlite v1.60.1
 )
 
 require (
@@ -131,5 +133,4 @@ require (
 	modernc.org/libc v1.77.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.60.1 // indirect
 )

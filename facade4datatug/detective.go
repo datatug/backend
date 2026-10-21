@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/backend/template4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
@@ -38,10 +38,11 @@ const detectiveRunPageSize = 50
 // HostedDetectiveAction is the cloud envelope around Core's shared action
 // contract. The actor is always supplied by verified HTTP identity, never here.
 type HostedDetectiveAction struct {
-	Storage     string `json:"storage"`
-	SpaceID     string `json:"spaceID"`
-	OperationID string `json:"operationId"`
-	IfMatch     int64  `json:"ifMatch,omitempty"`
+	Evidence    *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
+	Storage     string                                  `json:"storage"`
+	SpaceID     string                                  `json:"spaceID"`
+	OperationID string                                  `json:"operationId"`
+	IfMatch     int64                                   `json:"ifMatch,omitempty"`
 	detective.ActionRequest
 	aiConfirmation *aiRunConfirmation
 	sessionNative  *sessionNativeExecution
@@ -55,17 +56,21 @@ type HostedDetectiveResponse struct {
 }
 
 type DetectiveService struct {
-	project          *SharedProjectService
-	now              func() time.Time
-	newProposalID    func() (string, error)
-	execute          HostedDetectiveQueryExecutor
-	demoSpace        DemoPersonalSpaceProvisioner
-	demoAuthority    SharedProjectCreateAuthority
-	demoOwner        PersonalPlanOwnerPort
-	demoActivation   *detectivePersonalActivation
-	incidentStore    incidents.APIStore
-	incidentStoreID  string
-	paidEnvironments HostedProjectEnvironmentProvider
+	project                 *SharedProjectService
+	now                     func() time.Time
+	newProposalID           func() (string, error)
+	execute                 HostedDetectiveQueryExecutor
+	demoSpace               DemoPersonalSpaceProvisioner
+	demoAuthority           SharedProjectCreateAuthority
+	demoOwner               PersonalPlanOwnerPort
+	demoActivation          *detectivePersonalActivation
+	incidentStore           incidents.APIStore
+	incidentStoreID         string
+	paidEnvironments        HostedProjectEnvironmentProvider
+	builtinDemoEnvironments bool
+	componentCodec          *shippingComponentRecordCodec
+	shippingSQL             bool
+	shippingSessions        *HostedSessionDetectiveService
 }
 
 // The owning host supplies admitted logical environments and physical source
@@ -79,10 +84,13 @@ type HostedProjectSourceBinding struct {
 }
 
 type HostedProjectEnvironmentBinding struct {
-	SpaceID   string
-	ProjectID string
-	Name      string
-	Sources   []HostedProjectSourceBinding
+	// NativeSources is an explicit host declaration, not a client grant.
+	// Only the configured fixed shipping profile is supported.
+	NativeSources []string
+	SpaceID       string
+	ProjectID     string
+	Name          string
+	Sources       []HostedProjectSourceBinding
 }
 
 type HostedProjectEnvironmentProvider interface {
@@ -94,6 +102,19 @@ func (s *DetectiveService) ConfigurePaidEnvironments(provider HostedProjectEnvir
 		return ErrDetectiveUnavailable
 	}
 	s.paidEnvironments = provider
+	s.builtinDemoEnvironments = false
+	return nil
+}
+
+// ConfigureBuiltinDemoAndPaidEnvironments explicitly composes the actor-proven
+// immutable Demo catalogue with the host's paid environment provider. It must
+// be called during service construction. Provider failure never selects Demo;
+// only readDemoProjectAccess in the serving transaction can grant that route.
+func (s *DetectiveService) ConfigureBuiltinDemoAndPaidEnvironments(paid HostedProjectEnvironmentProvider) error {
+	if err := s.ConfigurePaidEnvironments(paid); err != nil {
+		return err
+	}
+	s.builtinDemoEnvironments = true
 	return nil
 }
 
@@ -129,7 +150,10 @@ type HostedDetectiveQueryExecutor interface {
 }
 
 type HostedSavedQueryExecution struct {
+	shippingEvidence                                            *models4datatug.ShippingEvidenceRequest
+	shippingManifest                                            *models4datatug.ShippingAppliedManifest
 	ActorID, SpaceID, ProjectID, QueryID, Revision, Environment string
+	SourcePin                                                   *models4datatug.ShippingSourcePin
 	QueryJSON                                                   []byte
 	Inputs                                                      map[string]apicontract.TypedValueOrSet
 }
@@ -191,8 +215,19 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 		return zero, err
 	}
 	access, found, err := s.project.readDemoProjectAccess(ctx, tx, actor, space, project, write)
-	if err != nil || found {
+	if err != nil {
 		return access, err
+	}
+	if found {
+		if s.builtinDemoEnvironments {
+			if !access.Demo || access.TemplateCommit != template4datatug.DemoProjectCommit {
+				return zero, ErrDetectiveUnauthorized
+			}
+			// This marker is private and is issued only after current actor,
+			// linkage and rights checks above, in this caller's transaction.
+			access.builtinDemoCatalogue = true
+		}
+		return access, nil
 	}
 	access, err = s.project.readSharedProjectQueryAccess(ctx, tx, actor, space, project, write)
 	if errors.Is(err, ErrSharedProjectUnauthorized) {
@@ -209,24 +244,26 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 			return zero, ErrDetectiveUnavailable
 		}
 		access.EnvironmentSources = make(map[string][]HostedProjectSourceBinding, len(bindings))
+		access.NativeSources = make(map[string][]string, len(bindings))
 		for _, binding := range bindings {
 			if binding.SpaceID != space || binding.ProjectID != project {
 				return zero, ErrDetectiveUnauthorized
 			}
-			if !detectiveID(binding.Name) || len(binding.Sources) == 0 || len(binding.Sources) > 100 {
+			if !detectiveID(binding.Name) || len(binding.Sources)+len(binding.NativeSources) == 0 || len(binding.Sources) > 100 || len(binding.NativeSources) > 1 {
 				return zero, ErrDetectiveUnavailable
 			}
 			if _, duplicated := access.EnvironmentSources[binding.Name]; duplicated {
 				return zero, ErrDetectiveUnavailable
 			}
-			seen := make(map[HostedProjectSourceBinding]bool, len(binding.Sources))
-			for _, source := range binding.Sources {
-				origin, parseErr := url.Parse(source.Origin)
-				if parseErr != nil || origin.Scheme != "https" || origin.Host == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || source.Database == "" || source.Collection == "" || seen[source] {
+			if err := validateHostedSourceBindings(binding.Sources); err != nil {
+				return zero, err
+			}
+			for _, id := range binding.NativeSources {
+				if id != models4datatug.ShippingSourceID {
 					return zero, ErrDetectiveUnavailable
 				}
-				seen[source] = true
 			}
+			access.NativeSources[binding.Name] = append([]string(nil), binding.NativeSources...)
 			access.Environments = append(access.Environments, binding.Name)
 			access.EnvironmentSources[binding.Name] = append([]HostedProjectSourceBinding(nil), binding.Sources...)
 		}
@@ -359,7 +396,7 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 		if !access.Demo {
 			serviceCurrent = s.project.verifyQueryProjectWriteService(txCtx, tx, access, s.now().UTC()) == nil
 		}
-		state.Capabilities = detective.Capabilities{CanRead: access.CanRun, CanWrite: access.CanSave && serviceCurrent, CanRun: access.CanRun && serviceCurrent && s.execute != nil && len(access.Environments) > 0, MaxRows: 1000, MaxFanout: 100}
+		state.Capabilities = detective.Capabilities{CanRead: access.CanRun, CanWrite: access.CanSave && serviceCurrent, CanRun: access.CanRun && serviceCurrent && (s.execute != nil || s.shippingSQL) && len(access.Environments) > 0, MaxRows: 1000, MaxFanout: 100}
 		for _, spec := range []struct {
 			collection string
 			decode     func([]byte) error

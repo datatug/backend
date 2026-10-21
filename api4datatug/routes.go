@@ -33,14 +33,18 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
-	Plan                 PlanRouteOptions
-	SharedProjects       SharedProjectRouteOptions
-	SharedProjectQueries SharedProjectQueryRouteOptions
-	Detective            DetectiveRouteOptions
-	QueryActivity        QueryActivityRouteOptions
-	GitHubAuthorization  GitHubAuthorizationRouteOptions
-	GitHubProjects       GitHubProjectRouteOptions
-	SessionContext       SessionContextRouteOptions
+	QuickSearch           QuickSearchRouteOptions
+	Shipping              ShippingRouteOptions
+	Plan                  PlanRouteOptions
+	SharedProjects        SharedProjectRouteOptions
+	SharedProjectAssets   SharedProjectAssetRouteOptions
+	SharedProjectMeanings SharedProjectMeaningRouteOptions
+	SharedProjectQueries  SharedProjectQueryRouteOptions
+	Detective             DetectiveRouteOptions
+	QueryActivity         QueryActivityRouteOptions
+	GitHubAuthorization   GitHubAuthorizationRouteOptions
+	GitHubProjects        GitHubProjectRouteOptions
+	SessionContext        SessionContextRouteOptions
 }
 
 // RegisterHttpRoutesWithOptions mounts the shared command as well as legacy
@@ -48,6 +52,17 @@ type RouteOptions struct {
 // effects. Binding this route requires independently reviewed host composition.
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
 	registerSessionContextRoutes(handle, options.SessionContext)
+	RegisterQuickSearchRoutes(handle, options.QuickSearch)
+	handle(http.MethodPost, "/v0/datatug/shipping/action", httpPostShippingAction(options.Shipping))
+	handle(http.MethodGet, "/v0/datatug/shipping/publication", httpGetShippingPublication(options.Shipping))
+	handle(http.MethodPost, "/v0/datatug/shipping/publication", httpPostShippingPublication(options.Shipping))
+	handle(http.MethodGet, "/v0/datatug/shipping/component", httpGetShippingComponent(options.Shipping))
+	handle(http.MethodPost, "/v0/datatug/shipping/component", httpPostShippingComponent(options.Shipping))
+	handle(http.MethodGet, "/v0/datatug/shipping/context-scope", httpGetShippingContextScope(options.Shipping))
+	handle(http.MethodPost, "/v0/datatug/shipping/evidence/open", httpPostShippingEvidenceOpen(options.Shipping))
+	handle(http.MethodGet, "/v0/datatug/shipping/check-run", httpGetShippingRetained(options.Shipping, true))
+	handle(http.MethodGet, "/v0/datatug/shipping/execution", httpGetShippingRetained(options.Shipping, false))
+	handle(http.MethodGet, "/v0/datatug/shipping/revision", httpGetShippingRevision(options.Shipping))
 	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects)
 	handle(http.MethodGet, "/v0/datatug/projects/create_project/status", httpGetGitHubProjectCreateStatus(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/github/projects/pending-setups", httpGetPendingGitHubProjectSetups(options.GitHubProjects))
@@ -56,16 +71,20 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodPost, "/v0/datatug/projects/create_shared_project", httpPostCreateSharedProject(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/ai_eligibility", httpGetSharedProjectAIEligibility(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/branches", httpGetGitHubProjectBranches(options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/meanings/catalog", httpGetProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
+	handle(http.MethodPost, "/v0/datatug/meanings/change", httpPostProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/capabilities", httpGetProjectCapabilities(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/projects/project_summary", httpGetProjectSummary(options.GitHubProjects, options.SharedProjectQueries))
-	handle(http.MethodGet, "/v0/datatug/boards/all_boards", httpGetGitHubAllBoards(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/boards/board", httpGetGitHubBoard(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/entities/all_entities", httpGetGitHubAllEntities(options.GitHubProjects))
-	handle(http.MethodGet, "/v0/datatug/entities/entity", httpGetGitHubEntity(options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/boards/all_boards", sharedAssetRead(options.SharedProjectAssets, "board", true, httpGetGitHubAllBoards(options.GitHubProjects)))
+	handle(http.MethodGet, "/v0/datatug/boards/board", sharedAssetRead(options.SharedProjectAssets, "board", false, httpGetGitHubBoard(options.GitHubProjects)))
+	handle(http.MethodGet, "/v0/datatug/entities/all_entities", sharedAssetRead(options.SharedProjectAssets, "entity", true, httpGetGitHubAllEntities(options.GitHubProjects)))
+	handle(http.MethodGet, "/v0/datatug/entities/entity", sharedAssetRead(options.SharedProjectAssets, "entity", false, httpGetGitHubEntity(options.GitHubProjects)))
 	handle(http.MethodGet, "/v0/datatug/environments/all_environments", httpGetGitHubAllEnvironments(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/connection_catalog", httpGetProjectConnectionCatalog(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/queries/all_queries", httpGetProjectAllQueries(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/queries/query_revision", httpGetProjectQueryRevision(options.GitHubProjects, options.SharedProjectQueries))
+	handle(http.MethodPost, "/v0/datatug/boards/save_board", httpPostSharedProjectAsset(options.SharedProjectAssets, "board"))
+	handle(http.MethodPost, "/v0/datatug/entities/save_entity", httpPostSharedProjectAsset(options.SharedProjectAssets, "entity"))
 	handle(http.MethodPost, "/v0/datatug/queries/save_query", httpPostSaveQuery(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodPost, "/v0/datatug/queries/run_query", httpPostHostedQueryRun(options.Detective))
 	handle(http.MethodGet, "/v0/datatug/detective/state", httpGetDetectiveState(options.Detective))
@@ -78,6 +97,9 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/detective/knowledge_proposals", httpGetDetectiveKnowledgeProposals(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/detective/knowledge_proposal_action", httpPostDetectiveKnowledgeAction(options.Detective))
 	handle(http.MethodGet, "/v0/datatug/detective/incidents", httpGetDetectiveIncidents(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/project_incidents", httpGetDetectiveProjectIncidents(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/incident", httpGetDetectiveProjectIncident(options.Detective))
+	handle(http.MethodGet, "/v0/datatug/detective/incident_events", httpGetDetectiveIncidentEvents(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/detective/incident_action", httpPostDetectiveIncidentAction(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/detective/demo_project", httpPostDetectiveDemoProject(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/github/authorization/start", httpPostStartGitHubAuthorization(options.GitHubAuthorization))

@@ -120,6 +120,11 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 	routes := map[string]http.HandlerFunc{}
 	RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, fakeIDs{}, RouteOptions{})
 	for _, path := range []string{
+		"POST /v0/datatug/shipping/action",
+		"GET /v0/datatug/shipping/revision",
+		"GET /v0/datatug/shipping/publication",
+		"GET /v0/datatug/shipping/component",
+		"POST /v0/datatug/shipping/component",
 		"GET /v0/datatug/boards/all_boards",
 		"GET /v0/datatug/boards/board",
 		"GET /v0/datatug/entities/all_entities",
@@ -130,7 +135,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 			t.Errorf("missing qualified asset read route %s", path)
 		}
 	}
-	if len(routes) != 55 {
+	if len(routes) != 77 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status", "GET /v0/datatug/github/projects/pending-setups"} {

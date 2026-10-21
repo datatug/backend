@@ -19,21 +19,32 @@ import (
 )
 
 type HostedIncidentAction struct {
-	Storage     string          `json:"storage"`
-	SpaceID     string          `json:"spaceID"`
-	Project     string          `json:"project"`
-	OperationID string          `json:"operationId"`
-	IfMatch     int64           `json:"ifMatch,omitempty"`
-	Type        string          `json:"type"` // create | link | start-case
-	CaseID      string          `json:"caseId,omitempty"`
-	IncidentRef string          `json:"incidentRef,omitempty"`
-	Environment string          `json:"environment"`
-	Title       string          `json:"title,omitempty"`
-	Description string          `json:"description,omitempty"`
-	Case        *detective.Case `json:"case,omitempty"`
+	Storage     string                          `json:"storage"`
+	SpaceID     string                          `json:"spaceID"`
+	Project     string                          `json:"project"`
+	OperationID string                          `json:"operationId"`
+	IfMatch     int64                           `json:"ifMatch,omitempty"`
+	ExpectedSeq *uint64                         `json:"expectedSeq,omitempty"`
+	Message     *HostedIncidentMessage          `json:"message,omitempty"`
+	Type        string                          `json:"type"` // create | link | start-case | append-message
+	CaseID      string                          `json:"caseId,omitempty"`
+	IncidentRef string                          `json:"incidentRef,omitempty"`
+	Environment string                          `json:"environment"`
+	Title       string                          `json:"title,omitempty"`
+	Description string                          `json:"description,omitempty"`
+	Context     map[string]detective.InputValue `json:"context,omitempty"`
+	Case        *detective.Case                 `json:"case,omitempty"`
+}
+
+type HostedIncidentMessage struct {
+	Body      string                  `json:"body"`
+	Assertion incidents.AssertionKind `json:"assertion,omitempty"`
+	Refs      []incidents.ArtifactRef `json:"refs,omitempty"`
 }
 
 type HostedIncidentResponse struct {
+	Event             *incidents.Event       `json:"event,omitempty"`
+	Replayed          bool                   `json:"replayed,omitempty"`
 	Incident          incidents.IncidentView `json:"incident"`
 	Case              *detective.Case        `json:"case,omitempty"`
 	Receipt           string                 `json:"receipt"`
@@ -44,6 +55,98 @@ type HostedIncidentResponse struct {
 type HostedIncidentLinks struct {
 	CaseID    string                   `json:"caseId"`
 	Incidents []incidents.IncidentView `json:"incidents"`
+}
+
+type HostedProjectIncidents struct {
+	Incidents []incidents.IncidentView `json:"incidents"`
+}
+
+type HostedProjectIncident struct {
+	Incident incidents.IncidentView `json:"incident"`
+}
+
+// ProjectIncidents lists only the current actor's authorized project and
+// environment. The provider rejects catalogs beyond its fixed 5,000-record
+// bound rather than returning a misleading partial list.
+func (s *DetectiveService) ProjectIncidents(ctx context.Context, actor, space, project, environment string) (HostedProjectIncidents, error) {
+	result := HostedProjectIncidents{Incidents: []incidents.IncidentView{}}
+	if s == nil || s.incidentStore == nil {
+		return result, ErrDetectiveUnavailable
+	}
+	if detectiveScope(actor, space, project) != nil || !detectiveID(environment) {
+		return result, ErrDetectiveInvalid
+	}
+	if err := s.authorizeIncidentRead(ctx, actor, space, project, environment); err != nil {
+		return result, err
+	}
+	scope := hostedIncidentProject(space, project, environment)
+	items, err := s.incidentStore.List(withHostedIncidentScope(ctx, actor, space, project, environment), incidents.CandidateListQuery{ProjectStoreID: scope.StoreID, ProjectID: scope.ProjectID, Environment: scope.Environment})
+	if err != nil {
+		return result, err
+	}
+	if len(items) > hostedIncidentListMaxIncidents {
+		return HostedProjectIncidents{}, ErrDetectiveCapacity
+	}
+	for _, item := range items {
+		if !incidentBelongsToProject(item, scope) || item.Ref.StoreID != hostedIncidentStoreID(s.incidentStoreID, space, project) {
+			return HostedProjectIncidents{}, ErrDetectiveUnauthorized
+		}
+		view, err := s.currentHostedIncidentView(ctx, actor, space, project, environment, item)
+		if err != nil {
+			return HostedProjectIncidents{}, err
+		}
+		result.Incidents = append(result.Incidents, view)
+	}
+	return result, nil
+}
+
+// ProjectIncident resolves one ref in the actor's current project scope.
+func (s *DetectiveService) ProjectIncident(ctx context.Context, actor, space, project, environment, incidentRef string) (HostedProjectIncident, error) {
+	var result HostedProjectIncident
+	if s == nil || s.incidentStore == nil {
+		return result, ErrDetectiveUnavailable
+	}
+	if detectiveScope(actor, space, project) != nil || !detectiveID(environment) {
+		return result, ErrDetectiveInvalid
+	}
+	if err := s.authorizeIncidentRead(ctx, actor, space, project, environment); err != nil {
+		return result, err
+	}
+	ref, err := incidents.ParseIncidentRef(incidentRef)
+	if err != nil || ref.StoreID != hostedIncidentStoreID(s.incidentStoreID, space, project) {
+		return result, ErrDetectiveUnauthorized
+	}
+	item, err := s.incidentStore.Projection(withHostedIncidentScope(ctx, actor, space, project, environment), ref, nil)
+	if err != nil {
+		return result, err
+	}
+	scope := hostedIncidentProject(space, project, environment)
+	if !incidentBelongsToProject(item, scope) {
+		return result, ErrDetectiveUnauthorized
+	}
+	result.Incident, err = s.currentHostedIncidentView(ctx, actor, space, project, environment, item)
+	if err != nil {
+		return HostedProjectIncident{}, err
+	}
+	return result, nil
+}
+
+func (s *DetectiveService) authorizeIncidentRead(ctx context.Context, actor, space, project, environment string) error {
+	return s.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		access, err := s.detectiveAccess(txCtx, tx, actor, space, project, false)
+		if err != nil {
+			if record.IsNotFound(err) {
+				return ErrDetectiveUnauthorized
+			}
+			return err
+		}
+		for _, allowed := range access.Environments {
+			if allowed == environment {
+				return nil
+			}
+		}
+		return ErrDetectiveUnauthorized
+	})
 }
 
 type hostedIncidentIntent struct {
@@ -75,16 +178,6 @@ func incidentBelongsToProject(item incidents.Incident, project incidents.Project
 		return false
 	}
 	return true
-}
-
-func hostedIncidentView(item incidents.Incident, project incidents.ProjectRef) incidents.IncidentView {
-	policy := incidents.ViewPolicy{Facts: make(map[investigation.FactKey]incidents.FactVisibility)}
-	for _, fact := range item.CanonicalContext.Facts {
-		if fact.Scope != nil && *fact.Scope == project {
-			policy.Facts[fact.Key()] = incidents.FactVisible
-		}
-	}
-	return incidents.ApplyIncidentView(item, policy)
 }
 
 // LinkedIncidents independently checks current project authorization, Case
@@ -119,7 +212,11 @@ func (s *DetectiveService) LinkedIncidents(ctx context.Context, actor, space, pr
 		for _, environment := range environments {
 			item, err := s.incidentStore.Projection(withHostedIncidentScope(ctx, actor, space, project, environment), ref, nil)
 			if err == nil && incidentBelongsToProject(item, hostedIncidentProject(space, project, environment)) {
-				result.Incidents = append(result.Incidents, hostedIncidentView(item, hostedIncidentProject(space, project, environment)))
+				view, viewErr := s.currentHostedIncidentView(ctx, actor, space, project, environment, item)
+				if viewErr != nil {
+					return result, viewErr
+				}
+				result.Incidents = append(result.Incidents, view)
 				matched = true
 				break
 			}
@@ -141,6 +238,9 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 	}
 	if request.Storage != models4datatug.FirestoreStoreID || detectiveScope(actor, request.SpaceID, request.Project) != nil || !detectiveID(request.OperationID) || request.Environment == "" || request.IfMatch < 0 || !incidentActionShape(request) {
 		return result, ErrDetectiveInvalid
+	}
+	if request.Type == "append-message" {
+		return s.appendIncidentMessage(ctx, actor, request)
 	}
 	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "incident:"+request.Type, request)
 	var existing bool
@@ -199,7 +299,10 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 	if !incidentBelongsToProject(item, scope) {
 		return result, ErrDetectiveUnauthorized
 	}
-	result.Incident = hostedIncidentView(item, scope)
+	result.Incident, err = s.currentHostedIncidentView(ctx, actor, request.SpaceID, request.Project, request.Environment, item)
+	if err != nil {
+		return result, err
+	}
 	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		// Transaction implementations may replay this callback after a
 		// concurrent write. A previous attempt's Case projection must never
@@ -217,6 +320,17 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 				return ErrDetectiveConflict
 			}
 			return nil
+		}
+		if request.Type == "create" && request.CaseID == "" {
+			at := s.now().UTC()
+			result.Receipt = request.OperationID
+			audit := detective.AuditEvent{ID: request.OperationID, At: at, Actor: actor, Action: "incident:create", Project: request.Project}
+			if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, audit); err != nil {
+				return err
+			}
+			encoded, _ := detectiveJSON(result)
+			*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "incident:create", RequestDigest: digest, Response: encoded, CreatedAt: at}
+			return tx.Insert(txCtx, rr)
 		}
 		caseID := request.CaseID
 		if request.Type == "start-case" {
@@ -332,15 +446,17 @@ func (s *DetectiveService) acceptIncidentCreate(ctx context.Context, actor strin
 			mutation = intent.Mutation
 			return nil
 		}
-		var c detective.Case
-		if err := readDetectiveTyped(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, request.CaseID, &c); err != nil {
-			return err
-		}
-		if c.Version != request.IfMatch {
-			return ErrDetectiveConflict
-		}
-		if len(c.IncidentRefs) >= 20 {
-			return ErrDetectiveCapacity
+		c := detective.Case{Context: request.Context}
+		if request.CaseID != "" {
+			if err := readDetectiveTyped(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, request.CaseID, &c); err != nil {
+				return err
+			}
+			if c.Version != request.IfMatch {
+				return ErrDetectiveConflict
+			}
+			if len(c.IncidentRefs) >= 20 {
+				return ErrDetectiveCapacity
+			}
 		}
 		facts, err := caseIncidentFacts(c, scope)
 		if err != nil {
@@ -364,13 +480,18 @@ func incidentActionShape(r HostedIncidentAction) bool {
 	if len(r.Description) > 4000 || len(r.Title) > 200 || strings.TrimSpace(r.Environment) != r.Environment {
 		return false
 	}
+	if r.Type != "append-message" && (r.Message != nil || r.ExpectedSeq != nil) {
+		return false
+	}
 	switch r.Type {
+	case "append-message":
+		return r.Message != nil && r.ExpectedSeq != nil && *r.ExpectedSeq > 0 && r.IfMatch == 0 && r.IncidentRef != "" && r.CaseID == "" && r.Case == nil && r.Context == nil && r.Title == "" && r.Description == "" && validIncidentMessage(*r.Message)
 	case "create":
-		return detectiveID(r.CaseID) && r.IncidentRef == "" && r.Case == nil && strings.TrimSpace(r.Title) != ""
+		return (r.CaseID == "" && r.IfMatch == 0 || detectiveID(r.CaseID) && r.Context == nil) && r.IncidentRef == "" && r.Case == nil && strings.TrimSpace(r.Title) != ""
 	case "link":
-		return detectiveID(r.CaseID) && r.IncidentRef != "" && r.Case == nil && r.Title == "" && r.Description == ""
+		return detectiveID(r.CaseID) && r.IncidentRef != "" && r.Case == nil && r.Context == nil && r.Title == "" && r.Description == ""
 	case "start-case":
-		return r.CaseID == "" && r.IncidentRef != "" && r.Case != nil && detectiveID(r.Case.ID) && len(r.Case.IncidentRefs) == 0 && r.Title == "" && r.Description == ""
+		return r.CaseID == "" && r.IncidentRef != "" && r.Case != nil && r.Context == nil && detectiveID(r.Case.ID) && len(r.Case.IncidentRefs) == 0 && r.Title == "" && r.Description == ""
 	default:
 		return false
 	}
