@@ -89,7 +89,7 @@ func DemoProjectFiles(folder string) (map[string][]byte, error) {
 	return decodeDemoProject(archive, manifestBytes, folder)
 }
 
-// CloneDemoProject rewrites only the source project's identity fields. The
+// CloneDemoProject assigns destination identity and saved-query creation metadata. The
 // manifest's other JSON members and all other template files survive.
 func CloneDemoProject(folder, projectID, title string, created time.Time) (map[string][]byte, error) {
 	if projectID == "" || len(projectID) > 256 || title == "" || len(title) > 400 || created.IsZero() {
@@ -120,6 +120,9 @@ func CloneDemoProject(folder, projectID, title string, created time.Time) (map[s
 		return nil, ErrInvalidTemplate
 	}
 	files[manifestPath] = append(encoded, '\n')
+	if err := StampClonedQueryCreation(files, created); err != nil {
+		return nil, err
+	}
 	return files, nil
 }
 

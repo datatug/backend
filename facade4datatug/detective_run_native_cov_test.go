@@ -332,7 +332,7 @@ func TestDetectiveRun_MoreEdgeBranches(t *testing.T) {
 	bigQueryDef := datatug.QueryDefWithFolderPath{
 		FolderPath: "detective",
 		QueryDef: datatug.QueryDef{
-			ID: "big-query", Title: "Big Query", Type: datatug.QueryTypeDTQL,
+			CreatedAt: "2026-10-01T00:00:00Z", ID: "big-query", Title: "Big Query", Type: datatug.QueryTypeDTQL,
 			Text: strings.Repeat("x", maxHostedQueryBytes+10),
 		},
 	}

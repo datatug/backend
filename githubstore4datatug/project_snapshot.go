@@ -11,6 +11,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/backend/template4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
 const (
@@ -175,6 +176,9 @@ func (s *ProjectSnapshot) AllQueries(ctx context.Context) (*QueryFolder, error) 
 		if err := json.Unmarshal(content, &item); err != nil || item == nil {
 			return nil, ErrInvalidProjectSnapshot
 		}
+		if err := validateQueryCreationFields(item); err != nil {
+			return nil, err
+		}
 		itemName := path.Base(name)
 		id := strings.TrimSuffix(strings.TrimSuffix(itemName, ".query.json"), ".sql.json")
 		if id == "" {
@@ -254,4 +258,12 @@ func (s *ProjectSnapshot) QueryFiles(ctx context.Context, folderPath, id string)
 		return map[string][]byte{def: metadata, bodyPath: body}, header.Type, nil
 	}
 	return nil, "", ErrProjectFileMissing
+}
+
+func validateQueryCreationFields(fields map[string]json.RawMessage) error {
+	var created string
+	if json.Unmarshal(fields["createdAt"], &created) != nil || (datatug.QueryDef{CreatedAt: created}).ValidateCreationMetadata() != nil {
+		return ErrInvalidProjectSnapshot
+	}
+	return nil
 }

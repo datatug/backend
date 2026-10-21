@@ -116,7 +116,7 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 		}
 		for field := range raw {
 			switch field {
-			case "id", "title", "type", "draft", "connectionId", "federation", "semanticModel":
+			case "id", "title", "type", "draft", "connectionId", "createdAt", "federation", "semanticModel":
 			default:
 				return nil, fmt.Errorf("%w: %s", ErrUnsupportedExistingQuery, field)
 			}

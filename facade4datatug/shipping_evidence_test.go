@@ -20,6 +20,7 @@ func shippingSaveTestQuery(t *testing.T, s *DetectiveService, a models4datatug.S
 	t.Helper()
 	err := s.project.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		r, item := models4datatug.NewSharedProjectQueryRecord(a.SpaceID, a.ProjectID, q.FolderPath, q.ID)
+		q.CreatedAt = s.now().UTC().Format(time.RFC3339Nano)
 		*item = models4datatug.SharedProjectQuery{Version: 1, SpaceID: a.SpaceID, ProjectID: a.ProjectID, FolderPath: q.FolderPath, QueryID: q.ID, Query: q, Revision: models4datatug.SharedProjectQueryRevision(q), UpdatedAt: s.now()}
 		if item.Validate() != nil {
 			t.Fatal("invalid query")

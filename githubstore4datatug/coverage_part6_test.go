@@ -209,7 +209,7 @@ func TestQueryRead_RemainingErrors(t *testing.T) {
 	oldOpen := openScratchRoot
 	defer func() { openScratchRoot = oldOpen }()
 
-	goodDef := []byte(`{"id":"good","title":"Good","type":"SQL"}`)
+	goodDef := []byte(`{"id":"good","title":"Good","type":"SQL","createdAt":"2026-10-01T00:00:00Z"}`)
 	oidGood := testGitBlobOID(goodDef)
 	fake.files[oidGood] = goodDef
 	snapGood := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{

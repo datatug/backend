@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/backend/template4datatug"
@@ -23,6 +24,9 @@ func newSnapshotFake(t *testing.T) *snapshotFake {
 	t.Helper()
 	files, err := template4datatug.DemoProjectFiles("demo-project-1")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := template4datatug.StampClonedQueryCreation(files, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	f := &snapshotFake{files: map[string][]byte{}}
@@ -201,7 +205,7 @@ func TestPinnedProjectSnapshotMarksRichAndLegacyQueriesReadOnly(t *testing.T) {
 func TestPinnedProjectSnapshotReturnsCoreRevisionForNarrowSavedQuery(t *testing.T) {
 	fake := newSnapshotFake(t)
 	for name, content := range map[string][]byte{
-		"demo-project-1/queries/saved.query.json": []byte(`{"id":"saved","title":"Saved","type":"DTQL"}`),
+		"demo-project-1/queries/saved.query.json": []byte(`{"id":"saved","title":"Saved","type":"DTQL","createdAt":"2026-10-01T00:00:00Z"}`),
 		"demo-project-1/queries/saved.query.dtql": []byte("SELECT CustomerId FROM chinook.Customer"),
 	} {
 		oid := testGitBlobOID(content)
@@ -260,11 +264,11 @@ func TestPinnedProjectSnapshotKeepsUnsupportedQueryMetadataReadOnly(t *testing.T
 	for _, tc := range []struct {
 		name, metadata string
 	}{
-		{"unknown top-level field", `{"id":"saved","title":"Saved","type":"DTQL","purpose":"legacy contract"}`},
-		{"unknown field alongside connection", `{"id":"saved","title":"Saved","type":"DTQL","connectionId":"chinook-sqlite","purpose":"legacy contract"}`},
-		{"invalid connection type", `{"id":"saved","title":"Saved","type":"DTQL","connectionId":123}`},
-		{"unknown nested federation field", `{"id":"saved","title":"Saved","type":"DTQL","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","expectedServerIdentity":"legacy"}}`},
-		{"identity differs from path", `{"id":"other","title":"Saved","type":"DTQL"}`},
+		{"unknown top-level field", `{"id":"saved","title":"Saved","type":"DTQL","purpose":"legacy contract","createdAt":"2026-10-01T00:00:00Z"}`},
+		{"unknown field alongside connection", `{"id":"saved","title":"Saved","type":"DTQL","connectionId":"chinook-sqlite","purpose":"legacy contract","createdAt":"2026-10-01T00:00:00Z"}`},
+		{"invalid connection type", `{"id":"saved","title":"Saved","type":"DTQL","connectionId":123,"createdAt":"2026-10-01T00:00:00Z"}`},
+		{"unknown nested federation field", `{"id":"saved","title":"Saved","type":"DTQL","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","expectedServerIdentity":"legacy"},"createdAt":"2026-10-01T00:00:00Z"}`},
+		{"identity differs from path", `{"id":"other","title":"Saved","type":"DTQL","createdAt":"2026-10-01T00:00:00Z"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := newSnapshotFake(t)
@@ -285,5 +289,79 @@ func TestPinnedProjectSnapshotKeepsUnsupportedQueryMetadataReadOnly(t *testing.T
 				t.Fatalf("unsupported definition lost on read: %+v %v", read, err)
 			}
 		})
+	}
+}
+
+func TestClonedTemplateQueriesHaveMandatoryCreationOnRawReadAndList(t *testing.T) {
+	at := time.Date(2026, 10, 21, 12, 34, 56, 0, time.UTC)
+	files, err := template4datatug.CloneDemoProject("demo-project-1", "new-project", "New project", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &snapshotFake{files: map[string][]byte{}}
+	for name, content := range files {
+		oid := testGitBlobOID(content)
+		fake.files[oid] = content
+		fake.tree = append(fake.tree, githubauth4datatug.GitHubTreeEntry{Path: name, Type: "blob", OID: oid, Mode: "100644", Size: int64(len(content))})
+	}
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := snapshot.AllQueries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	var check func(*QueryFolder)
+	check = func(folder *QueryFolder) {
+		for _, raw := range folder.Items {
+			var q struct {
+				CreatedAt string `json:"createdAt"`
+			}
+			if json.Unmarshal(raw, &q) != nil || q.CreatedAt != at.Format(time.RFC3339Nano) {
+				t.Fatalf("missing cloned query timestamp: %s", raw)
+			}
+			count++
+		}
+		for _, sub := range folder.Folders {
+			check(sub)
+		}
+	}
+	check(listed)
+	if count == 0 {
+		t.Fatal("no saved queries")
+	}
+	read, err := snapshot.ReadQueryRevision(context.Background(), "hosted", "chinook-customer-preview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var q struct {
+		CreatedAt string `json:"createdAt"`
+	}
+	if json.Unmarshal(read.Query, &q) != nil || q.CreatedAt != at.Format(time.RFC3339Nano) {
+		t.Fatal("raw read lost creation metadata")
+	}
+}
+
+func TestRawGitHubQueryReadAndListRejectMissingCreation(t *testing.T) {
+	fake := newSnapshotFake(t)
+	raw := []byte(`{"id":"missing-date","type":"SQL","title":"Missing date"}`)
+	oid := testGitBlobOID(raw)
+	fake.files[oid] = raw
+	fake.tree = append(fake.tree, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1/queries/missing-date.query.json", Type: "blob", OID: oid, Mode: "100644", Size: int64(len(raw))})
+	body := []byte("SELECT 1")
+	bodyOID := testGitBlobOID(body)
+	fake.files[bodyOID] = body
+	fake.tree = append(fake.tree, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1/queries/missing-date.query.sql", Type: "blob", OID: bodyOID, Mode: "100644", Size: int64(len(body))})
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = snapshot.AllQueries(context.Background()); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatalf("list accepted undated saved query: %v", err)
+	}
+	if _, err = snapshot.ReadQueryRevision(context.Background(), "~", "missing-date"); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatalf("read masked undated query as unsupported: %v", err)
 	}
 }

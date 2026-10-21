@@ -1255,7 +1255,14 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	_ = service.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: true, Environments: []string{"demo"}}
 		origNow := service.now
-		service.now = func() time.Time { return time.Time{} }
+		calls := 0
+		service.now = func() time.Time {
+			calls++
+			if calls == 3 {
+				return time.Time{}
+			}
+			return origNow()
+		}
 		zeroTimeCmd := detectiveai.Command{
 			Proposal: detectiveai.Proposal{Draft: detectiveai.Draft{Query: &detectiveai.QueryDraft{
 				ID: "folder/q-zero-time", Type: "DTQL", Title: "Zero Time", Text: sampleDTQL,
@@ -1273,7 +1280,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	// Add 2 queries with same ConnectionID and Table
 	_ = service.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		dup1 := datatug.QueryDefWithFolderPath{
-			ID: "invoice-list-dup1", FolderPath: "detective", Type: "DTQL", Title: "Dup 1",
+			CreatedAt: "2026-10-01T00:00:00Z", ID: "invoice-list-dup1", FolderPath: "detective", Type: "DTQL", Title: "Dup 1",
 			ConnectionID: "demo-invoices",
 			Federation:   &datatug.QueryFederation{Tables: []datatug.QueryFederationTable{{Database: "db", Name: "invoices"}}},
 		}
@@ -1282,7 +1289,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 		_ = tx.Insert(ctx, rDup1)
 
 		dup2 := datatug.QueryDefWithFolderPath{
-			ID: "invoice-list-dup2", FolderPath: "detective", Type: "DTQL", Title: "Dup 2",
+			CreatedAt: "2026-10-01T00:00:00Z", ID: "invoice-list-dup2", FolderPath: "detective", Type: "DTQL", Title: "Dup 2",
 			ConnectionID: "demo-invoices",
 			Federation:   &datatug.QueryFederation{Tables: []datatug.QueryFederationTable{{Database: "db", Name: "invoices"}}},
 		}
@@ -1309,7 +1316,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	// 9b. aiQueryTemplateInTx invalid query record in DB -> ErrDetectiveUnavailable (line 300)
 	if err := service.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		rBad, storedBad := models4datatug.NewSharedProjectQueryRecord(spaceID, projectID, "detective", "000-bad-rec")
-		q := datatug.QueryDefWithFolderPath{ID: "000-bad-rec", FolderPath: "detective", Type: "DTQL", Title: "title"}
+		q := datatug.QueryDefWithFolderPath{ID: "000-bad-rec", FolderPath: "detective", Type: "DTQL", Title: "title", CreatedAt: "2026-10-01T00:00:00Z"}
 		*storedBad = models4datatug.SharedProjectQuery{
 			Version: 1, SpaceID: "other-space", ProjectID: projectID, FolderPath: "detective",
 			QueryID: "000-bad-rec", Query: q, Revision: models4datatug.SharedProjectQueryRevision(q),
@@ -1336,7 +1343,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	if err := service.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		for i := 0; i < 201; i++ {
 			id := fmt.Sprintf("q-cap-%03d", i)
-			q := datatug.QueryDefWithFolderPath{ID: id, FolderPath: "detective", Type: "DTQL", Title: id}
+			q := datatug.QueryDefWithFolderPath{ID: id, FolderPath: "detective", Type: "DTQL", Title: id, CreatedAt: "2026-10-01T00:00:00Z"}
 			r, stored := models4datatug.NewSharedProjectQueryRecord(spaceID, projectID, "detective", id)
 			*stored = models4datatug.SharedProjectQuery{
 				Version: 1, SpaceID: spaceID, ProjectID: projectID, FolderPath: "detective",

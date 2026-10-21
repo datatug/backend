@@ -90,7 +90,7 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 		if err := tx.Get(txCtx, recordValue); err != nil {
 			return err
 		}
-		if stored.Validate() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID || stored.FolderPath != folderPath || stored.QueryID != queryID {
+		if stored.Validate() != nil || stored.Query.ValidateCreationMetadata() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID || stored.FolderPath != folderPath || stored.QueryID != queryID {
 			return ErrSharedProjectQueryUnavailable
 		}
 		queryJSON, _ := json.Marshal(stored.Query)
@@ -150,7 +150,7 @@ func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, act
 				return err
 			}
 			stored, ok := row.Data().(*models4datatug.SharedProjectQuery)
-			if !ok || stored.Validate() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID {
+			if !ok || stored.Validate() != nil || stored.Query.ValidateCreationMetadata() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID {
 				return ErrSharedProjectQueryUnavailable
 			}
 			rows = append(rows, stored.Query)
@@ -174,6 +174,7 @@ func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, act
 // actor/scope/payload-bound operation receipt commit atomically. The caller
 // supplies only the authenticated actor and the explicit Space/project scope.
 func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actorID, spaceID string, request dto.SaveQueryRequest) (*dto.SaveQueryResponse, error) {
+	request.Query.CreatedAt = "" // Ignore client supplied server metadata.
 	scope := SharedProjectQueryOperationScope{ActorID: actorID, StoreID: request.StoreID, SpaceID: spaceID, ProjectID: request.ProjectID, Kind: "query_save"}
 	if s == nil || !validSharedProjectQueryRequest(ctx, actorID, spaceID, request.ProjectID) || scope.Validate() != nil || request.Branch != "" || request.ExpectedBranchHead != "" || request.Validate() != nil || validSharedQueryLocation(request.Query.FolderPath, request.Query.ID) != nil || sharedProjectPortAbsent(s.db) {
 		return nil, ErrSharedProjectQueryInvalid
@@ -204,7 +205,7 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		}
 		queryRecord, query := models4datatug.NewSharedProjectQueryRecord(spaceID, request.ProjectID, request.Query.FolderPath, request.Query.ID)
 		if receiptRecord.Exists() {
-			if receipt.Validate() != nil || receipt.ActorID != actorID || receipt.SpaceID != spaceID || receipt.ProjectID != request.ProjectID || receipt.OperationID != request.OperationID || receipt.Kind != "query_save" || receipt.RequestDigest != digest || !reflect.DeepEqual(receipt.Result.Query, request.Query) {
+			if receipt.Validate() != nil || receipt.ActorID != actorID || receipt.SpaceID != spaceID || receipt.ProjectID != request.ProjectID || receipt.OperationID != request.OperationID || receipt.Kind != "query_save" || receipt.RequestDigest != digest || !sameQuerySaveContent(receipt.Result.Query, request.Query) {
 				return dto.ErrOperationConflict
 			}
 			result = receipt.Result
@@ -227,7 +228,13 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		if err := datatug.ValidateProjectMeaningReferences(request.Query.SemanticModel, meaningDocument, projectMeaningScope(spaceID, request.ProjectID)); err != nil {
 			return ErrSharedProjectQueryInvalid
 		}
-		revision := models4datatug.SharedProjectQueryRevision(request.Query)
+		persisted := request.Query
+		if queryExists {
+			persisted.CreatedAt = query.Query.CreatedAt
+		} else {
+			persisted.CreatedAt = observedAt.Format(time.RFC3339Nano)
+		}
+		revision := models4datatug.SharedProjectQueryRevision(persisted)
 		acceptedAt := s.now().UTC()
 		if acceptedAt.IsZero() {
 			return ErrSharedProjectQueryUnavailable
@@ -240,9 +247,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		*query = models4datatug.SharedProjectQuery{
 			Version: 1, SpaceID: spaceID, ProjectID: request.ProjectID,
 			FolderPath: request.Query.FolderPath, QueryID: request.Query.ID,
-			Query: request.Query, Revision: revision, UpdatedAt: s.now().UTC(),
+			Query: persisted, Revision: revision, UpdatedAt: s.now().UTC(),
 		}
-		result = dto.SaveQueryResponse{Query: request.Query, Revision: revision}
+		result = dto.SaveQueryResponse{Query: persisted, Revision: revision}
 		*receipt = models4datatug.SharedProjectQuerySaveReceipt{
 			Version: 1, ActorID: actorID, SpaceID: spaceID, ProjectID: request.ProjectID,
 			OperationID: request.OperationID, Kind: "query_save", RequestDigest: digest,
@@ -417,4 +424,10 @@ func (s SharedProjectQueryOperationScope) Validate() error {
 		return fmt.Errorf("invalid shared project query operation scope")
 	}
 	return nil
+}
+
+// sameQuerySaveContent excludes immutable server metadata from retry intent.
+func sameQuerySaveContent(a, b datatug.QueryDefWithFolderPath) bool {
+	a.CreatedAt, b.CreatedAt = "", ""
+	return reflect.DeepEqual(a, b)
 }
