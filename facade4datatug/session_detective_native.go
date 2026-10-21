@@ -60,13 +60,17 @@ type sessionNativeAuthorizationKey struct{}
 type sessionNativeAuthorization struct {
 	Actor     string
 	Namespace sessioncontext.NativeNamespace
+	Database  dal.DB
+	Reader    *nativeSessionAccountReadTransaction
 }
 
 // The native transaction has already read current project/Case authority. This
 // scoped marker lets Core's fence reader reuse that proof without attempting a
 // nested Firestore transaction. It is private, action-specific and never HTTP data.
-func (e *sessionNativeExecution) fenceContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, sessionNativeAuthorizationKey{}, sessionNativeAuthorization{e.principal.Actor, e.repo.NativeNamespace()})
+func (e *sessionNativeExecution) fenceContext(ctx context.Context, tx dal.ReadTransaction, db dal.DB) context.Context {
+	reader := &nativeSessionAccountReadTransaction{ReadTransaction: tx}
+	ctx = dal.NewContextWithTransaction(ctx, reader)
+	return context.WithValue(ctx, sessionNativeAuthorizationKey{}, sessionNativeAuthorization{Actor: e.principal.Actor, Namespace: e.repo.NativeNamespace(), Database: db, Reader: reader})
 }
 
 func (e *sessionNativeExecution) action() HostedDetectiveAction {
@@ -332,3 +336,26 @@ func (s *HostedSessionDetectiveService) resumeSessionFinalization(ctx context.Co
 func isSessionContentDenied(err error) bool {
 	return errors.Is(err, ErrDetectiveUnauthorized) || errors.Is(err, ErrSharedProjectUnauthorized) || errors.Is(err, sessioncontext.ErrForbidden) || errors.Is(err, sessioncontext.ErrReadOnly)
 }
+
+// NativeSessionAccountReader exposes only the exact reader installed by the
+// existing private native fence boundary. Ordinary/foreign ambient transactions
+// are not account authority, even if their database IDs happen to match.
+func NativeSessionAccountReader(ctx context.Context, actor string, db dal.DB) (dal.ReadTransaction, bool) {
+	authorization, ok := ctx.Value(sessionNativeAuthorizationKey{}).(sessionNativeAuthorization)
+	if !ok || actor == "" || authorization.Actor != actor || !sameNativePort(authorization.Database, db) {
+		return nil, false
+	}
+	reader, ok := dal.GetTransaction(ctx).(*nativeSessionAccountReadTransaction)
+	if !ok || reader == nil || authorization.Reader != reader {
+		return nil, false
+	}
+	return reader, true
+}
+func sameNativePort(left, right any) bool {
+	a, b := reflect.ValueOf(left), reflect.ValueOf(right)
+	return a.IsValid() && b.IsValid() && a.Comparable() && b.Comparable() && a.Interface() == b.Interface()
+}
+
+// Pointer identity supports drivers whose transaction values contain functions;
+// every read still delegates to the exact supplied native transaction.
+type nativeSessionAccountReadTransaction struct{ dal.ReadTransaction }

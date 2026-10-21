@@ -44,6 +44,8 @@ jobs:
     with:
       tag_prefix: v
       code_coverage: true
+      # Attribute actual host/API conformance calls across owning Go packages.
+      coverpkg: ./...
       min_test_coverage_percent: 100
       go_version: '1.27.3'
       # Existing Sneat Releaser App; private-module tokens request read-only
@@ -178,7 +180,7 @@ jobs:
         run: |
           firebase emulators:exec --only firestore --project demo-datatug-paid-create \
             --config facade4datatug/testdata/firestore-emulator.json \
-            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment)$' ./facade4datatug ./api4datatug"
+            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingNativeContextHTTPFirestoreAuthoringAndCapture)$' ./facade4datatug ./api4datatug"
 
       - name: Require zero uncovered statements in Google Cloud Logging storage adapters
         env:
