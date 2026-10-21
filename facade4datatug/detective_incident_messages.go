@@ -20,10 +20,18 @@ const hostedIncidentMessageMaxBytes = 4000
 const hostedIncidentMessageMaxRefs = 20
 const hostedIncidentHistoryPageMax = 100
 
+// HostedIncidentMessagePresentation is an advertisement, never write authority.
+type HostedIncidentMessagePresentation struct {
+	Status       string   `json:"status"`
+	Kind         string   `json:"kind,omitempty"`
+	CharacterIDs []string `json:"characterIds,omitempty"`
+}
+
 type HostedIncidentEvents struct {
-	Events       []incidents.Event `json:"events"`
-	NextAfterSeq uint64            `json:"nextAfterSeq"`
-	HasMore      bool              `json:"hasMore"`
+	Events              []incidents.Event                  `json:"events"`
+	NextAfterSeq        uint64                             `json:"nextAfterSeq"`
+	HasMore             bool                               `json:"hasMore"`
+	MessagePresentation *HostedIncidentMessagePresentation `json:"messagePresentation,omitempty"`
 }
 
 type hostedIncidentMessageIntent struct {
@@ -185,6 +193,29 @@ func (s *DetectiveService) authorizeIncidentPresentation(ctx context.Context, tx
 	return err
 }
 
+// incidentMessagePresentationInTx reuses the actual owning admission once per
+// history transaction. Canonical value checks do not read source data.
+func (s *DetectiveService) incidentMessagePresentationInTx(ctx context.Context, tx dal.ReadTransaction, actor, space, project, environment string, characters []string) *HostedIncidentMessagePresentation {
+	unavailable := &HostedIncidentMessagePresentation{Status: "unavailable"}
+	canonical := [...]string{"sarah", "maya", "daniel"}
+	if len(characters) != len(canonical) {
+		return unavailable
+	}
+	for i, id := range characters {
+		if id != canonical[i] || !validIncidentPresentation(&incidents.NotePresentation{Kind: "demo-character", CharacterID: id}) {
+			return unavailable
+		}
+	}
+	err := s.authorizeIncidentPresentation(ctx, tx, actor, space, project, environment, &incidents.NotePresentation{Kind: "demo-character", CharacterID: characters[0]})
+	if err != nil {
+		if errors.Is(err, ErrDetectiveUnauthorized) || record.IsNotFound(err) {
+			return &HostedIncidentMessagePresentation{Status: "not-eligible"}
+		}
+		return unavailable
+	}
+	return &HostedIncidentMessagePresentation{Status: "available", Kind: "demo-character", CharacterIDs: append([]string(nil), characters...)}
+}
+
 // authorizeIncidentRefs admits concrete resources, not merely plausible IDs.
 // Definitions and executions remain different kinds. Unsupported kinds fail
 // closed until their owning resource has an authenticated resolver.
@@ -337,6 +368,7 @@ func (s *DetectiveService) IncidentEvents(ctx context.Context, actor, space, pro
 				page.Events = append(page.Events, view)
 			}
 		}
+		page.MessagePresentation = s.incidentMessagePresentationInTx(ctx, tx, actor, space, project, environment, []string{"sarah", "maya", "daniel"})
 		return nil
 	})
 	if err != nil {
