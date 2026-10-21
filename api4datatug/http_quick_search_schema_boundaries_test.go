@@ -33,7 +33,7 @@ func TestQuickSearchRealChinookAndFrontendSchemaMetadata(t *testing.T) {
 		}
 	}
 	// IDbModelFull uses lowercase schemas/tables and capital Columns, as in the frontend pure projector.
-	model := []byte(`{"id":"chinook","title":"Chinook","schemas":[null,{"id":"main","tables":[null,{"name":"Customer","tags":["CRM"],"Columns":[null,{"name":"CustomerId","tags":["key"],"sql":"secret"}]}],"views":[{"name":"CustomerView","Columns":[{"name":"CustomerId"}]}]}]}`)
+	model := []byte(`{"id":"chinook","title":"Chinook","schemas":[{"id":"main","tables":[{"name":"Customer","tags":["CRM"],"Columns":[{"name":"CustomerId","tags":["key"],"sql":"secret"}]}],"views":[{"name":"CustomerView","Columns":[{"name":"CustomerId"}]}]}]}`)
 	for _, tc := range []struct {
 		table, column, kind string
 		tags                []string
@@ -88,7 +88,7 @@ func TestQuickSearchSchemaSourceLayoutsAndInvalidMetadata(t *testing.T) {
 		}
 	}
 	col := qs.SchemaDocument("model", "", "main", "Customers", "id", "view", nil)
-	if admitGitHubSchema(func(string) ([]byte, error) { return []byte(`{"columns":[null,{"name":"other"}]}`), nil }, col) == nil {
+	if admitGitHubSchema(func(string) ([]byte, error) { return []byte(`{"columns":[{"name":"other"}]}`), nil }, col) == nil {
 		t.Fatal("missing column admitted")
 	}
 	for _, tc := range []struct {
