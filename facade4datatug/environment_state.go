@@ -53,9 +53,9 @@ func resolveHostedEnvironmentScope(scope dto.EnvironmentScope) (dto.EnvironmentS
 	scope.AuthorityID = authority
 	return scope, nil
 }
-func readHostedEnvironments(ctx context.Context, tx dal.ReadTransaction, scope dto.EnvironmentScope) ([]dto.EnvironmentBrief, error) {
+func readHostedEnvironments(ctx context.Context, tx dal.ReadTransaction, scope dto.EnvironmentScope, order []string) ([]dto.EnvironmentBrief, error) {
 	root, _ := models4datatug.NewSharedProjectRecord(*scope.SpaceID, scope.ProjectID)
-	store, err := dalgostore.NewProjectItemsStore(tx, scope.ProjectID, root.Key())
+	store, err := dalgostore.NewProjectItemsStore(tx, scope.ProjectID, root.Key(), dalgostore.WithEnvironmentOrder(order))
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +132,7 @@ func (s *SharedProjectService) ReadEnvironmentState(ctx context.Context, actor s
 		if err = tx.Get(ctx, root); err != nil {
 			return err
 		}
-		envs, err := readHostedEnvironments(ctx, tx, scope)
+		envs, err := readHostedEnvironments(ctx, tx, scope, metadata.EnvironmentOrder)
 		if err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 		if err = tx.Get(ctx, root); err != nil {
 			return err
 		}
-		envs, err := readHostedEnvironments(ctx, tx, scope)
+		envs, err := readHostedEnvironments(ctx, tx, scope, metadata.EnvironmentOrder)
 		if err != nil {
 			return err
 		}
@@ -295,7 +295,7 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 			return err
 		}
 		if create != nil {
-			store, storeErr := dalgostore.NewProjectItemsStore(tx, scope.ProjectID, root.Key())
+			store, storeErr := dalgostore.NewProjectItemsStore(tx, scope.ProjectID, root.Key(), dalgostore.WithEnvironmentOrder(metadata.EnvironmentOrder))
 			if storeErr != nil {
 				return storeErr
 			}

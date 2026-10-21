@@ -3,6 +3,7 @@ package models4datatug
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"github.com/dal-go/record"
 	"github.com/datatug/datatug-core/pkg/dto"
 )
@@ -28,10 +29,12 @@ type EnvironmentOperation struct {
 }
 
 func NewEnvironmentOperationRecord(actorID, operationID string) (record.Record, *EnvironmentOperation) {
-	digest := sha256.Sum256([]byte(operationID))
-	user := record.NewKeyWithID("users", actorID)
-	ext := record.NewKeyWithParentAndID(user, "ext", "datatug")
-	key := record.NewKeyWithParentAndID(ext, "environmentOperations", hex.EncodeToString(digest[:]))
+	// Reuse the existing server-private evidence root, denied by the owning
+	// Firestore rules even with forged membership fields. A versioned hash
+	// domain separates these records from query saves.
+	data, _ := json.Marshal([3]string{"environment-operation/1", actorID, operationID})
+	digest := sha256.Sum256(data)
+	key := record.NewKeyWithID("datatugGithubQueryOperations", hex.EncodeToString(digest[:]))
 	value := new(EnvironmentOperation)
 	return record.NewRecordWithData(key, value), value
 }

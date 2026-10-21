@@ -3,6 +3,7 @@ package githubstore4datatug
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
@@ -148,5 +149,53 @@ func TestEnvironmentProviderProofResumesBeyond64Commits(t *testing.T) {
 	}
 	if found != commit || cursor != "" || base.createCount != 1 {
 		t.Fatalf("resumed proof %s %s effects %d", found, cursor, base.createCount)
+	}
+}
+
+func TestEnvironmentProviderCreateMembershipCapacity(t *testing.T) {
+	for _, count := range []int{99, 100} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			ctx := context.Background()
+			fake := &queryFake{snapshotFake: newSnapshotFake(t)}
+			// Replace fixture membership with exactly the boundary under test.
+			tree := fake.tree[:0]
+			for _, e := range fake.tree {
+				if !strings.Contains(e.Path, "/environments/") {
+					tree = append(tree, e)
+				}
+			}
+			fake.tree = tree
+			for i := 0; i < count; i++ {
+				id := fmt.Sprintf("env-%03d", i)
+				b := []byte(fmt.Sprintf(`{"id":%q,"title":%q}`, id, id))
+				oid := testGitBlobOID(b)
+				fake.files[oid] = b
+				fake.tree = append(fake.tree, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1/environments/" + id + "/" + id + ".env.json", Type: "blob", OID: oid, Mode: "100644", Size: int64(len(b))})
+			}
+			repo := &queryRepository{client: fake}
+			scope := environmentRepoScope()
+			state, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := dto.EnvironmentOperationResult{OperationID: state.ScopeBinding + ".11111111-1111-4111-8111-111111111111", Kind: "create-environment", EnvironmentID: "new-env"}
+			plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, result.Kind, "New environment", nil, result)
+			if count == 100 {
+				if !errors.Is(err, facade4datatug.ErrEnvironmentInvalid) || plan != nil || fake.createCount != 0 {
+					t.Fatalf("capacity accepted: plan=%v err=%v commits=%d", plan, err, fake.createCount)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = repo.CreateEnvironmentCommit(ctx, "work", createCommittedHead, facade4datatug.EnvironmentMarkerID(result.OperationID), plan); err != nil {
+					t.Fatal(err)
+				}
+				after, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
+				if err != nil || len(after.Environments) != 100 || fake.createCount != 1 {
+					t.Fatalf("boundary after=%+v err=%v", after, err)
+				}
+			}
+		})
 	}
 }

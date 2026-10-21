@@ -79,6 +79,9 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 	var path string
 	var content []byte
 	if kind == "create-environment" {
+		if len(state.Environments) >= 100 {
+			return nil, nil, facade4datatug.ErrEnvironmentInvalid
+		}
 		path = "environments/" + result.EnvironmentID + "/" + result.EnvironmentID + ".env.json"
 		if _, exists := snapshot.files[path]; exists {
 			return nil, nil, facade4datatug.ErrEnvironmentConflict

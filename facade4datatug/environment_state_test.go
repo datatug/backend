@@ -34,6 +34,24 @@ func TestEnvironmentHostedCreateOrderReplayAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	assertMetadata := func(generation int64, count int) {
+		t.Helper()
+		err := db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+			r, m := models4datatug.NewSharedEnvironmentMetadataRecord(created.SpaceID, created.ProjectID)
+			if err := tx.Get(ctx, r); err != nil {
+				return err
+			}
+			if m.EnvironmentGeneration != generation || len(m.EnvironmentIndex) != count {
+				t.Fatalf("root metadata generation=%d index=%+v", m.EnvironmentGeneration, m.EnvironmentIndex)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertMetadata(1, 1)
 	if first.EnvironmentID != "prod" || first.Status != "committed" {
 		t.Fatalf("create %+v", first)
 	}
@@ -41,6 +59,7 @@ func TestEnvironmentHostedCreateOrderReplayAndScope(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(first, replay) {
 		t.Fatalf("replay %+v %v", replay, err)
 	}
+	assertMetadata(1, 1) // Replay must not create another watch event.
 	stale := firstRequest
 	stale.OperationID = state.ScopeBinding + ".22222222-2222-4222-8222-222222222222"
 	stale.Name = "DEV"
@@ -72,6 +91,7 @@ func TestEnvironmentHostedCreateOrderReplayAndScope(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(state.Order, save.EnvironmentOrder) {
 		t.Fatalf("saved %+v %v", state, err)
 	}
+	assertMetadata(3, 2) // Two membership commits and one order commit.
 	changed := save
 	changed.EnvironmentOrder = []string{"dev", "prod"}
 	if _, err = service.SaveEnvironmentOrder(ctx, "actor", changed); !errors.Is(err, ErrEnvironmentOperationConflict) {

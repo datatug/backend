@@ -54,7 +54,7 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 			return err
 		}
 		scope := dto.EnvironmentScope{StoreID: models4datatug.FirestoreStoreID, ProjectID: projectID, SpaceID: &spaceID}
-		environments, err := readHostedEnvironments(txCtx, tx, scope)
+		environments, err := readHostedEnvironments(txCtx, tx, scope, metadata.EnvironmentOrder)
 		if err != nil {
 			return err
 		}
