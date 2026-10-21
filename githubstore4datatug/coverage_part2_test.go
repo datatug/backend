@@ -355,7 +355,7 @@ func TestQueryRead_Remaining(t *testing.T) {
 	}
 
 	// ReadQueryRevision with mkdirTemp error
-	goodDef := []byte(`{"id":"good","title":"Good","type":"SQL"}`)
+	goodDef := []byte(`{"id":"good","title":"Good","type":"SQL","createdAt":"2026-10-21T12:00:00Z"}`)
 	oidGood := testGitBlobOID(goodDef)
 	fake.files[oidGood] = goodDef
 	snapGood := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{

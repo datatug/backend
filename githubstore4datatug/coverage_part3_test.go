@@ -50,7 +50,7 @@ func TestQueryRead_And_Codec_MkdirFailures(t *testing.T) {
 	sqlBody := []byte("SELECT 1")
 	oidBody := testGitBlobOID(sqlBody)
 	fake.files[oidBody] = sqlBody
-	goodDef := []byte(`{"id":"good","title":"Good","type":"SQL"}`)
+	goodDef := []byte(`{"id":"good","title":"Good","type":"SQL","createdAt":"2026-10-21T12:00:00Z"}`)
 	oidGood := testGitBlobOID(goodDef)
 	fake.files[oidGood] = goodDef
 	snapGood := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{

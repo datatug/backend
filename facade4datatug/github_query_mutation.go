@@ -14,6 +14,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -22,6 +23,7 @@ import (
 var ErrGitHubQueryInvalid = errors.New("invalid GitHub query mutation")
 var ErrGitHubQueryConflict = errors.New("GitHub query mutation conflict")
 var ErrGitHubQueryOutcomeUncertain = errors.New("GitHub query mutation outcome uncertain")
+var errGitHubQueryCreationClockChanged = errors.New("GitHub query creation clock changed during intent admission")
 
 type GitHubQueryFileChange struct {
 	Path    string
@@ -52,6 +54,10 @@ type GitHubQueryRepository interface {
 // is one CAS operation containing the metadata/body pair. A durable intent
 // precedes that commit; retries prove the original commit before finalizing.
 func (s *SharedProjectService) SaveGitHubQuery(ctx context.Context, actorID string, repositoryID int64, owner, name, folder string, request dto.SaveQueryRequest, repo GitHubQueryRepository) (*dto.SaveQueryResponse, error) {
+	return s.saveGitHubQuery(ctx, actorID, repositoryID, owner, name, folder, request, repo, true)
+}
+
+func (s *SharedProjectService) saveGitHubQuery(ctx context.Context, actorID string, repositoryID int64, owner, name, folder string, request dto.SaveQueryRequest, repo GitHubQueryRepository, reprepareClock bool) (*dto.SaveQueryResponse, error) {
 	if s == nil || (s.paid == nil && s.business == nil) || s.now == nil || sharedProjectPortAbsent(repo) || actorID == "" || request.Validate() != nil || request.StoreID != models4datatug.GithubStoreID || request.ProjectID != models4datatug.NewGithubProjectID(owner, name, folder) || !gitHubCommitOID.MatchString(request.ExpectedBranchHead) || request.Branch == "" {
 		return nil, ErrGitHubQueryInvalid
 	}
@@ -64,16 +70,32 @@ func (s *SharedProjectService) SaveGitHubQuery(ctx context.Context, actorID stri
 		return nil, err
 	}
 	digest, _ := request.PayloadDigest()
+	queryPath := request.Query.ID
+	if request.Query.FolderPath != "~" {
+		queryPath = request.Query.FolderPath + "/" + queryPath
+	}
+	creationAt := s.now().UTC()
+	priorRecord, prior := models4datatug.NewGitHubQueryOperationRecord(actorID, request.OperationID)
+	if readErr := s.db.Get(ctx, priorRecord); readErr != nil && !record.IsNotFound(readErr) {
+		return nil, readErr
+	} else if priorRecord.Exists() {
+		if prior.Validate() != nil || prior.ActorID != actorID || prior.OperationID != request.OperationID || prior.RequestDigest != digest || prior.RepositoryID != repositoryID || prior.Folder != folder || prior.Branch != request.Branch || prior.ExpectedHead != request.ExpectedBranchHead || prior.QueryPath != queryPath || prior.Result.Query.ValidateCreationMetadata() != nil {
+			return nil, ErrGitHubQueryConflict
+		}
+		// The immutable server result owns this date. Client Query.CreatedAt is never a clock.
+		creationAt, _ = time.Parse(time.RFC3339Nano, prior.Result.Query.CreatedAt)
+	}
+	if creationAt.IsZero() {
+		return nil, ErrSharedProjectUnavailable
+	}
+	ctx = datatug.WithQueryCreationTime(ctx, creationAt)
+
 	plan, err := repo.PrepareQuerySave(ctx, folder, access.SharedProjectID, request.Branch, request)
 	if err != nil {
 		return nil, err
 	}
-	if plan == nil || len(plan.Changes) == 0 || plan.Response.Revision == "" {
+	if plan == nil || len(plan.Changes) == 0 || plan.Response.Revision == "" || plan.Response.Query.ValidateCreationMetadata() != nil {
 		return nil, ErrGitHubQueryInvalid
-	}
-	queryPath := request.Query.ID
-	if request.Query.FolderPath != "~" {
-		queryPath = request.Query.FolderPath + "/" + queryPath
 	}
 	var committedHead string
 	intentResult := plan.Response
@@ -111,7 +133,13 @@ func (s *SharedProjectService) SaveGitHubQuery(ctx context.Context, actorID stri
 			return err
 		}
 		if opRecord.Exists() {
-			if op.Validate() != nil || op.ActorID != actorID || op.OperationID != request.OperationID || op.RequestDigest != digest || op.RepositoryID != repositoryID || op.Folder != folder || op.Branch != request.Branch || op.ExpectedHead != request.ExpectedBranchHead || op.QueryPath != queryPath || op.Result.Revision != plan.Response.Revision || op.Version == 2 && (op.SpaceID != access.SpaceID || op.ProjectID != access.SharedProjectID || op.BodyChanged != plan.BodyChanged) {
+			if op.Validate() != nil || op.ActorID != actorID || op.OperationID != request.OperationID || op.RequestDigest != digest || op.RepositoryID != repositoryID || op.Folder != folder || op.Branch != request.Branch || op.ExpectedHead != request.ExpectedBranchHead || op.QueryPath != queryPath || op.Result.Query.ValidateCreationMetadata() != nil || op.Version == 2 && (op.SpaceID != access.SpaceID || op.ProjectID != access.SharedProjectID || op.BodyChanged != plan.BodyChanged) {
+				return ErrGitHubQueryConflict
+			}
+			if op.Result.Query.CreatedAt != plan.Response.Query.CreatedAt {
+				return errGitHubQueryCreationClockChanged
+			}
+			if op.Result.Revision != plan.Response.Revision {
 				return ErrGitHubQueryConflict
 			}
 			if op.Version == 2 && op.BodyChanged {
@@ -151,6 +179,14 @@ func (s *SharedProjectService) SaveGitHubQuery(ctx context.Context, actorID stri
 		*candidate = models4datatug.QueryEditCandidate{Version: 1, SourceID: models4datatug.GitHubQueryEditSourceID, EventID: models4datatug.NewQueryEditCandidateID(actorID, request.OperationID), ActorID: actorID, OperationID: request.OperationID, SpaceID: access.SpaceID, ProjectID: access.SharedProjectID, RepositoryID: repositoryID, Folder: folder, ExpectedHead: request.ExpectedBranchHead, QueryPath: queryPath, BodyChanged: true, Classification: models4datatug.QueryEditUnclassified, AcceptedAtUTC: acceptedAt}
 		return tx.Insert(txCtx, candidateRecord)
 	})
+	if errors.Is(err, errGitHubQueryCreationClockChanged) {
+		// A simultaneous first request won the durable intent. Reprepare once,
+		// outside the transaction, using its frozen server date and current rights.
+		if reprepareClock {
+			return s.saveGitHubQuery(ctx, actorID, repositoryID, owner, name, folder, request, repo, false)
+		}
+		return nil, ErrGitHubQueryConflict
+	}
 	if err != nil {
 		return nil, err
 	}

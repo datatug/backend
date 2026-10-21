@@ -61,7 +61,7 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	}
 	for key := range fields {
 		switch key {
-		case "folderPath", "id", "title", "type", "text", "draft", "federation", "connectionId":
+		case "folderPath", "id", "title", "type", "text", "draft", "federation", "connectionId", "createdAt":
 		default:
 			return result, nil
 		}
@@ -72,6 +72,10 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	if err := decoder.Decode(&query); err != nil {
 		return result, nil
 	}
+	if query.ValidateCreationMetadata() != nil {
+		return result, nil
+	}
+
 	tmp, err := mkdirTemp("", "datatug-query-read-")
 	if err != nil {
 		return nil, err

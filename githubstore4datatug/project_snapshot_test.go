@@ -201,7 +201,7 @@ func TestPinnedProjectSnapshotMarksRichAndLegacyQueriesReadOnly(t *testing.T) {
 func TestPinnedProjectSnapshotReturnsCoreRevisionForNarrowSavedQuery(t *testing.T) {
 	fake := newSnapshotFake(t)
 	for name, content := range map[string][]byte{
-		"demo-project-1/queries/saved.query.json": []byte(`{"id":"saved","title":"Saved","type":"DTQL"}`),
+		"demo-project-1/queries/saved.query.json": []byte(`{"id":"saved","title":"Saved","type":"DTQL","createdAt":"2026-10-21T12:00:00Z"}`),
 		"demo-project-1/queries/saved.query.dtql": []byte("SELECT CustomerId FROM chinook.Customer"),
 	} {
 		oid := testGitBlobOID(content)

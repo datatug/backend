@@ -116,7 +116,7 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 		}
 		for field := range raw {
 			switch field {
-			case "id", "title", "type", "draft", "connectionId", "federation", "semanticModel":
+			case "id", "title", "type", "draft", "connectionId", "federation", "semanticModel", "createdAt":
 			default:
 				return nil, fmt.Errorf("%w: %s", ErrUnsupportedExistingQuery, field)
 			}
@@ -125,6 +125,9 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 		decoder.DisallowUnknownFields()
 		var existing datatug.QueryDef
 		if err := decoder.Decode(&existing); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrUnsupportedExistingQuery, err)
+		}
+		if err := existing.ValidateCreationMetadata(); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrUnsupportedExistingQuery, err)
 		}
 		previousType = existing.Type

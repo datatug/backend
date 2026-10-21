@@ -61,7 +61,7 @@ func (db *queryFinalizeFaultDB) RunReadwriteTransaction(ctx context.Context, f d
 }
 
 func (r *fakeGitHubQueryRepo) Scope() GitHubCreateRepositoryScope { return r.scope }
-func (r *fakeGitHubQueryRepo) PrepareQuerySave(_ context.Context, folder, projectID, branch string, request dto.SaveQueryRequest) (*GitHubQuerySavePlan, error) {
+func (r *fakeGitHubQueryRepo) PrepareQuerySave(ctx context.Context, folder, projectID, branch string, request dto.SaveQueryRequest) (*GitHubQuerySavePlan, error) {
 	if r.prepareError != nil {
 		return nil, r.prepareError
 	}
@@ -79,7 +79,9 @@ func (r *fakeGitHubQueryRepo) PrepareQuerySave(_ context.Context, folder, projec
 	if !r.metadataOnly {
 		changes = append(changes, GitHubQueryFileChange{Path: "datatug/queries/customers.query.dtql", Content: []byte(request.Query.Text)})
 	}
-	return &GitHubQuerySavePlan{Changes: changes, Response: dto.SaveQueryResponse{Query: request.Query, Revision: "query-revision"}, BodyChanged: !r.metadataOnly}, nil
+	query := request.Query
+	query.CreatedAt = datatug.QueryCreationTime(ctx).UTC().Format(time.RFC3339Nano)
+	return &GitHubQuerySavePlan{Changes: changes, Response: dto.SaveQueryResponse{Query: query, Revision: "query-revision"}, BodyChanged: !r.metadataOnly}, nil
 }
 func (r *fakeGitHubQueryRepo) CurrentHead(_ context.Context, _ string) (string, error) {
 	r.currentHeadCalls++
