@@ -143,7 +143,7 @@ func TestProjectSnapshot_Remaining(t *testing.T) {
 	}
 
 	// AllQueries with empty id: filename queries/.query.json
-	emptyID := []byte(`{"title":"Empty"}`)
+	emptyID := []byte(`{"title":"Empty","createdAt":"2026-10-01T00:00:00Z"}`)
 	oidEmpty := testGitBlobOID(emptyID)
 	fake.files[oidEmpty] = emptyID
 	snapEmpty := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
@@ -154,7 +154,7 @@ func TestProjectSnapshot_Remaining(t *testing.T) {
 	}
 
 	// AllQueries with nested folder and .sql.json without type
-	sqlDef := []byte(`{"title":"SQL Query"}`)
+	sqlDef := []byte(`{"title":"SQL Query","createdAt":"2026-10-01T00:00:00Z"}`)
 	oidSQL := testGitBlobOID(sqlDef)
 	fake.files[oidSQL] = sqlDef
 	snapNested := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
@@ -182,7 +182,7 @@ func TestProjectSnapshot_Remaining(t *testing.T) {
 	}
 
 	// QueryFiles with unsupported type
-	badTypeDef := []byte(`{"type":"PYTHON"}`)
+	badTypeDef := []byte(`{"type":"PYTHON","createdAt":"2026-10-01T00:00:00Z"}`)
 	oidBadType := testGitBlobOID(badTypeDef)
 	fake.files[oidBadType] = badTypeDef
 	snapBadType := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
@@ -233,7 +233,7 @@ func TestQueryCodec_Remaining(t *testing.T) {
 
 	// Existing query with unsupported field
 	snapUnsupportedField := map[string][]byte{
-		"queries/q1.query.json": []byte(`{"id":"q1","title":"Q1","type":"SQL","unknownField":"val"}`),
+		"queries/q1.query.json": []byte(`{"id":"q1","title":"Q1","type":"SQL","unknownField":"val","createdAt":"2026-10-01T00:00:00Z"}`),
 	}
 	if _, err := PreviewQueryMutation(ctx, req, snapUnsupportedField); !errors.Is(err, ErrUnsupportedExistingQuery) {
 		t.Errorf("expected ErrUnsupportedExistingQuery, got %v", err)
@@ -249,7 +249,7 @@ func TestQueryCodec_Remaining(t *testing.T) {
 
 	// Existing query with trailing data (multi-doc)
 	snapMultiDoc := map[string][]byte{
-		"queries/q1.query.json": []byte(`{"id":"q1","title":"Q1","type":"SQL"}{"second":1}`),
+		"queries/q1.query.json": []byte(`{"id":"q1","title":"Q1","type":"SQL"}{"second":1,"createdAt":"2026-10-01T00:00:00Z"}`),
 	}
 	if _, err := PreviewQueryMutation(ctx, req, snapMultiDoc); !errors.Is(err, ErrUnsupportedExistingQuery) {
 		t.Errorf("expected ErrUnsupportedExistingQuery for multi-doc JSON, got %v", err)
@@ -313,7 +313,7 @@ func TestQueryRead_Remaining(t *testing.T) {
 	}
 
 	// ReadQueryRevision with declared ID mismatch
-	diffID := []byte(`{"id":"other","title":"Other","type":"SQL"}`)
+	diffID := []byte(`{"id":"other","title":"Other","type":"SQL","createdAt":"2026-10-01T00:00:00Z"}`)
 	oidDiff := testGitBlobOID(diffID)
 	fake.files[oidDiff] = diffID
 	sqlBody := []byte("SELECT 1")
@@ -329,7 +329,7 @@ func TestQueryRead_Remaining(t *testing.T) {
 	}
 
 	// ReadQueryRevision with HTTP query type -> SaveSupported: false
-	httpDef := []byte(`{"id":"http1","title":"HTTP","type":"HTTP"}`)
+	httpDef := []byte(`{"id":"http1","title":"HTTP","type":"HTTP","createdAt":"2026-10-01T00:00:00Z"}`)
 	oidHTTP := testGitBlobOID(httpDef)
 	fake.files[oidHTTP] = httpDef
 	snapHTTP := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
@@ -342,7 +342,7 @@ func TestQueryRead_Remaining(t *testing.T) {
 	}
 
 	// ReadQueryRevision with unknown fields -> SaveSupported: false
-	unknownDef := []byte(`{"id":"unk","title":"Unk","type":"SQL","customExtra":true}`)
+	unknownDef := []byte(`{"id":"unk","title":"Unk","type":"SQL","customExtra":true,"createdAt":"2026-10-01T00:00:00Z"}`)
 	oidUnk := testGitBlobOID(unknownDef)
 	fake.files[oidUnk] = unknownDef
 	snapUnk := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
@@ -355,7 +355,7 @@ func TestQueryRead_Remaining(t *testing.T) {
 	}
 
 	// ReadQueryRevision with mkdirTemp error
-	goodDef := []byte(`{"id":"good","title":"Good","type":"SQL"}`)
+	goodDef := []byte(`{"id":"good","title":"Good","type":"SQL","createdAt":"2026-10-01T00:00:00Z"}`)
 	oidGood := testGitBlobOID(goodDef)
 	fake.files[oidGood] = goodDef
 	snapGood := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{

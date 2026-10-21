@@ -33,7 +33,7 @@ type SharedProjectQuery struct {
 
 func (q SharedProjectQuery) Validate() error {
 	if q.Version != 1 || ValidateSharedProjectIdentifier(q.SpaceID) != nil || ValidateSharedProjectIdentifier(q.ProjectID) != nil ||
-		q.Query.Validate() != nil || q.Query.ID != q.QueryID || q.Query.FolderPath != q.FolderPath ||
+		q.Query.Validate() != nil || q.Query.ValidateCreationMetadata() != nil || q.Query.ID != q.QueryID || q.Query.FolderPath != q.FolderPath ||
 		q.Revision != SharedProjectQueryRevision(q.Query) || q.UpdatedAt.IsZero() || q.UpdatedAt.Location() != time.UTC {
 		return fmt.Errorf("invalid shared project query")
 	}

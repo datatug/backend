@@ -33,17 +33,20 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
-	NativeSemantic       NativeSemanticRouteOptions
-	Shipping             ShippingRouteOptions
-	Plan                 PlanRouteOptions
-	SharedProjects       SharedProjectRouteOptions
-	SharedProjectAssets  SharedProjectAssetRouteOptions
-	SharedProjectQueries SharedProjectQueryRouteOptions
-	Detective            DetectiveRouteOptions
-	QueryActivity        QueryActivityRouteOptions
-	GitHubAuthorization  GitHubAuthorizationRouteOptions
-	GitHubProjects       GitHubProjectRouteOptions
-	SessionContext       SessionContextRouteOptions
+	NativeSemantic        NativeSemanticRouteOptions
+	Environments          EnvironmentRouteOptions
+	QuickSearch           QuickSearchRouteOptions
+	Shipping              ShippingRouteOptions
+	Plan                  PlanRouteOptions
+	SharedProjects        SharedProjectRouteOptions
+	SharedProjectAssets   SharedProjectAssetRouteOptions
+	SharedProjectMeanings SharedProjectMeaningRouteOptions
+	SharedProjectQueries  SharedProjectQueryRouteOptions
+	Detective             DetectiveRouteOptions
+	QueryActivity         QueryActivityRouteOptions
+	GitHubAuthorization   GitHubAuthorizationRouteOptions
+	GitHubProjects        GitHubProjectRouteOptions
+	SessionContext        SessionContextRouteOptions
 }
 
 // RegisterHttpRoutesWithOptions mounts the shared command as well as legacy
@@ -52,6 +55,11 @@ type RouteOptions struct {
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
 	registerNativeSemanticRoutes(handle, options.NativeSemantic)
 	registerSessionContextRoutes(handle, options.SessionContext)
+	RegisterQuickSearchRoutes(handle, options.QuickSearch)
+	handle(http.MethodGet, "/v0/datatug/environments/state", httpGetEnvironmentState(options.Environments))
+	handle(http.MethodPost, "/v0/datatug/environments/save_order", httpPostEnvironmentOrder(options.Environments))
+	handle(http.MethodPost, "/v0/datatug/environment/create_environment", httpPostEnvironmentCreate(options.Environments))
+	handle(http.MethodPost, "/v0/datatug/environments/operation_status", httpPostEnvironmentStatus(options.Environments))
 	handle(http.MethodPost, "/v0/datatug/shipping/action", httpPostShippingAction(options.Shipping))
 	handle(http.MethodGet, "/v0/datatug/shipping/publication", httpGetShippingPublication(options.Shipping))
 	handle(http.MethodPost, "/v0/datatug/shipping/publication", httpPostShippingPublication(options.Shipping))
@@ -70,6 +78,8 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodPost, "/v0/datatug/projects/create_shared_project", httpPostCreateSharedProject(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/ai_eligibility", httpGetSharedProjectAIEligibility(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/branches", httpGetGitHubProjectBranches(options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/meanings/catalog", httpGetProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
+	handle(http.MethodPost, "/v0/datatug/meanings/change", httpPostProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/capabilities", httpGetProjectCapabilities(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/projects/project_summary", httpGetProjectSummary(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/boards/all_boards", sharedAssetRead(options.SharedProjectAssets, "board", true, httpGetGitHubAllBoards(options.GitHubProjects)))

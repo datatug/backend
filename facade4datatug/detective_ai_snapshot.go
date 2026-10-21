@@ -29,7 +29,6 @@ func (s *DetectiveService) aiSnapshotInTx(ctx context.Context, tx dal.ReadTransa
 		return snapshot, ErrDetectiveUnauthorized
 	}
 	snapshot.Environments = append([]string{}, access.Environments...)
-	sort.Strings(snapshot.Environments)
 	read := func(collection string, add func([]byte) error) error {
 		return listDetectiveDocuments(ctx, tx, space, project, collection, "", detectiveCatalogLimit, add)
 	}

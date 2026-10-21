@@ -14,7 +14,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 )
 
-func openAuthorizedGitHubSnapshot(ctx context.Context, options GitHubProjectRouteOptions, actorID, project, branch string) (*githubstore4datatug.ProjectSnapshot, error) {
+func openAuthorizedGitHubSnapshot(ctx context.Context, options GitHubProjectRouteOptions, actorID, project, branch string, expectedRepositoryID ...int64) (*githubstore4datatug.ProjectSnapshot, error) {
 	if options.provider() == nil || options.service() == nil {
 		return nil, githubauth4datatug.ErrGitHubAppNotConfigured
 	}
@@ -22,9 +22,12 @@ func openAuthorizedGitHubSnapshot(ctx context.Context, options GitHubProjectRout
 	if !ok || branch == "" {
 		return nil, githubstore4datatug.ErrInvalidProjectSnapshot
 	}
-	_, client, access, err := authorizeRegisteredGitHubProject(ctx, options, actorID, repo, owner, folder)
+	selected, client, access, err := authorizeRegisteredGitHubProject(ctx, options, actorID, repo, owner, folder)
 	if err != nil {
 		return nil, err
+	}
+	if len(expectedRepositoryID) > 0 && selected.ID != expectedRepositoryID[0] {
+		return nil, githubauth4datatug.ErrGitHubRepositoryDenied
 	}
 	snapshot, err := githubstore4datatug.OpenProjectSnapshot(ctx, client, folder, branch)
 	if err != nil {

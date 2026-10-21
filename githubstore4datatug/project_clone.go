@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/datatug/backend/facade4datatug"
 	"gopkg.in/yaml.v3"
 	"io"
 	"path"
@@ -40,7 +41,7 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 		if len(name) > 1024 || strings.Count(name, "/") > 32 {
 			return nil, ErrInvalidProjectSnapshot
 		}
-		allowed := name == "datatug-project.json" || name == "README.md"
+		allowed := name == "datatug-project.json" || name == "README.md" || name == cloneMeaningUsesFile
 		for _, root := range []string{"queries/", "environments/", "dbservers/", "boards/", "connections/", "data/", "dbmodels/", "entities/", "fixtures/", "policies/", "recordsets/", "datasources/", "checks/", "scenarios/"} {
 			allowed = allowed || strings.HasPrefix(name, root)
 		}
@@ -96,13 +97,20 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 			}
 		}
 		total += len(content) + len(name)
-		if total > 450*1024 {
+		if total > facade4datatug.MaxGitHubCloneBytes {
 			return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 		}
 		result[name] = content
 	}
 	var manifest struct{ ID, Title, Access string }
 	if json.Unmarshal(result["datatug-project.json"], &manifest) != nil || manifest.ID == "" || manifest.Title == "" || manifest.Access == "" {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	previousUsesSize := len(result[cloneMeaningUsesFile])
+	if err := s.rewriteCloneMeaningUses(result); err != nil {
+		return nil, err
+	}
+	if total-previousUsesSize+len(result[cloneMeaningUsesFile]) > facade4datatug.MaxGitHubCloneBytes {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	return result, nil

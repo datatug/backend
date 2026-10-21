@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
@@ -198,6 +199,16 @@ func TestHostedCompletedRunReplayRequiresCurrentSourceAdmission(t *testing.T) {
 	}
 	if replay, err := service.Action(ctx, "actor", request); !errors.Is(err, ErrDetectiveUnauthorized) || replay.Run != nil || executor.calls != 1 {
 		t.Fatalf("revoked source replay exposed retained evidence: %+v %v calls=%d", replay, err, executor.calls)
+	}
+	// A new operation must also reject the saved query before accepting a run,
+	// even though the actor still has access to the selected environment.
+	request.OperationID = "new-run-after-source-revocation"
+	if denied, err := service.Action(ctx, "actor", request); !errors.Is(err, ErrDetectiveUnauthorized) || denied.Run != nil || executor.calls != 1 {
+		t.Fatalf("new run accepted revoked source: %+v %v calls=%d", denied, err, executor.calls)
+	}
+	acceptance, _ := models4datatug.NewDetectiveRunAcceptanceRecord(ref.SpaceID, ref.ProjectID, "actor", request.OperationID)
+	if err := project.db.Get(ctx, acceptance); !record.IsNotFound(err) {
+		t.Fatalf("denied source persisted run acceptance: %v", err)
 	}
 }
 

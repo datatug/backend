@@ -206,3 +206,33 @@ func TestSemanticModelMutationPreservesPortableDocuments(t *testing.T) {
 		t.Fatalf("unsupported nested data accepted: %v", err)
 	}
 }
+
+func TestPreviewQueryCreationTimestampPersistsAndPreserves(t *testing.T) {
+	ctx := context.Background()
+	r := queryRequest()
+	r.Query.ID = "created-query"
+	r.Query.Title = "Created query"
+	r.Query.CreatedAt = "untrusted"
+	first, err := PreviewQueryMutation(ctx, r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Response.Query.CreatedAt == "" || first.Response.Query.CreatedAt == "untrusted" {
+		t.Fatal("missing server creation")
+	}
+	snapshot := map[string][]byte{}
+	for _, c := range first.Changes {
+		snapshot[c.Path] = c.Content
+	}
+	r.IfNoneMatch = false
+	r.IfMatch = first.Response.Revision
+	r.Query.CreatedAt = "tampered"
+	r.Query.Text += " LIMIT 1"
+	updated, err := PreviewQueryMutation(ctx, r, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Response.Query.CreatedAt != first.Response.Query.CreatedAt {
+		t.Fatal("creation changed during GitHub mutation")
+	}
+}

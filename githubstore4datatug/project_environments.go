@@ -3,7 +3,6 @@ package githubstore4datatug
 import (
 	"context"
 	"encoding/json"
-	"sort"
 	"strings"
 
 	"github.com/datatug/datatug-core/pkg/datatug"
@@ -25,14 +24,27 @@ func (s *ProjectSnapshot) Environments(ctx context.Context) (datatug.Environment
 			paths[id] = name
 		}
 	}
-	if len(paths) == 0 || len(paths) > 100 {
+	if len(paths) > 100 {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	ids := make([]string, 0, len(paths))
 	for id := range paths {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	manifest, err := s.ReadFile(ctx, "datatug-project.json")
+	if err != nil {
+		return nil, err
+	}
+	var metadata struct {
+		EnvironmentOrder []string `json:"environmentOrder"`
+	}
+	if json.Unmarshal(manifest, &metadata) != nil {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	ids, _, err = datatug.ResolveEnvironmentOrder(ids, metadata.EnvironmentOrder)
+	if err != nil {
+		return nil, err
+	}
 	out := make(datatug.Environments, 0, len(ids))
 	for _, id := range ids {
 		content, err := s.ReadFile(ctx, paths[id])

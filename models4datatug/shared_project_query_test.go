@@ -11,6 +11,7 @@ import (
 
 func modelSharedQuery() datatug.QueryDefWithFolderPath {
 	return datatug.QueryDefWithFolderPath{FolderPath: "~", QueryDef: datatug.QueryDef{
+		CreatedAt:   "2026-10-01T00:00:00Z",
 		ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: "customers", Title: "Customers"}},
 		Type:        datatug.QueryTypeSQL, Text: "SELECT CustomerId FROM chinook.Customer", ConnectionID: "chinook-sqlite",
 	}}

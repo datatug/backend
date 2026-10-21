@@ -26,6 +26,7 @@ func sharedQuerySaveRequest(projectID, operationID string) dto.SaveQueryRequest 
 		ProjectRef:  dto.ProjectRef{StoreID: models4datatug.FirestoreStoreID, ProjectID: projectID},
 		OperationID: operationID, IfNoneMatch: true,
 		Query: datatug.QueryDefWithFolderPath{FolderPath: "~", QueryDef: datatug.QueryDef{
+			CreatedAt:   "2026-10-01T00:00:00Z",
 			ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: "customers", Title: "Customers"}},
 			Type:        datatug.QueryTypeSQL, Text: "SELECT CustomerId FROM chinook.Customer", ConnectionID: "chinook-sqlite",
 		}},
@@ -61,6 +62,7 @@ func TestSharedProjectQuerySaveReadAndReplayUseSameAtomicRevision(t *testing.T) 
 		t.Fatalf("empty project query list = %+v, %v", empty, err)
 	}
 	request := sharedQuerySaveRequest(created.ProjectID, "save-customer-query")
+	request.Query.CreatedAt = "untrusted"
 	data, err := os.ReadFile("testdata/query_semantic_model.json")
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +75,9 @@ func TestSharedProjectQuerySaveReadAndReplayUseSameAtomicRevision(t *testing.T) 
 	first, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, request)
 	if err != nil {
 		t.Fatalf("save query: %v", err)
+	}
+	if first.Query.CreatedAt != sharedTestTime.Format(time.RFC3339Nano) {
+		t.Fatalf("server creation missing: %q", first.Query.CreatedAt)
 	}
 	if first.Query.Text != request.Query.Text || first.Revision == "" || first.BranchHead != "" {
 		t.Fatalf("save response = %+v", first)
@@ -90,15 +95,19 @@ func TestSharedProjectQuerySaveReadAndReplayUseSameAtomicRevision(t *testing.T) 
 		t.Fatalf("read query = %+v, %v", read, err)
 	}
 	listed, err := service.ListSharedProjectQueries(context.Background(), "actor", created.SpaceID, created.ProjectID)
-	if err != nil || len(listed) != 1 || listed[0].ID != "customers" || listed[0].Text != request.Query.Text {
+	if err != nil || len(listed) != 1 || listed[0].ID != "customers" || listed[0].Text != request.Query.Text || listed[0].CreatedAt != first.Query.CreatedAt {
 		t.Fatalf("listed query = %+v, %v", listed, err)
 	}
 	update := request
 	update.OperationID, update.IfNoneMatch, update.IfMatch = "update-customer-query", false, first.Revision
+	update.Query.CreatedAt = "tampered"
 	update.Query.Text += " LIMIT 1"
 	updated, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, update)
 	if err != nil || updated == nil || updated.Revision == first.Revision || updated.Query.Text != update.Query.Text {
 		t.Fatalf("query update = %+v, %v", updated, err)
+	}
+	if updated.Query.CreatedAt != first.Query.CreatedAt {
+		t.Fatal("update changed creation")
 	}
 	oldReplay, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, request)
 	if err != nil || oldReplay == nil || oldReplay.Revision != first.Revision {
@@ -771,6 +780,7 @@ func TestSharedProjectQueryListRefusesMoreThanBoundedSnapshot(t *testing.T) {
 		for i := 0; i <= maxSharedProjectQueryList; i++ {
 			id := "query-" + strconv.Itoa(i)
 			query := datatug.QueryDefWithFolderPath{FolderPath: "~", QueryDef: datatug.QueryDef{
+				CreatedAt:   "2026-10-01T00:00:00Z",
 				ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: id, Title: id}},
 				Type:        datatug.QueryTypeSQL, Text: "SELECT 1",
 			}}
@@ -820,7 +830,7 @@ func TestSharedProjectQuerySaveRollsBackAndReplaysAfterLostResponse(t *testing.T
 	}
 	service.db = db
 	replay, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, request)
-	if err != nil || replay == nil || replay.Revision != models4datatug.SharedProjectQueryRevision(request.Query) {
+	if err != nil || replay == nil || replay.Revision != models4datatug.SharedProjectQueryRevision(replay.Query) || !sameQuerySaveContent(replay.Query, request.Query) {
 		t.Fatalf("replay after committed response loss=%+v err=%v", replay, err)
 	}
 }
@@ -1070,5 +1080,28 @@ func TestSharedProjectQuery_ReadAccessEdgeCases(t *testing.T) {
 	}
 	if _, err := sNew2.ReadSharedProjectQuery(context.Background(), "actor", created3.SpaceID, created3.ProjectID, "~", "customers"); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("expected ErrSharedProjectUnauthorized on unallowed role in graph, got %v", err)
+	}
+}
+
+func TestSharedProjectQueryUndatedRecordFailsClosed(t *testing.T) {
+	db, service := sharedProjectQueryServiceFixture(t)
+	ctx := context.Background()
+	created, err := service.Create(ctx, sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := sharedQuerySaveRequest(created.ProjectID, "new-query")
+	_, err = service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, q := models4datatug.NewSharedProjectQueryRecord(created.SpaceID, created.ProjectID, "~", "customers")
+	if err = db.Get(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	q.Query.CreatedAt = ""
+	q.Revision = models4datatug.SharedProjectQueryRevision(q.Query)
+	if err = db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(txCtx, rec) }); err == nil {
+		t.Fatal("persistence accepted missing mandatory creation metadata")
 	}
 }

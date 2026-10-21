@@ -34,6 +34,21 @@ func TestCloneDemoProjectPreservesAllOtherTemplateBytes(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing cloned file %s", relative)
 		}
+		if strings.HasPrefix(relative, "queries/") && (strings.HasSuffix(relative, ".query.json") || strings.HasSuffix(relative, ".sql.json")) {
+			var a, b map[string]any
+			if json.Unmarshal(source, &a) != nil || json.Unmarshal(candidate, &b) != nil {
+				t.Fatal("invalid cloned query")
+			}
+			if b["createdAt"] != created.Format(time.RFC3339Nano) {
+				t.Fatal("missing destination query creation")
+			}
+			delete(a, "createdAt")
+			delete(b, "createdAt")
+			if !reflect.DeepEqual(a, b) {
+				t.Fatalf("clone changed rich query %s", relative)
+			}
+			continue
+		}
 		if relative != "datatug-project.json" && !bytes.Equal(candidate, source) {
 			t.Fatalf("changed legacy template file %s", relative)
 		}

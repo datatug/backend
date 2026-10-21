@@ -250,6 +250,7 @@ func testShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T, databa
 	// Explicit fixture definitions: only Request received is installed for this
 	// host integration test. No hidden Case or recording bootstrap is performed.
 	q := datatug.QueryDefWithFolderPath{FolderPath: "shipping"}
+	q.CreatedAt = "2026-10-01T00:00:00Z"
 	q.ID = "receipt"
 	q.Title = "Receipt"
 	q.Type = datatug.QueryTypeSQL

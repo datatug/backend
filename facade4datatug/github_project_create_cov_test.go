@@ -160,7 +160,7 @@ func TestCreateGitHubProject_SetupPRBranches(t *testing.T) {
 		t.Fatalf("expected ErrGitHubProjectInvalid on missing datatug-project.json in preflight, got %v", err)
 	}
 
-	// 3. size > 500*1024 (lines 194-195)
+	// 3. size > MaxGitHubCloneBytes (lines 194-195)
 	cmdBig := command
 	cmdBig.OperationID = "op-big"
 	cmdBig.Source.Binding.Folder = "folder-big"
@@ -170,7 +170,7 @@ func TestCreateGitHubProject_SetupPRBranches(t *testing.T) {
 	cmdBig.ReadSource = func(context.Context) (map[string][]byte, error) {
 		return map[string][]byte{
 			"datatug-project.json": []byte(`{"id":"p","title":"t","access":"protected"}`),
-			"huge.txt":             make([]byte, 501*1024),
+			"huge.txt":             make([]byte, 601*1024),
 		}, nil
 	}
 	if _, err := service.CreateGitHubProject(ctx, cmdBig, prRepo); !errors.Is(err, ErrGitHubProjectInvalid) {
@@ -491,7 +491,7 @@ func TestMarkGitHubCreatePending_Coverage(t *testing.T) {
 		t.Fatal("expected error on empty setup files")
 	}
 
-	// 3. len(serialized) > 768*1024 (line 473)
+	// 3. len(serialized) > MaxGitHubSetupOperationBytes (line 473)
 	hugeFiles := map[string][]byte{"huge.txt": make([]byte, 800*1024)}
 	if err := service.markGitHubCreatePending(ctx, cmd, binding, res.SharedProjectID, setupPR, hugeFiles); !errors.Is(err, ErrGitHubProjectInvalid) {
 		t.Fatalf("expected ErrGitHubProjectInvalid on huge setup files, got %v", err)

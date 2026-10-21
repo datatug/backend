@@ -202,7 +202,7 @@ func TestQueryRepositoryUpdatesBodyTypeAndProvesSidecarDeletionAtomically(t *tes
 	ctx := context.Background()
 	fake := &queryFake{snapshotFake: newSnapshotFake(t)}
 	for name, content := range map[string][]byte{
-		"demo-project-1/queries/customers.query.json": []byte(`{"id":"customers","title":"Customers","type":"SQL"}`),
+		"demo-project-1/queries/customers.query.json": []byte(`{"id":"customers","title":"Customers","type":"SQL","createdAt":"2026-10-01T00:00:00Z"}`),
 		"demo-project-1/queries/customers.query.sql":  []byte("SELECT 1"),
 	} {
 		oid := testGitBlobOID(content)

@@ -30,6 +30,7 @@ func (s *DetectiveService) shippingComponentCodec() shippingComponentRecordCodec
 	return shippingComponentRecordCodec{marshal: json.Marshal, digest: models4datatug.DetectiveRequestDigest, queryValue: componentQueryValue, checkValue: componentCheckValue, encodeCheck: detectiveJSON, items: assetItemsStore}
 }
 func componentQueryValue(space, project string, query datatug.QueryDefWithFolderPath, at time.Time) models4datatug.SharedProjectQuery {
+	query.CreatedAt = at.UTC().Format(time.RFC3339Nano)
 	return models4datatug.SharedProjectQuery{Version: 1, SpaceID: space, ProjectID: project, FolderPath: query.FolderPath, QueryID: query.ID, Query: query, Revision: models4datatug.SharedProjectQueryRevision(query), UpdatedAt: at}
 }
 func componentCheckValue(space, project string, check detective.Check, payload []byte, at time.Time) models4datatug.DetectiveDocument {
