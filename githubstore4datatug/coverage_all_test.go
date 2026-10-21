@@ -229,15 +229,19 @@ func TestPublicProjectClone_AllBranches(t *testing.T) {
 func TestProjectEnvironments_AllBranches(t *testing.T) {
 	ctx := context.Background()
 	fake := newSnapshotFake(t)
+	manifest := []byte(`{"id":"project"}`)
+	manifestOID := testGitBlobOID(manifest)
+	fake.files[manifestOID] = manifest
+	manifestEntry := githubauth4datatug.GitHubTreeEntry{Path: "datatug-project.json", OID: manifestOID, Size: int64(len(manifest))}
 
 	// Snapshot with no environment files
-	snapNoEnv := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{}}
-	if _, err := snapNoEnv.Environments(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
-		t.Errorf("expected ErrInvalidProjectSnapshot for no environments, got %v", err)
+	snapNoEnv := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{"datatug-project.json": manifestEntry}}
+	if envs, err := snapNoEnv.Environments(ctx); err != nil || len(envs) != 0 {
+		t.Errorf("expected empty environments, got %v %v", envs, err)
 	}
 
 	// Snapshot with > 100 environment files
-	snapTooMany := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{}}
+	snapTooMany := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{"datatug-project.json": manifestEntry}}
 	for i := 0; i < 105; i++ {
 		id := fmt.Sprintf("env%d", i)
 		name := fmt.Sprintf("environments/%s/%s.env.json", id, id)
@@ -253,6 +257,7 @@ func TestProjectEnvironments_AllBranches(t *testing.T) {
 	fake.files[oidEnv] = contentEnv
 
 	snapSummary := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
+		"datatug-project.json":                      manifestEntry,
 		"environments/dev/environment-summary.json": {Path: "environments/dev/environment-summary.json", OID: oidEnv, Size: int64(len(contentEnv))},
 	}}
 	envs, err := snapSummary.Environments(ctx)
@@ -262,6 +267,7 @@ func TestProjectEnvironments_AllBranches(t *testing.T) {
 
 	// ReadFile failure
 	snapReadFail := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
+		"datatug-project.json":          manifestEntry,
 		"environments/dev/dev.env.json": {Path: "environments/dev/dev.env.json", OID: "missing-oid", Size: 10},
 	}}
 	if _, err := snapReadFail.Environments(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
@@ -273,6 +279,7 @@ func TestProjectEnvironments_AllBranches(t *testing.T) {
 	oidOver := testGitBlobOID(oversizedEnv)
 	fake.files[oidOver] = oversizedEnv
 	snapOversized := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
+		"datatug-project.json":          manifestEntry,
 		"environments/dev/dev.env.json": {Path: "environments/dev/dev.env.json", OID: oidOver, Size: int64(len(oversizedEnv))},
 	}}
 	if _, err := snapOversized.Environments(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
@@ -284,6 +291,7 @@ func TestProjectEnvironments_AllBranches(t *testing.T) {
 	oidBadID := testGitBlobOID(badIDEnv)
 	fake.files[oidBadID] = badIDEnv
 	snapBadID := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
+		"datatug-project.json":          manifestEntry,
 		"environments/dev/dev.env.json": {Path: "environments/dev/dev.env.json", OID: oidBadID, Size: int64(len(badIDEnv))},
 	}}
 	if _, err := snapBadID.Environments(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {

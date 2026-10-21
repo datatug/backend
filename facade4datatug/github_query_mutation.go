@@ -28,11 +28,7 @@ type GitHubQueryFileChange struct {
 	Content []byte
 	Delete  bool
 }
-type GitHubQueryExpectedFile struct {
-	OID  string
-	Mode string
-	Size int64
-}
+type GitHubQueryExpectedFile = models4datatug.EnvironmentExpectedFile
 type GitHubQuerySavePlan struct {
 	Changes      []GitHubQueryFileChange
 	ExpectedTree map[string]GitHubQueryExpectedFile
