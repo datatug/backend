@@ -227,7 +227,8 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 			// linkage and rights checks above, in this caller's transaction.
 			access.builtinDemoCatalogue = true
 		}
-		return access, nil
+		access.Environments, err = orderedProjectEnvironmentsInTx(ctx, tx, space, project, access.Environments)
+		return access, err
 	}
 	access, err = s.project.readSharedProjectQueryAccess(ctx, tx, actor, space, project, write)
 	if errors.Is(err, ErrSharedProjectUnauthorized) {
@@ -267,6 +268,9 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 			access.Environments = append(access.Environments, binding.Name)
 			access.EnvironmentSources[binding.Name] = append([]HostedProjectSourceBinding(nil), binding.Sources...)
 		}
+	}
+	if err == nil {
+		access.Environments, err = orderedProjectEnvironmentsInTx(ctx, tx, space, project, access.Environments)
 	}
 	return access, err
 }

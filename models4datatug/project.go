@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dal-go/record"
+	"github.com/datatug/datatug-core/pkg/dto"
 )
 
 const (
@@ -53,13 +54,18 @@ const (
 
 // Project is the data stored in a datatug_projects/{projectID} record.
 type Project struct {
-	Title   string                `json:"title" firestore:"title"`
-	Access  string                `json:"access,omitempty" firestore:"access,omitempty"`
-	UserIDs []string              `json:"userIDs,omitempty" firestore:"userIDs,omitempty"`
-	Created *Created              `json:"created,omitempty" firestore:"created,omitempty"`
-	Storage string                `json:"storage,omitempty" firestore:"storage,omitempty"`
-	Status  string                `json:"status,omitempty" firestore:"status,omitempty"`
-	GitHub  *GitHubProjectBinding `json:"github,omitempty" firestore:"github,omitempty"`
+	// Preserve canonical environment metadata through lifecycle serializers that
+	// read and replace this existing project DTO.
+	EnvironmentOrder      []string               `json:"environmentOrder,omitempty" firestore:"environmentOrder"`
+	EnvironmentGeneration int64                  `json:"environmentGeneration,omitempty" firestore:"environmentGeneration"`
+	EnvironmentIndex      []dto.EnvironmentBrief `json:"environmentIndex,omitempty" firestore:"environmentIndex"`
+	Title                 string                 `json:"title" firestore:"title"`
+	Access                string                 `json:"access,omitempty" firestore:"access,omitempty"`
+	UserIDs               []string               `json:"userIDs,omitempty" firestore:"userIDs,omitempty"`
+	Created               *Created               `json:"created,omitempty" firestore:"created,omitempty"`
+	Storage               string                 `json:"storage,omitempty" firestore:"storage,omitempty"`
+	Status                string                 `json:"status,omitempty" firestore:"status,omitempty"`
+	GitHub                *GitHubProjectBinding  `json:"github,omitempty" firestore:"github,omitempty"`
 }
 
 // Created holds the creation timestamp of a DataTug record.

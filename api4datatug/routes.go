@@ -33,6 +33,7 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
+	Environments          EnvironmentRouteOptions
 	QuickSearch           QuickSearchRouteOptions
 	Shipping              ShippingRouteOptions
 	Plan                  PlanRouteOptions
@@ -53,6 +54,10 @@ type RouteOptions struct {
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
 	registerSessionContextRoutes(handle, options.SessionContext)
 	RegisterQuickSearchRoutes(handle, options.QuickSearch)
+	handle(http.MethodGet, "/v0/datatug/environments/state", httpGetEnvironmentState(options.Environments))
+	handle(http.MethodPost, "/v0/datatug/environments/save_order", httpPostEnvironmentOrder(options.Environments))
+	handle(http.MethodPost, "/v0/datatug/environment/create_environment", httpPostEnvironmentCreate(options.Environments))
+	handle(http.MethodPost, "/v0/datatug/environments/operation_status", httpPostEnvironmentStatus(options.Environments))
 	handle(http.MethodPost, "/v0/datatug/shipping/action", httpPostShippingAction(options.Shipping))
 	handle(http.MethodGet, "/v0/datatug/shipping/publication", httpGetShippingPublication(options.Shipping))
 	handle(http.MethodPost, "/v0/datatug/shipping/publication", httpPostShippingPublication(options.Shipping))
