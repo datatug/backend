@@ -109,7 +109,7 @@ func prepareShippingAt(ctx context.Context, dir string, source fs.FS, prior []by
 	if err != nil {
 		return nil, meta, false, err
 	}
-	return readShippingOutput(path, prior, generation, meta)
+	return readShippingOutput(dir, prior, generation, meta)
 }
 
 func applyShippingSQLite(ctx context.Context, db *sql.DB, schema []byte, manifest shippingManifest, generation, action string, order int64) (models4datatug.ShippingRevision, error) {
@@ -173,13 +173,18 @@ UPDATE workspace_state SET current_config=18,business_clock='2018-05-20T10:05:00
 	return meta, nil
 }
 
-func readShippingOutput(path string, prior []byte, generation string, meta models4datatug.ShippingRevision) ([]byte, models4datatug.ShippingRevision, bool, error) {
+func readShippingOutput(dir string, prior []byte, generation string, meta models4datatug.ShippingRevision) ([]byte, models4datatug.ShippingRevision, bool, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, meta, false, err
+	}
+	defer func() { _ = root.Close() }()
 	for _, suffix := range []string{"-wal", "-journal"} {
-		if _, e := os.Stat(path + suffix); !errors.Is(e, os.ErrNotExist) {
+		if _, e := root.Stat("application.sqlite" + suffix); !errors.Is(e, os.ErrNotExist) {
 			return nil, meta, false, ErrDetectiveUnavailable
 		}
 	}
-	accepted, err := os.ReadFile(path)
+	accepted, err := root.ReadFile("application.sqlite")
 	if err != nil {
 		return nil, meta, false, err
 	}

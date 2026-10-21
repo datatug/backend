@@ -73,7 +73,7 @@ func TestShippingFixturePackageAndPrivateOutputFailures(t *testing.T) {
 			case "oversize":
 				assetAssert.NoError(t, os.WriteFile(path, make([]byte, models4datatug.ShippingMaxBytes+1), 0600))
 			}
-			_, _, _, err := readShippingOutput(path, nil, "g", models4datatug.ShippingRevision{})
+			_, _, _, err := readShippingOutput(filepath.Dir(path), nil, "g", models4datatug.ShippingRevision{})
 			assetAssert.Error(t, err)
 		})
 	}
@@ -254,6 +254,24 @@ func TestShippingReplayRealDriverFailuresAndGuards(t *testing.T) {
 			}
 			_, e := applyShippingSQLite(ctx, db, schema, m, "shipping-base-v1", "replay", 11045)
 			assetAssert.Error(t, e)
+		})
+	}
+}
+
+func TestShippingRootedOutputRejectsMissingRootAndEscapingSymlinks(t *testing.T) {
+	_, _, _, err := readShippingOutput(filepath.Join(t.TempDir(), "missing"), nil, "g", models4datatug.ShippingRevision{})
+	assetAssert.Error(t, err)
+	outside := filepath.Join(t.TempDir(), "outside.sqlite")
+	assetAssert.NoError(t, os.WriteFile(outside, []byte("outside capability"), 0600))
+	for _, name := range []string{"application.sqlite", "application.sqlite-wal", "application.sqlite-journal"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			assetAssert.NoError(t, os.Symlink(outside, filepath.Join(dir, name)))
+			bytes, _, _, err := readShippingOutput(dir, nil, "g", models4datatug.ShippingRevision{})
+			assetAssert.Error(t, err)
+			if len(bytes) != 0 {
+				t.Fatal("rooted output exposed bytes beyond its private directory")
+			}
 		})
 	}
 }

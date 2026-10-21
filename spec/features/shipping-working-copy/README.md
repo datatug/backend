@@ -55,6 +55,8 @@ Provider gate: `sneat-co/sneat-firebase/firebase/firestore.indexes.json` must ex
 
 Independent review of candidate `0ddb1ab` found that standard Go struct decoding accepted case aliases and semantic duplicates such as `action` plus `Action`. The transport now requires an explicit canonical field schema for both action and expectation objects and reuses Core `apicontract.DecodeStrict` for target-aware duplicate/type/trailing validation. Actual authenticated HTTP regressions cover the override and scoped/nested aliases. This major was accepted and corrected; it was not waived.
 
+The security scan additionally identified a variable-path output read (G304). Closed output and sidecar validation now use a private `os.Root` capability with fixed `application.sqlite` basenames; escaping symlinks are refused. No scanner suppression or CI exclusion is used.
+
 ## Open Questions
 
 The reviewed design preserves exact fixture business-event provenance and permits an already-applied receipt without a new attempt/revision. Provider index exclusion for the byte field requires owning deployment configuration and evidence; a Go struct tag is not sufficient. Provider publication, SQL execution, retained evidence and full recording acceptance remain open in the owning cross-repository journey.
