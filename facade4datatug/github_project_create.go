@@ -193,7 +193,7 @@ func (s *SharedProjectService) CreateGitHubProject(ctx context.Context, command 
 		for _, content := range preflight {
 			size += len(content)
 		}
-		if size > 500*1024 {
+		if size > MaxGitHubCloneBytes {
 			return zero, ErrGitHubProjectInvalid
 		}
 	}
@@ -475,7 +475,7 @@ func (s *SharedProjectService) markGitHubCreatePending(ctx context.Context, comm
 		proofOperation := *op
 		proofOperation.SetupFiles, proofOperation.SetupPR = setupFiles, setupPR
 		serialized, serializeErr := json.Marshal(proofOperation)
-		if serializeErr != nil || len(serialized) > 768*1024 {
+		if serializeErr != nil || len(serialized) > MaxGitHubSetupOperationBytes {
 			return ErrGitHubProjectInvalid
 		}
 		setupDigest := githubSetupFilesDigest(setupFiles)

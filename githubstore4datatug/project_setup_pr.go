@@ -99,7 +99,7 @@ func (r *createRepository) CreateSetupPullRequest(ctx context.Context, scope fac
 		}
 	}
 	serializedProof, marshalErr := json.Marshal(files)
-	if marshalErr != nil || len(serializedProof) > 700*1024 || proofBytes > 512*1024 {
+	if marshalErr != nil || len(serializedProof) > facade4datatug.MaxGitHubSetupProofBytes || proofBytes > facade4datatug.MaxGitHubCloneBytes {
 		return empty, nil, facade4datatug.ErrGitHubProjectConflict
 	}
 	branchHash := sha256.Sum256([]byte("datatug-setup/1\x00" + marker))
