@@ -51,11 +51,11 @@ func (s *ProjectSnapshot) EnvironmentState(ctx context.Context, actor string, sc
 	briefs := make([]dto.EnvironmentBrief, len(environments))
 	for i, env := range environments {
 		data, err := json.Marshal(env)
+		if err == nil && json.Unmarshal(data, &briefs[i]) != nil {
+			err = ErrInvalidProjectSnapshot
+		}
 		if err != nil {
 			return nil, err
-		}
-		if json.Unmarshal(data, &briefs[i]) != nil {
-			return nil, ErrInvalidProjectSnapshot
 		}
 	}
 	return facade4datatug.BuildGitHubEnvironmentState(actor, scope, s.Head, metadata.EnvironmentOrder, briefs, write)
@@ -105,7 +105,7 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 			return nil, nil, readErr
 		}
 		var metadata map[string]json.RawMessage
-		if json.Unmarshal(raw, &metadata) != nil {
+		if json.Unmarshal(raw, &metadata) != nil || metadata == nil {
 			return nil, nil, ErrInvalidProjectSnapshot
 		}
 		metadata["environmentOrder"], _ = json.Marshal(order)
@@ -113,10 +113,10 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 		state.SavedOrder = order
 		state.Order = order
 	}
-	if err != nil {
-		return nil, nil, err
+	var after *dto.EnvironmentState
+	if err == nil {
+		after, err = facade4datatug.BuildGitHubEnvironmentState(actor, scope, snapshot.Head, state.SavedOrder, state.Environments, true)
 	}
-	after, err := facade4datatug.BuildGitHubEnvironmentState(actor, scope, snapshot.Head, state.SavedOrder, state.Environments, true)
 	if err != nil {
 		return nil, nil, err
 	}

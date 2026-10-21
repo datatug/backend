@@ -66,11 +66,11 @@ func readHostedEnvironments(ctx context.Context, tx dal.ReadTransaction, scope d
 	out := make([]dto.EnvironmentBrief, len(envs))
 	for i, env := range envs {
 		data, err := json.Marshal(env)
+		if err == nil && json.Unmarshal(data, &out[i]) != nil {
+			err = ErrEnvironmentInvalid
+		}
 		if err != nil {
 			return nil, err
-		}
-		if json.Unmarshal(data, &out[i]) != nil {
-			return nil, ErrEnvironmentInvalid
 		}
 	}
 	// The pinned training environment is an existing virtual environment admitted
@@ -235,10 +235,10 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 			return err
 		}
 		envs, err := readHostedEnvironments(ctx, tx, scope, metadata.EnvironmentOrder)
-		if err != nil {
-			return err
+		var before *dto.EnvironmentState
+		if err == nil {
+			before, err = hostedEnvironmentState(actor, scope, metadata, envs, true)
 		}
-		before, err := hostedEnvironmentState(actor, scope, metadata, envs, true)
 		if err != nil {
 			return err
 		}
@@ -275,10 +275,14 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 		metadata.EnvironmentGeneration++
 		metadata.EnvironmentIndex = envs
 		after, err := hostedEnvironmentState(actor, scope, metadata, envs, true)
+		var at time.Time
+		if err == nil {
+			at = s.now().UTC()
+			err = s.verifyQueryProjectWriteService(ctx, tx, access, at)
+		}
 		if err != nil {
 			return err
 		}
-		at := s.now().UTC()
 		result.OperationID = request.OperationID
 		result.Kind = kind
 		result.PayloadDigest = digest
@@ -287,16 +291,13 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 		result.AfterStateDigest = environmentDigest([]any{after.Environments, after.SavedOrder, after.Order})
 		result.Status = "committed"
 		*receipt = models4datatug.EnvironmentOperation{Version: 1, ActorID: actor, Scope: scope, Binding: binding, Result: result}
-		if err = s.verifyQueryProjectWriteService(ctx, tx, access, at); err != nil {
-			return err
-		}
 		if create != nil {
 			store, storeErr := dalgostore.NewProjectItemsStore(tx, scope.ProjectID, root.Key(), dalgostore.WithEnvironmentOrder(metadata.EnvironmentOrder))
+			if storeErr == nil {
+				storeErr = store.SaveEnvironment(ctx, create)
+			}
 			if storeErr != nil {
 				return storeErr
-			}
-			if err = store.SaveEnvironment(ctx, create); err != nil {
-				return err
 			}
 		}
 		fields := []update.Update{update.ByFieldName("environmentGeneration", metadata.EnvironmentGeneration), update.ByFieldName("environmentIndex", metadata.EnvironmentIndex)}
