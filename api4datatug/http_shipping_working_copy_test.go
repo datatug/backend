@@ -228,7 +228,7 @@ func TestShippingHTTPCanonicalMembersWithProductionVerifier(t *testing.T) {
 	}
 	// The helper also rejects malformed input before the HTTP duplicate walker;
 	// nested canonical duplicates are rejected by Core's typed schema decoder.
-	for _, body := range []string{`{`, `{"expected":[]}`, `{"action":"correct","expected":{"generation":"g","generation":"other"}}`} {
+	for _, body := range []string{`null`, `{`, `{"expected":[]}`, `{"action":"correct","expected":{"generation":"g","generation":"other"}}`} {
 		var target models4datatug.ShippingAction
 		if decodeStrictShipping([]byte(body), &target) == nil {
 			t.Fatal("strict helper accepted malformed/duplicate object")
