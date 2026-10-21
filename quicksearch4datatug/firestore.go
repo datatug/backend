@@ -63,3 +63,37 @@ func (s FirestoreStore) Update(ctx context.Context, key string, fn func(*State) 
 		return tx.Set(ref, map[string]any{"state": b})
 	})
 }
+
+func (s FirestoreStore) UpdateMany(ctx context.Context, keys []string, fn func(map[string]*State) error) error {
+	if s.Client == nil {
+		return ErrUnavailable
+	}
+	return s.Client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		states := map[string]*State{}
+		for _, key := range keys {
+			doc, e := tx.Get(s.Client.Collection(stateCollection).Doc(key))
+			st := State{}
+			if e == nil {
+				st, e = decodeState(doc.Data())
+			} else if grpcstatus.Code(e) == codes.NotFound {
+				e = nil
+			}
+			if e != nil {
+				return ErrUnavailable
+			}
+			states[key] = &st
+		}
+		if e := fn(states); e != nil {
+			return e
+		}
+		for _, key := range keys {
+			body, e := json.Marshal(states[key])
+			if e != nil {
+				return ErrUnavailable
+			}
+			// The identical reference was validated by Get; opaque bytes always encode.
+			_ = tx.Set(s.Client.Collection(stateCollection).Doc(key), map[string]any{"state": body})
+		}
+		return nil
+	})
+}

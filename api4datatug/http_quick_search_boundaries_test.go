@@ -65,7 +65,7 @@ func TestQuickSearchHTTPConsentLifecycleAndInvalidBoundaries(t *testing.T) {
 			t.Fatal(test, w.Code)
 		}
 	}
-	for _, err := range []error{qs.ErrConsent, qs.ErrConflict, qs.ErrProvider} {
+	for _, err := range []error{qs.ErrConsent, qs.ErrConflict, qs.ErrCapacity, qs.ErrProvider} {
 		w := httptest.NewRecorder()
 		quickSearchError(w, err)
 		if w.Code < 400 {
