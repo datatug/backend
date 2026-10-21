@@ -84,7 +84,7 @@ func (s *ProjectSnapshot) meaningQueries(ctx context.Context) ([]datatug.Meaning
 		}
 	}
 	for name := range s.files {
-		if !strings.HasPrefix(name, "queries/") || !(strings.HasSuffix(name, ".query.json") || strings.HasSuffix(name, ".sql.json")) {
+		if !strings.HasPrefix(name, "queries/") || (!strings.HasSuffix(name, ".query.json") && !strings.HasSuffix(name, ".sql.json")) {
 			continue
 		}
 		body, err := s.ReadFile(ctx, name)
