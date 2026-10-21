@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-var environmentStorageOutage = errors.New("environment storage outage")
+var errEnvironmentStorageOutage = errors.New("environment storage outage")
 
 type environmentFault struct {
 	at, n int
@@ -25,7 +25,7 @@ func (f *environmentFault) check() error {
 	f.n++
 	if f.at == f.n {
 		f.hit = true
-		return environmentStorageOutage
+		return errEnvironmentStorageOutage
 	}
 	return nil
 }
@@ -68,21 +68,21 @@ func (tx environmentFaultWrite) ExecuteQueryToRecordsReader(ctx context.Context,
 func (tx environmentFaultWrite) Insert(ctx context.Context, r record.Record, o ...dal.InsertOption) error {
 	if tx.f.write == "insert" {
 		tx.f.hit = true
-		return environmentStorageOutage
+		return errEnvironmentStorageOutage
 	}
 	return tx.ReadwriteTransaction.Insert(ctx, r, o...)
 }
 func (tx environmentFaultWrite) Set(ctx context.Context, r record.Record) error {
 	if tx.f.write == "set" {
 		tx.f.hit = true
-		return environmentStorageOutage
+		return errEnvironmentStorageOutage
 	}
 	return tx.ReadwriteTransaction.Set(ctx, r)
 }
 func (tx environmentFaultWrite) Update(ctx context.Context, k *record.Key, u []update.Update, o ...dal.Precondition) error {
 	if tx.f.write == "update" {
 		tx.f.hit = true
-		return environmentStorageOutage
+		return errEnvironmentStorageOutage
 	}
 	return tx.ReadwriteTransaction.Update(ctx, k, u, o...)
 }
@@ -141,7 +141,7 @@ func TestEnvironmentHostedStorageFailuresRollBack(t *testing.T) {
 			f := &environmentFault{write: write}
 			s.db = environmentWrapDB(db, f)
 			_, err := s.CreateEnvironment(context.Background(), "actor", dto.CreateEnvironmentRequest{EnvironmentMutation: dto.EnvironmentMutation{Scope: state.Scope, IfRevision: state.Revision, OperationID: state.ScopeBinding + ".11111111-1111-4111-8111-111111111111"}, Name: "QA"})
-			if !f.hit || !errors.Is(err, environmentStorageOutage) {
+			if !f.hit || !errors.Is(err, errEnvironmentStorageOutage) {
 				t.Fatal(err)
 			}
 		})

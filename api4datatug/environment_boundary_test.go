@@ -18,7 +18,6 @@ import (
 )
 
 type environmentErrorService struct {
-	environmentRouteFake
 	err error
 }
 

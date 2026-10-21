@@ -224,7 +224,7 @@ func TestEnvironmentOrderUsesProjectMetadataSnapshot(t *testing.T) {
 		_, e := orderedProjectEnvironmentsInTx(ctx, environmentFaultRead{tx, &environmentFault{at: 1}}, *state.Scope.SpaceID, state.Scope.ProjectID, nil)
 		return e
 	})
-	if !errors.Is(err, environmentStorageOutage) {
+	if !errors.Is(err, errEnvironmentStorageOutage) {
 		t.Fatalf("order outage hidden %v", err)
 	}
 }
