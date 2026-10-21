@@ -51,6 +51,11 @@ type RouteOptions struct {
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
 	registerSessionContextRoutes(handle, options.SessionContext)
 	handle(http.MethodPost, "/v0/datatug/shipping/action", httpPostShippingAction(options.Shipping))
+	handle(http.MethodPost, "/v0/datatug/shipping/publication", httpPostShippingPublication(options.Shipping))
+	handle(http.MethodGet, "/v0/datatug/shipping/context-scope", httpGetShippingContextScope(options.Shipping))
+	handle(http.MethodPost, "/v0/datatug/shipping/evidence/open", httpPostShippingEvidenceOpen(options.Shipping))
+	handle(http.MethodGet, "/v0/datatug/shipping/check-run", httpGetShippingRetained(options.Shipping, true))
+	handle(http.MethodGet, "/v0/datatug/shipping/execution", httpGetShippingRetained(options.Shipping, false))
 	handle(http.MethodGet, "/v0/datatug/shipping/revision", httpGetShippingRevision(options.Shipping))
 	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects)
 	handle(http.MethodGet, "/v0/datatug/projects/create_project/status", httpGetGitHubProjectCreateStatus(options.GitHubProjects))

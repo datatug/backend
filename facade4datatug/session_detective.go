@@ -71,7 +71,7 @@ func NewHostedSessionDetectiveService(options HostedSessionDetectiveOptions) (*H
 }
 func (s *HostedSessionDetectiveService) Enabled() bool { return s != nil && s.options.Enabled }
 func (s *HostedSessionDetectiveService) ProviderAvailable() bool {
-	return s != nil && s.options.Detective != nil && s.options.Detective.execute != nil
+	return s != nil && s.options.Detective != nil && (s.options.Detective.execute != nil || s.options.Detective.shippingSQL)
 }
 func (s *HostedSessionDetectiveService) RequireActiveAccount(ctx context.Context, actor string) error {
 	if s == nil || s.options.ActiveAccount == nil {

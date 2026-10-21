@@ -38,10 +38,11 @@ const detectiveRunPageSize = 50
 // HostedDetectiveAction is the cloud envelope around Core's shared action
 // contract. The actor is always supplied by verified HTTP identity, never here.
 type HostedDetectiveAction struct {
-	Storage     string `json:"storage"`
-	SpaceID     string `json:"spaceID"`
-	OperationID string `json:"operationId"`
-	IfMatch     int64  `json:"ifMatch,omitempty"`
+	Evidence    *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
+	Storage     string                                  `json:"storage"`
+	SpaceID     string                                  `json:"spaceID"`
+	OperationID string                                  `json:"operationId"`
+	IfMatch     int64                                   `json:"ifMatch,omitempty"`
 	detective.ActionRequest
 	aiConfirmation *aiRunConfirmation
 	sessionNative  *sessionNativeExecution
@@ -67,6 +68,8 @@ type DetectiveService struct {
 	incidentStoreID         string
 	paidEnvironments        HostedProjectEnvironmentProvider
 	builtinDemoEnvironments bool
+	shippingSQL             bool
+	shippingSessions        *HostedSessionDetectiveService
 }
 
 // The owning host supplies admitted logical environments and physical source
@@ -80,10 +83,13 @@ type HostedProjectSourceBinding struct {
 }
 
 type HostedProjectEnvironmentBinding struct {
-	SpaceID   string
-	ProjectID string
-	Name      string
-	Sources   []HostedProjectSourceBinding
+	// NativeSources is an explicit host declaration, not a client grant.
+	// Only the configured fixed shipping profile is supported.
+	NativeSources []string
+	SpaceID       string
+	ProjectID     string
+	Name          string
+	Sources       []HostedProjectSourceBinding
 }
 
 type HostedProjectEnvironmentProvider interface {
@@ -143,7 +149,10 @@ type HostedDetectiveQueryExecutor interface {
 }
 
 type HostedSavedQueryExecution struct {
+	shippingEvidence                                            *models4datatug.ShippingEvidenceRequest
+	shippingManifest                                            *models4datatug.ShippingAppliedManifest
 	ActorID, SpaceID, ProjectID, QueryID, Revision, Environment string
+	SourcePin                                                   *models4datatug.ShippingSourcePin
 	QueryJSON                                                   []byte
 	Inputs                                                      map[string]apicontract.TypedValueOrSet
 }
@@ -234,11 +243,12 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 			return zero, ErrDetectiveUnavailable
 		}
 		access.EnvironmentSources = make(map[string][]HostedProjectSourceBinding, len(bindings))
+		access.NativeSources = make(map[string][]string, len(bindings))
 		for _, binding := range bindings {
 			if binding.SpaceID != space || binding.ProjectID != project {
 				return zero, ErrDetectiveUnauthorized
 			}
-			if !detectiveID(binding.Name) || len(binding.Sources) == 0 || len(binding.Sources) > 100 {
+			if !detectiveID(binding.Name) || len(binding.Sources)+len(binding.NativeSources) == 0 || len(binding.Sources) > 100 || len(binding.NativeSources) > 1 {
 				return zero, ErrDetectiveUnavailable
 			}
 			if _, duplicated := access.EnvironmentSources[binding.Name]; duplicated {
@@ -247,6 +257,12 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 			if err := validateHostedSourceBindings(binding.Sources); err != nil {
 				return zero, err
 			}
+			for _, id := range binding.NativeSources {
+				if id != models4datatug.ShippingSourceID {
+					return zero, ErrDetectiveUnavailable
+				}
+			}
+			access.NativeSources[binding.Name] = append([]string(nil), binding.NativeSources...)
 			access.Environments = append(access.Environments, binding.Name)
 			access.EnvironmentSources[binding.Name] = append([]HostedProjectSourceBinding(nil), binding.Sources...)
 		}
@@ -379,7 +395,7 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 		if !access.Demo {
 			serviceCurrent = s.project.verifyQueryProjectWriteService(txCtx, tx, access, s.now().UTC()) == nil
 		}
-		state.Capabilities = detective.Capabilities{CanRead: access.CanRun, CanWrite: access.CanSave && serviceCurrent, CanRun: access.CanRun && serviceCurrent && s.execute != nil && len(access.Environments) > 0, MaxRows: 1000, MaxFanout: 100}
+		state.Capabilities = detective.Capabilities{CanRead: access.CanRun, CanWrite: access.CanSave && serviceCurrent, CanRun: access.CanRun && serviceCurrent && (s.execute != nil || s.shippingSQL) && len(access.Environments) > 0, MaxRows: 1000, MaxFanout: 100}
 		for _, spec := range []struct {
 			collection string
 			decode     func([]byte) error
