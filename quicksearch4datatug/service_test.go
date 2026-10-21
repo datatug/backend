@@ -65,6 +65,10 @@ func (a *testAuthority) Admit(_ context.Context, _ string, _ Access, d Document)
 }
 
 type testProvider struct {
+	generation             string
+	readErr                error
+	onReplace              func()
+	onDelete               func()
 	mu                     sync.Mutex
 	data                   map[string][]ProviderDocument
 	calls                  int
@@ -90,6 +94,9 @@ func (p *testProvider) Replace(_ context.Context, key string, d []ProviderDocume
 		return ErrProvider
 	}
 	p.data[key] = append([]ProviderDocument(nil), d...)
+	if p.onReplace != nil {
+		p.onReplace()
+	}
 	if p.unknown {
 		return ErrProviderUnknown
 	}
@@ -102,6 +109,9 @@ func (p *testProvider) Read(_ context.Context, key string) ([]ProviderDocument, 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++
+	if p.readErr != nil {
+		return nil, p.readErr
+	}
 	d := append([]ProviderDocument(nil), p.data[key]...)
 	if p.mutate != nil {
 		d = p.mutate(d)
@@ -112,6 +122,9 @@ func (p *testProvider) Delete(_ context.Context, key string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++
+	if p.onDelete != nil {
+		p.onDelete()
+	}
 	if p.failDelete {
 		return ErrProvider
 	}
@@ -348,3 +361,5 @@ func TestQuickSearchUnknownProviderCompletionCannotBeFinallyDeleted(t *testing.T
 		t.Fatal(status, e)
 	}
 }
+
+func (p *testProvider) CredentialGeneration() string { return p.generation }

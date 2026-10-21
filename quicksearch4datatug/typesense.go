@@ -89,16 +89,15 @@ func (t *Typesense) Replace(ctx context.Context, collection string, docs []Provi
 		return nil
 	}
 	var body bytes.Buffer
-	enc := json.NewEncoder(&body)
 	for _, d := range docs {
 		raw, _ := json.Marshal(d)
 		var object map[string]any
 		_ = json.Unmarshal(raw, &object)
 		object["objectId"] = d.ID
 		object["id"] = d.Key
-		if e = enc.Encode(object); e != nil {
-			return ErrProvider
-		}
+		encoded, _ := json.Marshal(object) // JSON-decoded values cannot fail re-encoding.
+		body.Write(encoded)
+		body.WriteByte('\n')
 	}
 	b, code, e := t.request(ctx, http.MethodPost, "/collections/"+name+"/documents/import?action=create", body.Bytes())
 	if e != nil {

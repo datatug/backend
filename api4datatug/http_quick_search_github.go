@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"github.com/datatug/backend/githubstore4datatug"
 	qs "github.com/datatug/backend/quicksearch4datatug"
-	"github.com/datatug/datatug-core/pkg/datatug"
 	"strings"
 )
 
@@ -105,12 +104,6 @@ func (a quickSearchAuthority) admitGitHub(ctx context.Context, actor string, acc
 		files = []string{prefix + r.ObjectID + ".query.json", prefix + r.ObjectID + ".sql.json"}
 	} else {
 		id := r.ObjectID
-		if d.Kind == "table" || d.Kind == "column" || d.Kind == "view" {
-			id = r.DBModelID
-		}
-		if id == "" {
-			id = r.DBModelID
-		}
 		if !simple(id) {
 			return qs.ErrDenied
 		}
@@ -125,8 +118,6 @@ func (a quickSearchAuthority) admitGitHub(ctx context.Context, actor string, acc
 			files = []string{"servers/" + id + ".server.json", "dbservers/" + id + ".dbserver.json"}
 		case "check":
 			files = []string{"checks/" + id + ".json"}
-		case "table", "column", "view":
-			files = []string{"dbmodels/" + id + ".dbmodel.json", "dbmodels/" + id + "/" + id + ".dbmodel.json"}
 		default:
 			return qs.ErrDenied
 		}
@@ -159,32 +150,6 @@ func (a quickSearchAuthority) admitGitHub(ctx context.Context, actor string, acc
 		}
 	}
 	return qs.ErrDenied
-}
-func admitSchemaMetadata(model datatug.DbModel, d qs.Document) bool {
-	r := d.Reference
-	for _, schema := range model.Schemas {
-		if schema == nil || schema.ID != r.Schema {
-			continue
-		}
-		tables := schema.Tables
-		if d.Kind == "view" {
-			tables = schema.Views
-		}
-		for _, table := range tables {
-			if table == nil || table.Name() != r.Table {
-				continue
-			}
-			if d.Kind != "column" {
-				return d.Name == table.Name()
-			}
-			for _, column := range table.Columns {
-				if column != nil && column.Name == r.Column && d.Name == column.Name {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func currentTagExists(value any, name string) bool {
@@ -272,14 +237,68 @@ func admitGitHubSchema(read func(string) ([]byte, error), d qs.Document) error {
 		if e != nil {
 			continue
 		}
-		var model datatug.DbModel
-		if json.Unmarshal(body, &model) != nil || !admitSchemaMetadata(model, d) {
-			continue
-		}
-		canonical := qs.SchemaDocument(r.DBModelID, model.Title, r.Schema, r.Table, r.Column, parentKind, nil)
-		if qs.EqualMetadata(d, canonical) {
+		canonical, e := schemaMetadataDocument(body, d, parentKind)
+		if e == nil && qs.EqualMetadata(d, canonical) {
 			return nil
 		}
 	}
 	return qs.ErrDenied
+}
+
+// Decode only the public schema metadata shape. The SDK's execution-oriented
+// DBCollectionKey contains private fields and cannot decode JSON table names.
+type searchSchemaColumn struct {
+	Name string
+	Tags []string
+}
+type searchSchemaTable struct {
+	Name    string
+	Columns []*searchSchemaColumn
+	Tags    []string
+}
+type searchSchema struct {
+	ID            string
+	Tables, Views []*searchSchemaTable
+}
+type searchSchemaModel struct {
+	ID, Title string
+	Schemas   []*searchSchema
+}
+
+func schemaMetadataDocument(body []byte, d qs.Document, parentKind string) (qs.Document, error) {
+	var model searchSchemaModel
+	r := d.Reference
+	if json.Unmarshal(body, &model) != nil || model.ID != "" && model.ID != r.DBModelID {
+		return qs.Document{}, qs.ErrDenied
+	}
+	for _, schema := range model.Schemas {
+		if schema == nil || schema.ID != r.Schema {
+			continue
+		}
+		tables := schema.Tables
+		if parentKind == "view" {
+			tables = schema.Views
+		}
+		for _, table := range tables {
+			if table == nil || table.Name != r.Table {
+				continue
+			}
+			tags := table.Tags
+			if d.Kind == "column" {
+				found := false
+				for _, column := range table.Columns {
+					if column != nil && column.Name == r.Column {
+						tags = column.Tags
+						found = true
+						break
+					}
+				}
+				if !found {
+					return qs.Document{}, qs.ErrDenied
+				}
+			}
+			return qs.SchemaDocument(r.DBModelID, model.Title, r.Schema, r.Table, r.Column, parentKind, tags), nil
+		}
+	}
+	return qs.Document{}, qs.ErrDenied
 }

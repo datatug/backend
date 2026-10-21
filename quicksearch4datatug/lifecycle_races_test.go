@@ -125,3 +125,45 @@ func TestQuickSearchStatusSuppressesCountsWhenEntitlementExpiresDuringRead(t *te
 		t.Fatal("expired status leaked initial eligibility/counts", status, e)
 	}
 }
+func TestQuickSearchDisableRecordsCurrentCredentialGeneration(t *testing.T) {
+	ctx := context.Background()
+	s, _, p, _, scope := setup()
+	p.generation = "old-key"
+	mustIndex(t, s, scope)
+	p.generation = "new-key"
+	started, release := make(chan struct{}), make(chan struct{})
+	p.onDelete = func() { close(started); <-release }
+	done := make(chan error, 1)
+	go func() { _, err := s.Disable(ctx, "owner", scope); done <- err }()
+	<-started
+	canonical := scope
+	canonical.Audience = "private"
+	operation, err := s.CurrentOperation(ctx, canonical)
+	if err != nil || operation.CredentialGeneration != "new-key" {
+		t.Fatal(operation, err)
+	}
+	close(release)
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+func TestQuickSearchDisablePendingWriterKeepsOriginalKeyAndFinalAuthority(t *testing.T) {
+	ctx := context.Background()
+	s, b, m, p, a, scope := faultFixture()
+	canonical := scope
+	canonical.Audience = "private"
+	_ = m.Update(ctx, canonical.Key(), func(st *State) error { st.Lease = "in-flight"; st.CredentialGeneration = "original-key"; return nil })
+	p.generation = "rotated-key"
+	status, err := s.Disable(ctx, "owner", scope)
+	if err != nil || status.State != "deleting" {
+		t.Fatal(status, err)
+	}
+	operation, err := s.CurrentOperation(ctx, canonical)
+	if err != nil || operation.CredentialGeneration != "original-key" {
+		t.Fatal(operation, err)
+	}
+	b.read = func(_ string, st State) (State, error) { a.denied = true; return st, nil }
+	if _, err = s.Disable(ctx, "owner", scope); err != ErrDenied {
+		t.Fatal("pending disable skipped final authority", err)
+	}
+}

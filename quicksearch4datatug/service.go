@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// Provider calls have a hard deadline shorter than the durable recovery lease.
-// A recovered disable waits out that lease before confirming physical deletion.
+// Provider calls have a hard deadline, but a timeout does not prove completion.
+// Lease expiry never permits deletion without an authoritative recovery barrier.
 const operationTimeout = 30 * time.Second
 const leaseDuration = 10 * time.Minute
 
@@ -108,9 +108,8 @@ func status(st State, a Access) Status {
 }
 func token() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("system random unavailable")
-	}
+	// crypto/rand.Read guarantees a full read or irrecoverably terminates.
+	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
 func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot Snapshot, enable bool) (Status, error) {
@@ -170,9 +169,7 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 		collection = key + "_" + op
 		st.Collections = append(st.Collections, collection)
 		st.Lease = op
-		if versioned, ok := s.provider.(interface{ CredentialGeneration() string }); ok {
-			st.CredentialGeneration = versioned.CredentialGeneration()
-		}
+		st.CredentialGeneration = s.providerCredentialGeneration()
 		st.LeaseUntil = now.Add(leaseDuration)
 		st.Phase = "indexing"
 		st.Error = ""
@@ -344,6 +341,7 @@ func (s *Service) Disable(ctx context.Context, actor string, scope Scope) (Statu
 		}
 		st.Lease = op
 		st.LeaseUntil = s.now().Add(leaseDuration)
+		st.CredentialGeneration = s.providerCredentialGeneration()
 		collections = append([]string{}, st.Collections...)
 		return nil
 	})
@@ -355,7 +353,7 @@ func (s *Service) Disable(ctx context.Context, actor string, scope Scope) (Statu
 		return Status{}, ErrUnavailable
 	}
 	if st.Lease != op {
-		return status(st, a), nil
+		return s.Status(ctx, actor, scope)
 	}
 	failed := false
 	for _, c := range collections {
@@ -396,4 +394,11 @@ func (s *Service) Disable(ctx context.Context, actor string, scope Scope) (Statu
 		return Status{}, e
 	}
 	return s.Status(ctx, actor, scope)
+}
+
+func (s *Service) providerCredentialGeneration() string {
+	if versioned, ok := s.provider.(interface{ CredentialGeneration() string }); ok {
+		return versioned.CredentialGeneration()
+	}
+	return ""
 }

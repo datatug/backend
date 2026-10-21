@@ -116,9 +116,6 @@ func (s *DetectiveService) AdmitQuickSearchItem(ctx context.Context, actor, spac
 			if folder != "" && folder != "~" {
 				id = folder + "/" + id
 			}
-			if folder == "" {
-				folder = "~"
-			}
 			canonical := qs.NamedDocument("query", id, stored.Query.Title, stored.Query.Tags, qs.Reference{ObjectID: r.ObjectID, Folder: folder, EnvironmentID: r.EnvironmentID})
 			if !qs.EqualMetadata(d, canonical) {
 				return qs.ErrDenied
