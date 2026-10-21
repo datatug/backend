@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
 
 // ConfigureShippingSQL explicitly enables the bounded native training adapter.
@@ -231,4 +232,103 @@ func (s *DetectiveService) executeHostedQuery(ctx context.Context, request Hoste
 		return HostedSavedQueryResult{}, err
 	}
 	return executeShippingSQL(ctx, blob, meta, q, request, s.now())
+}
+
+// ReadShippingPublication distinguishes authorized absence from denied or failed reads.
+// Disabled publications remain readable without promoting their execution grant.
+func (s *DetectiveService) ReadShippingPublication(ctx context.Context, actor, space, project, source, environment string) (models4datatug.ShippingPublicationState, error) {
+	var out models4datatug.ShippingPublicationState
+	if err := shippingScope(s, actor, space, project, source); err != nil {
+		return out, err
+	}
+	if !s.shippingSQL {
+		return out, ErrDetectiveUnavailable
+	}
+	if !detectiveID(environment) {
+		return out, ErrDetectiveInvalid
+	}
+	err := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		access, err := s.detectiveAccess(ctx, tx, actor, space, project, false)
+		if err != nil {
+			return err
+		}
+		if !shippingNativeEnvironment(access, environment) {
+			return ErrDetectiveUnauthorized
+		}
+		if err = s.shippingAccess(ctx, tx, actor, space, project, false); err != nil {
+			return err
+		}
+		var publication models4datatug.ShippingPublication
+		r, err := shippingGet(ctx, tx, shippingKey(space, project, "shippingPublications", environment), &publication)
+		if err != nil {
+			return err
+		}
+		if !r.Exists() {
+			return nil
+		}
+		if !shippingValidPublication(publication, environment) {
+			return ErrDetectiveUnavailable
+		}
+		out = models4datatug.ShippingPublicationState{Exists: true, Publication: &models4datatug.ShippingPublicationStatus{Revision: publication.Revision, Enabled: publication.Enabled}}
+		return nil
+	})
+	if err != nil {
+		return models4datatug.ShippingPublicationState{}, err
+	}
+	return out, nil
+}
+
+// ShippingSessionCatalog classifies an already declared environment under current
+// access. Missing native binding/publication and disabled publication omit only
+// shipping; failed access, infrastructure and corrupt metadata never do.
+func (s *DetectiveService) ShippingSessionCatalog(ctx context.Context, actor, space, project, environment string) (sessioncontext.Scope, sessioncontext.Subject, bool, error) {
+	var scope sessioncontext.Scope
+	var subject sessioncontext.Subject
+	if err := shippingScope(s, actor, space, project, models4datatug.ShippingSourceID); err != nil {
+		return scope, subject, false, err
+	}
+	if !s.shippingSQL {
+		return scope, subject, false, ErrDetectiveUnavailable
+	}
+	if !detectiveID(environment) {
+		return scope, subject, false, ErrDetectiveInvalid
+	}
+	available := false
+	err := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		access, e := s.detectiveExecutionAccess(ctx, tx, actor, space, project)
+		if e != nil {
+			return e
+		}
+		if !shippingEnvironment(access, environment) {
+			return ErrDetectiveUnauthorized
+		}
+		if !shippingNativeEnvironment(access, environment) {
+			return nil
+		}
+		var publication models4datatug.ShippingPublication
+		r, e := shippingGet(ctx, tx, shippingKey(space, project, "shippingPublications", environment), &publication)
+		if e != nil {
+			return e
+		}
+		if !r.Exists() {
+			return nil
+		}
+		if !shippingValidPublication(publication, environment) {
+			return ErrDetectiveUnavailable
+		}
+		if !publication.Enabled {
+			return nil
+		}
+		pin, e := s.shippingSourceInTx(ctx, tx, space, project, environment, access, nil)
+		if e != nil {
+			return e
+		}
+		scope, subject = shippingContextIdentity(space, project, environment, *pin)
+		available = true
+		return nil
+	})
+	if err != nil {
+		return sessioncontext.Scope{}, sessioncontext.Subject{}, false, err
+	}
+	return scope, subject, available, nil
 }

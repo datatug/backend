@@ -227,7 +227,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			if err != nil {
 				return err
 			}
-			if err := request.sessionNative.owner.CheckFenceWithReader(request.sessionNative.fenceContext(txCtx), request.sessionNative.principal, request.sessionNative.fence, reader); err != nil {
+			if err := request.sessionNative.owner.CheckFenceWithReader(request.sessionNative.fenceContext(txCtx, tx, s.project.db), request.sessionNative.principal, request.sessionNative.fence, reader); err != nil {
 				return err
 			}
 			catalog, acceptedQueries, err = request.sessionNative.catalog(txCtx)
@@ -640,7 +640,7 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 			if err != nil {
 				return err
 			}
-			if err = request.sessionNative.owner.CheckFenceWithReader(request.sessionNative.fenceContext(txCtx), request.sessionNative.principal, request.sessionNative.fence, reader); err != nil {
+			if err = request.sessionNative.owner.CheckFenceWithReader(request.sessionNative.fenceContext(txCtx, tx, s.project.db), request.sessionNative.principal, request.sessionNative.fence, reader); err != nil {
 				if !errors.Is(err, sessioncontext.ErrReadOnly) && !errors.Is(err, sessioncontext.ErrForbidden) {
 					return err
 				}

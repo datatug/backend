@@ -29,11 +29,13 @@ type SessionContextProject struct {
 	Storage, Project, Branch, SpaceID, ProjectID string
 }
 type SessionContextEnvironment struct {
-	EnvironmentID  string                      `json:"environmentId"`
-	IdentityDomain string                      `json:"identityDomain"`
-	Title          string                      `json:"title,omitempty"`
-	Subjects       []SessionContextSubject     `json:"subjects,omitempty"`
-	QuerySources   []SessionContextQuerySource `json:"querySources,omitempty"`
+	// NativeDetective overrides the legacy global capability for this exact scope.
+	NativeDetective *bool                       `json:"nativeDetective,omitempty"`
+	EnvironmentID   string                      `json:"environmentId"`
+	IdentityDomain  string                      `json:"identityDomain"`
+	Title           string                      `json:"title,omitempty"`
+	Subjects        []SessionContextSubject     `json:"subjects,omitempty"`
+	QuerySources    []SessionContextQuerySource `json:"querySources,omitempty"`
 }
 
 // SessionContextQuerySource describes an admitted concrete source; it grants no access.
@@ -204,7 +206,11 @@ func sessionContextHandler(options SessionContextRouteOptions, prefix string) ht
 			sessionContextError(w, sessioncontext.ErrUnavailable)
 			return
 		}
-		ctx, err := verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+		requestOptions := verify.NoContentAuthRequired
+		if r.Method == http.MethodPost {
+			requestOptions = verify.Request(verify.AuthenticationRequired(true), verify.MaximumContentLength(4<<20))
+		}
+		ctx, err := verifyAuthenticatedRequest(w, r, requestOptions)
 		if err != nil {
 			return
 		}

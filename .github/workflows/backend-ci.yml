@@ -44,6 +44,8 @@ jobs:
     with:
       tag_prefix: v
       code_coverage: true
+      # Attribute actual host/API conformance calls across owning Go packages.
+      coverpkg: ./...
       min_test_coverage_percent: 100
       go_version: '1.27.3'
       # Existing Sneat Releaser App; private-module tokens request read-only
@@ -178,7 +180,7 @@ jobs:
         run: |
           firebase emulators:exec --only firestore --project demo-datatug-paid-create \
             --config facade4datatug/testdata/firestore-emulator.json \
-            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingComponentFirestoreAtomicInstallAndCurrentAdmission)$' ./facade4datatug ./api4datatug"
+            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingNativeContextHTTPFirestoreAuthoringAndCapture|TestShippingComponentFirestoreAtomicInstallAndCurrentAdmission)$' ./facade4datatug ./api4datatug"
 
       - name: Require zero uncovered statements in Google Cloud Logging storage adapters
         env:
@@ -307,7 +309,9 @@ jobs:
           GOWORK: 'off'
         run: |
           set -euo pipefail
-          go test ./checkout4datatug/... ./host4datatug/... ./testsupport4datatug/... ./personalcloudlogs4datatug/... -count=1 -coverprofile=cover.out
+          # The API consumer exercises the genuine host account reader inside
+          # native fences. Instrument only these four owned package scopes.
+          go test ./checkout4datatug/... ./host4datatug/... ./testsupport4datatug/... ./personalcloudlogs4datatug/... ./api4datatug/... -count=1 -coverpkg=./checkout4datatug/...,./host4datatug/...,./testsupport4datatug/...,./personalcloudlogs4datatug/... -coverprofile=cover.out
           go tool cover -func=cover.out | tail -n 1
           # Same zero-hit check as strongo/cicd workflow.yml: a block with
           # statements and no hits in any run fails the build.
