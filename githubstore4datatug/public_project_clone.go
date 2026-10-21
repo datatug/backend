@@ -160,6 +160,10 @@ func cloneGitTree(files map[string][]byte) string {
 
 type cloneMemoryClient struct{ files map[string][]byte }
 
+func (*cloneMemoryClient) Scope() githubauth4datatug.RepositoryScope {
+	return githubauth4datatug.RepositoryScope{Repository: githubauth4datatug.GitHubRepository{ID: 330379815, Owner: "datatug", Name: "datatug-demo-project"}}
+}
+
 func (*cloneMemoryClient) GetRef(context.Context, string) (githubauth4datatug.GitHubRef, error) {
 	return githubauth4datatug.GitHubRef{}, ErrInvalidProjectSnapshot
 }

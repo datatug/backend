@@ -169,7 +169,7 @@ func TestCloneLogFixturePolicy(t *testing.T) {
 		{"malformed raw secret", "fixtures/input.jsonl", "not-json password=literal", false},
 		{"log raw secret", "fixtures/input.log", "Authorization: Bearer literal", false},
 		{"long line secret", "fixtures/input.jsonl", `{"message":"` + strings.Repeat("x", 70*1024) + `","secret":"literal"}`, false},
-		{"raw budget", "fixtures/input.log", strings.Repeat("x", 450*1024), false},
+		{"raw budget", "fixtures/input.log", strings.Repeat("x", 600*1024), false},
 		{"file limit", "fixtures/input.log", strings.Repeat("x", maxProjectReadFile+1), false},
 		{"JSON decoded URI", "connections/input.json", `{"message":"postgres:\/\/admin:pwd@host/db"}`, false},
 		{"YAML decoded URI", "fixtures/input.yaml", `message: "postgres:\/\/admin:pwd@host/db"`, false},
