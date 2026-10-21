@@ -100,6 +100,29 @@ func TestEnvironmentHostedDemoAdmissionAndReceiptTamper(t *testing.T) {
 	if err != nil || len(visible) != 1 || visible[0].ID != "training" {
 		t.Fatalf("demo %+v %v", visible, err)
 	}
+
+	if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		root, _ := models4datatug.NewSharedProjectRecord(*state.Scope.SpaceID, state.Scope.ProjectID)
+		store, e := dalgostore.NewProjectItemsStore(tx, state.Scope.ProjectID, root.Key())
+		if e != nil {
+			return e
+		}
+		env := new(datatug.Environment)
+		env.ID = "training"
+		env.Title = "Training"
+		return store.SaveEnvironment(ctx, env)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if list, e := readDemo(); e != nil || len(list) != 1 {
+		t.Fatalf("virtual and stored identity duplicated %+v %v", list, e)
+	}
+	if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		root, _ := models4datatug.NewSharedProjectRecord(*state.Scope.SpaceID, state.Scope.ProjectID)
+		return tx.Delete(ctx, record.NewKeyWithParentAndID(root.Key(), "environments", "training"))
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []string{"invalid-id", "version"} {
 		old := *demo
 		if mode == "invalid-id" {

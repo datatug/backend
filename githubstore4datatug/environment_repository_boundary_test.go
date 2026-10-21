@@ -213,3 +213,82 @@ func TestEnvironmentPinnedSnapshotReadFailures(t *testing.T) {
 		t.Fatal("missing declaration body accepted")
 	}
 }
+
+type environmentManifestOutage struct {
+	*queryFake
+	manifest string
+	reads    int
+}
+
+func (f *environmentManifestOutage) GetBlob(ctx context.Context, oid string) ([]byte, error) {
+	if oid == f.manifest {
+		f.reads++
+		if f.reads == 3 {
+			return nil, errors.New("manifest read outage")
+		}
+	}
+	return f.queryFake.GetBlob(ctx, oid)
+}
+func TestEnvironmentProviderRechecksManifestAndPostMembership(t *testing.T) {
+	ctx := context.Background()
+	base := &queryFake{snapshotFake: newSnapshotFake(t)}
+	repo := &queryRepository{client: base}
+	scope := environmentRepoScope()
+	state, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fault := &environmentManifestOutage{queryFake: base}
+	for _, e := range base.tree {
+		if e.Path == "demo-project-1/datatug-project.json" {
+			fault.manifest = e.OID
+		}
+	}
+	repo.client = fault
+	if plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, "save-environment-order", "", state.Order, dto.EnvironmentOperationResult{}); err == nil || plan != nil || fault.reads != 3 {
+		t.Fatalf("manifest outage hidden plan=%v err=%v reads=%d", plan, err, fault.reads)
+	}
+	repo.client = base
+	if plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, "create-environment", "QA", nil, dto.EnvironmentOperationResult{EnvironmentID: string([]byte{255})}); err == nil || plan != nil {
+		t.Fatal("invalid post-membership accepted")
+	}
+	snapshot, err := OpenProjectSnapshot(ctx, base, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := string([]byte{255})
+	snapshot.files["environments/"+invalid+"/"+invalid+".env.json"] = githubauth4datatug.GitHubTreeEntry{}
+	if _, err = snapshot.Environments(ctx); err == nil {
+		t.Fatal("invalid Unicode membership accepted")
+	}
+	replaceEnvironmentFixtureFile(base, "demo-project-1/datatug-project.json", []byte(`{"environmentOrder":42}`))
+	snapshot, err = OpenProjectSnapshot(ctx, base, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = snapshot.Environments(ctx); err == nil {
+		t.Fatal("malformed canonical saved order accepted")
+	}
+}
+func TestEnvironmentProviderNullManifestFailsClosed(t *testing.T) {
+	defer func() {
+		if value := recover(); value != nil {
+			t.Errorf("null manifest panicked instead of failing closed: %v", value)
+		}
+	}()
+	ctx := context.Background()
+	base := &queryFake{snapshotFake: newSnapshotFake(t)}
+	replaceEnvironmentFixtureFile(base, "demo-project-1/datatug-project.json", []byte(`null`))
+	repo := &queryRepository{client: base}
+	scope := environmentRepoScope()
+	state, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
+	if err != nil {
+		return
+	}
+	if plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, "save-environment-order", "", state.Order, dto.EnvironmentOperationResult{}); err == nil || plan != nil {
+		t.Fatal("null manifest admitted")
+	}
+	if base.createCount != 0 {
+		t.Fatal("invalid manifest committed")
+	}
+}
