@@ -116,11 +116,21 @@ func readCriterionState(ctx context.Context, tx dal.ReadTransaction, scope hoste
 	return state, true, nil
 }
 func validateCriterionState(ctx context.Context, scope hostedIncidentScope, state nativeCriterionState) error {
-	if state.Version != 1 || state.Association.SpaceID != scope.space || state.Association.ProjectID != scope.project || state.Criterion.Validate() != nil || state.Criterion.Scope.Project != (incidents.ProjectRef{StoreID: "firestore", ProjectID: scope.project, Environment: scope.environment}) || state.Source.SpaceID != scope.space || state.Source.ProjectID != scope.project || state.Source.Environment != scope.environment || state.Source.BindingRevision < 1 || state.Source.SourceID != state.Criterion.Scope.SourceID || state.Source.Revision.Generation != state.Criterion.Scope.Generation {
+	if state.Version != 1 || state.Association.SpaceID != scope.space || state.Association.ProjectID != scope.project || state.Criterion.Validate() != nil || state.Criterion.Enforcement != "required" || state.Criterion.Scope.Project != (incidents.ProjectRef{StoreID: "firestore", ProjectID: scope.project, Environment: scope.environment}) || state.Source.SpaceID != scope.space || state.Source.ProjectID != scope.project || state.Source.Environment != scope.environment || state.Source.BindingRevision < 1 || state.Source.SourceID != state.Criterion.Scope.SourceID || state.Source.Revision.Generation != state.Criterion.Scope.Generation {
 		return ErrDetectiveUnavailable
 	}
 	ref, err := incidents.ParseIncidentRef(state.Association.IncidentRef)
 	if err != nil || ref.IncidentID == "" || state.Evidence.IncidentRef != state.Association.IncidentRef || state.Manifest.IncidentRef != state.Association.IncidentRef || state.Manifest.Session.ID != state.Criterion.Scope.SessionRef || state.Manifest.Bag.ID != state.Criterion.Scope.BagID || state.Manifest.Ref != state.Criterion.Scope.AppliedManifestRef || len(state.Manifest.Inputs) != len(state.Criterion.Scope.AffectedInputs) {
+		return ErrDetectiveUnavailable
+	}
+	// Evidence is the original admitted reference intent. Its audit versions
+	// are compared to the retained manifest, never to mutable current records.
+	evidence := state.Evidence
+	if !criterionEvidenceShape(&evidence) || evidence.CaseID != state.Manifest.CaseID || evidence.Context.SessionID != state.Manifest.Session.ID || evidence.Context.ExpectedSessionVersion != state.Manifest.Session.Version || evidence.Context.ExpectedContextSetID != state.Manifest.ContextSet.ID || evidence.Context.Scope != state.Manifest.Scope || len(state.Manifest.Entries) != 1 || evidence.Context.Bindings[0].EntryID != state.Manifest.Entries[0].EntryID || evidence.Context.Bindings[0].RevisionID != state.Manifest.Entries[0].RevisionID {
+		return ErrDetectiveUnavailable
+	}
+	selectedScope, _ := shippingContextIdentity(scope.space, scope.project, scope.environment, state.Source)
+	if state.Manifest.Scope != selectedScope {
 		return ErrDetectiveUnavailable
 	}
 	manifest := state.Manifest

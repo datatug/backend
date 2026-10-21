@@ -21,6 +21,39 @@ type criterionOperation struct {
 func criterionOperationID(actor, operation string) string {
 	return "criterion-operation-" + shippingHash([]byte(actor+"\x00"+operation))
 }
+
+// A valid retained selection and a valid mutation must prove the SAME original
+// operation before either grants historical-open authority. This compares only
+// immutable facts; it never recaptures current Session bookkeeping or source
+// pointers, so legitimate lost-response retries retain their original intent.
+func validateCriterionOperation(ctx context.Context, scope hostedIncidentScope, request HostedIncidentAction, op criterionOperation) error {
+	ref, err := incidents.ParseIncidentRef(request.IncidentRef)
+	m := op.Mutation
+	if err != nil || m.Validate() != nil || m.MutationID != "criterion-"+detectiveRunID(scope.actor, request.OperationID) || m.Incident != ref || m.ExpectedSeq == nil || request.ExpectedSeq == nil || *m.ExpectedSeq != *request.ExpectedSeq || m.Event.Type != incidents.EventIncidentCriterionSet || m.Event.Actor != (incidents.Actor{Kind: incidents.ActorHuman, ID: scope.actor, Via: incidents.ActorViaWeb}) || m.Event.Assertion != (incidents.Assertion{Kind: incidents.AssertionClaim}) || len(m.Event.Refs) != 0 || !op.State.Active || op.State.Accepted || op.State.Association != (models4datatug.IncidentNativeAssociation{SpaceID: scope.space, ProjectID: scope.project, IncidentRef: request.IncidentRef}) || op.State.Manifest.ActorID != scope.actor {
+		return ErrDetectiveUnavailable
+	}
+	if err = validateCriterionState(ctx, scope, op.State); err != nil {
+		return err
+	}
+	var payload incidents.ResolutionCriterion
+	if strictAssetDecode(m.Event.Payload, &payload) != nil || !reflect.DeepEqual(payload, op.State.Criterion) {
+		return ErrDetectiveUnavailable
+	}
+	switch request.Type {
+	case "criterion-draft":
+		if request.Criterion == nil || request.Evidence == nil || payload.Finalized || payload.FinalizedAt != nil || payload.Version != request.Criterion.Version || payload.CheckID != request.Criterion.CheckID || payload.MaxAgeSeconds != request.Criterion.MaxAgeSeconds || !reflect.DeepEqual(op.State.Evidence, *request.Evidence) {
+			return ErrDetectiveUnavailable
+		}
+	case "criterion-finalize":
+		if !payload.Finalized || payload.FinalizedAt == nil || !payload.FinalizedAt.Equal(m.Event.At) || payload.Version != request.CriterionVersion+1 {
+			return ErrDetectiveUnavailable
+		}
+	default:
+		return ErrDetectiveUnavailable
+	}
+	return nil
+}
+
 func (s *DetectiveService) criterionAction(ctx context.Context, actor string, request HostedIncidentAction) (HostedIncidentResponse, error) {
 	var zero HostedIncidentResponse
 	digest, err := criterionRequestDigest(request)
@@ -57,6 +90,9 @@ func (s *DetectiveService) criterionAction(ctx context.Context, actor string, re
 			var op criterionOperation
 			if strictAssetDecode(doc.Payload, &op) != nil || op.Version != 1 || op.Digest != digest {
 				return ErrDetectiveConflict
+			}
+			if e = validateCriterionOperation(ctx, scope, request, op); e != nil {
+				return e
 			}
 			replayExpected = true
 			return nil
@@ -112,9 +148,10 @@ func (s *DetectiveService) criterionAction(ctx context.Context, actor string, re
 			if strictAssetDecode(opDoc.Payload, &op) != nil || op.Version != 1 || op.Digest != digest || op.Mutation.Incident != ref || op.Mutation.Event.Actor.ID != actor || op.State.Association != (models4datatug.IncidentNativeAssociation{SpaceID: scope.space, ProjectID: scope.project, IncidentRef: request.IncidentRef}) {
 				return ErrDetectiveConflict
 			}
-			if e = validateCriterionState(ctx, scope, op.State); e != nil {
+			if e = validateCriterionOperation(ctx, scope, request, op); e != nil {
 				return e
 			}
+
 			// Historical-success predicate: current rights/source publication + original
 			// native selected evidence, without equality to the old mutable pointer or
 			// expected Session bookkeeping version. No definition is substituted.
