@@ -74,7 +74,7 @@ func (r *publicEnvironmentReader) get(ctx context.Context, suffix string, out an
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != 200 {
 		return ErrInvalidProjectSnapshot
 	}

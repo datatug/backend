@@ -143,7 +143,7 @@ func TestCoreCreatedQueryRetryRejectsChangedIdentityAndDate(t *testing.T) {
 		t.Fatalf("wrong actor reused operation: %v", err)
 	}
 	opRecord, op := models4datatug.NewGitHubQueryOperationRecord(testsupport4datatug.OwnerUID, request.OperationID)
-	if err = db.DB.Get(ctx, opRecord); err != nil {
+	if err = db.Get(ctx, opRecord); err != nil {
 		t.Fatal(err)
 	}
 	original := *op
