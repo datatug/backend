@@ -46,7 +46,7 @@ func sharedAssetRead(options SharedProjectAssetRouteOptions, kind string, list b
 			fallback(w, r)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "no-store, no-transform")
 		if options.Service == nil {
 			detectiveHTTPError(w, facade4datatug.ErrDetectiveUnavailable)
 			return
@@ -127,7 +127,7 @@ func assetHTTPError(w http.ResponseWriter, err error) {
 }
 func httpPostSharedProjectAsset(options SharedProjectAssetRouteOptions, kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "no-store, no-transform")
 		if options.Service == nil {
 			detectiveHTTPError(w, facade4datatug.ErrDetectiveUnavailable)
 			return
