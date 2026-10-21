@@ -16,30 +16,31 @@ import (
 // host's Firestore rules must deny direct client reads and writes for every
 // collection here; all access goes through authenticated HTTPS project grants.
 const (
-	DetectiveChecksCollection           = "detectiveChecks"
-	DetectiveValidatorsCollection       = "detectiveValidators"
-	DetectiveQueryValidatorsCollection  = "detectiveQueryValidators"
-	DetectiveCasesCollection            = "detectiveCases"
-	DetectiveScenariosCollection        = "detectiveScenarios"
-	DetectiveRunsCollection             = "detectiveRuns"
-	DetectiveProducedRunsCollection     = "detectiveProducedRuns"
-	DetectiveQuerySnapshotsCollection   = "detectiveQuerySnapshots"
-	DetectiveQueryAcceptancesCollection = "detectiveQueryAcceptances"
-	DetectiveRunAcceptancesCollection   = "detectiveRunAcceptances"
-	DetectiveCaseEventsCollection       = "detectiveCaseEvents"
-	DetectiveCaseRunLinksCollection     = "detectiveCaseRunLinks"
-	DetectiveReceiptsCollection         = "detectiveReceipts"
-	DetectiveAuditCollection            = "detectiveAudit"
-	DetectiveDemoCollection             = "detectiveDemo"
-	DetectiveKnowledgeCollection        = "detectiveKnowledge"
-	DetectiveAIProposalsCollection      = "detectiveAIProposals"
-	DetectiveIncidentIntentsCollection  = "detectiveIncidentIntents"
-	DetectiveIncidentRecordsCollection  = "detectiveIncidentRecords"
-	DetectiveIncidentEventsCollection   = "detectiveIncidentEvents"
-	DetectiveIncidentReceiptsCollection = "detectiveIncidentReceipts"
-	DetectiveIncidentCountersCollection = "detectiveIncidentCounters"
-	DetectiveProjectsCollection         = "detectiveProjects"
-	MaxDetectiveRecordBytes             = 256 << 10
+	DetectiveChecksCollection               = "detectiveChecks"
+	DetectiveValidatorsCollection           = "detectiveValidators"
+	DetectiveQueryValidatorsCollection      = "detectiveQueryValidators"
+	DetectiveCasesCollection                = "detectiveCases"
+	DetectiveScenariosCollection            = "detectiveScenarios"
+	DetectiveRunsCollection                 = "detectiveRuns"
+	DetectiveProducedRunsCollection         = "detectiveProducedRuns"
+	DetectiveQuerySnapshotsCollection       = "detectiveQuerySnapshots"
+	DetectivePinnedQuerySnapshotsCollection = "detectivePinnedQuerySnapshots"
+	DetectiveQueryAcceptancesCollection     = "detectiveQueryAcceptances"
+	DetectiveRunAcceptancesCollection       = "detectiveRunAcceptances"
+	DetectiveCaseEventsCollection           = "detectiveCaseEvents"
+	DetectiveCaseRunLinksCollection         = "detectiveCaseRunLinks"
+	DetectiveReceiptsCollection             = "detectiveReceipts"
+	DetectiveAuditCollection                = "detectiveAudit"
+	DetectiveDemoCollection                 = "detectiveDemo"
+	DetectiveKnowledgeCollection            = "detectiveKnowledge"
+	DetectiveAIProposalsCollection          = "detectiveAIProposals"
+	DetectiveIncidentIntentsCollection      = "detectiveIncidentIntents"
+	DetectiveIncidentRecordsCollection      = "detectiveIncidentRecords"
+	DetectiveIncidentEventsCollection       = "detectiveIncidentEvents"
+	DetectiveIncidentReceiptsCollection     = "detectiveIncidentReceipts"
+	DetectiveIncidentCountersCollection     = "detectiveIncidentCounters"
+	DetectiveProjectsCollection             = "detectiveProjects"
+	MaxDetectiveRecordBytes                 = 256 << 10
 )
 
 // DetectiveDocument stores one bounded typed resource. Keeping each definition,
@@ -166,6 +167,7 @@ type DetectiveDemoAdmission struct {
 // immutable private pin; public receipts and audit remain metadata-only. A stale worker
 // cannot finalize after another accepted generation takes over.
 type DetectiveRunAcceptance struct {
+	Manifest *ShippingAppliedManifest `json:"manifest,omitempty" firestore:"manifest"`
 	// SessionFence is trusted native ownership, never decoded from an action.
 	SessionFence       *sessioncontext.DetectiveFence    `json:"sessionFence,omitempty" firestore:"sessionFence"`
 	SessionPinRedacted bool                              `json:"sessionPinRedacted,omitempty" firestore:"sessionPinRedacted"`
@@ -188,13 +190,16 @@ type DetectiveRunAcceptance struct {
 }
 
 type DetectiveAcceptedQuery struct {
-	Revision string `json:"revision" firestore:"revision"`
-	JSON     []byte `json:"json" firestore:"json"`
+	SourcePin *ShippingSourcePin `json:"sourcePin,omitempty" firestore:"sourcePin"`
+	Revision  string             `json:"revision" firestore:"revision"`
+	JSON      []byte             `json:"json" firestore:"json"`
 }
 
 // Hosted query receipts retain a bounded exact result for same-execution
 // query-validator overlays. They are private to the creator and project.
 type DetectiveQuerySnapshot struct {
+	Pinned      *ShippingRetainedExecution      `json:"pinned,omitempty" firestore:"pinned"`
+	SourcePin   *ShippingSourcePin              `json:"sourcePin,omitempty" firestore:"sourcePin"`
 	Version     int                             `json:"v" firestore:"v"`
 	ActorID     string                          `json:"actorID" firestore:"actorID"`
 	SpaceID     string                          `json:"spaceID" firestore:"spaceID"`
@@ -210,20 +215,22 @@ type DetectiveQuerySnapshot struct {
 }
 
 type DetectiveQueryAcceptance struct {
-	Version       int       `json:"v" firestore:"v"`
-	ActorID       string    `json:"actorID" firestore:"actorID"`
-	SpaceID       string    `json:"spaceID" firestore:"spaceID"`
-	ProjectID     string    `json:"projectID" firestore:"projectID"`
-	OperationID   string    `json:"operationID" firestore:"operationID"`
-	RequestDigest string    `json:"requestDigest" firestore:"requestDigest"`
-	QueryID       string    `json:"queryID" firestore:"queryID"`
-	Revision      string    `json:"revision" firestore:"revision"`
-	SavedQuery    []byte    `json:"savedQuery" firestore:"savedQuery"`
-	AcceptedAt    time.Time `json:"acceptedAt" firestore:"acceptedAt"`
-	ExecutionID   string    `json:"executionID" firestore:"executionID"`
-	Generation    int64     `json:"generation" firestore:"generation"`
-	LeaseUntil    time.Time `json:"leaseUntil" firestore:"leaseUntil"`
-	Completed     bool      `json:"completed" firestore:"completed"`
+	Manifest      *ShippingAppliedManifest `json:"manifest,omitempty" firestore:"manifest"`
+	SourcePin     *ShippingSourcePin       `json:"sourcePin,omitempty" firestore:"sourcePin"`
+	Version       int                      `json:"v" firestore:"v"`
+	ActorID       string                   `json:"actorID" firestore:"actorID"`
+	SpaceID       string                   `json:"spaceID" firestore:"spaceID"`
+	ProjectID     string                   `json:"projectID" firestore:"projectID"`
+	OperationID   string                   `json:"operationID" firestore:"operationID"`
+	RequestDigest string                   `json:"requestDigest" firestore:"requestDigest"`
+	QueryID       string                   `json:"queryID" firestore:"queryID"`
+	Revision      string                   `json:"revision" firestore:"revision"`
+	SavedQuery    []byte                   `json:"savedQuery" firestore:"savedQuery"`
+	AcceptedAt    time.Time                `json:"acceptedAt" firestore:"acceptedAt"`
+	ExecutionID   string                   `json:"executionID" firestore:"executionID"`
+	Generation    int64                    `json:"generation" firestore:"generation"`
+	LeaseUntil    time.Time                `json:"leaseUntil" firestore:"leaseUntil"`
+	Completed     bool                     `json:"completed" firestore:"completed"`
 }
 
 func NewDetectiveQueryAcceptanceRecord(spaceID, projectID, actorID, operationID string) (record.Record, *DetectiveQueryAcceptance) {

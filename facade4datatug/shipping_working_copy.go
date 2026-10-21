@@ -194,7 +194,10 @@ func (s *DetectiveService) ReadShippingRevision(ctx context.Context, actor, spac
 		meta, blob, err = shippingLoadRevision(ctx, tx, space, project, selected)
 		return err
 	})
-	return meta, blob, err
+	if err != nil {
+		return models4datatug.ShippingRevision{}, nil, err
+	}
+	return meta, blob, nil
 }
 
 // ShippingAction prepares real SQLite outside the transaction, then atomically

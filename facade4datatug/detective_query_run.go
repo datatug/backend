@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/dal-go/record"
+	"reflect"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/record"
+
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/datatug"
@@ -19,20 +21,24 @@ const hostedSnapshotTTL = 30 * time.Minute
 const maxHostedSnapshotBytes = 150 << 10
 
 type HostedQueryRunRequest struct {
-	Storage     string                                 `json:"storage"`
-	SpaceID     string                                 `json:"spaceID"`
-	Project     string                                 `json:"project"`
-	OperationID string                                 `json:"operationId"`
-	QueryID     string                                 `json:"queryId"`
-	Environment string                                 `json:"environment"`
-	Inputs      map[string]apicontract.TypedValueOrSet `json:"inputs,omitempty"`
+	Evidence    *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
+	Storage     string                                  `json:"storage"`
+	SpaceID     string                                  `json:"spaceID"`
+	Project     string                                  `json:"project"`
+	OperationID string                                  `json:"operationId"`
+	QueryID     string                                  `json:"queryId"`
+	Environment string                                  `json:"environment"`
+	Inputs      map[string]apicontract.TypedValueOrSet  `json:"inputs,omitempty"`
 }
 
 type HostedQueryRunResponse struct {
-	Result            apicontract.Result `json:"result"`
-	QueryRevision     string             `json:"queryRevision"`
-	ResultFingerprint string             `json:"resultFingerprint"`
-	Receipt           string             `json:"receipt"`
+	SourcePin           *models4datatug.ShippingSourcePin `json:"sourcePin,omitempty"`
+	AttachedIncidentRef string                            `json:"attachedIncidentRef,omitempty"`
+	AppliedManifestRef  string                            `json:"appliedManifestRef,omitempty"`
+	Result              apicontract.Result                `json:"result"`
+	QueryRevision       string                            `json:"queryRevision"`
+	ResultFingerprint   string                            `json:"resultFingerprint"`
+	Receipt             string                            `json:"receipt"`
 }
 
 func hostedQueryExecutionID(actor, operation string) string {
@@ -42,7 +48,7 @@ func hostedQueryExecutionID(actor, operation string) string {
 
 func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, request HostedQueryRunRequest) (HostedQueryRunResponse, error) {
 	var response HostedQueryRunResponse
-	if s == nil || s.execute == nil {
+	if s == nil || s.execute == nil && !s.shippingSQL {
 		return response, ErrDetectiveUnavailable
 	}
 	if request.Storage != models4datatug.FirestoreStoreID || detectiveScope(actor, request.SpaceID, request.Project) != nil || !detectiveID(request.OperationID) || queryDocumentID(request.QueryID) == "" || request.Environment == "" {
@@ -53,17 +59,32 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 			return response, ErrDetectiveInvalid
 		}
 	}
-	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "run-query", struct {
+	// Keep the historical digest stable for ordinary unlinked executions.
+	payload := any(struct {
 		QueryID, Environment string
 		Inputs               map[string]apicontract.TypedValueOrSet
 	}{request.QueryID, request.Environment, request.Inputs})
+	if request.Evidence != nil {
+		payload = struct {
+			QueryID, Environment string
+			Evidence             *models4datatug.ShippingEvidenceRequest
+			Inputs               map[string]apicontract.TypedValueOrSet
+		}{request.QueryID, request.Environment, request.Evidence, request.Inputs}
+	}
+	digest, _ := models4datatug.DetectiveRequestDigest(request.SpaceID, request.Project, actor, "run-query", payload)
+	contextAuthority, err := s.prepareShippingContext(ctx, actor, request.SpaceID, request.Project, request.Evidence)
+	if err != nil {
+		return response, err
+	}
+	var manifest *models4datatug.ShippingAppliedManifest
 	executionID := hostedQueryExecutionID(actor, request.OperationID)
 	var saved []byte
+	var sourcePin *models4datatug.ShippingSourcePin
 	var revision string
 	var runAccess sharedProjectQueryAccess
 	var generation int64
 	var accepted bool
-	err := s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		accepted = false
 		access, err := s.detectiveExecutionAccess(txCtx, tx, actor, request.SpaceID, request.Project)
 		if err != nil {
@@ -91,8 +112,11 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 			if !receipt.MatchesReplay(request.SpaceID, request.Project, actor, request.OperationID, "run-query", digest) || json.Unmarshal(receipt.Response, &response) != nil {
 				return ErrDetectiveConflict
 			}
-			if !acceptRecord.Exists() || acceptance.Version != 1 || acceptance.RequestDigest != digest || !acceptance.Completed || acceptance.QueryID != request.QueryID || acceptance.Revision != response.QueryRevision || admittedHostedQuerySource(access, request.Environment, acceptance.SavedQuery) != nil {
+			if !acceptRecord.Exists() || acceptance.Version != 1 || acceptance.RequestDigest != digest || !acceptance.Completed || acceptance.QueryID != request.QueryID || acceptance.Revision != response.QueryRevision {
 				return ErrDetectiveUnauthorized
+			}
+			if _, err := s.admitExecutionSource(txCtx, tx, request.SpaceID, request.Project, request.Environment, acceptance.SavedQuery, access, acceptance.SourcePin); err != nil {
+				return err
 			}
 			ref := apicontract.ExecutionRef{StoreID: models4datatug.FirestoreStoreID, ProjectID: request.Project, ExecutionID: acceptance.ExecutionID}
 			if response.Result.Execution == nil || *response.Result.Execution != ref {
@@ -134,11 +158,20 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 		}
 		revision = query.Revision
 		saved, _ = json.Marshal(query.Query)
-		if err := admittedHostedQuerySource(runAccess, request.Environment, saved); err != nil {
+		if sourcePin, err = s.admitExecutionSource(txCtx, tx, request.SpaceID, request.Project, request.Environment, saved, runAccess, nil); err != nil {
 			return err
 		}
+		manifest, err = s.captureShippingManifest(txCtx, tx, actor, request.SpaceID, request.Project, request.Environment, request.Evidence, contextAuthority, sourcePin, request.Inputs)
+		if err != nil {
+			return err
+		}
+		if manifest != nil {
+			if _, _, err = s.shippingPinnedCapacity(txCtx, tx, request.SpaceID, request.Project, 1); err != nil {
+				return err
+			}
+		}
 		if !acceptRecord.Exists() {
-			*acceptance = models4datatug.DetectiveQueryAcceptance{Version: 1, ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, OperationID: request.OperationID, RequestDigest: digest, QueryID: request.QueryID, Revision: revision, SavedQuery: append([]byte(nil), saved...), AcceptedAt: at, ExecutionID: executionID, Generation: 1, LeaseUntil: at.Add(30 * time.Second)}
+			*acceptance = models4datatug.DetectiveQueryAcceptance{Manifest: manifest, SourcePin: sourcePin, Version: 1, ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, OperationID: request.OperationID, RequestDigest: digest, QueryID: request.QueryID, Revision: revision, SavedQuery: append([]byte(nil), saved...), AcceptedAt: at, ExecutionID: executionID, Generation: 1, LeaseUntil: at.Add(30 * time.Second)}
 			if err := tx.Insert(txCtx, acceptRecord); err != nil {
 				return err
 			}
@@ -150,16 +183,27 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 		return nil
 	})
 	if err != nil || !accepted {
+		if err != nil {
+			response = HostedQueryRunResponse{}
+		}
 		return response, err
 	}
-	executed, err := s.execute.ExecuteSavedQuery(ctx, HostedSavedQueryExecution{ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, QueryID: request.QueryID, Revision: revision, Environment: request.Environment, QueryJSON: saved, Inputs: request.Inputs})
+	executed, err := s.executeHostedQuery(ctx, HostedSavedQueryExecution{shippingEvidence: request.Evidence, shippingManifest: manifest, SourcePin: sourcePin, ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, QueryID: request.QueryID, Revision: revision, Environment: request.Environment, QueryJSON: saved, Inputs: request.Inputs})
 	if err != nil {
 		return response, err
 	}
 	if executed.Revision != revision || len(executed.ResultJSON) == 0 || len(executed.ResultJSON) > maxHostedSnapshotBytes || json.Unmarshal(executed.ResultJSON, &response.Result) != nil || response.Result.Validate() != nil {
-		return response, ErrDetectiveUnavailable
+		return HostedQueryRunResponse{}, ErrDetectiveUnavailable
 	}
 	response.Result.Execution = &apicontract.ExecutionRef{StoreID: models4datatug.FirestoreStoreID, ProjectID: request.Project, ExecutionID: executionID}
+	response.SourcePin = sourcePin
+	if manifest != nil {
+		response.AppliedManifestRef = manifest.Ref
+		response.AttachedIncidentRef = manifest.IncidentRef
+		if err = attachShippingRowEvidence(&response.Result, request.SpaceID, request.Project, request.Environment, *sourcePin); err != nil {
+			return HostedQueryRunResponse{}, err
+		}
+	}
 	response.QueryRevision, response.Receipt = revision, request.OperationID
 	encoded, _ := detectiveJSON(response.Result)
 	if len(encoded) > maxHostedSnapshotBytes {
@@ -167,7 +211,7 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 	}
 	fingerprint := sha256.Sum256(encoded)
 	response.ResultFingerprint = hex.EncodeToString(fingerprint[:])
-	if err := s.finalizeSavedQuery(ctx, actor, request, digest, generation, response, encoded); err != nil {
+	if err := s.finalizeSavedQuery(ctx, actor, request, digest, generation, response, encoded, contextAuthority); err != nil {
 		return HostedQueryRunResponse{}, err
 	}
 	return response, nil
@@ -207,7 +251,14 @@ func validateHostedQueryInputs(def datatug.QueryDef, inputs map[string]apicontra
 	return nil
 }
 
-func (s *DetectiveService) finalizeSavedQuery(ctx context.Context, actor string, request HostedQueryRunRequest, digest string, generation int64, response HostedQueryRunResponse, resultJSON []byte) error {
+func (s *DetectiveService) finalizeSavedQuery(ctx context.Context, actor string, request HostedQueryRunRequest, digest string, generation int64, response HostedQueryRunResponse, resultJSON []byte, contextAuthorities ...*shippingContextAuthority) error {
+	if request.Evidence != nil {
+		current, err := s.prepareShippingContext(ctx, actor, request.SpaceID, request.Project, request.Evidence)
+		if err != nil {
+			return err
+		}
+		contextAuthorities = []*shippingContextAuthority{current}
+	}
 	return s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		access, err := s.detectiveExecutionAccess(txCtx, tx, actor, request.SpaceID, request.Project)
 		if err != nil {
@@ -220,10 +271,31 @@ func (s *DetectiveService) finalizeSavedQuery(ctx context.Context, actor string,
 		if acceptance.Version != 1 || acceptance.RequestDigest != digest || acceptance.Generation != generation || acceptance.Completed || acceptance.Revision != response.QueryRevision || !s.now().UTC().Before(acceptance.LeaseUntil) {
 			return ErrDetectiveConflict
 		}
-		if err := admittedHostedQuerySource(access, request.Environment, acceptance.SavedQuery); err != nil {
+		if _, err := s.admitExecutionSource(txCtx, tx, request.SpaceID, request.Project, request.Environment, acceptance.SavedQuery, access, acceptance.SourcePin); err != nil {
 			return err
 		}
-		snapshotRecord, snapshotDoc, err := readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveQuerySnapshotsCollection, response.Result.Execution.ExecutionID)
+		collection := models4datatug.DetectiveQuerySnapshotsCollection
+		var counter record.Record
+		var capacity *shippingPinnedCounter
+		if acceptance.Manifest != nil {
+			var authority *shippingContextAuthority
+			if len(contextAuthorities) > 0 {
+				authority = contextAuthorities[0]
+			}
+			current, e := s.captureShippingManifest(txCtx, tx, actor, request.SpaceID, request.Project, request.Environment, request.Evidence, authority, acceptance.SourcePin, request.Inputs)
+			if e != nil {
+				return e
+			}
+			if !reflect.DeepEqual(current, acceptance.Manifest) {
+				return ErrDetectiveConflict
+			}
+			counter, capacity, err = s.shippingPinnedCapacity(txCtx, tx, request.SpaceID, request.Project, 1)
+			if err != nil {
+				return err
+			}
+			collection = models4datatug.DetectivePinnedQuerySnapshotsCollection
+		}
+		snapshotRecord, snapshotDoc, err := readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, collection, response.Result.Execution.ExecutionID)
 		if err != nil {
 			return err
 		}
@@ -235,15 +307,37 @@ func (s *DetectiveService) finalizeSavedQuery(ctx context.Context, actor string,
 		for name, input := range request.Inputs {
 			persistedInputs[name] = detective.InputValue{Scalar: input.Scalar, Set: input.Set}
 		}
-		snapshot := models4datatug.DetectiveQuerySnapshot{Version: 1, ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, QueryID: request.QueryID, Environment: request.Environment, Revision: response.QueryRevision, Fingerprint: response.ResultFingerprint, Result: resultJSON, Inputs: persistedInputs, CreatedAt: at, ExpiresAt: at.Add(hostedSnapshotTTL)}
-		if err := writeDetectiveDocumentWithExpiry(txCtx, tx, snapshotRecord, snapshotDoc, request.SpaceID, request.Project, models4datatug.DetectiveQuerySnapshotsCollection, response.Result.Execution.ExecutionID, 1, snapshot, at, snapshot.ExpiresAt); err != nil {
-			return err
+		snapshot := models4datatug.DetectiveQuerySnapshot{SourcePin: acceptance.SourcePin, Version: 1, ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, QueryID: request.QueryID, Environment: request.Environment, Revision: response.QueryRevision, Fingerprint: response.ResultFingerprint, Result: resultJSON, Inputs: persistedInputs, CreatedAt: at, ExpiresAt: at.Add(hostedSnapshotTTL)}
+		var attachment *shippingIncidentAttachment
+		if acceptance.Manifest != nil {
+			snapshot.ExpiresAt = time.Time{}
+			snapshot.Pinned = &models4datatug.ShippingRetainedExecution{SourcePin: *acceptance.SourcePin, OperationID: request.OperationID, Manifest: *acceptance.Manifest, SavedQuery: acceptance.SavedQuery}
+			attachment, err = s.stageShippingAttachment(txCtx, tx, actor, request.SpaceID, request.Project, request.Environment, request.OperationID, acceptance.Manifest, []models4datatug.DetectiveQuerySnapshot{snapshot}, at)
+			if err != nil {
+				return err
+			}
+		}
+		if acceptance.Manifest != nil {
+			if err = s.writeShippingPinnedSnapshot(txCtx, tx, snapshotRecord, snapshotDoc, request.SpaceID, request.Project, response.Result.Execution.ExecutionID, snapshot, at); err != nil {
+				return err
+			}
+			capacity.Count++
+			if err = tx.Set(txCtx, counter); err != nil {
+				return err
+			}
+		} else {
+			if err := writeDetectiveDocumentWithExpiry(txCtx, tx, snapshotRecord, snapshotDoc, request.SpaceID, request.Project, models4datatug.DetectiveQuerySnapshotsCollection, response.Result.Execution.ExecutionID, 1, snapshot, at, snapshot.ExpiresAt); err != nil {
+				return err
+			}
 		}
 		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-final", detective.AuditEvent{ID: response.Result.Execution.ExecutionID, At: at, Actor: actor, Project: request.Project, Action: "query-run", QueryID: request.QueryID, QueryRevision: response.QueryRevision, ResultFingerprint: response.ResultFingerprint, ExecutionID: response.Result.Execution.ExecutionID, Environment: request.Environment, RowCount: len(response.Result.Recordset.Rows)}); err != nil {
 			return err
 		}
+		if err = attachment.write(txCtx, tx); err != nil {
+			return err
+		}
 		// The permanent operation receipt stores only identity and metadata.
-		// Rows live solely in the separately expiring query snapshot.
+		// Rows live solely in the separately governed ephemeral or pinned snapshot.
 		durable := response
 		durable.Result = apicontract.Result{Execution: response.Result.Execution}
 		encoded, _ := detectiveJSON(durable)
@@ -266,7 +360,10 @@ func (s *DetectiveService) readAuthorizedSnapshot(ctx context.Context, actor, sp
 		result, revision, fingerprint, inputs, err = s.readAuthorizedSnapshotInTx(txCtx, tx, actor, space, project, queryID, environment, ref)
 		return err
 	})
-	return result, revision, fingerprint, inputs, err
+	if err != nil {
+		return apicontract.Result{}, "", "", nil, err
+	}
+	return result, revision, fingerprint, inputs, nil
 }
 
 func (s *DetectiveService) readAuthorizedSnapshotInTx(ctx context.Context, tx dal.ReadTransaction, actor, space, project, queryID, environment string, ref apicontract.ExecutionRef) (apicontract.Result, string, string, map[string]detective.InputValue, error) {
@@ -287,6 +384,9 @@ func (s *DetectiveService) readAuthorizedSnapshotInTx(ctx context.Context, tx da
 	if !access.CanRun || !allowed {
 		return result, "", "", nil, ErrDetectiveUnauthorized
 	}
+	if pinned, found, err := s.readShippingPinnedSnapshot(ctx, tx, actor, space, project, queryID, environment, ref, access); found || err != nil {
+		return pinned.decoded, pinned.Revision, pinned.Fingerprint, pinned.Inputs, err
+	}
 	folder, id, err := splitDetectiveQueryID(queryID)
 	if err != nil {
 		return result, "", "", nil, ErrDetectiveSnapshot
@@ -296,7 +396,10 @@ func (s *DetectiveService) readAuthorizedSnapshotInTx(ctx context.Context, tx da
 		return result, "", "", nil, ErrDetectiveSnapshot
 	}
 	saved, err := json.Marshal(query.Query)
-	if err != nil || admittedHostedQuerySource(access, environment, saved) != nil {
+	if err != nil {
+		return result, "", "", nil, ErrDetectiveUnauthorized
+	}
+	if _, err := s.admitExecutionSource(ctx, tx, space, project, environment, saved, access, nil); err != nil {
 		return result, "", "", nil, ErrDetectiveUnauthorized
 	}
 	r, doc, err := readDetectiveDocument(ctx, tx, space, project, models4datatug.DetectiveQuerySnapshotsCollection, ref.ExecutionID)
@@ -306,6 +409,11 @@ func (s *DetectiveService) readAuthorizedSnapshotInTx(ctx context.Context, tx da
 	var snapshot models4datatug.DetectiveQuerySnapshot
 	if json.Unmarshal(doc.Payload, &snapshot) != nil || !doc.ExpiresAt.Equal(snapshot.ExpiresAt) || snapshot.Version != 1 || snapshot.ActorID != actor || snapshot.SpaceID != space || snapshot.ProjectID != project || snapshot.QueryID != queryID || snapshot.Environment != environment || snapshot.Revision != query.Revision || !s.now().UTC().Before(snapshot.ExpiresAt) || len(snapshot.Result) == 0 || len(snapshot.Result) > maxHostedSnapshotBytes || json.Unmarshal(snapshot.Result, &result) != nil || result.Validate() != nil || result.Execution == nil || *result.Execution != ref {
 		return apicontract.Result{}, "", "", nil, ErrDetectiveSnapshot
+	}
+	if snapshot.SourcePin != nil {
+		if _, err := s.admitExecutionSource(ctx, tx, space, project, environment, saved, access, snapshot.SourcePin); err != nil {
+			return apicontract.Result{}, "", "", nil, err
+		}
 	}
 	actual := sha256.Sum256(snapshot.Result)
 	if snapshot.Fingerprint != hex.EncodeToString(actual[:]) {

@@ -14,6 +14,7 @@ Feature specifications for this project.
 | [Hosted incident conversation](hosted-incident-conversation/README.md) | Draft | Persist authenticated human incident conversation through the existing Incidentius event store, with actual actor/interface attribution, typed resource attachments, retry safety and bounded history. This is one reusable capability needed by the shipping investigation; it does not establish the whole demo's readiness. |
 | [Shared project assets](shared-project-assets/README.md) | Draft | An authenticated owner saves a board or entity in the same Space-owned project used by incidents, checks and queries; a fresh read returns it through the real Go ProjectStore. Subsequent rights revocation makes it unavailable without leaking protected references or body. |
 | [Shipping working-copy durability](shipping-working-copy/README.md) | Draft | Bounded Space-owned immutable SQLite application revisions and trusted fixture actions; source publication and execution remain separate. |
+| [Hosted shipping SQL and pinned evidence](shipping-sql-evidence/README.md) | Draft | Fixed-source authorized SQL execution and durable project-shared Incident evidence using immutable native shipping revisions. |
 
 ## Open Questions
 

@@ -368,6 +368,13 @@ func detectivePostBody(w http.ResponseWriter, r *http.Request, out any) (facade.
 		}
 		return nil, false
 	}
+	if handled, err := decodeShippingEnvelope(body, out); handled {
+		if err != nil {
+			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
+			return nil, false
+		}
+		return ctx, true
+	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(out) != nil || ensureJSONEnd(decoder) != nil {

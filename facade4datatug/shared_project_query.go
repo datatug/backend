@@ -67,6 +67,7 @@ type sharedProjectQueryAccess struct {
 	TemplateCommit       string
 	Environments         []string
 	EnvironmentSources   map[string][]HostedProjectSourceBinding
+	NativeSources        map[string][]string
 	CanRun               bool
 	CanSave              bool
 }

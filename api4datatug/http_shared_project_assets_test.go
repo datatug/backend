@@ -76,12 +76,27 @@ func TestSharedAssetHTTPReadConditionalRechecksAdmission(t *testing.T) {
 			if w.Code != 200 || f.actor != "verified-actor" {
 				t.Fatalf("read %d %s", w.Code, w.Body)
 			}
+			if w.Header().Get("Cache-Control") != "no-store, no-transform" {
+				t.Fatalf("%s response permits representation transformation: %q", kind, w.Header().Get("Cache-Control"))
+			}
 			if !list {
+				revision := w.Header().Get("X-Datatug-Asset-Revision")
+				if revision == "" || w.Header().Get("ETag") != `"`+revision+`"` {
+					t.Fatalf("%s revision lacks matching strong ETag: %q / %q", kind, revision, w.Header().Get("ETag"))
+				}
+				for _, candidate := range []string{`W/"revision"`, `"different-revision"`} {
+					r.Header.Set("If-None-Match", candidate)
+					unchanged := httptest.NewRecorder()
+					handler(unchanged, r)
+					if unchanged.Code != http.StatusOK || unchanged.Header().Get("ETag") != `"`+revision+`"` || unchanged.Header().Get("Cache-Control") != "no-store, no-transform" {
+						t.Fatalf("%s weakened strong conditional identity for %q: %d %v", kind, candidate, unchanged.Code, unchanged.Header())
+					}
+				}
 				r.Header.Set("If-None-Match", `"revision"`)
 				w = httptest.NewRecorder()
 				before := f.calls
 				handler(w, r)
-				if w.Code != 304 || f.calls != before+1 {
+				if w.Code != 304 || f.calls != before+1 || w.Header().Get("Cache-Control") != "no-store, no-transform" || w.Header().Get("ETag") != `"revision"` || w.Header().Get("X-Datatug-Asset-Revision") != "revision" {
 					t.Fatal("conditional bypass")
 				}
 			}

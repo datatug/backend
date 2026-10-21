@@ -100,7 +100,7 @@ jobs:
           mkdir -p "$tool_dir"
           echo "GOBIN=$tool_dir" >> "$GITHUB_ENV"
           GOBIN="$tool_dir" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          # Upstream revision 7b1b5ce updates Gosec for Go 1.27.2 export data.
+          # Upstream revision 7b1b5ce supports the Go 1.27 export data format.
           GOBIN="$tool_dir" go install github.com/securego/gosec/v2/cmd/gosec@v2.29.1-0.20261009120814-7b1b5cebe007
       - name: Download exact reviewed private module dependencies
         env:

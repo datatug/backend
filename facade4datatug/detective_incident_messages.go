@@ -176,7 +176,7 @@ func (s *DetectiveService) authorizeIncidentRefs(ctx context.Context, tx dal.Rea
 					return err
 				}
 				saved, _ := json.Marshal(q.Query)
-				if admittedHostedQuerySource(access, environment, saved) != nil {
+				if _, err := s.admitExecutionSource(ctx, tx, space, project, environment, saved, access, nil); err != nil {
 					return ErrDetectiveUnauthorized
 				}
 			}
@@ -190,7 +190,13 @@ func (s *DetectiveService) authorizeIncidentRefs(ctx context.Context, tx dal.Rea
 				return err
 			}
 			if !r.Exists() {
-				return ErrDetectiveSnapshot
+				r, doc, err = readDetectiveDocument(ctx, tx, space, project, models4datatug.DetectivePinnedQuerySnapshotsCollection, e.ExecutionID)
+				if err != nil {
+					return err
+				}
+				if !r.Exists() {
+					return ErrDetectiveSnapshot
+				}
 			}
 			var snapshot models4datatug.DetectiveQuerySnapshot
 			if json.Unmarshal(doc.Payload, &snapshot) != nil {
@@ -198,6 +204,10 @@ func (s *DetectiveService) authorizeIncidentRefs(ctx context.Context, tx dal.Rea
 			}
 			_, _, _, _, err = s.readAuthorizedSnapshotInTx(ctx, tx, actor, space, project, snapshot.QueryID, environment, apicontract.ExecutionRef{StoreID: e.StoreID, ProjectID: e.ProjectID, ExecutionID: e.ExecutionID})
 			if err != nil {
+				return err
+			}
+		case incidents.RefCheckRun:
+			if _, err := s.readShippingCheckRun(ctx, tx, actor, space, project, environment, *ref.CheckRun); err != nil {
 				return err
 			}
 		default:
