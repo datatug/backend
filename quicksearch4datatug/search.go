@@ -45,7 +45,7 @@ func (s *Service) Search(ctx context.Context, actor string, scope Scope, q Query
 	derivedTags := map[string]string{}
 	needle := Fold(q.Q)
 	for _, hit := range docs {
-		if hit.Partition != key || hit.Generation != st.ActiveGeneration || hit.Document.Validate() != nil || hit.Key != metadataKey(hit.Document) || seen[hit.Key] {
+		if hit.Partition != key || hit.Generation != st.ActiveGeneration || hit.Validate() != nil || hit.Key != metadataKey(hit.Document) || seen[hit.Key] {
 			return empty, ErrProvider
 		}
 		seen[hit.Key] = true

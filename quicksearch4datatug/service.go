@@ -64,7 +64,7 @@ func (s *Service) Status(ctx context.Context, actor string, scope Scope) (Status
 		counts := map[string]int{}
 		seen := map[string]bool{}
 		for _, doc := range docs {
-			if doc.Partition != a.Scope.Key() || doc.Generation != st.ActiveGeneration || doc.Document.Validate() != nil || doc.Key != metadataKey(doc.Document) || seen[doc.Key] {
+			if doc.Partition != a.Scope.Key() || doc.Generation != st.ActiveGeneration || doc.Validate() != nil || doc.Key != metadataKey(doc.Document) || seen[doc.Key] {
 				return Status{}, ErrProvider
 			}
 			seen[doc.Key] = true

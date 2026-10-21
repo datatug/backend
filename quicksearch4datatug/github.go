@@ -42,7 +42,7 @@ func (v *PublicGitHubVerifier) get(ctx context.Context, endpoint string, target 
 	if e != nil {
 		return ErrDenied
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 {
 		return ErrDenied
 	}

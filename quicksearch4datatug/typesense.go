@@ -59,7 +59,7 @@ func (t *Typesense) request(ctx context.Context, method, path string, body []byt
 	if e != nil {
 		return nil, 0, ErrProviderUnknown
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, e := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
 	if e != nil || len(b) > 4<<20 {
 		return nil, resp.StatusCode, ErrProviderUnknown

@@ -42,7 +42,6 @@ type testAuthority struct {
 	denied, expired, reader bool
 	revoked                 string
 	scopeProject            string
-	after                   func()
 }
 
 func (a *testAuthority) Resolve(_ context.Context, actor string, s Scope) (Access, error) {
