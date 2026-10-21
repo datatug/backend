@@ -1,9 +1,10 @@
 package api4datatug
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"github.com/datatug/datatug-core/pkg/apicontract"
 	"io"
 	"mime"
 	"net/http"
@@ -90,11 +91,40 @@ func httpGetShippingRevision(options ShippingRouteOptions) http.HandlerFunc {
 	}
 }
 
-func decodeStrictShipping(b []byte, target any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(target); err != nil {
+// The transport has two typed objects. Require their exact JSON names before
+// Core's typed decoder rejects semantic duplicates, unknown fields, malformed
+// values and trailing input. encoding/json alone accepts case aliases.
+func decodeStrictShipping(b []byte, target *models4datatug.ShippingAction) error {
+	members, err := shippingCanonicalMembers(b, "spaceID", "projectId", "sourceId", "operationId", "action", "expected", "orderId")
+	if err != nil {
 		return err
 	}
-	return ensureJSONEnd(d)
+	if members == nil {
+		return fmt.Errorf("shipping action must be an object")
+	}
+	if expected, ok := members["expected"]; ok {
+		if _, err = shippingCanonicalMembers(expected, "generation", "revision", "sha256"); err != nil {
+			return err
+		}
+	}
+	return apicontract.DecodeStrict(b, target)
+}
+func shippingCanonicalMembers(b []byte, allowed ...string) (map[string]json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(b, &members); err != nil {
+		return nil, err
+	}
+	for name := range members {
+		known := false
+		for _, canonical := range allowed {
+			if name == canonical {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return nil, fmt.Errorf("noncanonical shipping member %q", name)
+		}
+	}
+	return members, nil
 }

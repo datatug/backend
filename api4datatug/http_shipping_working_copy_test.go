@@ -163,3 +163,75 @@ func TestShippingHTTPMissingVerifiedIdentity(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestShippingHTTPCanonicalMembersWithProductionVerifier(t *testing.T) {
+	prior, token := verifyAuthenticatedRequest, apicore.GetAuthTokenFromHttpRequest
+	t.Cleanup(func() { verifyAuthenticatedRequest = prior; apicore.GetAuthTokenFromHttpRequest = token })
+	verifyAuthenticatedRequest = apicore.VerifyRequestAndCreateUserContext
+	apicore.GetAuthTokenFromHttpRequest = func(r *http.Request, required bool) (*sneatauth.Token, error) {
+		if !required || r.Header.Get("Authorization") != "Bearer verified" {
+			return nil, errors.New("credential rejected")
+		}
+		return &sneatauth.Token{UID: "actual-actor"}, nil
+	}
+	prefix := `"spaceID":"s","projectId":"p","sourceId":"shipping-working-copy","operationId":"op"`
+	expected := `{"generation":"g","revision":1,"sha256":"` + strings.Repeat("a", 64) + `"}`
+	valid := `{` + prefix + `,"action":"correct","expected":` + expected + `}`
+	invalid := []string{
+		strings.Replace(valid, `"action":"correct"`, `"action":"correct","Action":"reset"`, 1),
+		strings.Replace(valid, `"action":"correct"`, `"Action":"reset"`, 1),
+		strings.Replace(valid, `"expected":`, `"Expected":`, 1),
+		strings.Replace(valid, `"generation":"g"`, `"generation":"g","Generation":"other"`, 1),
+		strings.Replace(valid, `"revision":1`, `"revision":1,"Revision":2`, 1),
+		strings.Replace(valid, `"sha256":`, `"SHA256":`, 1),
+		strings.Replace(valid, `"generation":`, `"Generation":`, 1),
+		strings.Replace(valid, `"revision":`, `"Revision":`, 1),
+		strings.Replace(valid, `"spaceID":`, `"SpaceID":`, 1),
+		strings.Replace(valid, `"projectId":`, `"ProjectID":`, 1),
+		strings.Replace(valid, `"sourceId":`, `"SourceId":`, 1),
+		strings.Replace(valid, `"operationId":`, `"OperationId":`, 1),
+		strings.Replace(valid, `"spaceID":"s"`, `"spaceID":"s","SpaceID":"foreign"`, 1),
+		strings.Replace(valid, `"projectId":"p"`, `"projectId":"p","ProjectId":"foreign"`, 1),
+		strings.Replace(valid, `"action":"correct"`, `"action":"correct","orderID":11045`, 1),
+		`{` + prefix + `,"action":"correct","expected":[]}`,
+		`null`,
+	}
+	for _, body := range invalid {
+		f := &shippingRouteFixture{}
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer verified")
+		w := httptest.NewRecorder()
+		httpPostShippingAction(ShippingRouteOptions{Service: f})(w, r)
+		if w.Code != 400 || f.calls != 0 {
+			t.Fatalf("noncanonical payload reached mutation status=%d calls=%d: %s", w.Code, f.calls, body)
+		}
+	}
+	for _, action := range []string{"initialize", "correct", "replay", "reset"} {
+		body := `{` + prefix + `,"action":"` + action + `"`
+		if action != "initialize" {
+			body += `,"expected":` + expected
+		}
+		if action == "replay" {
+			body += `,"orderId":11045`
+		}
+		body += `}`
+		f := &shippingRouteFixture{}
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer verified")
+		w := httptest.NewRecorder()
+		httpPostShippingAction(ShippingRouteOptions{Service: f})(w, r)
+		if w.Code != 200 || f.calls != 1 || f.actor != "actual-actor" {
+			t.Fatalf("canonical action refused: %s, %d %s", action, w.Code, w.Body)
+		}
+	}
+	// The helper also rejects malformed input before the HTTP duplicate walker;
+	// nested canonical duplicates are rejected by Core's typed schema decoder.
+	for _, body := range []string{`{`, `{"expected":[]}`, `{"action":"correct","expected":{"generation":"g","generation":"other"}}`} {
+		var target models4datatug.ShippingAction
+		if decodeStrictShipping([]byte(body), &target) == nil {
+			t.Fatal("strict helper accepted malformed/duplicate object")
+		}
+	}
+}

@@ -31,7 +31,7 @@ Original immutable logs remain versioned direct files. Only bounded artifact eli
 
 The opt-in host seam is `api4datatug.RouteOptions.Shipping`, with the existing `DetectiveService` implementing `ShippingRouteService`. Unbound routes return unavailable.
 
-- `POST /v0/datatug/shipping/action`: strict 4096-byte JSON `{spaceID, projectId, sourceId, operationId, action, expected?, orderId?}`. The source is exactly `shipping-working-copy`. Initialize requires no expectation; correct/reset/replay require `{generation, revision, sha256}`. Only replay accepts `orderId`, an integer 11045 or 11062. Actor/time come from authenticated server context. Unknown/duplicate fields and arbitrary SQL/blob/path inputs are refused.
+- `POST /v0/datatug/shipping/action`: strict 4096-byte JSON `{spaceID, projectId, sourceId, operationId, action, expected?, orderId?}`. The source is exactly `shipping-working-copy`. Initialize requires no expectation; correct/reset/replay require `{generation, revision, sha256}`. Only replay accepts `orderId`, an integer 11045 or 11062. Actor/time come from authenticated server context. Every typed object accepts only its exact canonical member names. Unknown fields, lone case aliases and case-folded semantic duplicates (including nested expectation members) are refused, alongside arbitrary SQL/blob/path inputs.
 - The response is `{receipt, current}`. The immutable receipt includes actual actor, operation ID, request digest, action, outcome, accepted revision and actual UTC acceptance time. `current` is the separately authoritative current pointer. A semantic second replay may produce `already-applied` without a new attempt/revision; its new receipt still requires current preconditions, rights and available receipt capacity.
 - `GET /v0/datatug/shipping/revision?storage=firestore&spaceID=...&project=...&sourceId=shipping-working-copy`: authenticated current revision metadata only. Internal `ReadShippingRevision` may select an explicitly pinned older pointer under current rights; this is not executable-source admission or a public byte-download route.
 
@@ -50,6 +50,10 @@ Provider gate: `sneat-co/sneat-firebase/firebase/firestore.indexes.json` must ex
 - **AC5 — Trusted recovery:** Given exact pinned base bytes, correction changes configuration to 18 while retaining the generation and leaves assignment unaccepted. Explicit supported replay records deterministic processing and one accepted assignment; it does not claim a partner call or physical shipment. Unsupported orders fail. Reset restores pinned baseline semantics in a new actual generation without changing old bytes.
 - **AC6 — Durable real bytes:** Given a committed revision, fresh service instances recover its exact hash, metadata, receipt and eligible artifact identities through actual DALGO records; materialization opens actual SQLite without WAL/journal dependencies. Corrupt, oversized, schema-mismatched or hash-mismatched inputs fail before publication.
 - **AC7 — Direct logs:** No original log bytes, parsed log rows or new log indexes are stored in SQLite or Firestore. Original immutable artifacts retain their exact packaged bytes and only become eligible with the matching accepted replay. Preserve the exact independently authored fixture business events and their original direct-file provenance. Database event queries are not direct log reads.
+
+### Review correction
+
+Independent review of candidate `0ddb1ab` found that standard Go struct decoding accepted case aliases and semantic duplicates such as `action` plus `Action`. The transport now requires an explicit canonical field schema for both action and expectation objects and reuses Core `apicontract.DecodeStrict` for target-aware duplicate/type/trailing validation. Actual authenticated HTTP regressions cover the override and scoped/nested aliases. This major was accepted and corrected; it was not waived.
 
 ## Open Questions
 
