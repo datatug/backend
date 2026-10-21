@@ -33,6 +33,7 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
+	NativeSemantic       NativeSemanticRouteOptions
 	Shipping             ShippingRouteOptions
 	Plan                 PlanRouteOptions
 	SharedProjects       SharedProjectRouteOptions
@@ -49,6 +50,7 @@ type RouteOptions struct {
 // routes. An unbound shared service returns 503 without authentication/storage
 // effects. Binding this route requires independently reviewed host composition.
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
+	registerNativeSemanticRoutes(handle, options.NativeSemantic)
 	registerSessionContextRoutes(handle, options.SessionContext)
 	handle(http.MethodPost, "/v0/datatug/shipping/action", httpPostShippingAction(options.Shipping))
 	handle(http.MethodGet, "/v0/datatug/shipping/publication", httpGetShippingPublication(options.Shipping))

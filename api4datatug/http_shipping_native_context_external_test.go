@@ -172,7 +172,7 @@ func testShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T, databa
 	}
 	handlers := map[string]http.HandlerFunc{}
 	register := func(options api4datatug.SessionContextRouteOptions) {
-		api4datatug.RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { handlers[method+" "+path] = h }, nil, api4datatug.RouteOptions{SessionContext: options, Detective: api4datatug.DetectiveRouteOptions{Service: detective}, Shipping: api4datatug.ShippingRouteOptions{Service: detective}})
+		api4datatug.RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { handlers[method+" "+path] = h }, nil, api4datatug.RouteOptions{NativeSemantic: api4datatug.NativeSemanticRouteOptions{Service: detective}, SessionContext: options, Detective: api4datatug.DetectiveRouteOptions{Service: detective}, Shipping: api4datatug.ShippingRouteOptions{Service: detective}})
 	}
 	register(options)
 	query := url.Values{"storage": {"firestore"}, "spaceID": {ref.SpaceID}, "project": {ref.ProjectID}}
@@ -289,6 +289,7 @@ func testShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T, databa
 		t.Fatal(err)
 	}
 	evidence := &models4datatug.ShippingEvidenceRequest{Retention: "project-pinned", IncidentRef: incident.Incident.Ref.String(), Context: models4datatug.ShippingEvidenceContext{SessionID: snap.Session.ID, ExpectedSessionVersion: snap.Session.Version, ExpectedContextSetID: snap.ContextSet.ID, Scope: scope, Bindings: []models4datatug.ShippingEvidenceBinding{{InputName: "order_id", EntryID: "order", RevisionID: "order-r1"}}}}
+	testNativeSemanticActualHTTP(t, ctx, detective, ref, evidence, handlers)
 	action := facade4datatug.HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "baseline", Evidence: evidence, ActionRequest: detectivecore.ActionRequest{Type: "run-check", Project: ref.ProjectID, CheckID: check.ID, Environment: "demo", Inputs: map[string]detectivecore.InputValue{"order_id": {Scalar: &value}}}}
 	// Detective actions intentionally have no query selectors.
 	actionBody, _ := json.Marshal(action)
