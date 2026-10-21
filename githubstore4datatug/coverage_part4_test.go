@@ -149,13 +149,13 @@ func TestProjectSetupPR_BranchesCoverage(t *testing.T) {
 		t.Errorf("expected ErrGitHubProjectConflict for differing workflow, got %v", err)
 	}
 
-	// CreateSetupPullRequest with oversized proof (>512KB)
+	// CreateSetupPullRequest with oversized proof (>600KB)
 	hugeProjectFiles := map[string][]byte{
 		"demo-project-1/datatug-project.json": []byte(`{"id":"p","title":"P","access":"public"}`),
-		"demo-project-1/huge.json":            bytes.Repeat([]byte("x"), 513*1024),
+		"demo-project-1/huge.json":            bytes.Repeat([]byte("x"), 601*1024),
 	}
 	if _, _, err := repo.CreateSetupPullRequest(ctx, scope, "main", head, "op1", "marker", false, hugeProjectFiles); !errors.Is(err, facade4datatug.ErrGitHubProjectConflict) {
-		t.Errorf("expected ErrGitHubProjectConflict for proof > 512KB, got %v", err)
+		t.Errorf("expected ErrGitHubProjectConflict for proof > 600KB, got %v", err)
 	}
 
 	// CreateSetupPullRequest with workflow conflict when ciEnabled = true

@@ -11,6 +11,14 @@ import (
 	"github.com/datatug/backend/template4datatug"
 )
 
+// Clone and setup proofs remain below Firestore's document limit, with room
+// reserved for generated setup files, operation metadata and field overhead.
+const (
+	MaxGitHubCloneBytes          = 600 * 1024
+	MaxGitHubSetupProofBytes     = 850 * 1024
+	MaxGitHubSetupOperationBytes = 900 * 1024
+)
+
 func (c GitHubProjectCreateCommand) validSource() bool {
 	if c.Source.Project == nil {
 		return c.Source.TemplateID == template4datatug.DemoProjectID && c.Source.TemplateCommit == template4datatug.DemoProjectCommit
@@ -45,7 +53,7 @@ func (c GitHubProjectCreateCommand) cloneFiles(ctx context.Context, id string, a
 		Files   map[string][]byte
 		Command githubProjectCreateProof
 	}{result, githubProjectCreateProof{ActorID: c.ActorID, SpaceID: c.SpaceID, OperationID: c.OperationID, Source: c.Source}})
-	if err != nil || len(proof)+64*1024 > 768*1024 {
+	if err != nil || len(proof)+64*1024 > MaxGitHubSetupOperationBytes {
 		return nil, ErrGitHubProjectInvalid
 	}
 	return result, nil
