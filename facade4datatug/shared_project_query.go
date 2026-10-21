@@ -220,6 +220,13 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		if request.IfNoneMatch && queryExists || !request.IfNoneMatch && (!queryExists || query.Revision != request.IfMatch) {
 			return dto.ErrQueryRevisionConflict
 		}
+		meaningRecord, meaningStored, meaningDocument, err := readProjectMeanings(txCtx, tx, spaceID, request.ProjectID)
+		if err != nil {
+			return err
+		}
+		if err := datatug.ValidateProjectMeaningReferences(request.Query.SemanticModel, meaningDocument, projectMeaningScope(spaceID, request.ProjectID)); err != nil {
+			return ErrSharedProjectQueryInvalid
+		}
 		revision := models4datatug.SharedProjectQueryRevision(request.Query)
 		acceptedAt := s.now().UTC()
 		if acceptedAt.IsZero() {
@@ -240,6 +247,11 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 			Version: 1, ActorID: actorID, SpaceID: spaceID, ProjectID: request.ProjectID,
 			OperationID: request.OperationID, Kind: "query_save", RequestDigest: digest,
 			Result: result, CreatedAtUTC: acceptedAt,
+		}
+		// A write fence serializes new query references with concurrent catalog
+		// deletions, including a previously absent catalog document.
+		if err := writeDetectiveDocument(txCtx, tx, meaningRecord, meaningStored, spaceID, request.ProjectID, projectMeaningsCollection, projectMeaningsDocumentID, meaningStored.Revision+1, meaningDocument, acceptedAt); err != nil {
+			return err
 		}
 		if queryExists {
 			if err := tx.Set(txCtx, queryRecord); err != nil {

@@ -33,16 +33,17 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
-	Shipping             ShippingRouteOptions
-	Plan                 PlanRouteOptions
-	SharedProjects       SharedProjectRouteOptions
-	SharedProjectAssets  SharedProjectAssetRouteOptions
-	SharedProjectQueries SharedProjectQueryRouteOptions
-	Detective            DetectiveRouteOptions
-	QueryActivity        QueryActivityRouteOptions
-	GitHubAuthorization  GitHubAuthorizationRouteOptions
-	GitHubProjects       GitHubProjectRouteOptions
-	SessionContext       SessionContextRouteOptions
+	Shipping              ShippingRouteOptions
+	Plan                  PlanRouteOptions
+	SharedProjects        SharedProjectRouteOptions
+	SharedProjectAssets   SharedProjectAssetRouteOptions
+	SharedProjectMeanings SharedProjectMeaningRouteOptions
+	SharedProjectQueries  SharedProjectQueryRouteOptions
+	Detective             DetectiveRouteOptions
+	QueryActivity         QueryActivityRouteOptions
+	GitHubAuthorization   GitHubAuthorizationRouteOptions
+	GitHubProjects        GitHubProjectRouteOptions
+	SessionContext        SessionContextRouteOptions
 }
 
 // RegisterHttpRoutesWithOptions mounts the shared command as well as legacy
@@ -68,6 +69,8 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodPost, "/v0/datatug/projects/create_shared_project", httpPostCreateSharedProject(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/ai_eligibility", httpGetSharedProjectAIEligibility(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/branches", httpGetGitHubProjectBranches(options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/meanings/catalog", httpGetProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
+	handle(http.MethodPost, "/v0/datatug/meanings/change", httpPostProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/capabilities", httpGetProjectCapabilities(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/projects/project_summary", httpGetProjectSummary(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/boards/all_boards", sharedAssetRead(options.SharedProjectAssets, "board", true, httpGetGitHubAllBoards(options.GitHubProjects)))

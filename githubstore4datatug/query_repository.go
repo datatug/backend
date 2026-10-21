@@ -74,6 +74,13 @@ func (r *queryRepository) PrepareQuerySave(ctx context.Context, folder, projectI
 	if json.Unmarshal(summary, &identity) != nil || identity.ID != projectID {
 		return nil, ErrInvalidProjectSnapshot
 	}
+	meanings, err := snapshot.MeaningDocument(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err = datatug.ValidateProjectMeaningReferences(request.Query.SemanticModel, meanings, datatug.MeaningScope{Storage: "github.com", Project: request.ProjectID, Branch: request.Branch}); err != nil {
+		return nil, facade4datatug.ErrGitHubQueryInvalid
+	}
 	query := request.Query
 	if query.ConnectionID != "" {
 		if err := validateBrowserSqliteConnection(ctx, snapshot, query.QueryDef); err != nil {
