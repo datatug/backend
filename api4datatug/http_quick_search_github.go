@@ -111,7 +111,7 @@ func (a quickSearchAuthority) admitGitHub(ctx context.Context, actor string, acc
 		case "dashboard":
 			files = []string{"boards/" + id + ".board.json", "boards/" + id + "/board.json"}
 		case "entity":
-			files = []string{"entities/" + id + ".entity.json", "entities/" + id + "/entity.json"}
+			files = []string{"entities/" + id + ".entity.json", "entities/" + id + "/entity.json", "entities/" + id + "/" + id + ".entity.json"}
 		case "environment":
 			files = []string{"environments/" + id + ".env.json", "environments/" + id + "/" + id + ".env.json"}
 		case "server":
@@ -175,130 +175,12 @@ func currentTagExists(value any, name string) bool {
 }
 
 func admitGitHubSchema(read func(string) ([]byte, error), d qs.Document) error {
-	r := d.Reference
-	for _, part := range []string{r.DBModelID, r.Schema, r.Table, r.Column} {
-		if strings.ContainsAny(part, "/\\") || part == "." || part == ".." {
-			return qs.ErrDenied
-		}
-	}
-	if r.DBModelID == "" || r.Table == "" {
+	canonical, e := qs.SchemaDocumentFromSource(read, d)
+	if e != nil || !qs.EqualMetadata(d, canonical) {
 		return qs.ErrDenied
 	}
-	parentKind := d.Kind
-	if d.Kind == "column" {
-		prefix := r.DBModelID + "/" + r.Schema + "/"
-		switch {
-		case strings.HasPrefix(d.ID, prefix+"table/"):
-			parentKind = "table"
-		case strings.HasPrefix(d.ID, prefix+"view/"):
-			parentKind = "view"
-		default:
-			return qs.ErrDenied
-		}
-	}
-	category := "tables"
-	if parentKind == "view" {
-		category = "views"
-	}
-	file := "dbmodels/" + r.DBModelID + "/" + r.Schema + "/" + category + "/" + r.Table + "/" + r.Schema + "." + r.Table + ".columns.json"
-	if body, e := read(file); e == nil {
-		var raw map[string]any
-		if json.Unmarshal(body, &raw) != nil {
-			return qs.ErrDenied
-		}
-		columns, ok := raw["columns"].([]any)
-		if !ok {
-			return qs.ErrDenied
-		}
-		tags := qs.RawTags(raw["tags"])
-		if d.Kind == "column" {
-			found := false
-			for _, item := range columns {
-				column, ok := item.(map[string]any)
-				if ok && column["name"] == r.Column {
-					tags = qs.RawTags(column["tags"])
-					found = true
-					break
-				}
-			}
-			if !found {
-				return qs.ErrDenied
-			}
-		}
-		canonical := qs.SchemaDocument(r.DBModelID, "", r.Schema, r.Table, r.Column, parentKind, tags)
-		if qs.EqualMetadata(d, canonical) {
-			return nil
-		}
-		return qs.ErrDenied
-	}
-	// The core's alternative flat/nested complete dbmodel layout is supported too.
-	for _, file := range []string{"dbmodels/" + r.DBModelID + ".dbmodel.json", "dbmodels/" + r.DBModelID + "/" + r.DBModelID + ".dbmodel.json"} {
-		body, e := read(file)
-		if e != nil {
-			continue
-		}
-		canonical, e := schemaMetadataDocument(body, d, parentKind)
-		if e == nil && qs.EqualMetadata(d, canonical) {
-			return nil
-		}
-	}
-	return qs.ErrDenied
+	return nil
 }
-
-// Decode only the public schema metadata shape. The SDK's execution-oriented
-// DBCollectionKey contains private fields and cannot decode JSON table names.
-type searchSchemaColumn struct {
-	Name string
-	Tags []string
-}
-type searchSchemaTable struct {
-	Name    string
-	Columns []*searchSchemaColumn
-	Tags    []string
-}
-type searchSchema struct {
-	ID            string
-	Tables, Views []*searchSchemaTable
-}
-type searchSchemaModel struct {
-	ID, Title string
-	Schemas   []*searchSchema
-}
-
-func schemaMetadataDocument(body []byte, d qs.Document, parentKind string) (qs.Document, error) {
-	var model searchSchemaModel
-	r := d.Reference
-	if json.Unmarshal(body, &model) != nil || model.ID != "" && model.ID != r.DBModelID {
-		return qs.Document{}, qs.ErrDenied
-	}
-	for _, schema := range model.Schemas {
-		if schema == nil || schema.ID != r.Schema {
-			continue
-		}
-		tables := schema.Tables
-		if parentKind == "view" {
-			tables = schema.Views
-		}
-		for _, table := range tables {
-			if table == nil || table.Name != r.Table {
-				continue
-			}
-			tags := table.Tags
-			if d.Kind == "column" {
-				found := false
-				for _, column := range table.Columns {
-					if column != nil && column.Name == r.Column {
-						tags = column.Tags
-						found = true
-						break
-					}
-				}
-				if !found {
-					return qs.Document{}, qs.ErrDenied
-				}
-			}
-			return qs.SchemaDocument(r.DBModelID, model.Title, r.Schema, r.Table, r.Column, parentKind, tags), nil
-		}
-	}
-	return qs.Document{}, qs.ErrDenied
+func schemaMetadataDocument(body []byte, d qs.Document, _ string) (qs.Document, error) {
+	return qs.InlineSchemaDocument(body, d)
 }

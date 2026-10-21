@@ -18,7 +18,7 @@ import (
 type QuickSearchRouteOptions struct{ Service *qs.Service }
 
 func RegisterQuickSearchRoutes(handle extension.HTTPHandleFunc, o QuickSearchRouteOptions) {
-	for _, op := range []string{"status", "enable", "refresh", "search", "disable"} {
+	for _, op := range []string{"status", "enable", "refresh", "search", "disable", "preview"} {
 		method := http.MethodPost
 		if op == "status" {
 			method = http.MethodGet
@@ -60,6 +60,12 @@ func quickSearchHTTP(o QuickSearchRouteOptions, op string) http.HandlerFunc {
 		ctx = context.WithValue(ctx, quickSearchCacheKey{}, &quickSearchRequestCache{readers: map[string]func(string) ([]byte, error){}})
 		var result any
 		switch op {
+		case "preview":
+			var request qs.PreviewRequest
+			if !decodeQuickSearch(w, r, &request) {
+				return
+			}
+			result, e = o.Service.Preview(ctx, actor, scope, request)
 		case "status":
 			result, e = o.Service.Status(ctx, actor, scope)
 		case "disable":

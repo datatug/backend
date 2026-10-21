@@ -63,7 +63,7 @@ func TestQuickSearchHTTPStrictMetadataAndDeniedBeforeProvider(t *testing.T) {
 func TestQuickSearchHTTPRoutesAlwaysFailClosedWhenUnconfigured(t *testing.T) {
 	routes := map[string]http.HandlerFunc{}
 	RegisterQuickSearchRoutes(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, QuickSearchRouteOptions{})
-	if len(routes) != 5 {
+	if len(routes) != 6 {
 		t.Fatal(routes)
 	}
 	for key, h := range routes {

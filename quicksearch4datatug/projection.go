@@ -74,12 +74,19 @@ func RawTags(value any) []string {
 	return MetadataTags(out)
 }
 func NamedDocumentJSON(kind, id string, body []byte, ref Reference) (Document, error) {
-	var raw map[string]any
-	if json.Unmarshal(body, &raw) != nil {
+	raw, e := metadataObject(body)
+	if e != nil {
 		return Document{}, ErrDenied
 	}
-	title, _ := raw["title"].(string)
-	return NamedDocument(kind, id, title, RawTags(raw["tags"]), ref), nil
+	title, e := metadataText(raw["title"], true)
+	if e != nil {
+		return Document{}, ErrDenied
+	}
+	tags, e := metadataTags(raw["tags"])
+	if e != nil {
+		return Document{}, ErrDenied
+	}
+	return NamedDocument(kind, id, title, tags, ref), nil
 }
 
 func documentKey(body []byte) string { h := sha256.Sum256(body); return hex.EncodeToString(h[:]) }

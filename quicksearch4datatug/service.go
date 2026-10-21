@@ -30,7 +30,7 @@ func NewService(store Store, provider Provider, authority Authority) (*Service, 
 	}
 	return &Service{store: store, provider: provider, authority: authority, now: time.Now}, nil
 }
-func (s *Service) resolve(ctx context.Context, actor string, scope Scope, manage, paid bool) (Access, error) {
+func (s *Service) resolveSource(ctx context.Context, actor string, scope Scope, manage, paid bool) (Access, error) {
 	a, e := s.authority.Resolve(ctx, actor, scope)
 	if e != nil {
 		return Access{}, e
@@ -39,6 +39,13 @@ func (s *Service) resolve(ctx context.Context, actor string, scope Scope, manage
 		return Access{}, ErrDenied
 	}
 	a.Scope.Audience = a.Audience
+	return a, nil
+}
+func (s *Service) resolve(ctx context.Context, actor string, scope Scope, manage, paid bool) (Access, error) {
+	a, e := s.resolveSource(ctx, actor, scope, manage, paid)
+	if e != nil {
+		return Access{}, e
+	}
 	if a.Scope.Storage == "github.com" {
 		gate, err := s.catalogue(ctx, a.Scope)
 		if err != nil {
@@ -57,6 +64,9 @@ func (s *Service) Status(ctx context.Context, actor string, scope Scope) (Status
 		if err == nil && (e != nil || cleanup.State != "disabled") {
 			return cleanup, nil
 		}
+	}
+	if e == nil && actor != "" && result.Eligible {
+		_, result.SupportsMetadataPreview = s.authority.(MetadataAuthority)
 	}
 	return result, e
 }

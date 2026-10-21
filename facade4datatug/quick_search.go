@@ -121,6 +121,8 @@ func (s *DetectiveService) AdmitQuickSearchItem(ctx context.Context, actor, spac
 				return qs.ErrDenied
 			}
 			return nil
+		case "check":
+			return s.admitQuickSearchCheck(ctx, tx, space, project, d)
 		case "environment":
 			// Bindings expose only the stable environment name, not a separate title or tags.
 			canonical := qs.NamedDocument("environment", r.EnvironmentID, r.EnvironmentID, nil, qs.Reference{ObjectID: r.EnvironmentID, EnvironmentID: r.EnvironmentID})

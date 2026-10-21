@@ -27,7 +27,7 @@ func TestQuickSearchGitHubExactObjectAdmission(t *testing.T) {
 		{"entity", "Customers", "", `{"title":"Customers"}`},
 		{"environment", "Customers", "", `{"title":"Customers"}`},
 		{"server", "Customers", "", `{"title":"Customers"}`},
-		{"check", "Customers", "", `{"title":"Customers"}`},
+		{"check", "customers", "", `{"id":"customers","title":"Customers","steps":[{"id":"read","kind":"query","queryId":"customers"}]}`},
 	} {
 		t.Run(tc.kind+tc.folder, func(t *testing.T) {
 			ref := qs.Reference{ObjectID: tc.id}
