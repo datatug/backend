@@ -53,6 +53,8 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodPost, "/v0/datatug/shipping/action", httpPostShippingAction(options.Shipping))
 	handle(http.MethodGet, "/v0/datatug/shipping/publication", httpGetShippingPublication(options.Shipping))
 	handle(http.MethodPost, "/v0/datatug/shipping/publication", httpPostShippingPublication(options.Shipping))
+	handle(http.MethodGet, "/v0/datatug/shipping/component", httpGetShippingComponent(options.Shipping))
+	handle(http.MethodPost, "/v0/datatug/shipping/component", httpPostShippingComponent(options.Shipping))
 	handle(http.MethodGet, "/v0/datatug/shipping/context-scope", httpGetShippingContextScope(options.Shipping))
 	handle(http.MethodPost, "/v0/datatug/shipping/evidence/open", httpPostShippingEvidenceOpen(options.Shipping))
 	handle(http.MethodGet, "/v0/datatug/shipping/check-run", httpGetShippingRetained(options.Shipping, true))
