@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -304,4 +305,30 @@ func TestIncidentPresentationMalformedStorePayloadIsRejectedBeforeReceipt(t *tes
 		_, err = original.Append(withHostedIncidentScope(context.Background(), "actor", r.SpaceID, r.Project, r.Environment), changed)
 		assetAssert.ErrorIs(t, err, ErrDetectiveUnauthorized)
 	}
+}
+
+func TestIncidentPresentationAppendPropagatesReceiptReadFailure(t *testing.T) {
+	s, r := presentationFixture(t)
+	original := s.incidentStore
+	var mutation incidents.Mutation
+	s.incidentStore = presentationAppendHook{APIStore: original, captured: &mutation}
+	_, err := s.IncidentAction(context.Background(), "actor", r)
+	assetAssert.NoError(t, err)
+	base := s.project.db
+	s.project.db = incidentFaultDB{DB: base, wrapRW: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return &presentationReceiptFault{ReadwriteTransaction: tx}
+	}}
+	_, err = original.Append(withHostedIncidentScope(context.Background(), "actor", r.SpaceID, r.Project, r.Environment), mutation)
+	if err == nil || err.Error() != "receipt read failed" {
+		t.Fatalf("receipt outage hidden %v", err)
+	}
+}
+
+type presentationReceiptFault struct{ dal.ReadwriteTransaction }
+
+func (tx *presentationReceiptFault) Get(ctx context.Context, r record.Record) error {
+	if strings.Contains(r.Key().String(), models4datatug.DetectiveIncidentReceiptsCollection) {
+		return errors.New("receipt read failed")
+	}
+	return tx.ReadwriteTransaction.Get(ctx, r)
 }
