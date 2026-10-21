@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/backend/template4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
@@ -31,7 +32,25 @@ type hostedIncidentMessageIntent struct {
 	Mutation incidents.Mutation `json:"mutation"`
 }
 
+func validIncidentPresentation(p *incidents.NotePresentation) bool {
+	if p == nil {
+		return true
+	}
+	if p.Kind != "demo-character" {
+		return false
+	}
+	switch p.CharacterID {
+	case "sarah", "maya", "daniel":
+		return true
+	default:
+		return false
+	}
+}
+
 func validIncidentMessage(m HostedIncidentMessage) bool {
+	if !validIncidentPresentation(m.Presentation) {
+		return false
+	}
 	if strings.TrimSpace(m.Body) == "" || len(m.Body) > hostedIncidentMessageMaxBytes || len(m.Refs) > hostedIncidentMessageMaxRefs {
 		return false
 	}
@@ -89,6 +108,9 @@ func (s *DetectiveService) appendIncidentMessage(ctx context.Context, actor stri
 		if err := s.authorizeIncidentRefs(ctx, tx, actor, request.SpaceID, request.Project, request.Environment, request.Message.Refs); err != nil {
 			return err
 		}
+		if err := s.authorizeIncidentPresentation(ctx, tx, actor, request.SpaceID, request.Project, request.Environment, request.Message.Presentation); err != nil {
+			return err
+		}
 		id := models4datatug.DetectiveProjectScopeKey("incident-message", actor, request.OperationID)
 		r, doc, err := readDetectiveDocument(ctx, tx, request.SpaceID, request.Project, models4datatug.DetectiveIncidentIntentsCollection, id)
 		if err != nil {
@@ -109,7 +131,7 @@ func (s *DetectiveService) appendIncidentMessage(ctx context.Context, actor stri
 		if message.Assertion == "" {
 			message.Assertion = incidents.AssertionClaim
 		}
-		body, _ := json.Marshal(incidents.NoteAddedPayload{Body: message.Body})
+		body, _ := json.Marshal(incidents.NoteAddedPayload{Body: message.Body, Presentation: message.Presentation})
 		mutation = incidents.Mutation{MutationID: "message-" + detectiveRunID(actor, request.OperationID), Incident: ref, ExpectedSeq: request.ExpectedSeq, Event: incidents.EventDraft{At: s.now().UTC(), Actor: incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}, Type: incidents.EventNoteAdded, Assertion: incidents.Assertion{Kind: message.Assertion}, Refs: message.Refs, Payload: body}}
 		if mutation.Validate() != nil {
 			return ErrDetectiveInvalid
@@ -129,6 +151,38 @@ func (s *DetectiveService) appendIncidentMessage(ctx context.Context, actor stri
 	}
 	result.Event, result.Replayed, result.Receipt = &appended.Event, appended.Replayed, request.OperationID
 	return result, nil
+}
+
+// Fictional presentation is admitted only for the current installed private Demo.
+// This check runs again in the actual append transaction, including receipt retries.
+func (s *DetectiveService) authorizeIncidentPresentation(ctx context.Context, tx dal.ReadTransaction, actor, space, project, environment string, presentation *incidents.NotePresentation) error {
+	if presentation == nil {
+		return nil
+	}
+	if !validIncidentPresentation(presentation) {
+		return ErrDetectiveInvalid
+	}
+	access, err := s.detectiveAccess(ctx, tx, actor, space, project, true)
+	if err != nil {
+		return err
+	}
+	if !access.Demo || access.TemplateCommit != template4datatug.DemoProjectCommit {
+		return ErrDetectiveUnauthorized
+	}
+	bundle, err := loadShippingComponent()
+	if err != nil {
+		return err
+	}
+	var installed shippingComponentRecord
+	r, err := shippingGet(ctx, tx, shippingKey(space, project, shippingComponentInstallations, environment), &installed)
+	if err != nil {
+		return err
+	}
+	if !r.Exists() || !validComponentRecord(installed, space, project, environment, bundle) {
+		return ErrDetectiveUnauthorized
+	}
+	_, err = s.shippingSourceInTx(ctx, tx, space, project, environment, access, nil)
+	return err
 }
 
 // authorizeIncidentRefs admits concrete resources, not merely plausible IDs.

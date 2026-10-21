@@ -37,9 +37,10 @@ type HostedIncidentAction struct {
 }
 
 type HostedIncidentMessage struct {
-	Body      string                  `json:"body"`
-	Assertion incidents.AssertionKind `json:"assertion,omitempty"`
-	Refs      []incidents.ArtifactRef `json:"refs,omitempty"`
+	Body         string                      `json:"body"`
+	Assertion    incidents.AssertionKind     `json:"assertion,omitempty"`
+	Refs         []incidents.ArtifactRef     `json:"refs,omitempty"`
+	Presentation *incidents.NotePresentation `json:"presentation,omitempty"`
 }
 
 type HostedIncidentResponse struct {
