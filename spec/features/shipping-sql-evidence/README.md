@@ -41,6 +41,14 @@ This slice does not import the shipping definitions into demo bootstrap or publi
 
 - shipping-working-copy
 
+## Additive shipping component installation
+
+The explicit private-Demo installer uses the separate reviewed definition source `cb841345e88d01229857b2bdb51cc07f4ef4bec7`; it never changes the original `436350d41371103be11144ffa346c605f85e1342` Demo admission/template or create-or-resume receipts. A generated, closed, hash-verified bundle contains eight saved shipping SQL queries, only the initial Request received Check, initial Order.id and ShippingRequest.id physical mappings, and the existing canonical three-chart Board. Carrier assignment remains a later authored Check; the learned current_routes mapping, logs, application database bytes and query results are excluded.
+
+`GET /v0/datatug/shipping/component?storage=firestore&spaceID=...&project=...&sourceId=shipping-working-copy&environment=demo` returns `{available,exists,installation?}`. Authorized absence is distinct from current source/project/provider failures. `POST` at the same path has no query string and accepts exactly `{spaceID,projectId,sourceId,environment,operationId,componentId,version,componentDigest}`. Actor and installation time are server supplied. Installation metadata is historical provenance, not a current source grant or an assertion that later user edits are unchanged. Consumers read current metadata after acknowledging an original operation receipt.
+
+Installation requires the actual admitted private Demo creator/contact and unchanged original template pin, plus current initialized shipping source and enabled publication. Every bundled query crosses current source admission. A caller-transaction-bound read-only projection supplies canonical staged query records for Core Check catalog and ordinary recursive Board admission; it does not preload an admission cache or grant a source. All authorization, receipt, target, query/Check capacity and canonical asset capacity reads finish before writes. Core v0.65.0 CreateAssets creates the Board and Entities in the same caller transaction, followed only by create-only canonical query/Check/installation/receipt writes. Any typed target collision, even identical content, fails atomically. No user asset is overwritten. Exact operation retries recheck current authority and return original metadata without reinstalling; new operations against an existing installation conflict. Failures, including transaction completion failures, return zero protected outputs.
+
 ## Acceptance Criteria
 
 - **AC1 Publication and rights:** Given an initialized native source and current writer, when publishing/revoking/retrying, then actor-bound conditions and receipts are atomic; foreign/revoked actors, wrong environment, altered retries and unknown aliases fail closed.
@@ -52,6 +60,8 @@ This slice does not import the shipping definitions into demo bootstrap or publi
 - **AC7 Recovery proof:** Given the same Check definition and real SQLite, baseline receipt is green, assignment red, correction-only still red and explicit deterministic replay green for11045, then fresh11062 uses distinct context/run. No hidden partner call/physical shipment is claimed.
 - **AC8 Incident-first baseline:** A standalone actual shipping Requestreceived Check can pass and attach its actual persisted CheckRunRef before any Case exists. Cold authorized IncidentEvents plus Check-run inspection preserve outcome/version/source/context/node proofs; retries append one note. A Case is created only by a later explicit action. Supplied Cases remain strictly matched. Core compatibility AssetRefs excludes execution/CheckRun refs; the conversation event refs are authoritative.
 - **AC9 Consumer gates:** Actual native DALGO, SQLite, authenticated HTTP and two-instance/race tests prove atomic receipts/pins/capacity and historical opens; exact-head CI/raw zero-uncovered/lint/vet/gosec gates apply. Direct log serving/provider deployment/full browser journey remain independent gates.
+
+- **AC10 Component bootstrap:** Given a current authorized published private Demo source, explicit installation commits exactly the twelve definitions and immutable metadata together; ordinary APIs and a second SDK client reopen them. The installed Request received Check can run and attach before any Case. Every write fault rolls back; existing target/user content and original Demo admission remain unchanged. Concurrent installers produce one installation, lost-response retries retain the original operation, and current revocation refuses read/retry. No full recording readiness is inferred from this storage/bootstrap proof.
 
 ## Open Questions
 

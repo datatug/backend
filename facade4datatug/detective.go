@@ -68,6 +68,7 @@ type DetectiveService struct {
 	incidentStoreID         string
 	paidEnvironments        HostedProjectEnvironmentProvider
 	builtinDemoEnvironments bool
+	componentCodec          *shippingComponentRecordCodec
 	shippingSQL             bool
 	shippingSessions        *HostedSessionDetectiveService
 }
