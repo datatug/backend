@@ -2,6 +2,7 @@ package facade4datatug
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/datatug-core/pkg/incidents"
@@ -26,6 +27,20 @@ func (s *HostedIncidentStore) Append(ctx context.Context, mutation incidents.Mut
 		if mutation.Event.Type == incidents.EventNoteAdded && len(mutation.Event.Refs) > 0 && s.service != nil {
 			if err := s.service.authorizeIncidentRefs(txCtx, tx, scope.actor, scope.space, scope.project, scope.environment, mutation.Event.Refs); err != nil {
 				return err
+			}
+		}
+		if mutation.Event.Type == incidents.EventNoteAdded {
+			var note incidents.NoteAddedPayload
+			// mutation.Validate above already strictly validates this immutable
+			// Core NoteAddedPayload; this decode only extracts presentation.
+			_ = json.Unmarshal(mutation.Event.Payload, &note)
+			if note.Presentation != nil {
+				if s.service == nil {
+					return ErrDetectiveUnauthorized
+				}
+				if err := s.service.authorizeIncidentPresentation(txCtx, tx, scope.actor, scope.space, scope.project, scope.environment, note.Presentation); err != nil {
+					return err
+				}
 			}
 		}
 		if prior, found, err := s.readReceipt(txCtx, tx, scope, mutation.MutationID); err != nil {

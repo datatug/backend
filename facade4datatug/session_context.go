@@ -47,8 +47,8 @@ func (s *SharedProjectService) SessionContextDemoEnvironments(ctx context.Contex
 			}
 			seen[environment] = true
 		}
-		environments = append([]string(nil), access.Environments...)
-		return nil
+		environments, err = orderedProjectEnvironmentsInTx(ctx, tx, spaceID, projectID, access.Environments)
+		return err
 	})
 	return environments, err
 }
