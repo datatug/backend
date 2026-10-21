@@ -88,17 +88,18 @@ type Results struct {
 	Tags      []string   `json:"tags"`
 }
 type Status struct {
-	State          string     `json:"state"`
-	CanManage      bool       `json:"canManage"`
-	Eligible       bool       `json:"eligible"`
-	Audience       string     `json:"audience"`
-	Provider       string     `json:"provider"`
-	ConsentVersion string     `json:"consentVersion,omitempty"`
-	LastIndexedAt  *time.Time `json:"lastIndexedAt,omitempty"`
-	DocumentCount  int        `json:"documentCount"`
-	Error          string     `json:"error,omitempty"`
-	SourceCoverage []Coverage `json:"sourceCoverage"`
-	Revision       uint64     `json:"revision"`
+	SupportsMetadataPreview bool       `json:"supportsMetadataPreview,omitempty"`
+	State                   string     `json:"state"`
+	CanManage               bool       `json:"canManage"`
+	Eligible                bool       `json:"eligible"`
+	Audience                string     `json:"audience"`
+	Provider                string     `json:"provider"`
+	ConsentVersion          string     `json:"consentVersion,omitempty"`
+	LastIndexedAt           *time.Time `json:"lastIndexedAt,omitempty"`
+	DocumentCount           int        `json:"documentCount"`
+	Error                   string     `json:"error,omitempty"`
+	SourceCoverage          []Coverage `json:"sourceCoverage"`
+	Revision                uint64     `json:"revision"`
 }
 
 // Access is always server-derived, including the immutable canonical scope.

@@ -1,9 +1,11 @@
 package facade4datatug
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -138,7 +140,7 @@ func TestGitHubProjectClone_FilesErrorBranches(t *testing.T) {
 		t.Errorf("expected ErrGitHubProjectInvalid for bad json manifest, got %v", err)
 	}
 
-	// 3. Proof too large (> 768 KiB - 64 KiB = 704 KiB)
+	// 3. Proof too large (900 KiB including 64 KiB reserve)
 	cmdBigProof := cloneCommand()
 	cmdBigProof.ReadSource = func(context.Context) (map[string][]byte, error) {
 		return map[string][]byte{
@@ -148,5 +150,30 @@ func TestGitHubProjectClone_FilesErrorBranches(t *testing.T) {
 	}
 	if _, err := cmdBigProof.cloneFiles(ctx, "new-id", now); !errors.Is(err, ErrGitHubProjectInvalid) {
 		t.Errorf("expected ErrGitHubProjectInvalid for oversized proof, got %v", err)
+	}
+}
+
+func TestCloneLongDestinationProofRefusedBeforeReservation(t *testing.T) {
+	db, service, _ := paidCreateFixture(t)
+	command := cloneCommand()
+	command.Source.Binding.Folder = strings.Repeat("f", 128) + "/" + strings.Repeat("g", 127)
+	command.ReadSource = func(context.Context) (map[string][]byte, error) {
+		files := map[string][]byte{"datatug-project.json": []byte(`{"id":"source","title":"Source","access":"public"}`)}
+		// A source within the 600KiB raw budget can exceed the bounded proof after
+		// every path is prefixed by a legal, maximum-length destination folder.
+		for i := 0; i < 719; i++ {
+			files[fmt.Sprintf("data/record-%04d.json", i)] = bytes.Repeat([]byte{'x'}, 728)
+		}
+		return files, nil
+	}
+	if command.Validate() != nil {
+		t.Fatal("long folder fixture must be valid")
+	}
+	repo := &fakeGitHubSetupPRRepo{fakeGitHubCreateRepo: githubRepo(), state: "open"}
+	if _, err := service.CreateGitHubProject(context.Background(), command, repo); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Fatalf("long proof error %v", err)
+	}
+	if paidQuota(t, db).Allocated != 0 || repo.commitCount != 0 {
+		t.Fatal("oversize proof reserved capacity or mutated provider")
 	}
 }

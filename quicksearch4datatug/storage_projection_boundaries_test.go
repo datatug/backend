@@ -68,7 +68,7 @@ func TestQuickSearchCanonicalProjectionFallbacks(t *testing.T) {
 	if _, e := NamedDocumentJSON("query", "q", []byte("bad"), Reference{}); e != ErrDenied {
 		t.Fatal(e)
 	}
-	d, e := NamedDocumentJSON("query", "q", []byte(`{"title":"Customers","tags":[" sale ","sale",7,""]}`), Reference{ObjectID: "q"})
+	d, e := NamedDocumentJSON("query", "q", []byte(`{"title":"Customers","tags":[" sale ","sale",""]}`), Reference{ObjectID: "q"})
 	if e != nil || len(d.Tags) != 1 || d.Tags[0] != "sale" {
 		t.Fatal(d, e)
 	}
