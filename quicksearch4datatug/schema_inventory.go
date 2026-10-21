@@ -215,6 +215,31 @@ func schemaSetsEqual(a, b []Document, normalizeSource bool) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+// IsSchemaMetadataPath selects exactly supported model descriptors and split
+// columns wrappers, excluding DDL and unrelated model files.
+func IsSchemaMetadataPath(file string) bool {
+	if !strings.HasPrefix(file, "dbmodels/") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(file, "dbmodels/"), "/")
+	if len(parts) == 1 {
+		return strings.HasSuffix(parts[0], ".dbmodel.json") && validSchemaModelID(strings.TrimSuffix(parts[0], ".dbmodel.json"))
+	}
+	if len(parts) == 2 {
+		return validSchemaModelID(parts[0]) && file == schemaDescriptorPaths(parts[0])[1]
+	}
+	return len(parts) == 5 && validSchemaModelID(parts[0]) && (parts[2] == "tables" || parts[2] == "views") && file == schemaColumnsFile(parts[0], parts[1], parts[3], parts[2])
+}
+
+func validSchemaModelID(id string) bool { return id != "" && id != "." && id != ".." }
+
+func schemaDescriptorPaths(model string) []string {
+	return []string{"dbmodels/" + model + ".dbmodel.json", "dbmodels/" + model + "/" + model + ".dbmodel.json"}
+}
+func schemaColumnsFile(model, schema, table, collection string) string {
+	return "dbmodels/" + model + "/" + schema + "/" + collection + "/" + table + "/" + schema + "." + table + ".columns.json"
+}
+
 // SchemaInventory consumes an already complete, pinned project file inventory.
 func SchemaInventory(paths []string, read func(string) ([]byte, error)) ([]Document, error) {
 	type candidate struct {
@@ -255,10 +280,10 @@ func SchemaInventory(paths []string, read func(string) ([]byte, error)) ([]Docum
 	out := []Document{}
 	for _, id := range ids {
 		value := models[id]
-		if id == "" || id == "." || id == ".." {
+		if !validSchemaModelID(id) {
 			return nil, ErrInvalid
 		}
-		for _, path := range []string{"dbmodels/" + id + ".dbmodel.json", "dbmodels/" + id + "/" + id + ".dbmodel.json"} {
+		for _, path := range schemaDescriptorPaths(id) {
 			if !files[path] {
 				continue
 			}
@@ -308,7 +333,7 @@ func SchemaInventory(paths []string, read func(string) ([]byte, error)) ([]Docum
 		sort.Strings(tableIDs)
 		for _, key := range tableIDs {
 			parts := strings.Split(key, "/")
-			path := prefix + key + "/" + parts[0] + "." + parts[2] + ".columns.json"
+			path := schemaColumnsFile(id, parts[0], parts[2], parts[1])
 			if !files[path] {
 				return nil, ErrInvalid
 			}
