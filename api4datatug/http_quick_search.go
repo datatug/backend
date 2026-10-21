@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strings"
 )
 
 type QuickSearchRouteOptions struct{ Service *qs.Service }
@@ -116,6 +117,8 @@ func quickSearchError(w http.ResponseWriter, e error) {
 		status, code = 403, qs.ErrDenied.Error()
 	case errors.Is(e, qs.ErrConsent):
 		status, code = 409, qs.ErrConsent.Error()
+	case errors.Is(e, qs.ErrCapacity):
+		status, code = 409, qs.ErrCapacity.Error()
 	case errors.Is(e, qs.ErrConflict):
 		status, code = 409, qs.ErrConflict.Error()
 	case errors.Is(e, qs.ErrProvider):
@@ -207,4 +210,21 @@ type quickSearchCacheKey struct{}
 // permission/visibility evidence is cached across requests or final Resolve.
 type quickSearchRequestCache struct {
 	readers map[string]func(string) ([]byte, error)
+}
+
+// ResolveCleanup proves current repository administration without reading project contents.
+// It grants no search, indexing, source-read or paid-project mutation capability.
+func (a quickSearchAuthority) ResolveCleanup(ctx context.Context, actor string, input qs.Scope) (qs.Scope, error) {
+	if actor == "" || a.github.provider() == nil || input.Storage != "github.com" || input.SpaceID != "" {
+		return qs.Scope{}, qs.ErrDenied
+	}
+	repo, owner, folder, ok := parseGitHubProjectKey(input.Project)
+	if !ok {
+		return qs.Scope{}, qs.ErrInvalid
+	}
+	selected, e := a.github.provider().ResolveRepositoryByName(ctx, actor, owner, repo)
+	if e != nil || selected.ID <= 0 || !selected.Permissions.Admin || !strings.EqualFold(selected.Owner, owner) || !strings.EqualFold(selected.Name, repo) {
+		return qs.Scope{}, qs.ErrDenied
+	}
+	return qs.Scope{Storage: "github.com", RepositoryID: selected.ID, Project: folder}, nil
 }

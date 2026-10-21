@@ -61,3 +61,53 @@ func (s DALStore) Update(ctx context.Context, key string, fn func(*State) error)
 		return tx.Insert(ctx, rec)
 	})
 }
+
+// UpdateMany reads every record before writing, preserving Firestore transaction ordering.
+func (s DALStore) UpdateMany(ctx context.Context, keys []string, fn func(map[string]*State) error) error {
+	if s.DB == nil {
+		return ErrUnavailable
+	}
+	return s.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		states := map[string]*State{}
+		records := map[string]record.Record{}
+		envelopes := map[string]*stateEnvelope{}
+		exists := map[string]bool{}
+		for _, key := range keys {
+			rec, data := stateRecord(key)
+			records[key] = rec
+			envelopes[key] = data
+			st := State{}
+			e := tx.Get(ctx, rec)
+			exists[key] = e == nil
+			if e != nil && !record.IsNotFound(e) {
+				return ErrUnavailable
+			}
+			if e == nil {
+				st, e = decodeState(map[string]any{"state": data.State})
+				if e != nil {
+					return e
+				}
+			}
+			states[key] = &st
+		}
+		if e := fn(states); e != nil {
+			return e
+		}
+		for _, key := range keys {
+			body, e := json.Marshal(states[key])
+			if e != nil {
+				return ErrUnavailable
+			}
+			envelopes[key].State = body
+			if exists[key] {
+				e = tx.Set(ctx, records[key])
+			} else {
+				e = tx.Insert(ctx, records[key])
+			}
+			if e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+}

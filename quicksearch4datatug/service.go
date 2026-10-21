@@ -14,6 +14,9 @@ import (
 const operationTimeout = 30 * time.Second
 const leaseDuration = 10 * time.Minute
 
+// Bound failed cleanup resources before creating another provider collection.
+const MaxTrackedCollections = 128
+
 type Service struct {
 	store     Store
 	provider  Provider
@@ -36,9 +39,28 @@ func (s *Service) resolve(ctx context.Context, actor string, scope Scope, manage
 		return Access{}, ErrDenied
 	}
 	a.Scope.Audience = a.Audience
+	if a.Scope.Storage == "github.com" {
+		gate, err := s.catalogue(ctx, a.Scope)
+		if err != nil {
+			return Access{}, ErrUnavailable
+		}
+		if gate.Phase == "deleting" {
+			return Access{}, ErrConsent
+		}
+	}
 	return a, nil
 }
 func (s *Service) Status(ctx context.Context, actor string, scope Scope) (Status, error) {
+	result, e := s.currentStatus(ctx, actor, scope)
+	if scope.Storage == "github.com" && actor != "" && (e != nil || result.State == "disabled") {
+		cleanup, _, err := s.repositoryStatus(ctx, actor, scope)
+		if err == nil && (e != nil || cleanup.State != "disabled") {
+			return cleanup, nil
+		}
+	}
+	return result, e
+}
+func (s *Service) currentStatus(ctx context.Context, actor string, scope Scope) (Status, error) {
 	a, e := s.resolve(ctx, actor, scope, false, false)
 	if e != nil {
 		return Status{}, e
@@ -117,6 +139,14 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 	if e != nil {
 		return Status{}, e
 	}
+	var epoch uint64
+	if a.Scope.Storage == "github.com" {
+		gate, err := s.catalogue(ctx, a.Scope)
+		if err != nil {
+			return Status{}, ErrUnavailable
+		}
+		epoch = gate.CleanupEpoch
+	}
 	if snapshot.Validate() != nil {
 		return Status{}, ErrInvalid
 	}
@@ -132,8 +162,11 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 	op := token()
 	collection := ""
 	var generation uint64
-	e = s.store.Update(ctx, key, func(st *State) error {
+	e = s.claim(ctx, a.Scope, epoch, func(st *State) error {
 		now := s.now().UTC()
+		if len(st.Collections) >= MaxTrackedCollections {
+			return ErrCapacity
+		}
 		if st.Lease != "" || st.Phase == "deleting" {
 			return ErrConflict
 		}
@@ -194,6 +227,9 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 	}
 	callCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	callCtx = context.WithValue(callCtx, writerFenceKey{}, func() error {
+		if err := s.checkCatalogue(callCtx, a.Scope, epoch); err != nil {
+			return err
+		}
 		current, err := s.store.Read(callCtx, key)
 		if err != nil || current.Lease != op || current.Generation != generation || current.ConsentVersion != ConsentVersion {
 			return ErrConflict
@@ -318,11 +354,21 @@ func remove(values []string, value string) []string {
 	return out
 }
 func (s *Service) Disable(ctx context.Context, actor string, scope Scope) (Status, error) {
+	if scope.Storage == "github.com" {
+		return s.disableRepository(ctx, actor, scope)
+	}
 	a, e := s.resolve(ctx, actor, scope, true, false)
 	if e != nil {
 		return Status{}, e
 	}
-	key := a.Scope.Key()
+	if e = s.disableState(ctx, a.Scope); e != nil {
+		return Status{}, e
+	}
+	return s.Status(ctx, actor, scope)
+}
+func (s *Service) disableState(ctx context.Context, scope Scope) error {
+	var e error
+	key := scope.Key()
 	op := token()
 	var collections []string
 	e = s.store.Update(ctx, key, func(st *State) error {
@@ -346,14 +392,14 @@ func (s *Service) Disable(ctx context.Context, actor string, scope Scope) (Statu
 		return nil
 	})
 	if e != nil {
-		return Status{}, e
+		return e
 	}
 	st, e := s.store.Read(ctx, key)
 	if e != nil {
-		return Status{}, ErrUnavailable
+		return ErrUnavailable
 	}
 	if st.Lease != op {
-		return s.Status(ctx, actor, scope)
+		return nil
 	}
 	failed := false
 	for _, c := range collections {
@@ -391,9 +437,9 @@ func (s *Service) Disable(ctx context.Context, actor string, scope Scope) (Statu
 		return nil
 	})
 	if e != nil {
-		return Status{}, e
+		return e
 	}
-	return s.Status(ctx, actor, scope)
+	return nil
 }
 
 func (s *Service) providerCredentialGeneration() string {

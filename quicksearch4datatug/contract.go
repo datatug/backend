@@ -23,6 +23,7 @@ var (
 	ErrDenied          = errors.New("project_denied")
 	ErrUnavailable     = errors.New("search_unavailable")
 	ErrConflict        = errors.New("operation_in_progress")
+	ErrCapacity        = errors.New("index_capacity_reached")
 	ErrConsent         = errors.New("consent_required")
 	ErrProvider        = errors.New("provider_unavailable")
 	ErrProviderUnknown = errors.New("provider_completion_unknown")
@@ -112,6 +113,9 @@ type Authority interface {
 	Admit(context.Context, string, Access, Document) error
 }
 type State struct {
+	CatalogueInitialized bool
+	KnownScopes          []Scope
+	CleanupEpoch         uint64
 	CredentialGeneration string
 	Scope                Scope
 	Generation           uint64
@@ -136,6 +140,17 @@ type Store interface {
 	Update(context.Context, string, func(*State) error) error
 	Read(context.Context, string) (State, error)
 }
+
+// TransactionalStore atomically validates the repository catalogue and claims lifecycle state.
+type TransactionalStore interface {
+	UpdateMany(context.Context, []string, func(map[string]*State) error) error
+}
+
+// CleanupAuthority grants only deletion of retained metadata, independently of source read access.
+type CleanupAuthority interface {
+	ResolveCleanup(context.Context, string, Scope) (Scope, error)
+}
+
 type ProviderDocument struct {
 	Document
 	Partition  string `json:"partition"`
