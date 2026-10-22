@@ -157,13 +157,9 @@ func readShippingOriginalRecords(ctx context.Context, conn *sql.Conn, selected m
 func readShippingOriginalRecordsFrom(ctx context.Context, conn *sql.Conn, source fs.FS, selected map[string]apicontract.TypedValue, order apicontract.TypedValue) ([]ShippingOriginalRecord, shippingOriginalLookup, error) {
 	var records []ShippingOriginalRecord
 	var lookup shippingOriginalLookup
-	schema, e := fs.ReadFile(source, shippingFixturePath+"schema.sql")
-	if e != nil || shippingHash(schema) != shippingSchemaHash {
-		return nil, shippingOriginalLookup{}, errOriginalInvalid
-	}
 	// Validate the actual SQLite schema, not only the retained metadata claim.
 	// Source writes already verify this schema; this read independently refuses drift.
-	if e = shippingValidateSchema(ctx, conn, schema); e != nil {
+	if e := validateShippingSchemaResource(ctx, conn, source, errOriginalInvalid); e != nil {
 		return nil, shippingOriginalLookup{}, errOriginalInvalid
 	}
 	rows, e := readShippingOriginalRows(ctx, conn, "events", "event_id=?", []any{selected["event_id"].Str}, 2)
