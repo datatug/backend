@@ -63,10 +63,7 @@ func withSemanticSQLite(ctx context.Context, blob []byte, pin models4datatug.Shi
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	return withShippingSQLConnection(ctx, dir, blob, func(conn *sql.Conn) error {
-		if err := configureShippingSQLConnection(ctx, conn); err != nil {
-			return err
-		}
-		return work(conn)
+		return withShippingSQLConfiguration(ctx, conn, work)
 	})
 }
 func inspectSemanticSchema(ctx context.Context, blob []byte, pin models4datatug.ShippingSourcePin) (models4datatug.NativeSemanticSchema, error) {

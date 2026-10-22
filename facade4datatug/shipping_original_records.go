@@ -135,11 +135,10 @@ func shippingOriginalReadRecords(ctx context.Context, pin models4datatug.Shippin
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	err = withShippingSQLConnection(ctx, dir, blob, func(conn *sql.Conn) error {
-		if e := configureShippingSQLConnection(ctx, conn); e != nil {
+		return withShippingSQLConfiguration(ctx, conn, func(conn *sql.Conn) error {
+			records, lookup, e = readShippingOriginalRecords(ctx, conn, selected, order)
 			return e
-		}
-		records, lookup, e = readShippingOriginalRecords(ctx, conn, selected, order)
-		return e
+		})
 	})
 	if err != nil {
 		return nil, shippingOriginalLookup{}, err

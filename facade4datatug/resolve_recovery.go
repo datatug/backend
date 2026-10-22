@@ -59,12 +59,11 @@ func readResolveRecovery(ctx context.Context, blob []byte, meta models4datatug.S
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	err = withShippingSQLConnection(ctx, dir, blob, func(conn *sql.Conn) error {
-		if e := configureShippingSQLConnection(ctx, conn); e != nil {
+		return withShippingSQLConfiguration(ctx, conn, func(conn *sql.Conn) error {
+			var e error
+			out, e = readResolveRecoveryConnection(ctx, conn, meta, order, after)
 			return e
-		}
-		var e error
-		out, e = readResolveRecoveryConnection(ctx, conn, meta, order, after)
-		return e
+		})
 	})
 	if err != nil {
 		return resolveRecoveryRow{}, err
