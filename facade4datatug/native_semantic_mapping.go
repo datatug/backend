@@ -36,13 +36,14 @@ func (s *DetectiveService) AddNativeSemanticMapping(ctx context.Context, actor s
 	}
 	// semanticSelect already admitted the exact existing column and its
 	// nonnull value through the owning schema-typed row scanner.
-	digest, err := semanticDigest(struct {
+	// This closed request projection contains only strings, int64, nested
+	// structs and a slice of string-only bindings (including Scope's two
+	// strings). It has no custom codec, interface, time, map or raw JSON.
+	// JSON encoding therefore cannot fail; retain its exact normalized bytes.
+	digest, _ := semanticDigest(struct {
 		Actor   string
 		Request models4datatug.NativeSemanticMappingRequest
 	}{actor, request})
-	if err != nil {
-		return out, err
-	}
 	err = s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		// Strict current full pin/context check precedes even exact success receipt.
 		if e := s.fenceNativeSemantic(ctx, tx, actor, request.NativeSemanticScope, read, true); e != nil {
