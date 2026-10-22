@@ -28,6 +28,13 @@ func shippingOriginalArtifactFrom(source fs.FS, pin models4datatug.ShippingSourc
 	if shippingHash(manifestBytes) != shippingManifestHash || json.Unmarshal(manifestBytes, &manifest) != nil || len(manifest.Logs) != 3 {
 		return zero, errOriginalInvalid
 	}
+	return selectShippingOriginalArtifact(manifest, pin, lookup)
+}
+
+// selectShippingOriginalArtifact validates the resource-owned decoded manifest
+// and the retained artifact/span ownership together; it never accepts a browser manifest.
+func selectShippingOriginalArtifact(manifest shippingManifest, pin models4datatug.ShippingSourcePin, lookup shippingOriginalLookup) (models4datatug.ShippingArtifact, error) {
+	var zero models4datatug.ShippingArtifact
 	matches := 0
 	var found models4datatug.ShippingArtifact
 	for _, log := range manifest.Logs {
