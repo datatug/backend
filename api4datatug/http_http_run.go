@@ -69,11 +69,12 @@ func httpPostHTTPRun(options HTTPRunRouteOptions) http.HandlerFunc {
 			return
 		}
 		result, err := runner.Run(ctx, request)
+		var templateErr *facade4datatug.HTTPRunTemplateError
 		switch {
 		case err == nil:
 			writeGitHubJSON(w, http.StatusOK, result)
-		case isTemplateError(err):
-			writeHTTPTemplateError(w, err)
+		case errors.As(err, &templateErr):
+			writeHTTPTemplateError(w, templateErr)
 		case errors.Is(err, facade4datatug.ErrHTTPRunInvalid):
 			httpRunError(w, http.StatusBadRequest, "invalid_http_run", runErrorMessage(err, facade4datatug.ErrHTTPRunInvalid))
 		case errors.Is(err, facade4datatug.ErrHTTPRunUpstream):
@@ -97,17 +98,10 @@ func httpRunError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
-func isTemplateError(err error) bool {
-	var te *facade4datatug.HTTPRunTemplateError
-	return errors.As(err, &te)
-}
-
 // writeHTTPTemplateError answers a template failure with its structure, so the
 // web app can write its own message: the template error code, and the
 // parameter, position and header when they are plain.
-func writeHTTPTemplateError(w http.ResponseWriter, err error) {
-	var te *facade4datatug.HTTPRunTemplateError
-	_ = errors.As(err, &te)
+func writeHTTPTemplateError(w http.ResponseWriter, te *facade4datatug.HTTPRunTemplateError) {
 	code, parameter, position, header := te.Sanitised()
 	body := map[string]string{
 		"code":         "http_template",

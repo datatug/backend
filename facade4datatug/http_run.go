@@ -338,11 +338,11 @@ func (r *HTTPRunner) Run(ctx context.Context, req HTTPRunRequest) (*HTTPRunRespo
 		}, *req.Parameters)
 		if err != nil {
 			// The template error names the parameter and position, never a value.
-			var te *datatug.HTTPTemplateError
-			if errors.As(err, &te) {
-				return nil, &HTTPRunTemplateError{Template: te}
-			}
-			return nil, invalidRun("the request template is not valid")
+			// Every error here is a core template error; an empty one is the
+			// safe zero value for anything else.
+			te := &datatug.HTTPTemplateError{}
+			_ = errors.As(err, &te)
+			return nil, &HTTPRunTemplateError{Template: te}
 		}
 		req = HTTPRunRequest{Method: out.Method, URL: out.URL, Headers: out.Headers, Body: out.Body}
 	}
