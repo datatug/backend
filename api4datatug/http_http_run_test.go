@@ -166,7 +166,7 @@ func TestHTTPRunRoute_TemplateMode(t *testing.T) {
 	// The default runner substitutes, then names the host position in a 400.
 	w := postHTTPRun(httpPostHTTPRun(HTTPRunRouteOptions{}), "application/json",
 		`{"url":"http://{host}/","parameters":[{"id":"host","type":"string","value":"169.254.169.254"}]}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "position host") || strings.Contains(w.Body.String(), "169.254") {
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"position":"host"`) || !strings.Contains(w.Body.String(), `"templateCode":"forbidden-position"`) || !strings.Contains(w.Body.String(), `"code":"http_template"`) || strings.Contains(w.Body.String(), "169.254") {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 }

@@ -111,3 +111,27 @@ func TestHTTPRunner_TemplateMode(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPRunner_TemplateErrorIsStructured(t *testing.T) {
+	r := testRunner(HTTPRunPolicy{})
+	_, err := r.Run(context.Background(), HTTPRunRequest{
+		URL:        "https://a.example/r",
+		Headers:    []datatug.HTTPHeaderItem{{Name: "X-Ok", Value: "{p}"}},
+		Parameters: params(datatug.Parameter{ID: "p", Type: "string", Value: "v"}, datatug.Parameter{ID: "<bad id>", Type: "string", Value: "v"}),
+	})
+	var te *HTTPRunTemplateError
+	if !errors.Is(err, ErrHTTPRunInvalid) || !errors.As(err, &te) {
+		t.Fatalf("want a structured invalid-run error, got %v", err)
+	}
+	code, parameter, _, header := te.Sanitised()
+	if code != "invalid-declaration" || parameter != "" || header != "" {
+		t.Errorf("sanitised %q %q %q", code, parameter, header)
+	}
+	if strings.Contains(err.Error(), "bad id") {
+		t.Errorf("error text echoes the id: %v", err)
+	}
+	te2 := &HTTPRunTemplateError{Template: &datatug.HTTPTemplateError{Code: datatug.HTTPErrCredential, Parameter: "token", Header: "Authorization", Position: datatug.HTTPPositionHeader}}
+	if _, p, pos, h := te2.Sanitised(); p != "token" || h != "Authorization" || pos != "header" {
+		t.Errorf("plain names must pass: %q %q %q", p, pos, h)
+	}
+}
