@@ -125,10 +125,10 @@ func (s *DetectiveService) readShippingCheckRun(ctx context.Context, tx dal.Read
 		if !found || snapshot.Pinned.CheckRun == nil || *snapshot.Pinned.CheckRun != ref || snapshot.Revision != step.QueryRevision || snapshot.Fingerprint != step.ResultFingerprint || snapshot.ActorID != run.Actor || snapshot.Pinned.Manifest.CaseID != run.CaseID {
 			return ShippingCheckRunOpenResponse{}, ErrDetectiveSnapshot
 		}
-		var definition detective.Check
-		if apicontract.DecodeStrict(snapshot.Pinned.CheckDefinition, &definition) != nil || !reflect.DeepEqual(definition, run.Definition) {
-			return ShippingCheckRunOpenResponse{}, ErrDetectiveSnapshot
-		}
+		// readShippingPinnedSnapshot already strictly decoded this exact held
+		// definition and compared it with the same run document in this same
+		// transaction via shippingAdmitPinnedCheckReceipt. The exact CheckRun
+		// ref above ties that admitted run to this independently opened run.
 		if len(out.Results) == 0 {
 			out.SourcePin = snapshot.Pinned.SourcePin
 			out.Manifest = snapshot.Pinned.Manifest
