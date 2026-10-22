@@ -495,3 +495,91 @@ func TestNativeResidualCoreIntegerMustFitSQLiteBeforeOrderOrSelectedRead(t *test
 		})
 	}
 }
+
+func TestNativeResidualResourceManifestRejectsIncoherentArtifactAndSpanBounds(t *testing.T) {
+	_, _, request, fence, blob := shippingOriginalFixture(t)
+	selected, _, err := shippingOriginalProfile(fence.Snapshot, request.Selector)
+	assetAssert.NoError(t, err)
+	_, lookup, err := shippingOriginalReadRecords(context.Background(), fence.Snapshot.Pinned.SourcePin, blob, selected, *fence.Snapshot.Inputs["order_id"].Scalar)
+	assetAssert.NoError(t, err)
+	_, _, manifest, err := loadShippingFixture(shippingFixture)
+	assetAssert.NoError(t, err)
+	for _, mode := range []string{"long-id", "zero-size", "oversize-artifact", "negative-start", "empty-span", "past-artifact", "oversize-entry", "duplicate-artifact"} {
+		t.Run(mode, func(t *testing.T) {
+			// Only negative decoded resource states are tested here. Production reaches
+			// this selector solely after its immutable resource hash and decode checks.
+			m := nativeCoverageCopy(t, manifest)
+			l := lookup
+			index := -1
+			for i, log := range m.Logs {
+				if log.Path == "logs/"+lookup.artifact.ID {
+					index = i
+				}
+			}
+			if index < 0 {
+				t.Fatal("actual resource artifact missing")
+			}
+			log := &m.Logs[index]
+			entry := log.Entries[lookup.event]
+			switch mode {
+			case "long-id":
+				l.artifact.ID = strings.Repeat("x", 130) + ".jsonl"
+				log.Path = "logs/" + l.artifact.ID
+				entry.Artifact = l.artifact.ID
+			case "zero-size":
+				log.Bytes = 0
+			case "oversize-artifact":
+				log.Bytes = (8 << 20) + 1
+			case "negative-start":
+				l.start = -1
+				entry.ByteStart = l.start
+			case "empty-span":
+				l.end = l.start
+				entry.ByteEnd = l.end
+			case "past-artifact":
+				l.end = log.Bytes + 1
+				entry.ByteEnd = l.end
+			case "oversize-entry":
+				l.start = 0
+				l.end = (16 << 10) + 1
+				entry.ByteStart = l.start
+				entry.ByteEnd = l.end
+				log.Bytes = l.end + 1
+			case "duplicate-artifact":
+				m.Logs[(index+1)%len(m.Logs)] = *log
+			}
+			log.Entries[lookup.event] = entry
+			out, err := selectShippingOriginalArtifact(m, fence.Snapshot.Pinned.SourcePin, l)
+			expected := errOriginalInvalid
+			if mode == "oversize-entry" {
+				expected = errOriginalLimit
+			} else if mode == "duplicate-artifact" {
+				expected = errOriginalMissing
+			}
+			assetAssert.ErrorIs(t, err, expected)
+			if !reflect.DeepEqual(out, models4datatug.ShippingArtifact{}) {
+				t.Fatal("incoherent manifest granted an artifact", mode)
+			}
+		})
+	}
+}
+
+func TestNativeResidualComparisonObservationChainRefusesActualDriverFailures(t *testing.T) {
+	ctx := context.Background()
+	s, a, request, q := comparisonFixture(t)
+	run, err := s.RunSavedQuery(ctx, "actor", request)
+	assetAssert.NoError(t, err)
+	r, accepted := models4datatug.NewDetectiveQueryAcceptanceRecord(a.SpaceID, a.ProjectID, "actor", request.OperationID)
+	assetAssert.NoError(t, s.project.db.Get(ctx, r))
+	execution := HostedSavedQueryExecution{QueryID: request.QueryID, Revision: run.QueryRevision, comparison: run.Comparison, shippingManifest: accepted.Manifest}
+	for _, table := range []string{"events", "attempts", "requests"} {
+		for _, mode := range []string{"query", "scan", "next", "close"} {
+			t.Run(table+"-"+mode, func(t *testing.T) {
+				conn := nativeCoverageSQLiteConnection(t, "FROM "+table, mode)
+				if err := verifyShippingComparisonRows(ctx, conn, q, execution, run.Result); err == nil {
+					t.Fatal("failed physical observation chain granted pair proof", table, mode)
+				}
+			})
+		}
+	}
+}
