@@ -3,6 +3,7 @@ package githubstore4datatug
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -563,5 +564,164 @@ func TestSnapshotEntityDualLayoutComparesFullDocumentAndValidatesID(t *testing.T
 	var canonical map[string]any
 	if json.Unmarshal(document, &canonical) != nil || canonical["id"] != "CountryWeb" {
 		t.Fatalf("canonical identity missing: %s", document)
+	}
+}
+
+const cardTestJSON = `{"title":"%TITLE%","display":"panel","parameters":[{"id":"customerId","type":"string","isRequired":true,"match":[{"column":"CustomerID"}]}],"widget":{"name":"text","data":{"markdown":"x"}}}`
+
+func cardJSON(title string) string { return strings.Replace(cardTestJSON, "%TITLE%", title, 1) }
+
+func TestSnapshotCardsListReadAndFolderFormWins(t *testing.T) {
+	fake, _ := openAssetSnapshot(t)
+	addSnapshotFile(t, fake, "cards/customer/card.json", cardJSON("Customer"))
+	addSnapshotFile(t, fake, "cards/flat.card.json", cardJSON("Flat"))
+	addSnapshotFile(t, fake, "cards/both/card.json", cardJSON("Folder"))
+	addSnapshotFile(t, fake, "cards/both.card.json", cardJSON("Flat loses"))
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := snapshot.Cards(context.Background())
+	if err != nil || len(cards) != 3 || cards[0].ID != "both" || cards[1].ID != "customer" || cards[2].ID != "flat" {
+		t.Fatalf("cards=%+v err=%v", cards, err)
+	}
+	if cards[0].Title != "Folder" || !cards[1].Parameters[0].IsRequired || cards[1].Parameters[0].Match[0].Column != "CustomerID" {
+		t.Fatalf("briefs=%+v", cards)
+	}
+	card, err := snapshot.Card(context.Background(), "flat")
+	if err != nil || card.ID != "flat" || card.Title != "Flat" {
+		t.Fatalf("card=%+v err=%v", card, err)
+	}
+	card, err = snapshot.Card(context.Background(), "both")
+	if err != nil || card.Title != "Folder" {
+		t.Fatalf("card=%+v err=%v", card, err)
+	}
+	if _, err = snapshot.Card(context.Background(), "missing"); !errors.Is(err, ErrProjectFileMissing) {
+		t.Fatalf("missing: %v", err)
+	}
+	for _, id := range []string{"", "../x", "a.b", "a b"} {
+		if _, err = snapshot.Card(context.Background(), id); !errors.Is(err, ErrInvalidProjectSnapshot) {
+			t.Fatalf("id %q: %v", id, err)
+		}
+	}
+}
+
+func TestSnapshotCardsSkipStrayAndInvalidFilesButSingleReadFailsClosed(t *testing.T) {
+	for name, tc := range map[string]struct{ file, body string }{
+		"broken json":        {"cards/bad/card.json", `{not json`},
+		"id mismatch":        {"cards/bad/card.json", `{"id":"other","title":"T","widget":{"name":"text"}}`},
+		"unknown key":        {"cards/bad/card.json", `{"title":"T","unknown":1,"widget":{"name":"text"}}`},
+		"ref inside a card":  {"cards/bad/card.json", `{"title":"T","ref":{"cardId":"x"},"widget":{"name":"text"}}`},
+		"invalid card":       {"cards/bad/card.json", `{"title":"","widget":{"name":"text"}}`},
+		"unsafe file id":     {"cards/bad@id.card.json", `{}`},
+		"id with a dot":      {"cards/a.b.card.json", cardJSON("T")},
+		"unsafe folder name": {"cards/bad@id/card.json", `{}`},
+		"unrelated file":     {"cards/readme.md", `x`},
+		"nested too deep":    {"cards/a/b/card.json", `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake, _ := openAssetSnapshot(t)
+			addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
+			addSnapshotFile(t, fake, tc.file, tc.body)
+			snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cards, err := snapshot.Cards(context.Background())
+			if err != nil || len(cards) != 1 || cards[0].ID != "good" {
+				t.Fatalf("list keeps the valid cards: %+v %v", cards, err)
+			}
+			if strings.HasPrefix(tc.file, "cards/bad/") {
+				if _, err = snapshot.Card(context.Background(), "bad"); !errors.Is(err, ErrInvalidProjectSnapshot) {
+					t.Fatalf("detail: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// A card with a malformed match rule is valid: TypeScript admits it on purpose.
+func TestSnapshotCardWithMalformedMatchRuleIsListed(t *testing.T) {
+	fake, _ := openAssetSnapshot(t)
+	addSnapshotFile(t, fake, "cards/odd/card.json", `{"title":"Odd","parameters":[{"id":"p","type":"string","match":[{"table":"Orders"},{}]}],"widget":{"name":"text","data":{"markdown":"x"}}}`)
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := snapshot.Cards(context.Background())
+	if err != nil || len(cards) != 1 || len(cards[0].Parameters[0].Match) != 2 {
+		t.Fatalf("cards=%+v err=%v", cards, err)
+	}
+}
+
+func TestSnapshotCardsBoundsAndEmpty(t *testing.T) {
+	fake, snapshot := openAssetSnapshot(t)
+	cards, err := snapshot.Cards(context.Background())
+	if err != nil || len(cards) != 0 {
+		t.Fatalf("no cards folder: %+v %v", cards, err)
+	}
+	// The list is bounded by maxProjectAssetListLen.
+	previous := maxProjectAssetListLen
+	maxProjectAssetListLen = 10
+	t.Cleanup(func() { maxProjectAssetListLen = previous })
+	addSnapshotFile(t, fake, "cards/c1/card.json", cardJSON("One"))
+	snapshot, err = OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = snapshot.Cards(context.Background()); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatalf("oversized list: %v", err)
+	}
+	// Too many cards.
+	maxProjectAssetListLen = previous
+	previousMax := maxProjectAssets
+	maxProjectAssets = 0
+	t.Cleanup(func() { maxProjectAssets = previousMax })
+	if _, err = snapshot.Cards(context.Background()); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatalf("too many: %v", err)
+	}
+}
+
+// A card file that cannot be read is a read failure, not a bad card: the list
+// and the single read fail instead of serving a partial result.
+func TestSnapshotCardsPropagateReadFailures(t *testing.T) {
+	fake, _ := openAssetSnapshot(t)
+	addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
+	addSnapshotFile(t, fake, "cards/lost/card.json", cardJSON("Lost"))
+	for oid, content := range fake.files {
+		if strings.Contains(string(content), `"Lost"`) {
+			delete(fake.files, oid) // the blob can no longer be fetched
+		}
+	}
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := snapshot.Cards(context.Background())
+	if err == nil || cards != nil {
+		t.Fatalf("partial list served: %+v %v", cards, err)
+	}
+	if _, err = snapshot.Card(context.Background(), "lost"); err == nil {
+		t.Fatal("single read of an unreadable card succeeded")
+	}
+	if _, err = snapshot.Card(context.Background(), "good"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSnapshotCardsSkipOversizedCards(t *testing.T) {
+	fake, _ := openAssetSnapshot(t)
+	addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
+	addSnapshotFile(t, fake, "cards/big/card.json", cardJSON(strings.Repeat("x", 90)))
+	previous := maxProjectAssetBytes
+	maxProjectAssetBytes = len(cardJSON("Good")) + 10
+	t.Cleanup(func() { maxProjectAssetBytes = previous })
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := snapshot.Cards(context.Background())
+	if err != nil || len(cards) != 1 || cards[0].ID != "good" {
+		t.Fatalf("cards=%+v err=%v", cards, err)
 	}
 }

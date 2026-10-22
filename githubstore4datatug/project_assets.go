@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"regexp"
 	"sort"
 	"strings"
@@ -113,6 +114,105 @@ func (s *ProjectSnapshot) Board(ctx context.Context, id string) (*datatug.Board,
 		return nil, ErrProjectFileMissing
 	}
 	return board, err
+}
+
+// Cards lists the briefs of the project's cards. A card stored in both layouts
+// is read from the folder form, which wins (spec: project-cards). A stray file
+// whose name is no card id, or a card that does not validate, is left out of
+// the list (and logged): one bad file must not hide the project's cards.
+func (s *ProjectSnapshot) Cards(ctx context.Context) ([]datatug.CardBrief, error) {
+	seen := map[string]bool{}
+	for name := range s.files {
+		rest, ok := strings.CutPrefix(name, "cards/")
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rest, "/")
+		var id string
+		switch {
+		case len(parts) == 1 && strings.HasSuffix(parts[0], ".card.json"):
+			id = strings.TrimSuffix(parts[0], ".card.json")
+		case len(parts) == 2 && parts[1] == "card.json":
+			id = parts[0]
+		default:
+			continue
+		}
+		if !datatug.CardIDPattern.MatchString(id) {
+			log.Printf("githubstore: skipping %s: not a card id", name)
+			continue
+		}
+		seen[id] = true
+	}
+	if len(seen) > maxProjectAssets {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]datatug.CardBrief, 0, len(ids))
+	var total int
+	for _, id := range ids {
+		card, err := s.readCard(ctx, id)
+		if errors.Is(err, errInvalidCardContent) {
+			log.Printf("githubstore: skipping invalid card %q: %v", id, err)
+			continue
+		}
+		if err != nil {
+			return nil, err // a read failure is not a bad card: never serve a partial list
+		}
+		brief := card.Brief()
+		encoded, _ := json.Marshal(brief)
+		total += len(encoded)
+		if total > maxProjectAssetListLen {
+			return nil, ErrInvalidProjectSnapshot
+		}
+		out = append(out, brief)
+	}
+	return out, nil
+}
+
+// Card reads one card by id.
+func (s *ProjectSnapshot) Card(ctx context.Context, id string) (*datatug.Card, error) {
+	if !validProjectAssetID(id) || !datatug.CardIDPattern.MatchString(id) {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	card, err := s.readCard(ctx, id)
+	switch {
+	case errors.Is(err, errNoProjectAsset):
+		return nil, ErrProjectFileMissing
+	case errors.Is(err, errInvalidCardContent):
+		return nil, ErrInvalidProjectSnapshot
+	}
+	return card, err
+}
+
+// errInvalidCardContent marks a card file that was read but is not a valid card.
+// The list skips such a card; a failure to read the file (network, rate limit,
+// cancellation) is never this error and always propagates.
+var errInvalidCardContent = errors.New("invalid card content")
+
+// readCard reads the card of an id that already passed CardIDPattern.
+func (s *ProjectSnapshot) readCard(ctx context.Context, id string) (*datatug.Card, error) {
+	for _, name := range []string{"cards/" + id + "/card.json", "cards/" + id + ".card.json"} {
+		if _, exists := s.files[name]; !exists {
+			continue
+		}
+		content, err := s.ReadFile(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		if len(content) > maxProjectAssetBytes || !json.Valid(content) {
+			return nil, errInvalidCardContent
+		}
+		card, err := decodeCard(content, id)
+		if err != nil {
+			return nil, errInvalidCardContent
+		}
+		return card, nil
+	}
+	return nil, errNoProjectAsset
 }
 
 func (s *ProjectSnapshot) Entities(ctx context.Context) ([]datatug.ProjEntityBrief, error) {
@@ -336,6 +436,24 @@ func safeEnvironmentPresentation(content []byte) *EnvironmentPresentation {
 func decodeBoard(content []byte, id string) (*datatug.Board, error) {
 	var value datatug.Board
 	if json.Unmarshal(content, &value) != nil || (value.ID != "" && value.ID != id) {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	value.SetID(id)
+	if value.Validate() != nil {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	return &value, nil
+}
+
+func decodeCard(content []byte, id string) (*datatug.Card, error) {
+	var stored struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(content, &stored) != nil || (stored.ID != "" && stored.ID != id) {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	var value datatug.Card
+	if json.Unmarshal(content, &value) != nil {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	value.SetID(id)

@@ -127,6 +127,9 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 		"POST /v0/datatug/shipping/component",
 		"GET /v0/datatug/boards/all_boards",
 		"GET /v0/datatug/boards/board",
+		"GET /v0/datatug/cards/all_cards",
+		"GET /v0/datatug/cards/card",
+		"POST /v0/datatug/cards/save_card",
 		"GET /v0/datatug/entities/all_entities",
 		"GET /v0/datatug/entities/entity",
 		"GET /v0/datatug/environments/all_environments",
@@ -139,7 +142,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 			t.Errorf("missing qualified asset read route %s", path)
 		}
 	}
-	if len(routes) != 82 {
+	if len(routes) != 85 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status", "GET /v0/datatug/github/projects/pending-setups"} {
