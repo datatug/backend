@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
@@ -368,5 +370,103 @@ func TestNativeResidualOriginalConnectionChainRefusesActualDriverFailures(t *tes
 				}
 			})
 		}
+	}
+}
+
+// A real resource transport can refuse Sub independently of reads; this is
+// negative-only and never substituted into a production global.
+type nativeResidualSubFailureFS struct{ fs.FS }
+
+func (nativeResidualSubFailureFS) Sub(string) (fs.FS, error) { return nil, fs.ErrPermission }
+
+func TestNativeResidualImmutableResourceFailuresCannotPublishOriginalEvidence(t *testing.T) {
+	_, _, request, fence, blob := shippingOriginalFixture(t)
+	selected, _, err := shippingOriginalProfile(fence.Snapshot, request.Selector)
+	assetAssert.NoError(t, err)
+	_, lookup, err := shippingOriginalReadRecords(context.Background(), fence.Snapshot.Pinned.SourcePin, blob, selected, *fence.Snapshot.Inputs["order_id"].Scalar)
+	assetAssert.NoError(t, err)
+	for _, mode := range []string{"missing-manifest", "corrupt-manifest"} {
+		t.Run(mode, func(t *testing.T) {
+			files := shippingPackage(t)
+			path := shippingFixturePath + "manifest.json"
+			if mode == "missing-manifest" {
+				delete(files, path)
+			} else {
+				files[path].Data = []byte("corrupt")
+			}
+			out, err := shippingOriginalArtifactFrom(files, fence.Snapshot.Pinned.SourcePin, lookup)
+			if err == nil || !reflect.DeepEqual(out, models4datatug.ShippingArtifact{}) {
+				t.Fatal("invalid resource manifest granted artifact")
+			}
+		})
+	}
+	for _, mode := range []string{"missing-schema", "corrupt-schema"} {
+		t.Run(mode, func(t *testing.T) {
+			files := shippingPackage(t)
+			path := shippingFixturePath + "schema.sql"
+			if mode == "missing-schema" {
+				delete(files, path)
+			} else {
+				files[path].Data = []byte("corrupt")
+			}
+			conn := nativeCoverageSQLiteConnection(t, "never", "none")
+			out, got, err := readShippingOriginalRecordsFrom(context.Background(), conn, files, selected, *fence.Snapshot.Inputs["order_id"].Scalar)
+			if err == nil || out != nil || !reflect.DeepEqual(got, shippingOriginalLookup{}) {
+				t.Fatal("invalid resource schema granted physical proof")
+			}
+		})
+	}
+	artifact, err := shippingOriginalArtifact(fence.Snapshot.Pinned.SourcePin, lookup)
+	assetAssert.NoError(t, err)
+	for _, mode := range []string{"missing-log", "corrupt-log", "sub-refused"} {
+		t.Run(mode, func(t *testing.T) {
+			files := shippingPackage(t)
+			var source fs.FS = files
+			path := shippingFixturePath + artifact.ID
+			switch mode {
+			case "missing-log":
+				delete(files, path)
+			case "corrupt-log":
+				files[path].Data = []byte(strings.Repeat("x", len(files[path].Data)))
+			case "sub-refused":
+				source = nativeResidualSubFailureFS{FS: files}
+			}
+			out, err := shippingReadOriginalEvidenceFrom(context.Background(), source, fence.Snapshot, blob, request.Selector)
+			assetAssert.NoError(t, err)
+			if out == nil || out.Status != "unavailable" || out.Log != nil || len(out.Records) != 0 {
+				t.Fatal("invalid immutable resource exposed partial original evidence", mode)
+			}
+		})
+	}
+}
+
+func TestNativeResidualOriginalIdentityRefusesTruncatedNestedClosures(t *testing.T) {
+	raw := `{"event_id":"e","attempt_id":"a","kind":"k","order_id":11045,"nested":{"a":[1,2]}}`
+	for _, cut := range []int{1, 2, 3} {
+		t.Run(fmt.Sprint(cut), func(t *testing.T) {
+			err := shippingOriginalIdentity([]byte(raw[:len(raw)-cut]), shippingOriginalLookup{event: "e", attempt: "a", kind: "k", order: "11045"})
+			assetAssert.ErrorIs(t, err, errOriginalInvalid)
+		})
+	}
+}
+
+func TestNativeResidualOriginalLogBoundsConfiguredLocalPathAndEncodedOutput(t *testing.T) {
+	raw := []byte(`{"event_id":"e","attempt_id":"a","kind":"k","order_id":11045}` + "\n")
+	for _, mode := range []string{"constructor-path", "encoded-output"} {
+		t.Run(mode, func(t *testing.T) {
+			path := `logs\not-local.jsonl`
+			if mode == "encoded-output" {
+				path = strings.Repeat("long", 7000) + ".jsonl"
+			}
+			files := fstest.MapFS{path: &fstest.MapFile{Data: raw}}
+			artifact := models4datatug.ShippingArtifact{ID: path, SHA256: shippingHash(raw), Bytes: int64(len(raw))}
+			out, err := readShippingOriginalLog(context.Background(), files, artifact, shippingOriginalLookup{start: 0, end: int64(len(raw)), event: "e", attempt: "a", kind: "k", order: "11045"})
+			if err == nil || out != nil {
+				t.Fatal("invalid configured path or unbounded encoded log exposed content", mode)
+			}
+			if mode == "encoded-output" {
+				assetAssert.ErrorIs(t, err, errOriginalLimit)
+			}
+		})
 	}
 }
