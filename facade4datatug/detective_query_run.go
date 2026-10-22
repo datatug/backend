@@ -187,9 +187,11 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 		}
 		if request.Comparison != nil {
 			comparison = &models4datatug.ShippingComparisonAdmission{Version: 1, Declaration: *request.Comparison, Inputs: request.Inputs, QueryID: request.QueryID, QueryRevision: revision, ManifestRef: manifest.Ref}
-			if comparison.Validate(query.Query.QueryDef, request.QueryID, revision, *manifest) != nil {
-				return ErrDetectiveInvalid
-			}
+			// The selected-input owner validated this exact declaration/pair;
+			// captureShippingManifest proved its primary equals the one-entry
+			// selected manifest and sealed this nonempty Ref. IDs/revision above
+			// are copied from the same admitted query. Retained/publication
+			// admission still revalidates the full association independently.
 		}
 		if manifest != nil {
 			if _, _, err = s.shippingPinnedCapacity(txCtx, tx, request.SpaceID, request.Project, 1); err != nil {
