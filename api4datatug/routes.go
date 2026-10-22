@@ -42,6 +42,7 @@ type RouteOptions struct {
 	SharedProjectMeanings SharedProjectMeaningRouteOptions
 	SharedProjectQueries  SharedProjectQueryRouteOptions
 	Detective             DetectiveRouteOptions
+	HTTPRun               HTTPRunRouteOptions
 	QueryActivity         QueryActivityRouteOptions
 	GitHubAuthorization   GitHubAuthorizationRouteOptions
 	GitHubProjects        GitHubProjectRouteOptions
@@ -95,6 +96,7 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodPost, "/v0/datatug/entities/save_entity", httpPostSharedProjectAsset(options.SharedProjectAssets, "entity"))
 	handle(http.MethodPost, "/v0/datatug/queries/save_query", httpPostSaveQuery(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodPost, "/v0/datatug/queries/run_query", httpPostHostedQueryRun(options.Detective))
+	handle(http.MethodPost, "/v0/datatug/http/run", httpPostHTTPRun(options.HTTPRun))
 	handle(http.MethodGet, "/v0/datatug/detective/state", httpGetDetectiveState(options.Detective))
 	handle(http.MethodPost, "/v0/datatug/detective/action", httpPostDetectiveAction(options.Detective))
 	handle(http.MethodGet, "/v0/datatug/detective/ai_proposals", httpGetDetectiveAIProposals(options.Detective))

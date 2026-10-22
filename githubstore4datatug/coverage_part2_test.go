@@ -328,7 +328,7 @@ func TestQueryRead_Remaining(t *testing.T) {
 		t.Errorf("expected SaveSupported=false for declared ID mismatch, got %v, %+v", err, res)
 	}
 
-	// ReadQueryRevision with HTTP query type -> SaveSupported: false
+	// ReadQueryRevision with HTTP query type -> SaveSupported: true (HTTP queries are editable)
 	httpDef := []byte(`{"id":"http1","title":"HTTP","type":"HTTP","createdAt":"2026-10-01T00:00:00Z"}`)
 	oidHTTP := testGitBlobOID(httpDef)
 	fake.files[oidHTTP] = httpDef
@@ -337,8 +337,8 @@ func TestQueryRead_Remaining(t *testing.T) {
 		"queries/http1.query.http": {Path: "queries/http1.query.http", OID: oidxHTTPBody(fake, "GET /"), Size: 5},
 	}}
 	resHTTP, err := snapHTTP.ReadQueryRevision(ctx, "", "http1")
-	if err != nil || resHTTP.SaveSupported {
-		t.Errorf("expected SaveSupported=false for HTTP query type, got %v, %+v", err, resHTTP)
+	if err != nil || !resHTTP.SaveSupported {
+		t.Errorf("expected SaveSupported=true for HTTP query type, got %v, %+v", err, resHTTP)
 	}
 
 	// ReadQueryRevision with unknown fields -> SaveSupported: false
@@ -604,5 +604,22 @@ func TestProjectSetupPR_Remaining(t *testing.T) {
 	}
 	if readmeSetupEntryProof([]byte("not a proof")) != "" {
 		t.Error("expected empty string for non-matching readme proof")
+	}
+}
+
+func TestReadQueryRevision_HTTPBlockIsSupported(t *testing.T) {
+	ctx := context.Background()
+	fake := newSnapshotFake(t)
+	def := []byte(`{"id":"gh","title":"GH","type":"HTTP","http":{"method":"POST","headers":[{"name":"Accept","value":"application/json"}],"body":"{}"},"createdAt":"2026-10-01T00:00:00Z"}`)
+	url := []byte("https://api.github.com/repos/x")
+	oidDef, oidURL := testGitBlobOID(def), testGitBlobOID(url)
+	fake.files[oidDef], fake.files[oidURL] = def, url
+	snap := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{
+		"queries/gh.query.json": {Path: "queries/gh.query.json", OID: oidDef, Size: int64(len(def))},
+		"queries/gh.query.http": {Path: "queries/gh.query.http", OID: oidURL, Size: int64(len(url))},
+	}}
+	res, err := snap.ReadQueryRevision(ctx, "", "gh")
+	if err != nil || !res.SaveSupported || !strings.Contains(string(res.Query), `"http":{"method":"POST"`) {
+		t.Fatalf("http block must be readable and saveable: %v %+v %s", err, res, res.Query)
 	}
 }
