@@ -100,16 +100,19 @@ func (s *DetectiveService) ApplicableNativeSemantic(ctx context.Context, actor s
 	// Resolve the actual native order field before adding the selected physical
 	// value; caller labels or property-name heuristics never supply meaning.
 	values := []semantic.SemanticValue{}
-	for _, r := range semantic.Resolve(semanticEntities(read), read.pin.SourceID, "requests", []semantic.Column{{Name: "order_id", Type: "integer"}}) {
-		if r.Err != nil {
-			return zero, ErrDetectiveUnavailable
-		}
-		values = append(values, semantic.SemanticValue{Entity: r.Entity, Field: r.Field, Source: read.pin.SourceID, Collection: "requests", Column: "order_id", Provenance: r.Provenance, Value: *read.inputs["order_id"].Scalar})
+
+	order, e := semanticUniqueResolution(semanticEntities(read), read.pin.SourceID, "requests", semantic.Column{Name: "order_id", Type: "integer"})
+	if e != nil {
+		return zero, e
 	}
+	if order.Entity != "" {
+		values = append(values, semantic.SemanticValue{Entity: order.Entity, Field: order.Field, Source: read.pin.SourceID, Collection: "requests", Column: "order_id", Provenance: order.Provenance, Value: *read.inputs["order_id"].Scalar})
+	}
+	checkInputs := semanticCheckContextInputs(read, request.NativeSemanticScope, order)
 	if selected.Entity != "" {
 		values = append(values, selected)
 	}
-	out := models4datatug.NativeSemanticApplicable{Queries: []models4datatug.NativeSemanticSuggestion{}, Checks: []models4datatug.NativeSemanticSuggestion{}}
+	out := models4datatug.NativeSemanticApplicable{Queries: []models4datatug.NativeSemanticSuggestion{}, Checks: []models4datatug.NativeSemanticCheckSuggestion{}}
 	var admittedQueries []datatug.QueryDefWithFolderPath
 	err = s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		if e := s.fenceNativeSemantic(ctx, tx, actor, request.NativeSemanticScope, read, false); e != nil {
@@ -124,6 +127,7 @@ func (s *DetectiveService) ApplicableNativeSemantic(ctx context.Context, actor s
 			return e
 		}
 		admitted := map[string]bool{}
+		admittedDefinitions := map[string]models4datatug.DetectiveAcceptedQuery{}
 		for _, q := range queries {
 			if q.ConnectionID != models4datatug.ShippingSourceID {
 				continue
@@ -140,6 +144,7 @@ func (s *DetectiveService) ApplicableNativeSemantic(ctx context.Context, actor s
 				return e
 			}
 			admitted[suggestion.ID] = true
+			admittedDefinitions[suggestion.ID] = models4datatug.DetectiveAcceptedQuery{Revision: suggestion.Revision, JSON: body, SourcePin: &read.pin}
 			admittedQueries = append(admittedQueries, q)
 			out.Queries = append(out.Queries, suggestion)
 		}
@@ -168,10 +173,12 @@ func (s *DetectiveService) ApplicableNativeSemantic(ctx context.Context, actor s
 			if !all {
 				return nil
 			}
-			// Core's concrete runtime binding evaluator is private. A complete admitted
-			// closure is not by itself proof of root/child input preflight. Never claim
-			// ready from names or from one applicable query.
-			out.Checks = append(out.Checks, models4datatug.NativeSemanticSuggestion{ID: check.ID, Revision: strconv.FormatInt(check.Version, 10), Bindings: map[string]apicontract.TypedValueOrSet{}, MissingInputs: []string{}, UnsupportedReason: "Complete definition closure admitted; runtime input-binding preflight is not exposed by this Core version."})
+
+			suggestion, e := semanticCheckSuggestion(ctx, check.ID, catalog, admittedDefinitions, checkInputs)
+			if e != nil {
+				return e
+			}
+			out.Checks = append(out.Checks, suggestion)
 			return nil
 		})
 	})
@@ -187,7 +194,20 @@ func (s *DetectiveService) ApplicableNativeSemantic(ctx context.Context, actor s
 		if e := s.fenceNativeSemantic(ctx, tx, actor, request.NativeSemanticScope, read, false); e != nil {
 			return e
 		}
-		return semanticFenceQueries(ctx, tx, request.SpaceID, request.ProjectID, admittedQueries)
+		if e := semanticFenceQueries(ctx, tx, request.SpaceID, request.ProjectID, admittedQueries); e != nil {
+			return e
+		}
+		scope := hostedIncidentScope{actor: actor, space: request.SpaceID, project: request.ProjectID, environment: request.Environment}
+		for _, expected := range out.Checks {
+			definition, digest, e := s.admitCriterionDefinition(ctx, tx, scope, expected.ID, &read.pin)
+			if e != nil {
+				return e
+			}
+			if definition.Check.Title != expected.Title || definition.Check.ID != expected.ID || strconv.FormatInt(definition.Check.Version, 10) != expected.Revision || digest != expected.DefinitionDigest {
+				return ErrDetectiveConflict
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return zero, err

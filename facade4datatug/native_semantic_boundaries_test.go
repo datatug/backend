@@ -185,7 +185,7 @@ func TestNativeSemanticResponseCapacityAndQueryRevisionFence(t *testing.T) {
 	if err := semanticResponseCapacity(models4datatug.NativeSemanticRelated{Unsupported: []string{strings.Repeat("x", maxHostedSnapshotBytes)}}); !errors.Is(err, ErrDetectiveCapacity) {
 		t.Fatalf("oversized related metadata accepted: %v", err)
 	}
-	if err := semanticResponseCapacity(models4datatug.NativeSemanticApplicable{Checks: []models4datatug.NativeSemanticSuggestion{{UnsupportedReason: strings.Repeat("x", maxHostedSnapshotBytes)}}}); !errors.Is(err, ErrDetectiveCapacity) {
+	if err := semanticResponseCapacity(models4datatug.NativeSemanticApplicable{Checks: []models4datatug.NativeSemanticCheckSuggestion{{DefinitionDigest: strings.Repeat("x", maxHostedSnapshotBytes)}}}); !errors.Is(err, ErrDetectiveCapacity) {
 		t.Fatalf("oversized applicability metadata accepted: %v", err)
 	}
 

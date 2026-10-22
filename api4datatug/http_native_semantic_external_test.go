@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -23,6 +24,7 @@ func testNativeSemanticActualHTTP(t *testing.T, ctx context.Context, s *facade4d
 	if err != nil {
 		t.Fatal(err)
 	}
+	var lastResponse []byte
 	call := func(method, path string, body any, out any) {
 		t.Helper()
 		var raw []byte
@@ -45,6 +47,7 @@ func testNativeSemanticActualHTTP(t *testing.T, ctx context.Context, s *facade4d
 		}
 		w := httptest.NewRecorder()
 		handler(w, r)
+		lastResponse = append([]byte(nil), w.Body.Bytes()...)
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), out) != nil {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
@@ -97,9 +100,18 @@ func testNativeSemanticActualHTTP(t *testing.T, ctx context.Context, s *facade4d
 	if len(suggestions.Queries) < 8 {
 		t.Fatal("query applicability omitted installed catalogue")
 	}
+
 	for _, check := range suggestions.Checks {
-		if check.Ready {
-			t.Fatal("unproven Check binding readiness")
+		if check.Title == "" || len(check.DefinitionDigest) != 64 || check.Revision == "" || check.Ready != (check.Preflight.State == "input-bindable") {
+			t.Fatal("missing actual admitted binding preflight")
+		}
+	}
+	if output := os.Getenv("DATATUG_NATIVE_PREFLIGHT_HTTP_FIXTURE"); output != "" {
+		if !json.Valid(lastResponse) {
+			t.Fatal("missing actual HTTP response fixture")
+		}
+		if err := os.WriteFile(output, lastResponse, 0600); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

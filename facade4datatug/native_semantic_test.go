@@ -86,8 +86,8 @@ func TestNativeSemanticMissingMappingCanonicalReloadAndFreshOrder(t *testing.T) 
 		t.Fatal("typed actual order not applicable")
 	}
 	for _, c := range suggestions.Checks {
-		if c.Ready || c.UnsupportedReason == "" {
-			t.Fatal("unproved Check preflight")
+		if c.DefinitionDigest == "" || c.Revision == "" || c.Preflight.State == "" || c.Ready != (c.Preflight.State == "input-bindable") {
+			t.Fatal("missing actual binding-only Check proof")
 		}
 	}
 	related, err := s.RelatedNativeSemantic(ctx, "actor", selected)

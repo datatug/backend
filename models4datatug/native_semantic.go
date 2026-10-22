@@ -2,6 +2,7 @@ package models4datatug
 
 import (
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/semantic"
 )
 
@@ -105,8 +106,8 @@ type NativeSemanticMappingRequest struct {
 	IfMatch     string `json:"ifMatch"`
 }
 
-// Ready means current admitted definition + supplied inputs are executable,
-// never a prediction of passing outcome. Unsupported proof stays false.
+// Query Ready describes admitted parameter binding, never a predicted
+// execution or passing outcome. Unsupported proof stays false.
 type NativeSemanticSuggestion struct {
 	ID                string                                 `json:"id"`
 	Revision          string                                 `json:"revision"`
@@ -115,7 +116,22 @@ type NativeSemanticSuggestion struct {
 	MissingInputs     []string                               `json:"missingInputs"`
 	UnsupportedReason string                                 `json:"unsupportedReason,omitempty"`
 }
+
+// NativeSemanticCheckSuggestion proves binding applicability only. Neither
+// Ready nor preflight grants execution/source access or predicts an outcome.
+// Revision is the actual saved Check version as a canonical decimal string.
+// DefinitionDigest identifies the full canonical admitted executable closure.
+type NativeSemanticCheckSuggestion struct {
+	Title            string                          `json:"title"`
+	ID               string                          `json:"id"`
+	Revision         string                          `json:"revision"`
+	DefinitionDigest string                          `json:"definitionDigest"`
+	Ready            bool                            `json:"ready"`
+	Bindings         map[string]detective.InputValue `json:"bindings"`
+	Preflight        detective.BindingPreflight      `json:"preflight"`
+}
+
 type NativeSemanticApplicable struct {
-	Queries []NativeSemanticSuggestion `json:"queries"`
-	Checks  []NativeSemanticSuggestion `json:"checks"`
+	Queries []NativeSemanticSuggestion      `json:"queries"`
+	Checks  []NativeSemanticCheckSuggestion `json:"checks"`
 }

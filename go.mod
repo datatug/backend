@@ -12,7 +12,7 @@ require (
 	github.com/dal-go/dalgo2firestore v0.10.40
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-core v0.69.0
+	github.com/datatug/datatug-core v0.70.0
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/openvaultdb/openvaultdb-go v0.25.8-0.20261019044937-64e07ec41c4b
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
