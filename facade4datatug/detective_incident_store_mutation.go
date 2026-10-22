@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -157,6 +158,10 @@ func (s *HostedIncidentStore) stageAppend(txCtx context.Context, tx dal.ReadTran
 	return stage, nil
 }
 func (s *HostedIncidentStore) prepareAppendWrites(ctx context.Context, tx dal.ReadTransaction, scope hostedIncidentScope, event incidents.Event, projection incidents.Incident, digest string) ([]stagedIncidentWrite, error) {
+	// Bound the document revision before conversion or any staged provider read.
+	if event.Seq > math.MaxInt64 {
+		return nil, ErrDetectiveCapacity
+	}
 	receipt := hostedIncidentMutationReceipt{Kind: "append", MutationID: event.ID, Actor: scope.actor, Digest: digest, IncidentID: event.Incident.IncidentID, EventSeq: event.Seq, At: event.VisibleAt}
 	out := []stagedIncidentWrite{}
 	for _, item := range []struct {

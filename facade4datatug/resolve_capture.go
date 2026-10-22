@@ -33,7 +33,7 @@ func (s *DetectiveService) resolveRetainedRun(ctx context.Context, tx dal.ReadTr
 		return opened, acceptance, receipt, err
 	}
 	run := opened.Run
-	if run.Outcome != "pass" || run.Actor != scope.actor || opened.Manifest.ActorID != scope.actor || opened.Manifest.IncidentRef != state.Association.IncidentRef || opened.Manifest.Ref != state.Criterion.Scope.AppliedManifestRef || run.CheckID != state.Criterion.CheckID || uint64(run.Definition.Version) != state.Criterion.CheckVersion || !reflect.DeepEqual(opened.Manifest.Inputs, state.Manifest.Inputs) {
+	if run.Outcome != "pass" || run.Actor != scope.actor || opened.Manifest.ActorID != scope.actor || opened.Manifest.IncidentRef != state.Association.IncidentRef || opened.Manifest.Ref != state.Criterion.Scope.AppliedManifestRef || run.CheckID != state.Criterion.CheckID || uint64(run.Definition.Version) != state.Criterion.CheckVersion || !reflect.DeepEqual(opened.Manifest.Inputs, state.Manifest.Inputs) { // #nosec G115 -- readShippingCheckRun admits Definition.Version >= 1 through shippingCheckRunRef; no mutation intervenes.
 		return opened, acceptance, receipt, fmt.Errorf("resolve run scope: %w", ErrDetectiveSnapshot)
 	}
 	// The retained opener already bounded/flattened all steps and admitted one

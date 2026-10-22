@@ -145,7 +145,7 @@ func validateCriterionState(ctx context.Context, scope hostedIncidentScope, stat
 		}
 	}
 	_, digest, err := sessioncontext.CanonicalDetectiveDefinition(ctx, state.Definition)
-	if err != nil || digest != state.Criterion.DefinitionDigest || state.Definition.Check.ID != state.Criterion.CheckID || uint64(state.Definition.Check.Version) != state.Criterion.CheckVersion {
+	if err != nil || digest != state.Criterion.DefinitionDigest || state.Definition.Check.ID != state.Criterion.CheckID || uint64(state.Definition.Check.Version) != state.Criterion.CheckVersion { // #nosec G115 -- successful CanonicalDetectiveDefinition above requires this same Check.Version > 0.
 		return ErrDetectiveUnavailable
 	}
 	return nil
