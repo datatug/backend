@@ -167,6 +167,7 @@ type DetectiveDemoAdmission struct {
 // immutable private pin; public receipts and audit remain metadata-only. A stale worker
 // cannot finalize after another accepted generation takes over.
 type DetectiveRunAcceptance struct {
+	Root     *DetectiveRootAcceptance `json:"root,omitempty" firestore:"root"`
 	Manifest *ShippingAppliedManifest `json:"manifest,omitempty" firestore:"manifest"`
 	// SessionFence is trusted native ownership, never decoded from an action.
 	SessionFence       *sessioncontext.DetectiveFence    `json:"sessionFence,omitempty" firestore:"sessionFence"`
@@ -198,6 +199,7 @@ type DetectiveAcceptedQuery struct {
 // Hosted query receipts retain a bounded exact result for same-execution
 // query-validator overlays. They are private to the creator and project.
 type DetectiveQuerySnapshot struct {
+	Comparison  *ShippingComparisonAdmission    `json:"comparison,omitempty" firestore:"comparison"`
 	Pinned      *ShippingRetainedExecution      `json:"pinned,omitempty" firestore:"pinned"`
 	SourcePin   *ShippingSourcePin              `json:"sourcePin,omitempty" firestore:"sourcePin"`
 	Version     int                             `json:"v" firestore:"v"`
@@ -215,22 +217,23 @@ type DetectiveQuerySnapshot struct {
 }
 
 type DetectiveQueryAcceptance struct {
-	Manifest      *ShippingAppliedManifest `json:"manifest,omitempty" firestore:"manifest"`
-	SourcePin     *ShippingSourcePin       `json:"sourcePin,omitempty" firestore:"sourcePin"`
-	Version       int                      `json:"v" firestore:"v"`
-	ActorID       string                   `json:"actorID" firestore:"actorID"`
-	SpaceID       string                   `json:"spaceID" firestore:"spaceID"`
-	ProjectID     string                   `json:"projectID" firestore:"projectID"`
-	OperationID   string                   `json:"operationID" firestore:"operationID"`
-	RequestDigest string                   `json:"requestDigest" firestore:"requestDigest"`
-	QueryID       string                   `json:"queryID" firestore:"queryID"`
-	Revision      string                   `json:"revision" firestore:"revision"`
-	SavedQuery    []byte                   `json:"savedQuery" firestore:"savedQuery"`
-	AcceptedAt    time.Time                `json:"acceptedAt" firestore:"acceptedAt"`
-	ExecutionID   string                   `json:"executionID" firestore:"executionID"`
-	Generation    int64                    `json:"generation" firestore:"generation"`
-	LeaseUntil    time.Time                `json:"leaseUntil" firestore:"leaseUntil"`
-	Completed     bool                     `json:"completed" firestore:"completed"`
+	Comparison    *ShippingComparisonAdmission `json:"comparison,omitempty" firestore:"comparison"`
+	Manifest      *ShippingAppliedManifest     `json:"manifest,omitempty" firestore:"manifest"`
+	SourcePin     *ShippingSourcePin           `json:"sourcePin,omitempty" firestore:"sourcePin"`
+	Version       int                          `json:"v" firestore:"v"`
+	ActorID       string                       `json:"actorID" firestore:"actorID"`
+	SpaceID       string                       `json:"spaceID" firestore:"spaceID"`
+	ProjectID     string                       `json:"projectID" firestore:"projectID"`
+	OperationID   string                       `json:"operationID" firestore:"operationID"`
+	RequestDigest string                       `json:"requestDigest" firestore:"requestDigest"`
+	QueryID       string                       `json:"queryID" firestore:"queryID"`
+	Revision      string                       `json:"revision" firestore:"revision"`
+	SavedQuery    []byte                       `json:"savedQuery" firestore:"savedQuery"`
+	AcceptedAt    time.Time                    `json:"acceptedAt" firestore:"acceptedAt"`
+	ExecutionID   string                       `json:"executionID" firestore:"executionID"`
+	Generation    int64                        `json:"generation" firestore:"generation"`
+	LeaseUntil    time.Time                    `json:"leaseUntil" firestore:"leaseUntil"`
+	Completed     bool                         `json:"completed" firestore:"completed"`
 }
 
 func NewDetectiveQueryAcceptanceRecord(spaceID, projectID, actorID, operationID string) (record.Record, *DetectiveQueryAcceptance) {

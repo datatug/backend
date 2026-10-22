@@ -42,18 +42,41 @@ type testAuthority struct {
 	denied, expired, reader bool
 	revoked                 string
 	scopeProject            string
+	audience, defaultBranch string
+	space, shared           string
+	ownerID                 int64
+	resolves                int
 }
 
 func (a *testAuthority) Resolve(_ context.Context, actor string, s Scope) (Access, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.denied || actor == "" {
+	a.resolves++
+	audience := a.audience
+	if audience == "" {
+		audience = "private"
+	}
+	if a.denied || actor == "" && audience != "public" {
 		return Access{}, ErrDenied
 	}
 	if a.scopeProject != "" {
 		s.Project = a.scopeProject
 	}
-	return Access{Scope: s, CanManage: !a.reader, Eligible: !a.expired, Audience: "private"}, nil
+	if s.Branch == "HEAD" && a.defaultBranch != "" {
+		s.Branch = a.defaultBranch
+	}
+	return Access{Scope: s, CanManage: !a.reader && actor != "", Eligible: !a.expired, Audience: audience, RegisteredSpaceID: a.space, SharedProjectID: a.shared, OwnerID: a.ownerID, DefaultBranch: a.defaultBranch}, nil
+}
+func (a *testAuthority) ResolveCleanup(_ context.Context, actor string, s Scope) (Scope, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.denied || a.reader || actor == "" {
+		return Scope{}, ErrDenied
+	}
+	if a.scopeProject != "" {
+		s.Project = a.scopeProject
+	}
+	return Scope{Storage: "github.com", RepositoryID: s.RepositoryID, Project: s.Project}, nil
 }
 func (a *testAuthority) Admit(_ context.Context, _ string, _ Access, d Document) error {
 	a.mu.Lock()
@@ -76,6 +99,11 @@ type testProvider struct {
 	unknown                bool
 	started, release       chan struct{}
 	mutate                 func([]ProviderDocument) []ProviderDocument
+	searches, reads        int
+	searchHook             func()
+	searchErr              error
+	failOnRead             bool
+	lastRequest            ProviderSearchRequest
 }
 
 func (p *testProvider) Replace(_ context.Context, key string, d []ProviderDocument) error {
@@ -105,10 +133,56 @@ func (p *testProvider) Replace(_ context.Context, key string, d []ProviderDocume
 	}
 	return nil
 }
+
+// Search matches in memory with the previous Go semantics and engine-style filters, so the
+// service tests exercise validation and the request path rather than a matcher.
+func (p *testProvider) Search(_ context.Context, key string, req ProviderSearchRequest) ([]ProviderDocument, error) {
+	p.mu.Lock()
+	hook := p.searchHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.searches++
+	p.lastRequest = req
+	if p.searchErr != nil {
+		return nil, p.searchErr
+	}
+	out := []ProviderDocument{}
+	for _, d := range p.data[key] {
+		if d.Generation != req.Generation {
+			continue
+		}
+		match := textMatches(d.Name, req.Query) || textMatches(d.ID, req.Query) || textMatches(d.QualifiedName, req.Query)
+		for _, t := range d.Tags {
+			match = match || textMatches(t, req.Query)
+		}
+		have := map[string]bool{}
+		for _, t := range d.Tags {
+			have[TagKey(t)] = true
+		}
+		for _, k := range req.TagKeys {
+			match = match && have[k]
+		}
+		if match {
+			out = append(out, d)
+		}
+	}
+	if p.mutate != nil {
+		out = p.mutate(out)
+	}
+	return out, nil
+}
 func (p *testProvider) Read(_ context.Context, key string) ([]ProviderDocument, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++
+	p.reads++
+	if p.failOnRead {
+		panic("Read called on the search/status path")
+	}
 	if p.readErr != nil {
 		return nil, p.readErr
 	}
@@ -136,7 +210,7 @@ func setup() (*Service, *memoryState, *testProvider, *testAuthority, Scope) {
 	p := &testProvider{data: map[string][]ProviderDocument{}}
 	a := &testAuthority{}
 	s, _ := NewService(m, p, a)
-	return s, m, p, a, Scope{Storage: "firestore", SpaceID: "space", Project: "project"}
+	return s, m, p, a, Scope{Storage: "github.com", Project: "project", Branch: "main", RepositoryID: 7}
 }
 func snapshot(names ...string) Snapshot {
 	s := Snapshot{Consent: true, ConsentVersion: ConsentVersion}
@@ -170,8 +244,8 @@ func TestQuickSearchConsentAuthorityAndRefresh(t *testing.T) {
 		t.Fatal(r, e)
 	}
 	a.expired = true
-	before := p.calls
-	if _, e = s.Search(ctx, "owner", scope, Query{Q: "Clients"}); !errors.Is(e, ErrDenied) || before != p.calls {
+	before := p.searches
+	if _, e = s.Search(ctx, "owner", scope, Query{Q: "Clients"}); !errors.Is(e, ErrDenied) || before != p.searches {
 		t.Fatal("expired read reached provider")
 	}
 	status, e := s.Disable(ctx, "owner", scope)
@@ -185,10 +259,11 @@ func TestQuickSearchObjectRevocationAndForeignProviderHit(t *testing.T) {
 	if _, e := s.Index(ctx, "owner", scope, snapshot("Customers", "Orders"), true); e != nil {
 		t.Fatal(e)
 	}
+	// Content freshness is index-time: search never re-admits items against the source.
 	a.revoked = "Customers"
 	r, e := s.Search(ctx, "owner", scope, Query{Q: "Customers"})
-	if e != nil || r.ItemCount != 0 || len(r.Tags) != 0 {
-		t.Fatal("revoked metadata leaked", r, e)
+	if e != nil || r.ItemCount != 1 {
+		t.Fatal("search re-admitted items", r, e)
 	}
 	p.mutate = func(d []ProviderDocument) []ProviderDocument { d[0].Partition = "foreign"; return d }
 	if _, e = s.Search(ctx, "owner", scope, Query{Q: "Orders"}); !errors.Is(e, ErrProvider) {
@@ -211,7 +286,7 @@ func TestQuickSearchFailedRefreshPreservesCompleteSnapshot(t *testing.T) {
 	}
 }
 func TestQuickSearchDisableFencesPausedWriterAndDeleteRetry(t *testing.T) {
-	s, _, p, _, scope := setup()
+	s, m, p, _, scope := setup()
 	ctx := context.Background()
 	p.started = make(chan struct{})
 	p.release = make(chan struct{})
@@ -219,7 +294,7 @@ func TestQuickSearchDisableFencesPausedWriterAndDeleteRetry(t *testing.T) {
 	go func() { _, e := s.Index(ctx, "owner", scope, snapshot("Customers"), true); finished <- e }()
 	<-p.started
 	status, e := s.Disable(ctx, "owner", scope)
-	if e != nil || status.State != "deleting" || status.Error != "writer_pending" {
+	if e != nil || status.State != "deleting" || scopeError(t, m, scope) != "writer_pending" {
 		t.Fatal(status, e)
 	}
 	s.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
@@ -231,7 +306,8 @@ func TestQuickSearchDisableFencesPausedWriterAndDeleteRetry(t *testing.T) {
 		t.Fatal(e)
 	}
 	close(p.release)
-	if e = <-finished; !errors.Is(e, ErrConflict) {
+	// Repository cleanup closes the catalogue gate, so the publishing writer fails closed.
+	if e = <-finished; !errors.Is(e, ErrProvider) {
 		t.Fatal(e)
 	}
 	p.failDelete = true
@@ -281,6 +357,10 @@ func TestQuickSearchRestartDoesNotInferWriterDeathFromLease(t *testing.T) {
 	s, m, p, a, scope := setup()
 	scope.Audience = "private"
 	ctx := context.Background()
+	_ = m.Update(ctx, catalogueKey(scope), func(st *State) error {
+		st.CatalogueInitialized, st.Phase, st.KnownScopes = true, "ready", []Scope{scope}
+		return nil
+	})
 	_ = m.Update(ctx, scope.Key(), func(st *State) error {
 		st.Scope = scope
 		st.Generation = 1
@@ -293,7 +373,7 @@ func TestQuickSearchRestartDoesNotInferWriterDeathFromLease(t *testing.T) {
 	})
 	restarted, _ := NewService(m, p, a)
 	status, e := restarted.Disable(ctx, "owner", scope)
-	if e != nil || status.State != "deleting" || status.Error != "writer_pending" {
+	if e != nil || status.State != "deleting" || scopeError(t, m, scope) != "writer_pending" {
 		t.Fatal(status, e)
 	}
 	barrier := &recoveryBarrier{fail: true}
@@ -314,23 +394,6 @@ func TestQuickSearchRestartDoesNotInferWriterDeathFromLease(t *testing.T) {
 	}
 }
 
-func TestQuickSearchFinalCanonicalScopeCannotChange(t *testing.T) {
-	s, _, p, a, scope := setup()
-	ctx := context.Background()
-	if _, e := s.Index(ctx, "owner", scope, snapshot("Customers"), true); e != nil {
-		t.Fatal(e)
-	}
-	p.mutate = func(d []ProviderDocument) []ProviderDocument {
-		a.mu.Lock()
-		a.scopeProject = "reassigned-project"
-		a.mu.Unlock()
-		return d
-	}
-	if _, e := s.Search(ctx, "owner", scope, Query{Q: "Customers"}); !errors.Is(e, ErrDenied) {
-		t.Fatal("canonical scope change admitted", e)
-	}
-}
-
 func TestQuickSearchUnknownProviderCompletionCannotBeFinallyDeleted(t *testing.T) {
 	s, m, p, _, scope := setup()
 	ctx := context.Background()
@@ -339,7 +402,7 @@ func TestQuickSearchUnknownProviderCompletionCannotBeFinallyDeleted(t *testing.T
 		t.Fatal(e)
 	}
 	status, e := s.Disable(ctx, "owner", scope)
-	if e != nil || status.State != "deleting" || status.Error != "writer_pending" {
+	if e != nil || status.State != "deleting" || scopeError(t, m, scope) != "writer_pending" {
 		t.Fatal("unknown create/import treated complete", status, e)
 	}
 	canonical := scope
@@ -363,3 +426,14 @@ func TestQuickSearchUnknownProviderCompletionCannotBeFinallyDeleted(t *testing.T
 }
 
 func (p *testProvider) CredentialGeneration() string { return p.generation }
+
+// scopeError reads the persisted lifecycle error of a (private) scope.
+func scopeError(t *testing.T, m *memoryState, scope Scope) string {
+	t.Helper()
+	scope.Audience = "private"
+	st, e := m.Read(context.Background(), scope.Key())
+	if e != nil {
+		t.Fatal(e)
+	}
+	return st.Error
+}

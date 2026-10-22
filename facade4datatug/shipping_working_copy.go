@@ -207,8 +207,7 @@ func (s *DetectiveService) ShippingAction(ctx context.Context, actor string, r m
 	if err := shippingRequest(s, actor, r); err != nil {
 		return out, err
 	}
-	encoded, _ := json.Marshal(r)
-	digest := shippingHash(encoded)
+	digest := shippingActionRequestDigest(r)
 	receiptID := shippingHash([]byte(actor + "\x00" + r.OperationID))
 	var prior []byte
 	var prepared models4datatug.ShippingRevision
@@ -349,4 +348,10 @@ func (s *DetectiveService) ShippingAction(ctx context.Context, actor string, r m
 		return models4datatug.ShippingActionResponse{}, err
 	}
 	return out, nil
+}
+
+// Preserve the original concrete ShippingAction declaration order and bytes.
+func shippingActionRequestDigest(r models4datatug.ShippingAction) string {
+	raw, _ := json.Marshal(r)
+	return shippingHash(raw)
 }

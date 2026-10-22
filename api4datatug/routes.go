@@ -33,6 +33,7 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
+	NativeSemantic        NativeSemanticRouteOptions
 	Environments          EnvironmentRouteOptions
 	QuickSearch           QuickSearchRouteOptions
 	Shipping              ShippingRouteOptions
@@ -53,6 +54,7 @@ type RouteOptions struct {
 // routes. An unbound shared service returns 503 without authentication/storage
 // effects. Binding this route requires independently reviewed host composition.
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
+	registerNativeSemanticRoutes(handle, options.NativeSemantic)
 	registerSessionContextRoutes(handle, options.SessionContext)
 	RegisterQuickSearchRoutes(handle, options.QuickSearch)
 	handle(http.MethodGet, "/v0/datatug/environments/state", httpGetEnvironmentState(options.Environments))
@@ -66,6 +68,8 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodPost, "/v0/datatug/shipping/component", httpPostShippingComponent(options.Shipping))
 	handle(http.MethodGet, "/v0/datatug/shipping/context-scope", httpGetShippingContextScope(options.Shipping))
 	handle(http.MethodPost, "/v0/datatug/shipping/evidence/open", httpPostShippingEvidenceOpen(options.Shipping))
+	handle(http.MethodGet, "/v0/datatug/shipping/source-operations", httpGetShippingSourceOperations(options.Shipping))
+	handle(http.MethodPost, "/v0/datatug/shipping/source-operation/open", httpPostShippingSourceOperationOpen(options.Shipping))
 	handle(http.MethodGet, "/v0/datatug/shipping/check-run", httpGetShippingRetained(options.Shipping, true))
 	handle(http.MethodGet, "/v0/datatug/shipping/execution", httpGetShippingRetained(options.Shipping, false))
 	handle(http.MethodGet, "/v0/datatug/shipping/revision", httpGetShippingRevision(options.Shipping))

@@ -10,10 +10,10 @@ import json
 import subprocess
 from pathlib import Path
 
-SOURCE_COMMIT = 'cb841345e88d01229857b2bdb51cc07f4ef4bec7'
+SOURCE_COMMIT = 'f97d71ea1b16e4494f4b57e42c5dbc43234930b9'
 COMPONENT_ID = 'shipping-investigation'
 VERSION = 1
-QUERIES = ('assignment-outcome', 'current-route', 'events', 'historical-route',
+QUERIES = ('assignment-outcome', 'current-route', 'events', 'events-comparison', 'historical-route',
            'partner-enabled', 'readiness', 'request-receipt', 'timings')
 PATHS = sorted([
     *(f'queries/shipping/{name}.query.{ext}' for name in QUERIES for ext in ('json', 'sql')),

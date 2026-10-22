@@ -57,6 +57,55 @@ jobs:
       goprivate_github_app_secondary_owner: datatug
       goprivate_github_app_secondary_repositories: datatug-core
 
+  quicksearch_typesense_golden:
+    name: Quick Search golden matching (real Typesense 30.2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      typesense:
+        image: typesense/typesense:30.2
+        ports:
+          - 8108:8108
+        env:
+          # Throwaway container bound to the runner; this key protects nothing.
+          TYPESENSE_API_KEY: ci-golden-throwaway-key
+          TYPESENSE_DATA_DIR: /tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Wait for Typesense
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8108/health | grep -q '"ok":true' && exit 0
+            sleep 2
+          done
+          echo "Typesense did not become healthy" >&2
+          exit 1
+      - name: Run the golden matching tests against the real engine
+        env:
+          DATATUG_QS_TYPESENSE_TEST_ORIGIN: http://127.0.0.1:8108
+          DATATUG_QS_TYPESENSE_TEST_KEY: ci-golden-throwaway-key
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run 'Golden' ./quicksearch4datatug/ | tee golden.log
+          # A skipped golden test would prove nothing.
+          if grep -q -- '--- SKIP' golden.log; then
+            echo "golden tests were skipped" >&2
+            exit 1
+          fi
+          for name in TestGoldenTypesenseMatching TestGoldenTypesenseRejectsMatchEverything TestGoldenTypesenseGroupCompletenessAcrossPages; do
+            if ! grep -q -- "--- PASS: ${name} " golden.log; then
+              echo "missing pass for ${name}" >&2
+              exit 1
+            fi
+          done
+
   paid_shared_project_firestore:
     name: Paid project and private session Firestore roundtrips
     runs-on: ubuntu-latest
@@ -180,7 +229,7 @@ jobs:
         run: |
           firebase emulators:exec --only firestore --project demo-datatug-paid-create \
             --config facade4datatug/testdata/firestore-emulator.json \
-            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingNativeContextHTTPFirestoreAuthoringAndCapture|TestShippingComponentFirestoreAtomicInstallAndCurrentAdmission)$' ./facade4datatug ./api4datatug"
+            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingNativeContextHTTPFirestoreAuthoringAndCapture|TestShippingComponentFirestoreAtomicInstallAndCurrentAdmission|TestNativeSemanticFirestoreMappingAtomicReloadAndFreshOrder)$' ./facade4datatug ./api4datatug"
 
       - name: Require zero uncovered statements in Google Cloud Logging storage adapters
         env:

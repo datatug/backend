@@ -268,13 +268,27 @@ func executeShippingSQL(ctx context.Context, bytes []byte, pin models4datatug.Sh
 // rooted fixed-name exclusive create also rejects collisions and symlinks.
 func executeShippingSQLAt(ctx context.Context, dir string, bytes []byte, pin models4datatug.ShippingRevision, q datatug.QueryDefWithFolderPath, request HostedSavedQueryExecution, args []any, at time.Time) (HostedSavedQueryResult, error) {
 	var out HostedSavedQueryResult
+	err := withShippingSQLConnection(ctx, dir, bytes, func(conn *sql.Conn) error {
+		var err error
+		out, err = executeShippingSQLConnection(ctx, conn, pin, q, request, args, at)
+		return err
+	})
+	if err != nil {
+		return HostedSavedQueryResult{}, err
+	}
+	return out, nil
+}
+
+// withShippingSQLConnection shares the server-owned rooted readonly lifecycle.
+// Callers supply only internal inspected queries, never paths or connections.
+func withShippingSQLConnection(ctx context.Context, dir string, bytes []byte, work func(*sql.Conn) error) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return out, err
+		return err
 	}
 	defer func() { _ = root.Close() }()
 	if err := materializeShippingSQL(root, bytes); err != nil {
-		return out, err
+		return err
 	}
 	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "application.sqlite"), RawQuery: "mode=ro&immutable=1"}
 	db := openShippingSQLite(u.String())
@@ -282,10 +296,10 @@ func executeShippingSQLAt(ctx context.Context, dir string, bytes []byte, pin mod
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return out, err
+		return err
 	}
 	defer func() { _ = conn.Close() }()
-	return executeShippingSQLConnection(ctx, conn, pin, q, request, args, at)
+	return work(conn)
 }
 func executeShippingSQLConnection(ctx context.Context, conn *sql.Conn, pin models4datatug.ShippingRevision, q datatug.QueryDefWithFolderPath, request HostedSavedQueryExecution, args []any, at time.Time) (HostedSavedQueryResult, error) {
 	var out HostedSavedQueryResult
@@ -296,8 +310,23 @@ func executeShippingSQLConnection(ctx context.Context, conn *sql.Conn, pin model
 	if err != nil {
 		return out, ErrDetectiveInvalid
 	}
-	defer func() { _ = rows.Close() }()
-	return readShippingSQLRows(rows, pin, q, request, at)
+	out, err = readShippingSQLRows(rows, pin, q, request, at)
+	err = errors.Join(err, rows.Close())
+	if err != nil {
+		return HostedSavedQueryResult{}, err
+	}
+	if q.Comparison != nil {
+		var result apicontract.Result
+		// readShippingSQLRows built and validated this fixed Result before
+		// encoding it. Its only populated custom values are validated scalar
+		// TypedValues; no dynamic object keys/raw JSON are present. Decode cannot
+		// fail, but MUST still run to preserve JSON's UTF-8 string normalization.
+		_ = apicontract.DecodeStrict(out.ResultJSON, &result)
+		if err := verifyShippingComparisonRows(ctx, conn, q, request, result); err != nil {
+			return HostedSavedQueryResult{}, err
+		}
+	}
+	return out, ctx.Err()
 }
 
 func materializeShippingSQL(root *os.Root, bytes []byte) error {
@@ -317,6 +346,17 @@ func writeShippingSQLFile(file interface {
 	}
 	return errors.Join(err, file.Close())
 }
+
+// withShippingSQLConfiguration owns the configured read-only continuation.
+// The connection is already lifecycle-owned by the caller; configuration must
+// succeed before any semantic/original/recovery reader can run.
+func withShippingSQLConfiguration(ctx context.Context, conn *sql.Conn, work func(*sql.Conn) error) error {
+	if err := configureShippingSQLConnection(ctx, conn); err != nil {
+		return err
+	}
+	return work(conn)
+}
+
 func configureShippingSQLConnection(ctx context.Context, conn *sql.Conn) error {
 	// Public modernc limits apply before preparing untrusted SQL. Numeric IDs
 	// are SQLite's stable SQLITE_LIMIT_* ABI constants.

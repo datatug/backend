@@ -3,24 +3,78 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"math"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/incidents"
 )
 
-// Append folds the entire bounded event stream with Core before committing the
-// new event, projection, and immutable mutation receipt in one transaction.
+// Append delegates all authority, bounded stream reads and Core folding to the
+// same transaction-local staging seam used by native criterion admission.
 func (s *HostedIncidentStore) Append(ctx context.Context, mutation incidents.Mutation) (incidents.AppendResult, error) {
-	var result incidents.AppendResult
 	scope, err := s.scope(ctx)
 	if err != nil {
-		return result, err
+		return incidents.AppendResult{}, err
 	}
+	var stage *hostedIncidentAppendStage
+	err = s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		var e error
+		stage, e = s.stageAppend(ctx, tx, scope, mutation)
+		if e != nil {
+			return e
+		}
+		return stage.write(ctx, tx)
+	})
+	if err != nil {
+		return incidents.AppendResult{}, err
+	}
+	return stage.result, nil
+}
+
+type stagedIncidentWrite struct {
+	record   record.Record
+	existing bool
+}
+type hostedIncidentAppendStage struct {
+	result incidents.AppendResult
+	writes []stagedIncidentWrite
+}
+
+func (a *hostedIncidentAppendStage) write(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	for _, w := range a.writes {
+		// prepareAppendWrites always uses the owning Append Set contract.
+		if err := tx.Set(ctx, w.record); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// stageAppendPayload owns fresh server payload encoding before the same Core
+// Fold and read-before-write staging used by ordinary and historical Append.
+// The mutation is server-owned; receipt replay retains its original raw payload.
+func (s *HostedIncidentStore) stageAppendPayload(ctx context.Context, tx dal.ReadTransaction, scope hostedIncidentScope, mutation *incidents.Mutation, payload any) (*hostedIncidentAppendStage, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	mutation.Event.Payload = raw
+	return s.stageAppend(ctx, tx, scope, *mutation)
+}
+
+// stageAppend performs no writes, including on replay. It preserves generic
+// append's reference/presentation authorization BEFORE immutable receipt replay.
+func (s *HostedIncidentStore) stageAppend(txCtx context.Context, tx dal.ReadTransaction, scope hostedIncidentScope, mutation incidents.Mutation) (*hostedIncidentAppendStage, error) {
 	if mutation.Validate() != nil || mutation.Incident.StoreID != s.scopedStoreID(scope) || mutation.Event.Actor.ID != scope.actor {
-		return result, ErrDetectiveUnauthorized
+		return nil, ErrDetectiveUnauthorized
 	}
 	digest := s.mutationDigest(scope, "append", mutation.MutationID, mutation)
-	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+	stage := new(hostedIncidentAppendStage)
+	var result incidents.AppendResult
+	err := func() error {
 		if err := s.authorize(txCtx, tx, scope, true); err != nil {
 			return err
 		}
@@ -90,16 +144,51 @@ func (s *HostedIncidentStore) Append(ctx context.Context, mutation incidents.Mut
 		if err != nil {
 			return err
 		}
-		if err := s.writeEventAndProjection(txCtx, tx, scope, event, projection, at); err != nil {
-			return err
-		}
-		if err := s.writeReceipt(txCtx, tx, scope, hostedIncidentMutationReceipt{Kind: "append", MutationID: mutation.MutationID, Actor: scope.actor, Digest: digest, IncidentID: mutation.Incident.IncidentID, EventSeq: event.Seq, At: at}); err != nil {
+		stage.writes, err = s.prepareAppendWrites(txCtx, tx, scope, event, projection, digest)
+		if err != nil {
 			return err
 		}
 		result = incidents.AppendResult{Event: event, Projection: projection}
 		return nil
-	})
-	return result, err
+	}()
+	if err != nil {
+		return nil, err
+	}
+	stage.result = result
+	return stage, nil
+}
+func (s *HostedIncidentStore) prepareAppendWrites(ctx context.Context, tx dal.ReadTransaction, scope hostedIncidentScope, event incidents.Event, projection incidents.Incident, digest string) ([]stagedIncidentWrite, error) {
+	// Bound the document revision before conversion or any staged provider read.
+	if event.Seq > math.MaxInt64 {
+		return nil, ErrDetectiveCapacity
+	}
+	receipt := hostedIncidentMutationReceipt{Kind: "append", MutationID: event.ID, Actor: scope.actor, Digest: digest, IncidentID: event.Incident.IncidentID, EventSeq: event.Seq, At: event.VisibleAt}
+	out := []stagedIncidentWrite{}
+	for _, item := range []struct {
+		collection, id string
+		revision       int64
+		payload        any
+	}{
+		{models4datatug.DetectiveIncidentEventsCollection, hostedIncidentEventID(event.Incident.IncidentID, event.Seq), 1, event},
+		{models4datatug.DetectiveIncidentRecordsCollection, event.Incident.IncidentID, int64(event.Seq), projection},
+		{models4datatug.DetectiveIncidentReceiptsCollection, hostedIncidentReceiptID(event.ID), 1, receipt},
+	} {
+		r, doc, err := readDetectiveDocument(ctx, tx, scope.space, scope.project, item.collection, item.id)
+		if err != nil {
+			return nil, err
+		}
+		if r.Exists() && item.collection != models4datatug.DetectiveIncidentRecordsCollection {
+			return nil, incidents.ErrMutationConflict
+		}
+		// Preserve the owning Append provider write contract: all three staged
+		// records use Set after their collision/currentness reads.
+		existing := true
+		if err := prepareDetectiveDocument(doc, scope.space, scope.project, item.collection, item.id, item.revision, item.payload, event.VisibleAt, time.Time{}); err != nil {
+			return nil, err
+		}
+		out = append(out, stagedIncidentWrite{r, existing})
+	}
+	return out, nil
 }
 
 // Merge is outside the project-scoped hosted Detective admission: importing an

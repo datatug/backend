@@ -1,10 +1,15 @@
 package template4datatug
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"github.com/datatug/datatug-core/pkg/storage/filestore"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestShippingComponentExactBundleAndIndependentDemoPin(t *testing.T) {
@@ -12,7 +17,7 @@ func TestShippingComponentExactBundleAndIndependentDemoPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 20 || DemoProjectCommit != "436350d41371103be11144ffa346c605f85e1342" || ShippingComponentCommit != "cb841345e88d01229857b2bdb51cc07f4ef4bec7" {
+	if len(files) != 22 || DemoProjectCommit != "436350d41371103be11144ffa346c605f85e1342" || ShippingComponentCommit != "f97d71ea1b16e4494f4b57e42c5dbc43234930b9" {
 		t.Fatal("component changed original admission or has unexpected definitions")
 	}
 	for name := range files {
@@ -24,7 +29,7 @@ func TestShippingComponentExactBundleAndIndependentDemoPin(t *testing.T) {
 	files["boards/shipping/board.json"][0] = 'x'
 	delete(files, "checks/shipping-request-received.json")
 	again, err := ShippingComponentFiles()
-	if err != nil || string(again["boards/shipping/board.json"]) != original || len(again) != 20 {
+	if err != nil || string(again["boards/shipping/board.json"]) != original || len(again) != 22 {
 		t.Fatal("caller mutation changed canonical bytes")
 	}
 }
@@ -59,5 +64,34 @@ func TestShippingComponentRejectsTamperAndMalformedBundle(t *testing.T) {
 	}
 	if out, err := decodeShippingComponent([]byte(`{}`)); err == nil || out != nil {
 		t.Fatal("empty manifest accepted")
+	}
+}
+
+// The original complete template remains independently loadable under the published Core pin.
+func TestOriginalDemoTemplateWholeProjectLoadValidate(t *testing.T) {
+	files, err := CloneDemoProject("demo-project-1", "project-clone", "Cloned demo", time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	for name, body := range files {
+		dest := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := filestore.NewProjectStore("demo-project-1", filepath.Join(root, "demo-project-1"))
+	project, err := store.LoadProject(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := project.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := files["demo-project-1/checks/shipping-carrier-assignment.json"]; exists {
+		t.Fatal("final Check preinstalled")
 	}
 }
