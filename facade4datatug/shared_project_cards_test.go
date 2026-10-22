@@ -154,6 +154,10 @@ func TestSharedCardAdmissionRefusesUnsafeDefinitions(t *testing.T) {
 		})
 	}
 	assetAssert.NoError(t, admit(func(*datatug.Card) {}))
+	// fields may take a recordset too (its first row), as the web validator allows.
+	assetAssert.NoError(t, admit(func(c *datatug.Card) {
+		c.Widget = cardWidget(t, `{"name":"fields","data":{"source":{"parameter":"rows"}}}`)
+	}))
 	// A grid may take its rows from a record or a recordset parameter.
 	for _, parameter := range []string{"row", "rows"} {
 		assetAssert.NoError(t, admit(func(c *datatug.Card) {
@@ -183,9 +187,6 @@ func TestSharedCardAdmissionRefusesUnsafeDefinitions(t *testing.T) {
 		},
 		"SQL source on a scalar parameter": func(c *datatug.Card) {
 			c.Widget = cardWidget(t, `{"name":"SQL","data":{"source":{"parameter":"customerId"}}}`)
-		},
-		"fields reads a recordset": func(c *datatug.Card) {
-			c.Widget = cardWidget(t, `{"name":"fields","data":{"source":{"parameter":"rows"}}}`)
 		},
 		"fields reads an undeclared parameter": func(c *datatug.Card) {
 			c.Widget = cardWidget(t, `{"name":"fields","data":{"source":{"parameter":"nope"}}}`)

@@ -100,7 +100,7 @@ type assetBoardAdmission struct {
 	parameters                         map[string]datatug.ParameterDef
 	queries                            map[string]*datatug.QueryDefWithFolderPath
 	access                             sharedProjectQueryAccess
-	// recordParameters are the card's record (true) and recordset (false) parameters.
+	// recordParameters are the ids of the card's record and recordset parameters.
 	recordParameters map[string]bool
 }
 
@@ -184,7 +184,7 @@ func (a assetBoardAdmission) visit(widget datatug.BoardWidget, depth int) error 
 			return ErrDetectiveInvalid
 		}
 		if value.Source.Parameter != "" {
-			if isRecord, exists := a.recordParameters[value.Source.Parameter]; !exists || !isRecord {
+			if _, exists := a.recordParameters[value.Source.Parameter]; !exists {
 				return ErrDetectiveInvalid
 			}
 			return nil
