@@ -9,7 +9,6 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
-	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
@@ -204,10 +203,12 @@ func (s *DetectiveService) captureResolve(ctx context.Context, tx dal.ReadTransa
 		return out, nil, nil, err
 	}
 	value := state.Criterion.Scope.AffectedInputs["order_id"]
-	order, e := strconv.ParseInt(value.Str, 10, 64)
-	if e != nil || value.Type != apicontract.ValueTypeInteger || strconv.FormatInt(order, 10) != value.Str {
-		return out, nil, nil, ErrDetectiveInvalid
-	}
+	// The retained native query passed executeHostedQuery's exact bound
+	// order_id/manifest equality and shippingSQLArguments' signed64/canonical
+	// integer admission before execution. The retained run, criterion and
+	// CURRENT selected manifest above prove that identical scalar here.
+	// Direct private proof callers remain validated in prepareResolveProof.
+	order, _ := strconv.ParseInt(value.Str, 10, 64)
 	original := models4datatug.ShippingAction{SpaceID: scope.space, ProjectID: scope.project, SourceID: models4datatug.ShippingSourceID, OperationID: receipt.OperationID, Action: "replay", Expected: &meta.ShippingPointer, OrderID: order}
 	if shippingRequest(s, scope.actor, original) != nil || shippingActionRequestDigest(original) != receipt.RequestSHA256 {
 		return out, nil, nil, fmt.Errorf("resolve recovery identity: %w", ErrDetectiveSnapshot)

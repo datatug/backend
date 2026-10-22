@@ -2,7 +2,6 @@ package facade4datatug
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io/fs"
 
@@ -61,15 +60,19 @@ func shippingReadOriginalEvidenceFrom(ctx context.Context, source fs.FS, snapsho
 		return unavailable(err)
 	}
 	out := &ShippingOriginalEvidence{Version: 1, Status: "available", Selection: &selector, Records: records, Log: log}
-	encoded, err := json.Marshal(out)
+	return sealShippingOriginalEvidence(ctx, out)
+}
+
+// sealShippingOriginalEvidence owns only completed response encoding, the
+// aggregate bound and standard cancellation. All actual reads remain outside.
+func sealShippingOriginalEvidence(ctx context.Context, out *ShippingOriginalEvidence) (*ShippingOriginalEvidence, error) {
+	var err error
+	out, err = boundedJSONValueAtCompletion(ctx, out, 64<<10, errOriginalLimit)
 	if err != nil {
+		if errors.Is(err, errOriginalLimit) || errors.Is(err, context.DeadlineExceeded) {
+			return shippingOriginalUnavailable("limit"), nil
+		}
 		return nil, err
-	}
-	if len(encoded) > 64<<10 {
-		return shippingOriginalUnavailable("limit"), nil
-	}
-	if err = ctx.Err(); err != nil {
-		return unavailable(err)
 	}
 	return out, nil
 }

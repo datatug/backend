@@ -39,10 +39,8 @@ func (s *DetectiveService) captureShippingOriginalFence(ctx context.Context, tx 
 	if err != nil {
 		return out, nil, err
 	}
-	folder, leaf, err := splitDetectiveQueryID(snapshot.QueryID)
-	if err != nil {
-		return out, nil, ErrDetectiveSnapshot
-	}
+	// The owning pinned reader already split this immutable query identity.
+	folder, leaf := snapshot.queryFolder, snapshot.queryLeaf
 	record, query := models4datatug.NewSharedProjectQueryRecord(request.SpaceID, request.ProjectID, folder, leaf)
 	if snapshot.Comparison == nil {
 		if err = tx.Get(ctx, record); err != nil {

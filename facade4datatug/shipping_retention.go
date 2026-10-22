@@ -106,7 +106,8 @@ func attachShippingRowEvidenceColumn(result *apicontract.Result, space, project,
 // reader. Consumers do not decode the same protected payload a second time.
 type shippingPinnedRead struct {
 	models4datatug.DetectiveQuerySnapshot
-	decoded apicontract.Result
+	decoded                apicontract.Result
+	queryFolder, queryLeaf string
 }
 
 func (s *DetectiveService) readShippingPinnedSnapshot(ctx context.Context, tx dal.ReadTransaction, actor, space, project, queryID, environment string, ref apicontract.ExecutionRef, access sharedProjectQueryAccess) (shippingPinnedRead, bool, error) {
@@ -137,6 +138,8 @@ func (s *DetectiveService) readShippingPinnedSnapshot(ctx context.Context, tx da
 	if splitErr != nil || strictAssetDecode(proof.SavedQuery, &executed) != nil || executed.FolderPath != folderID || executed.ID != leafID || models4datatug.SharedProjectQueryRevision(executed) != snapshot.Revision {
 		return shippingPinnedRead{}, true, ErrDetectiveSnapshot
 	}
+	// Preserve the exact admitted coordinates, including root folder "~".
+	snapshot.queryFolder, snapshot.queryLeaf = folderID, leafID
 	if err := s.validateRetainedComparison(ctx, tx, actor, space, project, environment, snapshot, executed); err != nil {
 		return shippingPinnedRead{}, true, err
 	}
