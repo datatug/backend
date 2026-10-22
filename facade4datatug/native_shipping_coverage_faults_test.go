@@ -211,15 +211,16 @@ func TestNativeCoverageFinalCompletionCancellationPublishesNothing(t *testing.T)
 			defer cancel()
 			var s *DetectiveService
 			var run func() (any, error)
-			if mode == "original" {
+			switch mode {
+			case "original":
 				service, _, request, _, _ := shippingOriginalFixture(t)
 				s = service
 				run = func() (any, error) { return s.OpenShippingEvidence(ctx, "actor", request) }
-			} else if mode == "fresh-comparison" {
+			case "fresh-comparison":
 				service, _, r, _ := comparisonFixture(t)
 				s = service
 				run = func() (any, error) { return s.RunSavedQuery(ctx, "actor", r) }
-			} else {
+			default:
 				service, a, r := sourceOperationFixture(t)
 				s = service
 				if mode == "source-open" {
