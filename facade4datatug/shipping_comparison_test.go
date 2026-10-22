@@ -493,3 +493,54 @@ func TestShippingComparisonFinalWriteFailuresAreAtomic(t *testing.T) {
 		})
 	}
 }
+
+// A transaction may finish successfully immediately before its caller cancels.
+// The provider must check the outer request after completion, not only inside it.
+type comparisonCompletionCancelDB struct {
+	dal.DB
+	cancel   context.CancelFunc
+	readOnly bool
+	canceled bool
+}
+
+func (db *comparisonCompletionCancelDB) RunReadonlyTransaction(ctx context.Context, work dal.ROTxWorker, opts ...dal.TransactionOption) error {
+	err := db.DB.RunReadonlyTransaction(ctx, work, opts...)
+	if err == nil && db.readOnly {
+		db.canceled = true
+		db.cancel()
+	}
+	return err
+}
+func (db *comparisonCompletionCancelDB) RunReadwriteTransaction(ctx context.Context, work dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	err := db.DB.RunReadwriteTransaction(ctx, work, opts...)
+	if err == nil && !db.readOnly {
+		db.canceled = true
+		db.cancel()
+	}
+	return err
+}
+func TestShippingComparisonCancellationAtTransactionCompletion(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		t.Run(map[bool]string{true: "receipt-replay", false: "execution-open"}[replay], func(t *testing.T) {
+			s, a, r, _ := comparisonFixture(t)
+			run, err := s.RunSavedQuery(context.Background(), "actor", r)
+			assetAssert.NoError(t, err)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			db := &comparisonCompletionCancelDB{DB: s.project.db, cancel: cancel, readOnly: !replay}
+			s.project.db = db
+			if replay {
+				result, err := s.RunSavedQuery(ctx, "actor", r)
+				assetAssert.ErrorIs(t, err, context.Canceled)
+				assetAssert.Equal(t, HostedQueryRunResponse{}, result)
+			} else {
+				result, err := s.ReadShippingExecution(ctx, "actor", a.SpaceID, a.ProjectID, "demo", *run.Result.Execution)
+				assetAssert.ErrorIs(t, err, context.Canceled)
+				assetAssert.Equal(t, ShippingEvidenceOpenResponse{}, result)
+			}
+			if !db.canceled || ctx.Err() != context.Canceled {
+				t.Fatal("did not cross actual successful transaction completion")
+			}
+		})
+	}
+}

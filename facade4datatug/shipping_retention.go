@@ -304,6 +304,9 @@ func (s *DetectiveService) ReadShippingExecution(ctx context.Context, actor, spa
 	if err != nil {
 		return ShippingEvidenceOpenResponse{}, err
 	}
+	if out.Comparison != nil && ctx.Err() != nil {
+		return ShippingEvidenceOpenResponse{}, ctx.Err()
+	}
 	return out, nil
 }
 

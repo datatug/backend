@@ -208,6 +208,11 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 		generation, accepted = acceptance.Generation, true
 		return nil
 	})
+	// Successful transaction completion can race with request cancellation,
+	// including the receipt-replay path that skips fresh finalization below.
+	if err == nil && request.Comparison != nil && ctx.Err() != nil {
+		return HostedQueryRunResponse{}, ctx.Err()
+	}
 	if err != nil || !accepted {
 		if err != nil {
 			response = HostedQueryRunResponse{}
