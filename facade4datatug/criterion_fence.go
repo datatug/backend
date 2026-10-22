@@ -197,6 +197,8 @@ func (s *DetectiveService) stageCriterionRoot(ctx context.Context, tx dal.ReadTr
 		return nil, err
 	}
 	currentFences := map[string]nativeCriterionState{}
+	ownedRefs := map[string]incidents.IncidentRef{}
+	var store *HostedIncidentStore
 	// A missing/truncated discovery index cannot hide a current designation
 	// carried by an authoritative associated Incident projection.
 	for _, association := range root.Associations {
@@ -204,10 +206,14 @@ func (s *DetectiveService) stageCriterionRoot(ctx context.Context, tx dal.ReadTr
 		if e != nil {
 			return nil, ErrDetectiveUnavailable
 		}
-		store, ok := s.incidentStore.(*HostedIncidentStore)
-		if !ok {
-			return nil, ErrDetectiveUnavailable
+		if store == nil {
+			var ok bool
+			store, ok = s.incidentStore.(*HostedIncidentStore)
+			if !ok {
+				return nil, ErrDetectiveUnavailable
+			}
 		}
+		ownedRefs[association.IncidentRef] = ref
 		current, e := store.readProjection(ctx, tx, scope, ref)
 		if e != nil {
 			return nil, e
@@ -286,14 +292,9 @@ func (s *DetectiveService) stageCriterionRoot(ctx context.Context, tx dal.ReadTr
 		if !reflect.DeepEqual(root.Inputs, criterionInputs(state.Manifest.Inputs)) {
 			return nil, ErrDetectiveInvalid
 		}
-		ref, e := incidents.ParseIncidentRef(state.Association.IncidentRef)
-		if e != nil {
-			return nil, ErrDetectiveUnavailable
-		}
-		store, ok := s.incidentStore.(*HostedIncidentStore)
-		if !ok {
-			return nil, ErrDetectiveUnavailable
-		}
+		// rootMatchesState proved this exact association is among the owned
+		// parsed refs above. Retain the SECOND current projection read.
+		ref := ownedRefs[state.Association.IncidentRef]
 		current, e := store.readProjection(ctx, tx, scope, ref)
 		if e != nil {
 			return nil, e

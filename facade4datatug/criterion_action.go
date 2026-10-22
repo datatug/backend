@@ -2,7 +2,6 @@ package facade4datatug
 
 import (
 	"context"
-	"encoding/json"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
@@ -210,15 +209,11 @@ func (s *DetectiveService) criterionAction(ctx context.Context, actor string, re
 			}
 			affected := map[string]investigation.TypedValue{}
 			for name, value := range manifest.Inputs {
-				if value.Scalar == nil {
-					return ErrDetectiveInvalid
-				}
+				// Selection and capture admitted this exact scalar revision.
 				affected[name] = *value.Scalar
 			}
 			criterion := incidents.ResolutionCriterion{Version: request.Criterion.Version, Enforcement: "required", CheckID: definition.Check.ID, CheckVersion: uint64(definition.Check.Version), DefinitionDigest: closure, MaxAgeSeconds: request.Criterion.MaxAgeSeconds, Scope: incidents.ResolutionScope{Project: incidents.ProjectRef{StoreID: "firestore", ProjectID: scope.project, Environment: scope.environment}, SourceID: pin.SourceID, Generation: pin.Revision.Generation, AffectedInputs: affected, SessionRef: manifest.Session.ID, BagID: manifest.Bag.ID, AppliedManifestRef: manifest.Ref}}
-			if criterion.Validate() != nil {
-				return ErrDetectiveInvalid
-			}
+			// The owning Core Fold validates this criterion before any write.
 			state = nativeCriterionState{Version: 1, Active: true, Association: models4datatug.IncidentNativeAssociation{SpaceID: scope.space, ProjectID: scope.project, IncidentRef: request.IncidentRef}, Criterion: criterion, Definition: definition, Evidence: *request.Evidence, Manifest: *manifest, Source: *pin}
 		} else {
 			if !hasPrevious || !reflect.DeepEqual(previous, preparedState) || current.ResolutionCriterion == nil || !reflect.DeepEqual(*current.ResolutionCriterion, previous.Criterion) || previous.Criterion.Version != request.CriterionVersion || !previous.Active {
@@ -254,12 +249,8 @@ func (s *DetectiveService) criterionAction(ctx context.Context, actor string, re
 			state.Criterion.FinalizedAt = &at
 		}
 		fenceID := criterionFenceID(state)
-		payload, e := json.Marshal(state.Criterion)
-		if e != nil {
-			return e
-		}
-		mutation := incidents.Mutation{MutationID: "criterion-" + detectiveRunID(actor, request.OperationID), Incident: ref, ExpectedSeq: request.ExpectedSeq, Event: incidents.EventDraft{At: at, Actor: incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}, Type: incidents.EventIncidentCriterionSet, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Payload: payload}}
-		stage, e := store.stageAppend(ctx, tx, scope, mutation)
+		mutation := incidents.Mutation{MutationID: "criterion-" + detectiveRunID(actor, request.OperationID), Incident: ref, ExpectedSeq: request.ExpectedSeq, Event: incidents.EventDraft{At: at, Actor: incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}, Type: incidents.EventIncidentCriterionSet, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}}}
+		stage, e := store.stageAppendPayload(ctx, tx, scope, &mutation, state.Criterion)
 		if e != nil {
 			return e
 		}
