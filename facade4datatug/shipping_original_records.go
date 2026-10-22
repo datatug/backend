@@ -250,7 +250,7 @@ func readShippingOriginalRows(ctx context.Context, conn *sql.Conn, collection, w
 		names[i] = c.name
 	}
 	// All identifiers/clauses come exclusively from this fixed policy and callsites.
-	rows, err := conn.QueryContext(ctx, "SELECT "+strings.Join(names, ",")+" FROM "+collection+" WHERE "+where+" ORDER BY "+table.key+" LIMIT "+strconv.Itoa(limit), args...)
+	rows, err := conn.QueryContext(ctx, "SELECT "+strings.Join(names, ",")+" FROM "+collection+" WHERE "+where+" ORDER BY "+table.key+" LIMIT "+strconv.Itoa(limit), args...) // #nosec G202 -- identifiers come from shippingOriginalTables; WHERE and limits are private literal callsites; all record values use bound args.
 	if err != nil {
 		return nil, errOriginalInvalid
 	}

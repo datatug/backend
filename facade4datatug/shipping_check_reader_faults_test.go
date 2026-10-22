@@ -58,16 +58,17 @@ func TestShippingCheckColdReaderRefusesCorruptRetainedRun(t *testing.T) {
 						if e = json.Unmarshal(nd.Payload, &node); e != nil {
 							return e
 						}
-						if mode == "definition" {
+						switch mode {
+						case "definition":
 							node.Pinned.CheckDefinition = json.RawMessage(`{}`)
-						} else if mode == "definition-valid-mismatch" {
+						case "definition-valid-mismatch":
 							definition := run.Definition
 							definition.Title = "Changed retained definition"
 							node.Pinned.CheckDefinition, e = json.Marshal(definition)
 							if e != nil {
 								return e
 							}
-						} else {
+						default:
 							node.Pinned.CheckRun.CheckVersion++
 						}
 						nd.Payload, e = detectiveJSON(node)
