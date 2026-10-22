@@ -78,7 +78,8 @@ func sharedAssetRead(options SharedProjectAssetRouteOptions, kind string, list b
 		}
 		var body any
 		revision := ""
-		if kind == "board" {
+		switch kind {
+		case "board":
 			if list {
 				body, err = options.Service.ListProjectBoards(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"))
 			} else {
@@ -86,7 +87,7 @@ func sharedAssetRead(options SharedProjectAssetRouteOptions, kind string, list b
 				result, err = options.Service.ReadProjectBoard(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"), q.Get("id"))
 				body, revision = result.Board, result.Revision
 			}
-		} else if kind == "card" {
+		case "card":
 			if list {
 				body, err = options.Service.ListProjectCards(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"))
 			} else {
@@ -94,7 +95,7 @@ func sharedAssetRead(options SharedProjectAssetRouteOptions, kind string, list b
 				result, err = options.Service.ReadProjectCard(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"), q.Get("id"))
 				body, revision = result.Card, result.Revision
 			}
-		} else {
+		default:
 			if list {
 				body, err = options.Service.ListProjectEntities(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"))
 			} else {
@@ -175,7 +176,8 @@ func httpPostSharedProjectAsset(options SharedProjectAssetRouteOptions, kind str
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.DisallowUnknownFields()
 		decoder.UseNumber()
-		if kind == "board" {
+		switch kind {
+		case "board":
 			var request sharedBoardSaveRequest
 			if decoder.Decode(&request) != nil || ensureJSONEnd(decoder) != nil {
 				detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
@@ -187,7 +189,7 @@ func httpPostSharedProjectAsset(options SharedProjectAssetRouteOptions, kind str
 				return
 			}
 			writeGitHubJSON(w, http.StatusOK, result)
-		} else if kind == "card" {
+		case "card":
 			var request sharedCardSaveRequest
 			if decoder.Decode(&request) != nil || ensureJSONEnd(decoder) != nil {
 				detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
@@ -199,7 +201,7 @@ func httpPostSharedProjectAsset(options SharedProjectAssetRouteOptions, kind str
 				return
 			}
 			writeGitHubJSON(w, http.StatusOK, result)
-		} else {
+		default:
 			var request sharedEntitySaveRequest
 			if decoder.Decode(&request) != nil || ensureJSONEnd(decoder) != nil {
 				detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
