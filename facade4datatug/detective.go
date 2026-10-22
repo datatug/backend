@@ -71,6 +71,7 @@ type DetectiveService struct {
 	componentCodec          *shippingComponentRecordCodec
 	shippingSQL             bool
 	shippingSessions        *HostedSessionDetectiveService
+	shippingAccountDB       dal.DB
 }
 
 // The owning host supplies admitted logical environments and physical source

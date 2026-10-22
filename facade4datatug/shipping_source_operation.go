@@ -44,14 +44,14 @@ type shippingOperationAuthority struct {
 
 func (s *DetectiveService) shippingOperationAccess(ctx context.Context, tx dal.ReadTransaction, actor, space, project, environment string) (shippingOperationAuthority, error) {
 	var out shippingOperationAuthority
-	if s.shippingSessions == nil || s.shippingSessions.options.ActiveAccount == nil {
+	if s.shippingSessions == nil || s.shippingSessions.options.ActiveAccount == nil || s.shippingAccountDB == nil || !sameNativePort(s.shippingAccountDB, s.shippingSessions.options.Mounted.DB()) {
 		return out, ErrDetectiveUnavailable
 	}
 	// Reuse the native host's existing provider/native-account checker with
 	// this exact owning reader. It must not start a nested readonly transaction.
 	reader := &nativeSessionAccountReadTransaction{ReadTransaction: tx}
 	accountCtx := dal.NewContextWithTransaction(ctx, reader)
-	accountCtx = context.WithValue(accountCtx, sessionNativeAuthorizationKey{}, sessionNativeAuthorization{Actor: actor, Database: s.shippingSessions.options.Mounted.DB(), Reader: reader})
+	accountCtx = context.WithValue(accountCtx, sessionNativeAuthorizationKey{}, sessionNativeAuthorization{Actor: actor, Database: s.shippingAccountDB, Reader: reader})
 	if err := s.shippingSessions.RequireActiveAccount(accountCtx, actor); err != nil {
 		return out, err
 	}

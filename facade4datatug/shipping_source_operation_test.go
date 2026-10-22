@@ -69,6 +69,7 @@ func TestShippingSourceOperationActualColdResetAndReadOnly(t *testing.T) {
 	assetAssert.NoError(t, err)
 	other.shippingSQL = true
 	other.shippingSessions = s.shippingSessions
+	other.shippingAccountDB = s.shippingAccountDB
 	writes := 0
 	other.project.db = shippingReaderNoWriteDB{DB: s.project.db, attempts: &writes}
 	reopened, err := other.OpenShippingSourceOperation(ctx, "actor", request)

@@ -25,8 +25,10 @@ func WithHostedShippingSessionContext(options SessionContextRouteOptions, mounte
 	if err != nil {
 		return options, err
 	}
-	// Constructor established the identical Detective owner and Enabled=true.
-	_ = detective.ConfigureShippingSessionContext(native)
+	// Bind the native account reader to this exact owned project DB port.
+	if err = detective.ConfigureShippingSessionContext(native); err != nil {
+		return options, err
+	}
 	options.Resolve = func(ctx context.Context, actor string, selected SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error) {
 		original, principal, caps, err := resolve(ctx, actor, selected)
 		if err != nil {
