@@ -39,7 +39,7 @@ func TestBlockedAddrReason(t *testing.T) {
 	blocked := []string{
 		"127.0.0.1", "::1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "fe80::1", "224.0.0.1", "ff02::1",
 		"ff01::1", "239.1.1.1", "ff0e::1", "0.0.0.0", "::", "100.64.0.1", "100.127.255.255", "0.1.2.3", "192.0.0.8", "198.18.0.1", "240.0.0.1",
-		"64:ff9b::a00:1", "fc00::1", "fd12::1", "fec0::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1",
+		"64:ff9b::a00:1", "fc00::1", "fd12::1", "fec0::1", "2002:7f00:1::", "::7f00:1", "::127.0.0.1", "2001::1", "64:ff9b:1::7f00:1", "192.0.2.1", "198.51.100.1", "203.0.113.1", "192.88.99.1", "::ffff:127.0.0.1", "::ffff:10.0.0.1",
 	}
 	for _, s := range blocked {
 		if blockedAddrReason(netip.MustParseAddr(s)) == "" {
@@ -402,5 +402,69 @@ func TestClassifyRunError(t *testing.T) {
 		if !errors.Is(got, c.want) || !strings.Contains(got.Error(), c.text) {
 			t.Errorf("%v: got %v", c.err, got)
 		}
+	}
+}
+
+func TestHTTPRunner_RedirectStripsCredentialsAcrossHosts(t *testing.T) {
+	var got http.Header
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_, _ = w.Write([]byte("b"))
+	}))
+	defer b.Close()
+	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cross":
+			http.Redirect(w, r, "http://b.test:"+portOf(b.URL)+"/", http.StatusFound)
+		case "/same":
+			http.Redirect(w, r, "/ok", http.StatusFound)
+		case "/ok":
+			got = r.Header.Clone()
+			_, _ = w.Write([]byte("a"))
+		}
+	}))
+	defer a.Close()
+	r := testRunner(HTTPRunPolicy{LookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}})
+	headers := []datatug.HTTPHeaderItem{{Name: "X-Api-Key", Value: "k"}, {Name: "Authorization", Value: "Bearer t"}, {Name: "X-Amz-Security-Token", Value: "s"}, {Name: "X-Note", Value: "n"}}
+	if _, err := run(t, r, HTTPRunRequest{URL: a.URL + "/cross", Headers: headers}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"X-Api-Key", "Authorization", "X-Amz-Security-Token"} {
+		if got.Get(n) != "" {
+			t.Errorf("%s leaked to another host", n)
+		}
+	}
+	if got.Get("X-Note") != "n" {
+		t.Error("non-credential header must survive")
+	}
+	if _, err := run(t, r, HTTPRunRequest{URL: a.URL + "/same", Headers: headers}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"X-Api-Key", "Authorization", "X-Amz-Security-Token"} {
+		if got.Get(n) == "" {
+			t.Errorf("%s must be kept on a same-host redirect", n)
+		}
+	}
+}
+
+func TestStripCredentialsOnRedirect_SchemeDowngrade(t *testing.T) {
+	mk := func(u string) *http.Request {
+		req, _ := http.NewRequest("GET", u, nil)
+		return req
+	}
+	req := mk("http://h.test/x")
+	req.Header.Set("X-Api-Key", "k")
+	req.Header.Set("Cookie", "c=1")
+	stripCredentialsOnRedirect(req, mk("https://h.test/"))
+	if req.Header.Get("X-Api-Key") != "" || req.Header.Get("Cookie") != "" {
+		t.Error("downgrade must strip credentials")
+	}
+	req = mk("https://h.test/x")
+	req.Header.Set("X-Api-Key", "k")
+	stripCredentialsOnRedirect(req, mk("https://H.test/"))
+	if req.Header.Get("X-Api-Key") == "" {
+		t.Error("same host https must keep credentials")
 	}
 }
