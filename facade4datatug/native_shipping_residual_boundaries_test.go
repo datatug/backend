@@ -470,3 +470,28 @@ func TestNativeResidualOriginalLogBoundsConfiguredLocalPathAndEncodedOutput(t *t
 		})
 	}
 }
+
+func TestNativeResidualCoreIntegerMustFitSQLiteBeforeOrderOrSelectedRead(t *testing.T) {
+	ctx := context.Background()
+	s, _, request := nativeSemanticMappingFixture(t)
+	read, err := s.prepareNativeSemantic(ctx, "actor", request.NativeSemanticScope, request.Selection.SchemaToken)
+	assetAssert.NoError(t, err)
+	huge := apicontract.NewIntegerValue("9223372036854775808")
+	assetAssert.NoError(t, huge.Validate()) // Core preserves exact arbitrary-size integer text.
+	for _, mode := range []string{"order", "selected"} {
+		t.Run(mode, func(t *testing.T) {
+			current := read
+			var value *apicontract.TypedValue
+			if mode == "order" {
+				current.inputs = map[string]apicontract.TypedValueOrSet{"order_id": apicontract.ScalarValue(huge)}
+			} else {
+				value = &huge
+			}
+			out, err := semanticReadRows(ctx, "actor", request.NativeSemanticScope, current, "requests", "order_id", value)
+			assetAssert.ErrorIs(t, err, ErrDetectiveInvalid)
+			if !reflect.DeepEqual(out, models4datatug.NativeSemanticRows{}) {
+				t.Fatal("out-of-range exact integer exposed partial physical rows")
+			}
+		})
+	}
+}
