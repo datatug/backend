@@ -95,9 +95,10 @@ func TestNativeCoverageComparisonRetainedProofAndProfileAreClosed(t *testing.T) 
 					for i, c := range copy.decoded.Recordset.Columns {
 						if c.Name == names[mode] {
 							row[i] = apicontract.NewStringValue("wrong")
-							if mode == "wrong-member" {
+							switch mode {
+							case "wrong-member":
 								row[i] = apicontract.NewIntegerValue("11062")
-							} else if mode == "wrong-artifact-type" {
+							case "wrong-artifact-type":
 								row[i] = apicontract.NewIntegerValue("1")
 							}
 						}
