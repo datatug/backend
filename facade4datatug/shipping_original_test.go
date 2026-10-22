@@ -258,7 +258,16 @@ func TestShippingOriginalPublishedReaderPOSTAndColdHistory(t *testing.T) {
 	reset.Expected = &before.Current.Revision.ShippingPointer
 	_, err = s.ShippingAction(context.Background(), "actor", reset)
 	assetAssert.NoError(t, err)
-	cold := *s
+	cold, err := NewDetectiveService(s.project, nil)
+	assetAssert.NoError(t, err)
+	cold.now = s.now
+	assetAssert.NoError(t, cold.ConfigureShippingSQL())
+	assetAssert.NoError(t, cold.ConfigureIncidents(s.incidentStore, s.incidentStoreID))
+	options := s.shippingSessions.options
+	options.Detective = cold
+	host, err := NewHostedSessionDetectiveService(options)
+	assetAssert.NoError(t, err)
+	assetAssert.NoError(t, cold.ConfigureShippingSessionContext(host))
 	again, err := cold.OpenShippingEvidence(context.Background(), "actor", request)
 	assetAssert.NoError(t, err)
 	assetAssert.Equal(t, original, again.OriginalEvidence)
