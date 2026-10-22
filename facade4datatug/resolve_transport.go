@@ -29,46 +29,30 @@ func resolveRequestDigest(r HostedIncidentAction) (string, error) {
 	}
 	return shippingHash(append([]byte("datatug.resolve/v1\x00"), raw...)), nil
 }
-func decodeIncidentResolve(raw []byte, out *HostedIncidentAction) (bool, error) {
-	var probe struct {
-		Type string `json:"type"`
-	}
-	if json.Unmarshal(raw, &probe) != nil {
-		return true, ErrDetectiveInvalid
-	}
-	if probe.Type != "resolve" {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
-			return true, ErrDetectiveInvalid
-		}
-		for _, name := range []string{"run", "recovery", "humanNote"} {
-			if _, ok := fields[name]; ok {
-				return true, ErrDetectiveInvalid
-			}
-		}
-		return false, nil
-	}
+
+// decodeIncidentResolve validates only the resolve arm selected by the owner.
+func decodeIncidentResolve(raw []byte, out *HostedIncidentAction) error {
 	fields, err := criterionMembers(raw, []string{"storage", "spaceID", "project", "environment", "operationId", "incidentRef", "expectedSeq", "type", "criterionVersion", "run", "recovery", "humanNote"})
 	if err != nil {
-		return true, err
+		return err
 	}
 	if _, err = criterionMembers(fields["run"], []string{"storeId", "projectId", "environment", "checkId", "checkVersion", "runId"}); err != nil {
-		return true, err
+		return err
 	}
 	ref, err := criterionMembers(fields["recovery"], []string{"storeId", "spaceID", "projectId", "sourceId", "receiptActorId", "operationId", "requestSHA256", "result"})
 	if err != nil {
-		return true, err
+		return err
 	}
 	if _, err = criterionMembers(ref["result"], []string{"generation", "revision", "sha256"}); err != nil {
-		return true, err
+		return err
 	}
 	var dto incidentResolveV1
 	if apicontract.DecodeStrict(raw, &dto) != nil {
-		return true, ErrDetectiveInvalid
+		return ErrDetectiveInvalid
 	}
 	*out = HostedIncidentAction{Storage: dto.Storage, SpaceID: dto.SpaceID, Project: dto.Project, Environment: dto.Environment, OperationID: dto.OperationID, IncidentRef: dto.IncidentRef, ExpectedSeq: &dto.ExpectedSeq, Type: dto.Type, CriterionVersion: dto.CriterionVersion, Run: &dto.Run, Recovery: &dto.Recovery, HumanNote: dto.HumanNote}
 	if !resolveActionShape(*out) {
-		return true, ErrDetectiveInvalid
+		return ErrDetectiveInvalid
 	}
-	return true, nil
+	return nil
 }

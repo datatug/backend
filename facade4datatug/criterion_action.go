@@ -158,9 +158,7 @@ func (s *DetectiveService) criterionAction(ctx context.Context, actor string, re
 			if e = s.authorizeShippingManifestOpen(ctx, tx, scope.space, scope.project, scope.environment, op.State.Manifest); e != nil {
 				return e
 			}
-			if op.State.Manifest.ActorID != actor {
-				return ErrDetectiveUnauthorized
-			}
+			// validateCriterionOperation already binds the immutable manifest actor.
 			stage, e := store.stageAppend(ctx, tx, scope, op.Mutation)
 			if e != nil {
 				return e
