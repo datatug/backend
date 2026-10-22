@@ -59,6 +59,9 @@ func readResolveRecovery(ctx context.Context, blob []byte, meta models4datatug.S
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	err = withShippingSQLConnection(ctx, dir, blob, func(conn *sql.Conn) error {
+		if e := configureShippingSQLConnection(ctx, conn); e != nil {
+			return e
+		}
 		var e error
 		out, e = readResolveRecoveryConnection(ctx, conn, meta, order, after)
 		return e
@@ -70,13 +73,11 @@ func readResolveRecovery(ctx context.Context, blob []byte, meta models4datatug.S
 }
 
 // readResolveRecoveryConnection owns the bounded recovery SQL protocol. The
-// caller retains immutable blob admission and the private connection lifecycle.
+// caller retains immutable blob admission, native-driver limits, and the private
+// connection lifecycle. The connection must already be configured read-only.
 func readResolveRecoveryConnection(ctx context.Context, conn *sql.Conn, meta models4datatug.ShippingRevision, order int64, after bool) (resolveRecoveryRow, error) {
 	var out resolveRecoveryRow
 	err := func() error {
-		if e := configureShippingSQLConnection(ctx, conn); e != nil {
-			return e
-		}
 		schema, e := shippingFixture.ReadFile(shippingFixturePath + "schema.sql")
 		if e != nil || shippingHash(schema) != shippingSchemaHash {
 			return ErrDetectiveSnapshot
