@@ -49,16 +49,34 @@ func decodeShippingEnvelope(body []byte, out any) (bool, error) {
 		}
 	}
 	if _, selected := out.(*facade4datatug.ShippingEvidenceOpenRequest); selected {
-		selector, err := shippingCanonicalMembers(members["selector"], "execution", "recordsetFingerprint", "scope", "source", "rowKeyColumn", "rowKey", "slotColumn")
+		for name := range allowed {
+			if raw, ok := members[name]; !ok || strings.TrimSpace(string(raw)) == "null" {
+				return true, facade4datatug.ErrDetectiveInvalid
+			}
+		}
+		selector, err := shippingRequiredMembers(members["selector"], "execution", "recordsetFingerprint", "scope", "source", "rowKeyColumn", "rowKey", "slotColumn")
 		if err != nil || selector == nil {
 			return true, facade4datatug.ErrDetectiveInvalid
 		}
 		for field, names := range map[string][]string{"execution": {"storeId", "projectId", "executionId"}, "scope": {"storeId", "spaceID", "projectId", "environment"}, "source": {"id", "generation"}, "rowKey": {"type", "value"}} {
-			object, err := shippingCanonicalMembers(selector[field], names...)
+			object, err := shippingRequiredMembers(selector[field], names...)
 			if err != nil || object == nil {
 				return true, facade4datatug.ErrDetectiveInvalid
 			}
 		}
 	}
 	return true, apicontract.DecodeStrict(body, out)
+}
+
+func shippingRequiredMembers(body []byte, names ...string) (map[string]json.RawMessage, error) {
+	members, err := shippingCanonicalMembers(body, names...)
+	if err != nil || len(members) != len(names) {
+		return nil, facade4datatug.ErrDetectiveInvalid
+	}
+	for _, name := range names {
+		if raw, ok := members[name]; !ok || strings.TrimSpace(string(raw)) == "null" {
+			return nil, facade4datatug.ErrDetectiveInvalid
+		}
+	}
+	return members, nil
 }

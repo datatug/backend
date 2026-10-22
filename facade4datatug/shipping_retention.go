@@ -229,6 +229,7 @@ type ShippingEvidenceOpenRequest struct {
 	Selector    apicontract.RowEvidenceSelector `json:"selector"`
 }
 type ShippingEvidenceOpenResponse struct {
+	OriginalEvidence   *ShippingOriginalEvidence              `json:"originalEvidence,omitempty"`
 	Inputs             map[string]detective.InputValue        `json:"inputs"`
 	Manifest           models4datatug.ShippingAppliedManifest `json:"manifest"`
 	SavedQuery         json.RawMessage                        `json:"savedQuery"`
@@ -246,23 +247,30 @@ func (s *DetectiveService) OpenShippingEvidence(ctx context.Context, actor strin
 	if shippingScope(s, actor, request.SpaceID, request.ProjectID, models4datatug.ShippingSourceID) != nil || selector.Execution.Validate() != nil || selector.Scope.StoreID != "firestore" || selector.Scope.SpaceID != request.SpaceID || selector.Scope.ProjectID != request.ProjectID || selector.Scope.Environment != request.Environment {
 		return out, ErrDetectiveInvalid
 	}
+	var before shippingOriginalFence
+	var blob []byte
 	err := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		snapshot, err := s.openShippingPinnedSnapshot(ctx, tx, actor, request.SpaceID, request.ProjectID, request.Environment, selector.Execution)
-		if err != nil {
-			return err
-		}
-		result := snapshot.decoded
-		slot, available, err := result.ResolveRowEvidence(selector)
-		if err != nil || !available {
-			return ErrDetectiveSnapshot
-		}
-		out = ShippingEvidenceOpenResponse{Inputs: snapshot.Inputs, Manifest: snapshot.Pinned.Manifest, SavedQuery: append(json.RawMessage(nil), snapshot.Pinned.SavedQuery...), Result: result, SourcePin: snapshot.Pinned.SourcePin, AppliedManifestRef: snapshot.Pinned.Manifest.Ref, QueryRevision: snapshot.Revision, Evidence: &slot, ActorID: snapshot.ActorID}
-		return nil
+		var err error
+		before, blob, err = s.captureShippingOriginalFence(ctx, tx, actor, request)
+		return err
 	})
 	if err != nil {
 		return ShippingEvidenceOpenResponse{}, err
 	}
-	return out, nil
+	snapshot := before.Snapshot
+	result := snapshot.decoded
+	slot, _, _ := result.ResolveRowEvidence(selector)
+	out = ShippingEvidenceOpenResponse{Inputs: snapshot.Inputs, Manifest: snapshot.Pinned.Manifest, SavedQuery: append(json.RawMessage(nil), snapshot.Pinned.SavedQuery...), Result: result, SourcePin: snapshot.Pinned.SourcePin, AppliedManifestRef: snapshot.Pinned.Manifest.Ref, QueryRevision: snapshot.Revision, Evidence: &slot, ActorID: snapshot.ActorID}
+	originalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	out.OriginalEvidence, err = shippingReadOriginalEvidence(originalCtx, before.Snapshot, blob, selector)
+	cancel()
+	if ctx.Err() != nil {
+		return ShippingEvidenceOpenResponse{}, ctx.Err()
+	}
+	if err != nil {
+		return ShippingEvidenceOpenResponse{}, err
+	}
+	return s.finishShippingOriginalOpen(ctx, actor, request, before, out)
 }
 
 // ReadShippingExecution opens the exact retained ordinary execution without a
