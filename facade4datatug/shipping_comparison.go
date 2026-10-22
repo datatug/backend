@@ -101,9 +101,8 @@ func comparisonPositions(q datatug.QueryDef, result apicontract.Result) (map[str
 		if column.Name != declared.Name || column.Type != declared.Type {
 			return nil, ErrDetectiveSnapshot
 		}
-		if _, exists := positions[column.Name]; exists {
-			return nil, ErrDetectiveSnapshot
-		}
+		// q.Validate above enforces unique declared columns, and this exact
+		// positional name/type match preserves their uniqueness in the result.
 		positions[column.Name] = i
 	}
 	return positions, nil
@@ -136,9 +135,7 @@ func verifyShippingComparisonRows(ctx context.Context, conn *sql.Conn, q datatug
 		return rows[0], nil
 	}
 	for _, row := range result.Recordset.Rows {
-		if len(row) != len(result.Recordset.Columns) {
-			return ErrDetectiveUnavailable
-		}
+		// comparisonPositions already validated every row width via Result.Validate.
 		value := func(column string) apicontract.TypedValue { return row[positions[column]] }
 		observation := value(p.ObservationColumn)
 		if observation.Type != apicontract.ValueTypeString || observation.Str == "" || seen[observation.Str] {

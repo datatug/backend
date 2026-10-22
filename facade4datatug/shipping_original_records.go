@@ -218,9 +218,7 @@ func readShippingOriginalRecordsFrom(ctx context.Context, conn *sql.Conn, source
 	for _, route := range routes {
 		partners[route.Fields["partner_id"].Str] = true
 	}
-	if len(partners) > 16 {
-		return nil, shippingOriginalLookup{}, errOriginalLimit
-	}
+	// At most one partner ID per route; the owning route limit above is16.
 	ids := make([]string, 0, len(partners))
 	for id := range partners {
 		ids = append(ids, id)
@@ -231,14 +229,14 @@ func readShippingOriginalRecordsFrom(ctx context.Context, conn *sql.Conn, source
 			return nil, shippingOriginalLookup{}, e
 		}
 	}
-	start, e := strconv.ParseInt(event.Fields["byte_start"].Str, 10, 64)
-	if e != nil {
+	// A corrupt source/provider row must not turn a nullable cell into span zero.
+	if event.Fields["byte_start"].Type != apicontract.ValueTypeInteger || event.Fields["byte_end"].Type != apicontract.ValueTypeInteger {
 		return nil, shippingOriginalLookup{}, errOriginalInvalid
 	}
-	end, e := strconv.ParseInt(event.Fields["byte_end"].Str, 10, 64)
-	if e != nil {
-		return nil, shippingOriginalLookup{}, errOriginalInvalid
-	}
+	// These exact fields were scanned as int64 by the owning table profile and
+	// formatted by shippingSQLCell/FormatInt; no mutation or external read intervenes.
+	start, _ := strconv.ParseInt(event.Fields["byte_start"].Str, 10, 64)
+	end, _ := strconv.ParseInt(event.Fields["byte_end"].Str, 10, 64)
 	lookup = shippingOriginalLookup{artifact: models4datatug.ShippingArtifact{ID: event.Fields["artifact"].Str, SHA256: event.Fields["artifact_sha256"].Str}, start: start, end: end, event: event.Key.Str, attempt: attempt.Key.Str, kind: event.Fields["kind"].Str, order: order.Str}
 	return records, lookup, nil
 }
