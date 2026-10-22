@@ -48,6 +48,11 @@ func decodeShippingEnvelope(body []byte, out any) (bool, error) {
 			return true, facade4datatug.ErrDetectiveInvalid
 		}
 	}
+	if _, selected := out.(*facade4datatug.HostedQueryRunRequest); selected {
+		if raw, exists := members["comparison"]; exists && strings.TrimSpace(string(raw)) == "null" {
+			return true, facade4datatug.ErrDetectiveInvalid
+		}
+	}
 	if _, selected := out.(*facade4datatug.ShippingSourceOperationOpenRequest); selected {
 		root, err := shippingRequiredMembers(body, "spaceID", "projectId", "environment", "reference")
 		if err != nil {

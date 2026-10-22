@@ -44,8 +44,10 @@ func (s *DetectiveService) captureShippingOriginalFence(ctx context.Context, tx 
 		return out, nil, ErrDetectiveSnapshot
 	}
 	record, query := models4datatug.NewSharedProjectQueryRecord(request.SpaceID, request.ProjectID, folder, leaf)
-	if err = tx.Get(ctx, record); err != nil {
-		return out, nil, err
+	if snapshot.Comparison == nil {
+		if err = tx.Get(ctx, record); err != nil {
+			return out, nil, err
+		}
 	}
 	scope, err := SessionOperationScopeFor(s.shippingSessions.options.Mounted, "firestore", request.ProjectID, request.SpaceID, request.ProjectID)
 	if err != nil {

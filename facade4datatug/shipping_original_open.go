@@ -32,6 +32,10 @@ func shippingReadOriginalEvidence(ctx context.Context, snapshot shippingPinnedRe
 		return shippingOriginalUnavailable(reason), nil
 	}
 	order := snapshot.Inputs["order_id"].Scalar
+	if snapshot.Comparison != nil {
+		member := selected["order_id"]
+		order = &member
+	}
 	if order == nil {
 		return shippingOriginalUnavailable("not-admitted"), nil
 	}

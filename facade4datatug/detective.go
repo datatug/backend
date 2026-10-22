@@ -151,6 +151,7 @@ type HostedDetectiveQueryExecutor interface {
 }
 
 type HostedSavedQueryExecution struct {
+	comparison                                                  *models4datatug.ShippingComparisonAdmission
 	shippingEvidence                                            *models4datatug.ShippingEvidenceRequest
 	shippingManifest                                            *models4datatug.ShippingAppliedManifest
 	ActorID, SpaceID, ProjectID, QueryID, Revision, Environment string

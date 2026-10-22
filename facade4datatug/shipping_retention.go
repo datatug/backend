@@ -40,6 +40,9 @@ func (s *DetectiveService) writeShippingPinnedSnapshot(ctx context.Context, tx d
 	return writeDetectiveDocument(ctx, tx, r, doc, space, project, models4datatug.DetectivePinnedQuerySnapshotsCollection, id, 1, snapshot, at)
 }
 func attachShippingRowEvidence(result *apicontract.Result, space, project, environment string, pin models4datatug.ShippingSourcePin) error {
+	return attachShippingRowEvidenceColumn(result, space, project, environment, pin, "row_key")
+}
+func attachShippingRowEvidenceColumn(result *apicontract.Result, space, project, environment string, pin models4datatug.ShippingSourcePin, rowKey string) error {
 	if result.Execution == nil {
 		return ErrDetectiveUnavailable
 	}
@@ -47,7 +50,7 @@ func attachShippingRowEvidence(result *apicontract.Result, space, project, envir
 	for i, c := range result.Recordset.Columns {
 		columns[c.Name] = i
 	}
-	key, ok := columns["row_key"]
+	key, ok := columns[rowKey]
 	if !ok {
 		return nil
 	}
@@ -66,7 +69,7 @@ func attachShippingRowEvidence(result *apicontract.Result, space, project, envir
 	if err != nil {
 		return err
 	}
-	sidecar := &apicontract.RowEvidence{Version: 1, Execution: *result.Execution, RecordsetFingerprint: fingerprint, Scope: apicontract.RowEvidenceScope{StoreID: models4datatug.FirestoreStoreID, SpaceID: space, ProjectID: project, Environment: environment}, Source: apicontract.RowEvidenceSource{ID: models4datatug.ShippingSourceID, Generation: pin.Revision.Generation}, RowKeyColumn: "row_key", Rows: []apicontract.RowEvidenceRow{}}
+	sidecar := &apicontract.RowEvidence{Version: 1, Execution: *result.Execution, RecordsetFingerprint: fingerprint, Scope: apicontract.RowEvidenceScope{StoreID: models4datatug.FirestoreStoreID, SpaceID: space, ProjectID: project, Environment: environment}, Source: apicontract.RowEvidenceSource{ID: models4datatug.ShippingSourceID, Generation: pin.Revision.Generation}, RowKeyColumn: rowKey, Rows: []apicontract.RowEvidenceRow{}}
 	for _, row := range result.Recordset.Rows {
 		item := apicontract.RowEvidenceRow{RowKey: row[key], Slots: map[string]apicontract.RowEvidenceSlot{}}
 		for _, name := range slots {
@@ -134,14 +137,17 @@ func (s *DetectiveService) readShippingPinnedSnapshot(ctx context.Context, tx da
 	if splitErr != nil || strictAssetDecode(proof.SavedQuery, &executed) != nil || executed.FolderPath != folderID || executed.ID != leafID || models4datatug.SharedProjectQueryRevision(executed) != snapshot.Revision {
 		return shippingPinnedRead{}, true, ErrDetectiveSnapshot
 	}
+	if err := s.validateRetainedComparison(ctx, tx, actor, space, project, environment, snapshot, executed); err != nil {
+		return shippingPinnedRead{}, true, err
+	}
 	if proof.CheckRun == nil {
 		r, accepted := models4datatug.NewDetectiveQueryAcceptanceRecord(space, project, snapshot.ActorID, proof.OperationID)
-		if err := tx.Get(ctx, r); err != nil || accepted.Version != 1 || accepted.ActorID != snapshot.ActorID || accepted.SpaceID != space || accepted.ProjectID != project || accepted.OperationID != proof.OperationID || !accepted.Completed || accepted.ExecutionID != ref.ExecutionID || accepted.QueryID != queryID || accepted.Revision != snapshot.Revision || !reflect.DeepEqual(accepted.SourcePin, &proof.SourcePin) || !reflect.DeepEqual(accepted.Manifest, &proof.Manifest) || !reflect.DeepEqual(accepted.SavedQuery, []byte(proof.SavedQuery)) {
+		if err := tx.Get(ctx, r); err != nil || accepted.Version != 1 || accepted.ActorID != snapshot.ActorID || accepted.SpaceID != space || accepted.ProjectID != project || accepted.OperationID != proof.OperationID || !accepted.Completed || accepted.ExecutionID != ref.ExecutionID || accepted.QueryID != queryID || accepted.Revision != snapshot.Revision || !reflect.DeepEqual(accepted.SourcePin, &proof.SourcePin) || !reflect.DeepEqual(accepted.Manifest, &proof.Manifest) || !reflect.DeepEqual(accepted.SavedQuery, []byte(proof.SavedQuery)) || !reflect.DeepEqual(accepted.Comparison, snapshot.Comparison) {
 			return shippingPinnedRead{}, true, ErrDetectiveSnapshot
 		}
 		receiptRecord, receipt := models4datatug.NewDetectiveReceiptRecord(space, project, snapshot.ActorID, proof.OperationID)
 		var original HostedQueryRunResponse
-		if tx.Get(ctx, receiptRecord) != nil || !receiptRecord.Exists() || !receipt.MatchesReplay(space, project, snapshot.ActorID, proof.OperationID, "run-query", accepted.RequestDigest) || strictAssetDecode(receipt.Response, &original) != nil || original.QueryRevision != snapshot.Revision || original.ResultFingerprint != snapshot.Fingerprint || original.Result.Execution == nil || *original.Result.Execution != ref || original.AppliedManifestRef != proof.Manifest.Ref || original.AttachedIncidentRef != proof.Manifest.IncidentRef || !reflect.DeepEqual(original.SourcePin, &proof.SourcePin) {
+		if tx.Get(ctx, receiptRecord) != nil || !receiptRecord.Exists() || !receipt.MatchesReplay(space, project, snapshot.ActorID, proof.OperationID, "run-query", accepted.RequestDigest) || strictAssetDecode(receipt.Response, &original) != nil || original.QueryRevision != snapshot.Revision || original.ResultFingerprint != snapshot.Fingerprint || original.Result.Execution == nil || *original.Result.Execution != ref || original.AppliedManifestRef != proof.Manifest.Ref || original.AttachedIncidentRef != proof.Manifest.IncidentRef || !reflect.DeepEqual(original.SourcePin, &proof.SourcePin) || !reflect.DeepEqual(original.Comparison, snapshot.Comparison) {
 			return shippingPinnedRead{}, true, ErrDetectiveSnapshot
 		}
 	} else {
@@ -163,13 +169,15 @@ func (s *DetectiveService) readShippingPinnedSnapshot(ctx context.Context, tx da
 	if _, err = s.admitExecutionSource(ctx, tx, space, project, environment, proof.SavedQuery, access, &proof.SourcePin); err != nil {
 		return shippingPinnedRead{}, true, err
 	}
-	qr, current := models4datatug.NewSharedProjectQueryRecord(space, project, folderID, leafID)
-	if err = tx.Get(ctx, qr); err != nil || current.Validate() != nil {
-		return shippingPinnedRead{}, true, ErrDetectiveUnauthorized
-	}
-	currentJSON, _ := json.Marshal(current.Query)
-	if _, err = s.admitExecutionSource(ctx, tx, space, project, environment, currentJSON, access, nil); err != nil {
-		return shippingPinnedRead{}, true, err
+	if snapshot.Comparison == nil {
+		qr, current := models4datatug.NewSharedProjectQueryRecord(space, project, folderID, leafID)
+		if err = tx.Get(ctx, qr); err != nil || current.Validate() != nil {
+			return shippingPinnedRead{}, true, ErrDetectiveUnauthorized
+		}
+		currentJSON, _ := json.Marshal(current.Query)
+		if _, err = s.admitExecutionSource(ctx, tx, space, project, environment, currentJSON, access, nil); err != nil {
+			return shippingPinnedRead{}, true, err
+		}
 	}
 	if err = s.authorizeShippingManifestOpen(ctx, tx, space, project, environment, proof.Manifest); err != nil {
 		return shippingPinnedRead{}, true, err
@@ -232,16 +240,17 @@ type ShippingEvidenceOpenRequest struct {
 	Selector    apicontract.RowEvidenceSelector `json:"selector"`
 }
 type ShippingEvidenceOpenResponse struct {
-	OriginalEvidence   *ShippingOriginalEvidence              `json:"originalEvidence,omitempty"`
-	Inputs             map[string]detective.InputValue        `json:"inputs"`
-	Manifest           models4datatug.ShippingAppliedManifest `json:"manifest"`
-	SavedQuery         json.RawMessage                        `json:"savedQuery"`
-	ActorID            string                                 `json:"actorId"`
-	Result             apicontract.Result                     `json:"result"`
-	SourcePin          models4datatug.ShippingSourcePin       `json:"sourcePin"`
-	AppliedManifestRef string                                 `json:"appliedManifestRef"`
-	QueryRevision      string                                 `json:"queryRevision"`
-	Evidence           *apicontract.RowEvidenceSlot           `json:"evidence,omitempty"`
+	Comparison         *models4datatug.ShippingComparisonAdmission `json:"comparison,omitempty"`
+	OriginalEvidence   *ShippingOriginalEvidence                   `json:"originalEvidence,omitempty"`
+	Inputs             map[string]detective.InputValue             `json:"inputs"`
+	Manifest           models4datatug.ShippingAppliedManifest      `json:"manifest"`
+	SavedQuery         json.RawMessage                             `json:"savedQuery"`
+	ActorID            string                                      `json:"actorId"`
+	Result             apicontract.Result                          `json:"result"`
+	SourcePin          models4datatug.ShippingSourcePin            `json:"sourcePin"`
+	AppliedManifestRef string                                      `json:"appliedManifestRef"`
+	QueryRevision      string                                      `json:"queryRevision"`
+	Evidence           *apicontract.RowEvidenceSlot                `json:"evidence,omitempty"`
 }
 
 func (s *DetectiveService) OpenShippingEvidence(ctx context.Context, actor string, request ShippingEvidenceOpenRequest) (ShippingEvidenceOpenResponse, error) {
@@ -263,7 +272,7 @@ func (s *DetectiveService) OpenShippingEvidence(ctx context.Context, actor strin
 	snapshot := before.Snapshot
 	result := snapshot.decoded
 	slot, _, _ := result.ResolveRowEvidence(selector)
-	out = ShippingEvidenceOpenResponse{Inputs: snapshot.Inputs, Manifest: snapshot.Pinned.Manifest, SavedQuery: append(json.RawMessage(nil), snapshot.Pinned.SavedQuery...), Result: result, SourcePin: snapshot.Pinned.SourcePin, AppliedManifestRef: snapshot.Pinned.Manifest.Ref, QueryRevision: snapshot.Revision, Evidence: &slot, ActorID: snapshot.ActorID}
+	out = ShippingEvidenceOpenResponse{Comparison: snapshot.Comparison, Inputs: snapshot.Inputs, Manifest: snapshot.Pinned.Manifest, SavedQuery: append(json.RawMessage(nil), snapshot.Pinned.SavedQuery...), Result: result, SourcePin: snapshot.Pinned.SourcePin, AppliedManifestRef: snapshot.Pinned.Manifest.Ref, QueryRevision: snapshot.Revision, Evidence: &slot, ActorID: snapshot.ActorID}
 	originalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	out.OriginalEvidence, err = shippingReadOriginalEvidence(originalCtx, before.Snapshot, blob, selector)
 	cancel()
@@ -289,11 +298,14 @@ func (s *DetectiveService) ReadShippingExecution(ctx context.Context, actor, spa
 			return err
 		}
 		result := snapshot.decoded
-		out = ShippingEvidenceOpenResponse{Inputs: snapshot.Inputs, Manifest: snapshot.Pinned.Manifest, SavedQuery: append(json.RawMessage(nil), snapshot.Pinned.SavedQuery...), Result: result, SourcePin: snapshot.Pinned.SourcePin, AppliedManifestRef: snapshot.Pinned.Manifest.Ref, QueryRevision: snapshot.Revision, ActorID: snapshot.ActorID}
+		out = ShippingEvidenceOpenResponse{Comparison: snapshot.Comparison, Inputs: snapshot.Inputs, Manifest: snapshot.Pinned.Manifest, SavedQuery: append(json.RawMessage(nil), snapshot.Pinned.SavedQuery...), Result: result, SourcePin: snapshot.Pinned.SourcePin, AppliedManifestRef: snapshot.Pinned.Manifest.Ref, QueryRevision: snapshot.Revision, ActorID: snapshot.ActorID}
 		return nil
 	})
 	if err != nil {
 		return ShippingEvidenceOpenResponse{}, err
+	}
+	if out.Comparison != nil && ctx.Err() != nil {
+		return ShippingEvidenceOpenResponse{}, ctx.Err()
 	}
 	return out, nil
 }

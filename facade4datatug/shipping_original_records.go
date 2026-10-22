@@ -46,6 +46,9 @@ type shippingOriginalLookup struct {
 }
 
 func shippingOriginalProfile(snapshot shippingPinnedRead, selector apicontract.RowEvidenceSelector) (map[string]apicontract.TypedValue, string, error) {
+	if snapshot.Comparison != nil {
+		return shippingComparisonOriginalProfile(snapshot, selector)
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(snapshot.Pinned.SavedQuery, &fields) != nil {
 		return nil, "", ErrDetectiveSnapshot
