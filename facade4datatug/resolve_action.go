@@ -88,6 +88,14 @@ func prepareResolveProof(ctx context.Context, capture resolveCapture, before, af
 	if err != nil {
 		return proof, err
 	}
+	return resolveProofFromRecovery(ctx, capture, prior, current, request, order)
+}
+
+// resolveProofFromRecovery compares the independently read immutable recovery
+// facts with retained observations. Source reads and admission stay with its
+// caller; cancellation is checked after proof construction, before publication.
+func resolveProofFromRecovery(ctx context.Context, capture resolveCapture, prior, current resolveRecoveryRow, request HostedIncidentAction, order int64) (incidents.ResolutionProof, error) {
+	var proof incidents.ResolutionProof
 	if prior.Request != current.Request || prior.Message != current.Message || prior.Configuration != current.Configuration || prior.Attempt == current.Attempt || current.AttemptNumber != prior.AttemptNumber+1 || current.Attempts != prior.Attempts+1 || prior.State == "accepted" {
 		return proof, ErrDetectiveSnapshot
 	}
@@ -114,7 +122,7 @@ func prepareResolveProof(ctx context.Context, capture resolveCapture, before, af
 		return proof, ErrDetectiveUnavailable
 	}
 	proof = incidents.ResolutionProof{DefinitionDigest: capture.State.Criterion.DefinitionDigest, CriterionVersion: request.CriterionVersion, Scope: capture.State.Criterion.Scope, Run: *request.Run, EvaluatedAt: capture.Run.Run.StartedAt, Outcome: capture.Run.Run.Outcome, ObservationRefs: observations, RecoveryRefs: []incidents.ArtifactRef{{Kind: incidents.RefSourceOperation, SourceOperation: request.Recovery}}}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return incidents.ResolutionProof{}, err
 	}
 	return proof, nil

@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -177,13 +178,8 @@ func (s *HostedIncidentStore) prepareAppendWrites(ctx context.Context, tx dal.Re
 		// Preserve the owning Append provider write contract: all three staged
 		// records use Set after their collision/currentness reads.
 		existing := true
-		raw, err := detectiveJSON(item.payload)
-		if err != nil {
+		if err := prepareDetectiveDocument(doc, scope.space, scope.project, item.collection, item.id, item.revision, item.payload, event.VisibleAt, time.Time{}); err != nil {
 			return nil, err
-		}
-		*doc = models4datatug.DetectiveDocument{Version: 1, SpaceID: scope.space, ProjectID: scope.project, Kind: item.collection, ID: item.id, Revision: item.revision, Payload: raw, UpdatedAt: event.VisibleAt}
-		if doc.Validate(scope.space, scope.project, item.collection, item.id) != nil {
-			return nil, ErrDetectiveInvalid
 		}
 		out = append(out, stagedIncidentWrite{r, existing})
 	}

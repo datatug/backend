@@ -570,6 +570,18 @@ func writeDetectiveDocument(ctx context.Context, tx dal.ReadwriteTransaction, r 
 }
 
 func writeDetectiveDocumentWithExpiry(ctx context.Context, tx dal.ReadwriteTransaction, r record.Record, doc *models4datatug.DetectiveDocument, space, project, collection, id string, revision int64, payload any, at, expiresAt time.Time) error {
+	if err := prepareDetectiveDocument(doc, space, project, collection, id, revision, payload, at, expiresAt); err != nil {
+		return err
+	}
+	if r.Exists() {
+		return tx.Set(ctx, r)
+	}
+	return tx.Insert(ctx, r)
+}
+
+// prepareDetectiveDocument owns encoding and structural validation before either
+// ordinary document writes or transaction-local Incident staging.
+func prepareDetectiveDocument(doc *models4datatug.DetectiveDocument, space, project, collection, id string, revision int64, payload any, at, expiresAt time.Time) error {
 	b, err := detectiveJSON(payload)
 	if err != nil {
 		return err
@@ -578,10 +590,7 @@ func writeDetectiveDocumentWithExpiry(ctx context.Context, tx dal.ReadwriteTrans
 	if doc.Validate(space, project, collection, id) != nil {
 		return ErrDetectiveInvalid
 	}
-	if r.Exists() {
-		return tx.Set(ctx, r)
-	}
-	return tx.Insert(ctx, r)
+	return nil
 }
 
 func detectorError(err error) error {
