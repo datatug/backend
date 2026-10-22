@@ -101,7 +101,7 @@ func TestQuickSearchGitHubFreshSourceAndRequestCache(t *testing.T) {
 	repoID := int64(91)
 	client := &http.Client{Transport: quickSearchRoundTrip(func(r *http.Request) (*http.Response, error) {
 		reads[r.URL.Path]++
-		body := `{"id":91,"name":"repo","owner":{"login":"owner"},"private":false,"visibility":"public","default_branch":"main"}`
+		body := `{"id":91,"name":"repo","owner":{"id":5,"login":"owner"},"private":false,"visibility":"public","default_branch":"main"}`
 		code := 200
 		if !strings.HasPrefix(r.URL.Path, "/repos/") {
 			content := `{"id":"project"}`

@@ -97,65 +97,12 @@ func TestBatchAdmissionDeniedBeforeClaimAndMalformedProviderBeforeSource(t *test
 	if _, err := s.Search(context.Background(), "owner", scope, Query{Q: "Customers"}); !errors.Is(err, ErrProvider) {
 		t.Fatal(err)
 	}
-	if _, err := s.Status(context.Background(), "owner", scope); !errors.Is(err, ErrProvider) {
-		t.Fatal(err)
+	// Status reads persisted state only: neither provider nor source admission.
+	if st, err := s.Status(context.Background(), "owner", scope); err != nil || st.DocumentCount != 2 {
+		t.Fatal(st, err)
 	}
 	if a.calls != before {
-		t.Fatal("source admission before complete envelope validation")
-	}
-}
-
-func TestBatchAdmissionFinalRevocationSuppressesAllMetadata(t *testing.T) {
-	for _, operation := range []string{"status", "search"} {
-		t.Run(operation, func(t *testing.T) {
-			s, _, _, base, scope := setup()
-			if _, err := s.Index(context.Background(), "owner", scope, snapshot("Customers"), true); err != nil {
-				t.Fatal(err)
-			}
-			a := &batchTestAuthority{testAuthority: base, batch: func(_ context.Context, docs []Document) []error {
-				base.mu.Lock()
-				base.denied = true
-				base.mu.Unlock()
-				return make([]error, len(docs))
-			}}
-			s.authority = a
-			if operation == "status" {
-				r, e := s.Status(context.Background(), "owner", scope)
-				if !errors.Is(e, ErrDenied) || r.DocumentCount != 0 {
-					t.Fatal(r, e)
-				}
-			} else {
-				r, e := s.Search(context.Background(), "owner", scope, Query{Q: "Customers"})
-				if !errors.Is(e, ErrDenied) || len(r.Items) != 0 {
-					t.Fatal(r, e)
-				}
-			}
-		})
-	}
-}
-
-func TestBatchCancellationReturnsNoStatusOrHits(t *testing.T) {
-	for _, op := range []string{"status", "search"} {
-		t.Run(op, func(t *testing.T) {
-			s, _, _, base, scope := setup()
-			if _, err := s.Index(context.Background(), "owner", scope, snapshot("Customers"), true); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			s.authority = &batchTestAuthority{testAuthority: base, batch: func(_ context.Context, docs []Document) []error { cancel(); return make([]error, len(docs)) }}
-			if op == "status" {
-				r, err := s.Status(ctx, "owner", scope)
-				if !errors.Is(err, context.Canceled) || r.DocumentCount != 0 {
-					t.Fatal(r, err)
-				}
-			} else {
-				r, err := s.Search(ctx, "owner", scope, Query{Q: "Customers"})
-				if !errors.Is(err, context.Canceled) || len(r.Items) != 0 {
-					t.Fatal(r, err)
-				}
-			}
-		})
+		t.Fatal("search/status admitted items")
 	}
 }
 
@@ -172,17 +119,20 @@ func TestBatchIndexCancellationBeforeClaim(t *testing.T) {
 	}
 }
 
-func TestBatchSearchDisableWhileReadsAreInFlight(t *testing.T) {
-	s, _, _, base, scope := setup()
+func TestSearchDisableWhileProviderSearchIsInFlight(t *testing.T) {
+	s, _, p, _, scope := setup()
 	if _, err := s.Index(context.Background(), "owner", scope, snapshot("Customers"), true); err != nil {
 		t.Fatal(err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
-	s.authority = &batchTestAuthority{testAuthority: base, batch: func(_ context.Context, docs []Document) []error {
-		close(entered)
-		<-release
-		return make([]error, len(docs))
-	}}
+	p.searchHook = func() {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+			<-release
+		}
+	}
 	done := make(chan error, 1)
 	go func() {
 		r, err := s.Search(context.Background(), "owner", scope, Query{Q: "Customers"})
@@ -193,6 +143,7 @@ func TestBatchSearchDisableWhileReadsAreInFlight(t *testing.T) {
 		done <- err
 	}()
 	<-entered
+	p.searchHook = nil
 	if _, err := s.Disable(context.Background(), "owner", scope); err != nil {
 		t.Fatal(err)
 	}
