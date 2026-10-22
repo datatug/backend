@@ -3,10 +3,12 @@ package api4datatug_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -128,6 +130,25 @@ func TestResolveActualRegisteredHTTPNativeJourney(t *testing.T) {
 		}
 		seq = view.Incident.LastSeq
 		runRef := incidents.CheckRunRef{StoreID: "firestore", ProjectID: ref.ProjectID, Environment: "demo", CheckID: greenResponse.Run.CheckID, CheckVersion: uint64(greenResponse.Run.Definition.Version), RunID: greenResponse.Run.ID}
+		var greenOpen, beforeResolve json.RawMessage
+		if os.Getenv("DATATUG_RESOLVE_HTTP_FIXTURE") != "" {
+			checkQuery := maps.Clone(query)
+			checkQuery.Set("checkId", runRef.CheckID)
+			checkQuery.Set("checkVersion", strconv.FormatUint(runRef.CheckVersion, 10))
+			checkQuery.Set("runId", runRef.RunID)
+			greenOpen, _ = call("GET", "/v0/datatug/shipping/check-run?"+checkQuery.Encode(), nil)
+			var opened facade4datatug.ShippingCheckRunOpenResponse
+			if json.Unmarshal(greenOpen, &opened) != nil || opened.Run.ID != runRef.RunID || opened.Run.CheckID != runRef.CheckID || opened.Run.Outcome != "pass" || len(opened.Results) == 0 || opened.SourcePin.Revision.SHA256 == "" {
+				t.Fatal("actual retained green Check absent")
+			}
+			incidentQuery := maps.Clone(query)
+			incidentQuery.Set("incidentRef", evidence.IncidentRef)
+			beforeResolve, _ = call("GET", "/v0/datatug/detective/incident?"+incidentQuery.Encode(), nil)
+			var before facade4datatug.HostedProjectIncident
+			if json.Unmarshal(beforeResolve, &before) != nil || before.Incident.LastSeq != seq || before.Incident.ResolutionCriterion == nil || before.Incident.Resolution != nil {
+				t.Fatal("actual pre-Resolve Incident absent")
+			}
+		}
 		request := facade4datatug.HostedIncidentAction{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID, Environment: "demo", OperationID: "http-human-resolve", Type: "resolve", IncidentRef: evidence.IncidentRef, ExpectedSeq: &seq, CriterionVersion: finalized.Incident.ResolutionCriterion.Version, Run: &runRef, Recovery: recovery, HumanNote: "Replayed the request after correcting the carrier route, then verified the accepted assignment."}
 		success, response := call("POST", "/v0/datatug/detective/incident_action", request)
 		if response.Header().Get("Cache-Control") != "no-store" {
@@ -148,15 +169,17 @@ func TestResolveActualRegisteredHTTPNativeJourney(t *testing.T) {
 				t.Fatal(err)
 			}
 			fixture, err := json.MarshalIndent(struct {
-				Request   json.RawMessage `json:"request"`
-				Success   json.RawMessage `json:"success"`
-				Retry     json.RawMessage `json:"retry"`
-				Baseline  json.RawMessage `json:"baseline"`
-				Red       json.RawMessage `json:"red"`
-				StillRed  json.RawMessage `json:"stillRed"`
-				Green     json.RawMessage `json:"green"`
-				Discovery json.RawMessage `json:"discovery"`
-			}{requestRaw, success, retry, baselineRaw, red, stillRed, green, discovered}, "", "  ")
+				Request       json.RawMessage `json:"request"`
+				Success       json.RawMessage `json:"success"`
+				Retry         json.RawMessage `json:"retry"`
+				Baseline      json.RawMessage `json:"baseline"`
+				Red           json.RawMessage `json:"red"`
+				StillRed      json.RawMessage `json:"stillRed"`
+				Green         json.RawMessage `json:"green"`
+				Discovery     json.RawMessage `json:"discovery"`
+				GreenOpen     json.RawMessage `json:"greenOpen"`
+				BeforeResolve json.RawMessage `json:"beforeResolve"`
+			}{requestRaw, success, retry, baselineRaw, red, stillRed, green, discovered, greenOpen, beforeResolve}, "", "  ")
 			if err != nil {
 				t.Fatal(err)
 			}
