@@ -45,7 +45,7 @@ func quickSearchHTTP(o QuickSearchRouteOptions, op string) http.HandlerFunc {
 			quickSearchError(w, qs.ErrInvalid)
 			return
 		}
-		if (op == "search" || op == "status") && !quickSearchLimits.allow(clientIP(r), scope.Storage+"\x00"+scope.SpaceID+"\x00"+scope.Project+"\x00"+scope.Branch) {
+		if (op == "search" || op == "status") && !quickSearchLimits.allow(clientIP(r), scope.Storage+"\x00"+scope.SpaceID+"\x00"+qs.CanonicalProjectKey(scope.Project)+"\x00"+scope.Branch) {
 			w.Header().Set("Retry-After", "1")
 			quickSearchError(w, qs.ErrRateLimited)
 			return
@@ -165,6 +165,15 @@ type quickSearchAuthority struct {
 	detective *facade4datatug.DetectiveService
 	github    GitHubProjectRouteOptions
 	public    *qs.PublicGitHubVerifier
+	// accessOverride replaces the shared-project membership read in tests.
+	accessOverride func(ctx context.Context, actor, space, project string, github bool) (manage, eligible bool, err error)
+}
+
+func (a quickSearchAuthority) quickSearchAccess(ctx context.Context, actor, space, project string, github bool) (bool, bool, error) {
+	if a.accessOverride != nil {
+		return a.accessOverride(ctx, actor, space, project, github)
+	}
+	return a.shared.ReadQuickSearchAccess(ctx, actor, space, project, github)
 }
 
 func (a quickSearchAuthority) Resolve(ctx context.Context, actor string, scope qs.Scope) (qs.Access, error) {
@@ -173,7 +182,7 @@ func (a quickSearchAuthority) Resolve(ctx context.Context, actor string, scope q
 		if scope.Branch != "" || scope.SpaceID == "" {
 			return access, qs.ErrInvalid
 		}
-		manage, eligible, e := a.shared.ReadQuickSearchAccess(ctx, actor, scope.SpaceID, scope.Project, false)
+		manage, eligible, e := a.quickSearchAccess(ctx, actor, scope.SpaceID, scope.Project, false)
 		access.CanManage, access.Eligible = manage, eligible
 		return access, e
 	}
@@ -231,7 +240,7 @@ func (a quickSearchAuthority) Resolve(ctx context.Context, actor string, scope q
 	access.Scope = scope
 	access.DefaultBranch = selected.DefaultBranch
 	access.RegisteredSpaceID, access.SharedProjectID = registered.SpaceID, registered.SharedProjectID
-	manage, eligible, e := a.shared.ReadQuickSearchAccess(ctx, actor, registered.SpaceID, registered.SharedProjectID, true)
+	manage, eligible, e := a.quickSearchAccess(ctx, actor, registered.SpaceID, registered.SharedProjectID, true)
 	access.CanManage = manage && selected.Permissions.Admin
 	access.Eligible = eligible
 	return access, e

@@ -205,7 +205,7 @@ func TestAnonymousNameIndexMakesNoAuthorityCallForUnindexedNames(t *testing.T) {
 		t.Fatal(e)
 	}
 	before := a.resolves
-	for _, tuple := range [][2]string{{"repo@owner@folder", "HEAD"}, {"REPO@OWNER@FOLDER", "main"}} {
+	for _, tuple := range [][2]string{{"repo@owner@folder", "HEAD"}, {"REPO@OWNER@folder", "main"}} {
 		anon := scope
 		anon.Project, anon.Branch = tuple[0], tuple[1]
 		if r, e := s.Search(ctx, "", anon, Query{Q: "Customers"}); e != nil || r.ItemCount != 1 {

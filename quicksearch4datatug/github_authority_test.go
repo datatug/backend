@@ -133,7 +133,7 @@ func TestPublicAuthorityGlobalBudgetAnswersUnavailable(t *testing.T) {
 		calls++
 		return response(200, repoBody), nil
 	})})
-	v.budget = rate.NewLimiter(rate.Every(1<<62), 3)
+	v.anonBudget = rate.NewLimiter(rate.Every(1<<62), 3)
 	for i := 0; i < 3; i++ {
 		if _, e := v.ResolveRepository(context.Background(), "owner", "repo", "datatug", "main"); e != nil {
 			t.Fatal(i, e)

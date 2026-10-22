@@ -7,11 +7,21 @@ import (
 	"strings"
 )
 
+// CanonicalProjectKey lowercases only the owner and repository of a "repo@owner@folder"
+// project key: GitHub names are case-insensitive, repository paths are not.
+func CanonicalProjectKey(project string) string {
+	parts := strings.SplitN(project, "@", 3)
+	if len(parts) != 3 {
+		return project
+	}
+	return strings.ToLower(parts[0]) + "@" + strings.ToLower(parts[1]) + "@" + parts[2]
+}
+
 // The anonymous name index maps a requested public GitHub tuple to its consented scope so an
-// anonymous request for an unindexed name makes no GitHub call. Entries are written at
-// publication and removed with the scope.
+// anonymous request for an unindexed name makes no GitHub call. Each alias records the scope
+// that owns it; an alias is only ever deleted by its owner.
 func nameKey(project, branch string) string {
-	h := sha256.Sum256([]byte("public-name-index\x00" + strings.ToLower(project) + "\x00" + branch))
+	h := sha256.Sum256([]byte("public-name-index\x00" + CanonicalProjectKey(project) + "\x00" + branch))
 	return hex.EncodeToString(h[:])
 }
 
@@ -28,8 +38,9 @@ func (s *Service) anonymousGate(ctx context.Context, actor string, scope Scope) 
 	return entry.Scope.Project != "", nil
 }
 
-// publishNames writes the name entries for a public scope and returns their keys.
-func (s *Service) publishNames(ctx context.Context, requested, resolved Scope, defaultBranch string) ([]string, error) {
+// nameKeysFor lists the aliases of a public scope: the requested and resolved branch, and
+// HEAD when the resolved branch is the repository's default branch.
+func nameKeysFor(requested, resolved Scope, defaultBranch string) []string {
 	branches := []string{requested.Branch, resolved.Branch}
 	if defaultBranch != "" && resolved.Branch == defaultBranch {
 		branches = append(branches, "HEAD")
@@ -38,28 +49,53 @@ func (s *Service) publishNames(ctx context.Context, requested, resolved Scope, d
 	seen := map[string]bool{}
 	for _, branch := range branches {
 		key := nameKey(requested.Project, branch)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		keys = append(keys, key)
-		if e := s.store.Update(ctx, key, func(st *State) error { st.Scope = resolved; st.Phase = "ready"; return nil }); e != nil {
-			return nil, ErrUnavailable
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
 		}
 	}
-	return keys, nil
+	return keys
 }
 
-// clearNames removes name entries; callers keep the list on the scope state until this succeeds.
+// syncNames runs after a successful, fenced publication: it points every current alias at the
+// scope and drops aliases the previous publication produced that the scope no longer owns.
+func (s *Service) syncNames(ctx context.Context, resolved Scope, current, previous []string) error {
+	have := map[string]bool{}
+	for _, key := range current {
+		have[key] = true
+		if e := s.store.Update(ctx, key, func(st *State) error { st.Scope = resolved; st.Phase = "ready"; return nil }); e != nil {
+			return ErrUnavailable
+		}
+	}
+	var stale []string
+	for _, key := range previous {
+		if !have[key] {
+			stale = append(stale, key)
+		}
+	}
+	return s.dropNames(ctx, resolved.Key(), stale)
+}
+
+// dropNames deletes only aliases that still point at the given scope.
+func (s *Service) dropNames(ctx context.Context, scopeKey string, keys []string) error {
+	for _, key := range keys {
+		if e := s.store.Update(ctx, key, func(entry *State) error {
+			if entry.Scope.Key() == scopeKey {
+				*entry = State{}
+			}
+			return nil
+		}); e != nil {
+			return ErrUnavailable
+		}
+	}
+	return nil
+}
+
+// clearNames removes a scope's aliases; callers keep the list on the scope state until this succeeds.
 func (s *Service) clearNames(ctx context.Context, scopeKey string) error {
 	st, e := s.store.Read(ctx, scopeKey)
 	if e != nil {
 		return ErrUnavailable
 	}
-	for _, key := range st.NameKeys {
-		if e = s.store.Update(ctx, key, func(entry *State) error { *entry = State{}; return nil }); e != nil {
-			return ErrUnavailable
-		}
-	}
-	return nil
+	return s.dropNames(ctx, scopeKey, st.NameKeys)
 }

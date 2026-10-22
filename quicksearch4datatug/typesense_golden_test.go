@@ -2,6 +2,7 @@ package quicksearch4datatug
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -111,6 +112,9 @@ func TestGoldenTypesenseMatching(t *testing.T) {
 		}},
 		{"tag filter single", Query{Q: "customer", Tags: []string{"VIP"}}, func(r []string) bool { return has(r, "dim_customer_address") && !has(r, "customer") }},
 		{"kind filter", Query{Q: "customer", Kinds: []string{"dashboard"}}, func(r []string) bool { return len(r) == 1 && r[0] == "Customers overview" }},
+		{"leading minus is not an exclusion", Query{Q: "-customer", Kinds: []string{"query"}}, func(r []string) bool { return len(r) > 0 && r[0] == "customer" && has(r, "customers") }},
+		{"double quotes are not a phrase", Query{Q: `"dim customer"`}, func(r []string) bool { return has(r, "dim_customer_address") && has(r, "dimcustomer") }},
+		{"quoted single token", Query{Q: `"customer"`, Kinds: []string{"query"}}, func(r []string) bool { return len(r) > 0 && r[0] == "customer" }},
 		{"no match", Query{Q: "zzzzqq"}, func(r []string) bool { return len(r) == 0 }},
 	}
 	for _, c := range cases {
@@ -121,6 +125,20 @@ func TestGoldenTypesenseMatching(t *testing.T) {
 			t.Errorf("%s: q=%q tags=%v kinds=%v -> %v", c.name, c.query.Q, c.query.Tags, c.query.Kinds, got)
 		}
 		t.Logf("GOLDEN | %-44s | q=%-20q | %-4s | %v", c.name, c.query.Q, status, got)
+	}
+}
+
+func TestGoldenTypesenseRejectsMatchEverything(t *testing.T) {
+	s, scope := goldenService(t)
+	scope.Project = "golden-operators"
+	if _, e := s.Index(context.Background(), "owner", scope, goldenSnapshot(), true); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _, _ = s.Disable(context.Background(), "owner", scope) })
+	for _, q := range []string{"*", "-", `""`} {
+		if _, e := s.Search(context.Background(), "owner", scope, Query{Q: q}); !errors.Is(e, ErrInvalid) {
+			t.Fatal(q, e)
+		}
 	}
 }
 

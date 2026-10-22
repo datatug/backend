@@ -9,7 +9,8 @@ import (
 
 func (s *Service) Search(ctx context.Context, actor string, scope Scope, q Query) (Results, error) {
 	empty := Results{Items: []Document{}, Tags: []string{}}
-	if !validText(q.Q, 256, true) || len(q.Kinds) > 10 || len(q.Tags) > 32 {
+	text := neutralizeQuery(Fold(q.Q))
+	if text == "" || text == "*" || !validText(q.Q, 256, true) || len(q.Kinds) > 10 || len(q.Tags) > 32 {
 		return empty, ErrInvalid
 	}
 	for _, k := range q.Kinds {
@@ -57,7 +58,7 @@ func (s *Service) Search(ctx context.Context, actor string, scope Scope, q Query
 	}
 	// C and D, retried once when a concurrent publish replaced the generation.
 	for attempt := 0; ; attempt++ {
-		result, e := s.searchProvider(ctx, key, st, q)
+		result, e := s.searchProvider(ctx, key, st, q, text)
 		if e != nil {
 			return empty, e
 		}
@@ -85,9 +86,9 @@ type scoredDocument struct {
 }
 
 // searchProvider runs C: the provider search, hit validation, derived tags, kind filter and ranking.
-func (s *Service) searchProvider(ctx context.Context, key string, st State, q Query) (Results, error) {
+func (s *Service) searchProvider(ctx context.Context, key string, st State, q Query, text string) (Results, error) {
 	empty := Results{Items: []Document{}, Tags: []string{}}
-	request := ProviderSearchRequest{Partition: key, Query: Fold(q.Q), Generation: st.ActiveGeneration, TagKeys: []string{}}
+	request := ProviderSearchRequest{Partition: key, Query: text, Generation: st.ActiveGeneration, TagKeys: []string{}}
 	seenKeys := map[string]bool{}
 	for _, tag := range q.Tags {
 		if k := TagKey(tag); !seenKeys[k] {
@@ -287,4 +288,17 @@ func relevance(d Document, q string) int {
 		return 3
 	}
 	return 4
+}
+
+// neutralizeQuery removes the engine's query operators from user text: double quotes (phrase
+// search) are dropped and leading '-' (term exclusion) is stripped from every token. A query
+// that is only operators, or a bare '*' (match everything), is invalid.
+func neutralizeQuery(q string) string {
+	tokens := []string{}
+	for _, token := range strings.Fields(strings.ReplaceAll(q, `"`, " ")) {
+		if token = strings.TrimLeft(token, "-"); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	return strings.Join(tokens, " ")
 }

@@ -3,6 +3,7 @@ package api4datatug
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -49,16 +50,68 @@ func (l *quickSearchLimiter) allow(ip, scope string) bool {
 	return l.take(l.ips, ip, l.ipRate) && l.take(l.scopes, scope, l.scope)
 }
 
-// clientIP prefers the last X-Forwarded-For hop (appended by the trusted front end) over the peer address.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
-			return ip
+// cloudflareRanges are Cloudflare's published edge ranges, copied on 2026-10-22 from
+// https://www.cloudflare.com/ips-v4 and https://www.cloudflare.com/ips-v6.
+// Refresh them when Cloudflare announces changes; a stale list only makes the limiter
+// treat a new edge address as one (shared) client.
+var cloudflareRanges = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range []string{
+		"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+		"108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+		"162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+		"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+		"2a06:98c0::/29", "2c0f:f248::/32",
+	} {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return out
+}()
+
+func isCloudflare(ip netip.Addr) bool {
+	for _, p := range cloudflareRanges {
+		if p.Contains(ip) {
+			return true
 		}
 	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
+	return false
+}
+
+// limiterAddress aggregates IPv6 clients to their /64 so one host cannot rotate addresses.
+func limiterAddress(ip netip.Addr) string {
+	ip = ip.Unmap()
+	if ip.Is6() {
+		prefix, _ := ip.Prefix(64)
+		return prefix.String()
 	}
-	return r.RemoteAddr
+	return ip.String()
+}
+
+// clientIP takes the last X-Forwarded-For entry (appended by Google's front end, never a
+// client-supplied one). Behind Cloudflare that entry is a Cloudflare edge address, so when it
+// lies in Cloudflare's ranges the CF-Connecting-IP header names the client; from any other
+// last hop that header is attacker-controlled and ignored.
+func clientIP(r *http.Request) string {
+	var last netip.Addr
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		last, _ = netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1]))
+	}
+	if !last.IsValid() {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
+		peer, err := netip.ParseAddr(host)
+		if err != nil {
+			return r.RemoteAddr
+		}
+		last = peer
+	}
+	if isCloudflare(last.Unmap()) {
+		if client, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); err == nil {
+			return limiterAddress(client)
+		}
+	}
+	return limiterAddress(last)
 }

@@ -35,6 +35,9 @@ func (s *Service) cleanupScope(ctx context.Context, actor string, input Scope) (
 	return scope, nil
 }
 func (s *Service) claim(ctx context.Context, scope Scope, epoch uint64, fn func(*State) error) error {
+	if scope.Storage != "github.com" {
+		return s.store.Update(ctx, scope.Key(), fn)
+	}
 	tx, ok := s.store.(TransactionalStore)
 	if !ok {
 		return ErrUnavailable
@@ -67,6 +70,9 @@ func (s *Service) claim(ctx context.Context, scope Scope, epoch uint64, fn func(
 	})
 }
 func (s *Service) checkCatalogue(ctx context.Context, scope Scope, epoch uint64) error {
+	if scope.Storage != "github.com" {
+		return nil
+	}
 	gate, e := s.catalogue(ctx, scope)
 	if e != nil {
 		return ErrUnavailable

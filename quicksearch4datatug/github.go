@@ -22,12 +22,27 @@ type PublicGitHubVerifier struct {
 	mu       sync.Mutex
 	cache    map[string]cachedResponse
 	inflight map[string]*inflightCall
-	// budget caps authority round trips per instance; spent means unavailable.
-	budget *rate.Limiter
+	// Budgets cap quota-consuming authority round trips per instance; spent means unavailable.
+	// Anonymous and authenticated callers draw on separate budgets so anonymous load cannot
+	// deny registered users.
+	anonBudget, authBudget *rate.Limiter
 }
 
 // GitHubBudgetPerHour keeps headroom in the server-owned OAuth app quota (5,000/hour).
 const GitHubBudgetPerHour = 2000
+
+func newGitHubBudget() *rate.Limiter {
+	return rate.NewLimiter(rate.Every(time.Hour/GitHubBudgetPerHour), GitHubBudgetPerHour)
+}
+
+// canonicalEndpoint folds the case of repository endpoints (GitHub owner/repo names are
+// case-insensitive) so case variants share one cache entry, one flight and one budget view.
+func canonicalEndpoint(endpoint string) string {
+	if strings.HasPrefix(endpoint, "/repos/") {
+		return strings.ToLower(endpoint)
+	}
+	return endpoint
+}
 
 // cachedResponse backs conditional requests: a 304 is still a fresh authority check.
 type cachedResponse struct {
@@ -60,14 +75,16 @@ func NewPublicGitHubVerifier(client *http.Client) *PublicGitHubVerifier {
 	}
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &PublicGitHubVerifier{client: &c, cache: map[string]cachedResponse{}, inflight: map[string]*inflightCall{}, budget: rate.NewLimiter(rate.Every(time.Hour/GitHubBudgetPerHour), GitHubBudgetPerHour)}
+	return &PublicGitHubVerifier{client: &c, cache: map[string]cachedResponse{}, inflight: map[string]*inflightCall{}, anonBudget: newGitHubBudget(), authBudget: newGitHubBudget()}
 }
 
 // fetch performs one GitHub GET. Concurrent identical calls in this process share one
 // in-flight request and nothing is reused after it completes, except through a
 // conditional request whose 304 reply proves the cached body is still current.
 func (v *PublicGitHubVerifier) fetch(ctx context.Context, endpoint string) ([]byte, int, error) {
-	flight := actorFrom(ctx) + "\x00" + endpoint
+	actor := actorFrom(ctx)
+	canonical := canonicalEndpoint(endpoint)
+	flight := actor + "\x00" + canonical
 	v.mu.Lock()
 	if call, ok := v.inflight[flight]; ok {
 		v.mu.Unlock()
@@ -80,12 +97,22 @@ func (v *PublicGitHubVerifier) fetch(ctx context.Context, endpoint string) ([]by
 	}
 	call := &inflightCall{done: make(chan struct{})}
 	v.inflight[flight] = call
-	cached := v.cache[endpoint]
+	cached := v.cache[canonical]
 	v.mu.Unlock()
-	if v.budget != nil && strings.HasPrefix(endpoint, "/repos/") && !v.budget.Allow() {
+	budget := v.anonBudget
+	if actor != "" {
+		budget = v.authBudget
+	}
+	charged := budget != nil && strings.HasPrefix(endpoint, "/repos/")
+	if charged && budget.TokensAt(time.Now()) < 1 {
 		call.err = ErrUnavailable
 	} else {
-		call.body, call.status, call.err = v.roundTrip(context.WithoutCancel(ctx), endpoint, cached)
+		var revalidated bool
+		call.body, call.status, revalidated, call.err = v.roundTrip(context.WithoutCancel(ctx), endpoint, canonical, cached)
+		// A 304 does not consume GitHub quota, so it does not consume the budget either.
+		if charged && !revalidated {
+			budget.Allow()
+		}
 	}
 	v.mu.Lock()
 	delete(v.inflight, flight)
@@ -93,10 +120,10 @@ func (v *PublicGitHubVerifier) fetch(ctx context.Context, endpoint string) ([]by
 	close(call.done)
 	return call.body, call.status, call.err
 }
-func (v *PublicGitHubVerifier) roundTrip(ctx context.Context, endpoint string, cached cachedResponse) ([]byte, int, error) {
+func (v *PublicGitHubVerifier) roundTrip(ctx context.Context, endpoint, canonical string, cached cachedResponse) ([]byte, int, bool, error) {
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com"+endpoint, nil)
 	if e != nil {
-		return nil, 0, ErrDenied
+		return nil, 0, false, ErrDenied
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -105,15 +132,15 @@ func (v *PublicGitHubVerifier) roundTrip(ctx context.Context, endpoint string, c
 	}
 	resp, e := v.client.Do(req)
 	if e != nil {
-		return nil, 0, ErrUnavailable
+		return nil, 0, false, ErrUnavailable
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotModified && cached.etag != "" {
-		return cached.body, 200, nil
+		return cached.body, 200, true, nil
 	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
 	if e != nil {
-		return nil, 0, ErrUnavailable
+		return nil, 0, false, ErrUnavailable
 	}
 	if resp.StatusCode == 200 && len(b) <= 1<<20 && strings.HasPrefix(endpoint, "/repos/") {
 		if etag := resp.Header.Get("ETag"); etag != "" {
@@ -121,11 +148,11 @@ func (v *PublicGitHubVerifier) roundTrip(ctx context.Context, endpoint string, c
 			if len(v.cache) >= maxConditionalEntries {
 				v.cache = map[string]cachedResponse{}
 			}
-			v.cache[endpoint] = cachedResponse{etag: etag, body: b}
+			v.cache[canonical] = cachedResponse{etag: etag, body: b}
 			v.mu.Unlock()
 		}
 	}
-	return b, resp.StatusCode, nil
+	return b, resp.StatusCode, false, nil
 }
 func (v *PublicGitHubVerifier) get(ctx context.Context, endpoint string, target any) error {
 	b, status, e := v.fetch(ctx, endpoint)

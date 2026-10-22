@@ -257,9 +257,9 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 			e = ErrDenied
 		}
 	}
-	var names []string
-	if e == nil && a.Audience == "public" {
-		names, e = s.publishNames(ctx, scope, a.Scope, a.DefaultBranch)
+	var names, previousNames []string
+	if a.Audience == "public" {
+		names = nameKeysFor(scope, a.Scope, a.DefaultBranch)
 	}
 	// Publication is fenced by both consent generation and the durable writer identity.
 	stale := false
@@ -307,7 +307,7 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 		st.RegisteredSpaceID = a.RegisteredSpaceID
 		st.SharedProjectID = a.SharedProjectID
 		st.OwnerID = a.OwnerID
-		st.NameKeys = names
+		previousNames, st.NameKeys = st.NameKeys, names
 		st.Coverage = append([]Coverage(nil), snapshot.SourceCoverage...)
 		st.Phase = "ready"
 		return nil
@@ -328,8 +328,14 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 		}
 		return Status{}, publishErr
 	}
+	// Aliases are recorded on the published state above and written only now, after the fenced
+	// publication; cleanup always finds them through State.NameKeys.
+	nameErr := s.syncNames(context.WithoutCancel(ctx), a.Scope, names, previousNames)
 	// Remove obsolete resources without ever touching a future generation.
 	s.cleanupOld(context.WithoutCancel(ctx), key, op, obsolete)
+	if nameErr != nil {
+		return Status{}, nameErr
+	}
 	return s.Status(ctx, actor, scope)
 }
 
