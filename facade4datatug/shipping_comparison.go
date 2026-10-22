@@ -120,8 +120,7 @@ func verifyShippingComparisonRows(ctx context.Context, conn *sql.Conn, q datatug
 	if err != nil {
 		return err
 	}
-	schema, err := shippingFixture.ReadFile(shippingFixturePath + "schema.sql")
-	if err != nil || shippingHash(schema) != shippingSchemaHash || shippingValidateSchema(ctx, conn, schema) != nil {
+	if validateShippingSchemaResource(ctx, conn, shippingFixture, ErrDetectiveUnavailable) != nil {
 		return ErrDetectiveUnavailable
 	}
 	p := c.Declaration.Projection

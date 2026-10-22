@@ -54,9 +54,9 @@ func loadShippingFixture(source fs.FS) ([]byte, []byte, shippingManifest, error)
 	if err != nil || shippingHash(base) != models4datatug.ShippingBaseSHA256 {
 		return nil, nil, manifest, ErrDetectiveUnavailable
 	}
-	schema, err := fs.ReadFile(source, shippingFixturePath+"schema.sql")
-	if err != nil || shippingHash(schema) != shippingSchemaHash {
-		return nil, nil, manifest, ErrDetectiveUnavailable
+	schema, err := readShippingSchemaResource(source, ErrDetectiveUnavailable)
+	if err != nil {
+		return nil, nil, manifest, err
 	}
 	manifestBytes, err := fs.ReadFile(source, shippingFixturePath+"manifest.json")
 	if err != nil || shippingHash(manifestBytes) != shippingManifestHash || json.Unmarshal(manifestBytes, &manifest) != nil || len(manifest.Logs) != 3 {
@@ -70,6 +70,25 @@ func loadShippingFixture(source fs.FS) ([]byte, []byte, shippingManifest, error)
 	}
 
 	return base, schema, manifest, nil
+}
+
+// readShippingSchemaResource reads the fixed server-owned schema and verifies
+// its compiled digest; callers retain their established resource error identity.
+func readShippingSchemaResource(source fs.FS, resourceError error) ([]byte, error) {
+	schema, err := fs.ReadFile(source, shippingFixturePath+"schema.sql")
+	if err != nil || shippingHash(schema) != shippingSchemaHash {
+		return nil, resourceError
+	}
+	return schema, nil
+}
+
+// SQL/scan failures propagate unchanged for each caller's existing policy.
+func validateShippingSchemaResource(ctx context.Context, db shippingSchemaReader, source fs.FS, resourceError error) error {
+	schema, err := readShippingSchemaResource(source, resourceError)
+	if err != nil {
+		return err
+	}
+	return shippingValidateSchema(ctx, db, schema)
 }
 
 func shippingHash(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
