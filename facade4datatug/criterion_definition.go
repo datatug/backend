@@ -10,6 +10,9 @@ import (
 )
 
 func criterionDefinition(ctx context.Context, root string, catalog detective.Catalog, queries map[string]models4datatug.DetectiveAcceptedQuery) (sessioncontext.DetectiveCheckDefinitionPin, string, error) {
+	if err := rejectCheckComparisonQueries(queries); err != nil {
+		return sessioncontext.DetectiveCheckDefinitionPin{}, "", err
+	}
 	definition := sessioncontext.DetectiveCheckDefinitionPin{SchemaVersion: 1, Check: catalog.Checks[root]}
 	used := map[string]bool{}
 	for id, check := range catalog.Checks {
@@ -71,7 +74,7 @@ func (s *DetectiveService) admitCriterionDefinition(ctx context.Context, tx dal.
 			if err = tx.Get(ctx, r); err != nil {
 				return zero, "", err
 			}
-			if q.Validate() != nil || q.SpaceID != scope.space || q.ProjectID != scope.project || q.Revision != models4datatug.SharedProjectQueryRevision(q.Query) {
+			if q.Query.Comparison != nil || q.Validate() != nil || q.SpaceID != scope.space || q.ProjectID != scope.project || q.Revision != models4datatug.SharedProjectQueryRevision(q.Query) {
 				return zero, "", ErrDetectiveUnavailable
 			}
 			raw, err := json.Marshal(q.Query)

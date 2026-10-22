@@ -52,7 +52,7 @@ func criterionRequestDigest(r HostedIncidentAction) (string, error) {
 	return shippingHash(append([]byte("datatug."+r.Type+"/v1\x00"), raw...)), nil
 }
 func criterionActionShape(r HostedIncidentAction) bool {
-	if r.ExpectedSeq == nil || *r.ExpectedSeq == 0 || r.IncidentRef == "" || r.IfMatch != 0 || r.Message != nil || r.CaseID != "" || r.Case != nil || r.Context != nil || r.Title != "" || r.Description != "" {
+	if r.Run != nil || r.Recovery != nil || r.HumanNote != "" || r.ExpectedSeq == nil || *r.ExpectedSeq == 0 || r.IncidentRef == "" || r.IfMatch != 0 || r.Message != nil || r.CaseID != "" || r.Case != nil || r.Context != nil || r.Title != "" || r.Description != "" {
 		return false
 	}
 	switch r.Type {
@@ -97,6 +97,9 @@ func criterionMembers(raw []byte, required []string, optional ...string) (map[st
 // DecodeIncidentCriterionAction is the strict disjoint HTTP boundary. The
 // caller's common JSON walker rejects duplicate members before this function.
 func DecodeIncidentCriterionAction(raw []byte, out *HostedIncidentAction) (bool, error) {
+	if handled, err := decodeIncidentResolve(raw, out); handled {
+		return handled, err
+	}
 	var probe struct {
 		Type string `json:"type"`
 	}

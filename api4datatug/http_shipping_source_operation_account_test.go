@@ -101,3 +101,12 @@ func TestShippingSourceOperationSameWrapperAccountReaderAndMountedRebind(t *test
 		t.Fatal("replacement attempted a foreign/nested account read")
 	}
 }
+
+// Models two independently owned clients over one persisted target without
+// starting an emulator. Actual Firestore two-client acceptance stays separately
+// gated by the existing integration test.
+func TestShippingNativeContextCoherentSecondClientComposition(t *testing.T) {
+	first := sneatcoretesting.NewMemoryDB()
+	second := &sourceOperationAccountDB{DB: first}
+	testShippingNativeContextActualHTTPAuthoringAndRestart(t, first, second)
+}

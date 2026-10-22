@@ -64,10 +64,8 @@ func (shippingNativeFixtureAuthority) ReadProjectEnvironments(context.Context, d
 
 // This fixture explicitly seeds an existing private Demo and account/contact;
 // it is host composition proof, not a recording installer or entitlement grant.
-func shippingNativeFixture(t *testing.T, databases ...dal.DB) (dal.DB, context.Context, *facade4datatug.SharedProjectService, *facade4datatug.DetectiveService, models4datatug.SharedProjectRef, func(context.Context, string) error) {
+func shippingNativeOwners(t *testing.T, db dal.DB) (*facade4datatug.SharedProjectService, *facade4datatug.DetectiveService, func(context.Context, string) error) {
 	t.Helper()
-	db, ctx := projectContactFixture(t, databases...)
-	seedProjectOwnerContact(t, db, dbmodels.StatusActive, projectActorTestID)
 	authority := shippingNativeFixtureAuthority{at: time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)}
 	links := &facade4datatug.PaidProjectOwnerLinksOptions{Roles: facade4datatug.ProjectRoleCatalog{Version: "native-test-1", Roles: []string{"viewer", "contributor", "owner"}, OwnerRole: "owner"}, Owner: host4datatug.ProjectContacts(), Contacts: host4datatug.ProjectContacts()}
 	project, err := facade4datatug.NewDetectiveSharedProjectService(db, authority, func() time.Time { return authority.at }, links)
@@ -86,18 +84,10 @@ func shippingNativeFixture(t *testing.T, databases ...dal.DB) (dal.DB, context.C
 	if err = detective.ConfigureDemo(authority, authority); err != nil {
 		t.Fatal(err)
 	}
-	ref, err := detective.CreateOrResumeDemo(ctx, projectActorTestID, facade4datatug.DetectiveDemoProjectRequest{OperationID: "native-fixture"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err = detective.ConfigureBuiltinDemoAndPaidEnvironments(shippingNativeFixtureAuthority{}); err != nil {
 		t.Fatal(err)
 	}
 	if err = detective.ConfigureShippingSQL(); err != nil {
-		t.Fatal(err)
-	}
-	_, err = detective.ShippingAction(ctx, projectActorTestID, models4datatug.ShippingAction{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, SourceID: models4datatug.ShippingSourceID, OperationID: "initialize", Action: "initialize"})
-	if err != nil {
 		t.Fatal(err)
 	}
 	checker, err := host4datatug.NewActiveAccountChecker(db, func(context.Context, string) (*sneatauth.AuthUserInfo, error) {
@@ -106,12 +96,32 @@ func shippingNativeFixture(t *testing.T, databases ...dal.DB) (dal.DB, context.C
 	if err != nil {
 		t.Fatal(err)
 	}
+	return project, detective, checker
+}
+func shippingNativeFixture(t *testing.T, databases ...dal.DB) (dal.DB, context.Context, *facade4datatug.SharedProjectService, *facade4datatug.DetectiveService, models4datatug.SharedProjectRef, func(context.Context, string) error) {
+	t.Helper()
+	db, ctx := projectContactFixture(t, databases...)
+	seedProjectOwnerContact(t, db, dbmodels.StatusActive, projectActorTestID)
+	project, detective, checker := shippingNativeOwners(t, db)
+	ref, err := detective.CreateOrResumeDemo(ctx, projectActorTestID, facade4datatug.DetectiveDemoProjectRequest{OperationID: "native-fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = detective.ShippingAction(ctx, projectActorTestID, models4datatug.ShippingAction{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, SourceID: models4datatug.ShippingSourceID, OperationID: "initialize", Action: "initialize"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	return db, ctx, project, detective, ref, checker
 }
 func TestShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T) {
 	testShippingNativeContextActualHTTPAuthoringAndRestart(t)
 }
 func testShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T, databases ...dal.DB) {
+	testShippingNativeContextSelection(t, nil, databases...)
+}
+func testShippingNativeContextSelection(t *testing.T, selectedEvidence func(context.Context, *facade4datatug.DetectiveService, models4datatug.SharedProjectRef, *models4datatug.ShippingEvidenceRequest, map[string]http.HandlerFunc), databases ...dal.DB) {
 	db, ctx, project, detective, ref, checker := shippingNativeFixture(t, databases...)
 	previous := apicore.GetAuthTokenFromHttpRequest
 	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = previous })
@@ -290,6 +300,10 @@ func testShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T, databa
 		t.Fatal(err)
 	}
 	evidence := &models4datatug.ShippingEvidenceRequest{Retention: "project-pinned", IncidentRef: incident.Incident.Ref.String(), Context: models4datatug.ShippingEvidenceContext{SessionID: snap.Session.ID, ExpectedSessionVersion: snap.Session.Version, ExpectedContextSetID: snap.ContextSet.ID, Scope: scope, Bindings: []models4datatug.ShippingEvidenceBinding{{InputName: "order_id", EntryID: "order", RevisionID: "order-r1"}}}}
+	if selectedEvidence != nil {
+		selectedEvidence(ctx, detective, ref, evidence, handlers)
+		return
+	}
 	testNativeSemanticActualHTTP(t, ctx, detective, ref, evidence, handlers)
 	action := facade4datatug.HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "baseline", Evidence: evidence, ActionRequest: detectivecore.ActionRequest{Type: "run-check", Project: ref.ProjectID, CheckID: check.ID, Environment: "demo", Inputs: map[string]detectivecore.InputValue{"order_id": {Scalar: &value}}}}
 	// Detective actions intentionally have no query selectors.
@@ -332,7 +346,18 @@ func testShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T, databa
 	}
 	// A reconstructed helper/second client reads the same actual native parent.
 	if len(databases) > 1 {
-		mount = shippingNativeMount{databases[1]}
+		// Each client owns a coherent project/Detective/account-checker/mount
+		// composition. Equal Firestore IDs alone do not authorize reader reuse.
+		db = databases[1]
+		project, detective, checker = shippingNativeOwners(t, db)
+		reopenedStore, e := facade4datatug.NewHostedIncidentStore(project, "native-incidents")
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = detective.ConfigureIncidents(reopenedStore, "native-incidents"); e != nil {
+			t.Fatal(e)
+		}
+		mount = shippingNativeMount{db}
 	}
 	options = build()
 	register(options)

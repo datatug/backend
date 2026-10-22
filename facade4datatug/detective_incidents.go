@@ -19,6 +19,9 @@ import (
 )
 
 type HostedIncidentAction struct {
+	Run              *incidents.CheckRunRef                  `json:"run,omitempty"`
+	Recovery         *incidents.SourceOperationRef           `json:"recovery,omitempty"`
+	HumanNote        string                                  `json:"humanNote,omitempty"`
 	Criterion        *HostedCriterionDraft                   `json:"criterion,omitempty"`
 	CriterionVersion uint64                                  `json:"criterionVersion,omitempty"`
 	Evidence         *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
@@ -242,6 +245,9 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 	}
 	if request.Storage != models4datatug.FirestoreStoreID || detectiveScope(actor, request.SpaceID, request.Project) != nil || !detectiveID(request.OperationID) || request.Environment == "" || request.IfMatch < 0 || !incidentActionShape(request) {
 		return result, ErrDetectiveInvalid
+	}
+	if request.Type == "resolve" {
+		return s.resolveIncident(ctx, actor, request)
 	}
 	if request.Type == "criterion-draft" || request.Type == "criterion-finalize" {
 		return s.criterionAction(ctx, actor, request)
@@ -485,6 +491,12 @@ func (s *DetectiveService) acceptIncidentCreate(ctx context.Context, actor strin
 
 func incidentActionShape(r HostedIncidentAction) bool {
 	if len(r.Description) > 4000 || len(r.Title) > 200 || strings.TrimSpace(r.Environment) != r.Environment {
+		return false
+	}
+	if r.Type == "resolve" {
+		return resolveActionShape(r)
+	}
+	if r.Run != nil || r.Recovery != nil || r.HumanNote != "" {
 		return false
 	}
 	if r.Type == "criterion-draft" || r.Type == "criterion-finalize" {

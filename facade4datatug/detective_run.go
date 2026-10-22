@@ -170,6 +170,11 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 				return err
 			}
 		}
+		if acceptRecord.Exists() && request.Type == "run-check" {
+			if err := rejectCheckComparisonQueries(acceptance.AcceptedQueries); err != nil {
+				return err
+			}
+		}
 		if receiptRecord.Exists() {
 			if !receipt.MatchesReplay(request.SpaceID, request.Project, actor, request.OperationID, request.Type, digest) || !acceptRecord.Exists() || acceptance.Version != 1 || acceptance.SpaceID != request.SpaceID || acceptance.ProjectID != request.Project || acceptance.ActorID != actor || acceptance.OperationID != request.OperationID || acceptance.RequestDigest != digest || acceptance.RunID != runID || !acceptance.Completed {
 				return ErrDetectiveConflict
@@ -301,6 +306,11 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 				}
 				query.SourcePin = pin
 				acceptedQueries[id] = query
+			}
+		}
+		if request.Type == "run-check" {
+			if err := rejectCheckComparisonQueries(acceptedQueries); err != nil {
+				return err
 			}
 		}
 		if request.Type == "run-check" {
@@ -660,6 +670,11 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		}
 		if acceptance.Version != 1 || acceptance.ActorID != actor || acceptance.RequestDigest != digest || acceptance.Generation != generation || acceptance.Completed || (request.sessionNative == nil || acceptance.ProducedRun == "") && !s.now().UTC().Before(acceptance.LeaseUntil) {
 			return ErrDetectiveConflict
+		}
+		if request.Type == "run-check" {
+			if err := rejectCheckComparisonQueries(acceptance.AcceptedQueries); err != nil {
+				return err
+			}
 		}
 		sessionFenced := false
 		if request.sessionNative != nil {
