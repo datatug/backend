@@ -353,3 +353,19 @@ func TestSharedCardAdmissionFailuresOnSaveAndList(t *testing.T) {
 	assetAssert.Nil(t, list)
 	s.project.db = base
 }
+
+// A transient failure (the sources cannot be resolved right now) is not "the
+// actor cannot admit this card": the list fails instead of silently shrinking.
+func TestSharedCardListPropagatesUnavailable(t *testing.T) {
+	s, r, space := cardFixture(t)
+	ctx := context.Background()
+	s.paidEnvironments = paidEnvironmentFixture{bindings: []HostedProjectEnvironmentBinding{{SpaceID: space, ProjectID: r.ProjectID, Name: "demo", Sources: immutableDemoAssetSources()}}}
+	_, err := s.SaveProjectCard(ctx, "actor", space, r)
+	assetAssert.NoError(t, err)
+	s.paidEnvironments = mockHostedProjectEnvironmentProvider{fn: func(context.Context, dal.ReadTransaction, string, string) ([]HostedProjectEnvironmentBinding, error) {
+		return nil, ErrDetectiveUnavailable
+	}}
+	list, err := s.ListProjectCards(ctx, "actor", space, r.ProjectID, "demo")
+	assetAssert.ErrorIs(t, err, ErrDetectiveUnavailable)
+	assetAssert.Nil(t, list)
+}

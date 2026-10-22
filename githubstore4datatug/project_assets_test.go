@@ -681,3 +681,47 @@ func TestSnapshotCardsBoundsAndEmpty(t *testing.T) {
 		t.Fatalf("too many: %v", err)
 	}
 }
+
+// A card file that cannot be read is a read failure, not a bad card: the list
+// and the single read fail instead of serving a partial result.
+func TestSnapshotCardsPropagateReadFailures(t *testing.T) {
+	fake, _ := openAssetSnapshot(t)
+	addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
+	addSnapshotFile(t, fake, "cards/lost/card.json", cardJSON("Lost"))
+	for oid, content := range fake.files {
+		if strings.Contains(string(content), `"Lost"`) {
+			delete(fake.files, oid) // the blob can no longer be fetched
+		}
+	}
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := snapshot.Cards(context.Background())
+	if err == nil || cards != nil {
+		t.Fatalf("partial list served: %+v %v", cards, err)
+	}
+	if _, err = snapshot.Card(context.Background(), "lost"); err == nil {
+		t.Fatal("single read of an unreadable card succeeded")
+	}
+	if _, err = snapshot.Card(context.Background(), "good"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSnapshotCardsSkipOversizedCards(t *testing.T) {
+	fake, _ := openAssetSnapshot(t)
+	addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
+	addSnapshotFile(t, fake, "cards/big/card.json", cardJSON(strings.Repeat("x", 90)))
+	previous := maxProjectAssetBytes
+	maxProjectAssetBytes = len(cardJSON("Good")) + 10
+	t.Cleanup(func() { maxProjectAssetBytes = previous })
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := snapshot.Cards(context.Background())
+	if err != nil || len(cards) != 1 || cards[0].ID != "good" {
+		t.Fatalf("cards=%+v err=%v", cards, err)
+	}
+}

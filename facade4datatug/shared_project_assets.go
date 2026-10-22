@@ -154,7 +154,7 @@ func (s *DetectiveService) ListProjectCards(ctx context.Context, actor, space, p
 					// Cell matching reads this list on every grid: a card the actor
 					// cannot admit (a query or source no longer visible, a definition
 					// that no longer validates) is left out instead of hiding all cards.
-					if errors.Is(err, ErrDetectiveInvalid) || errors.Is(err, ErrDetectiveUnauthorized) || errors.Is(err, ErrDetectiveUnavailable) {
+					if errors.Is(err, ErrDetectiveInvalid) || errors.Is(err, ErrDetectiveUnauthorized) {
 						continue
 					}
 					return err

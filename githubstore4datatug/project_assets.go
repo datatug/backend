@@ -155,9 +155,12 @@ func (s *ProjectSnapshot) Cards(ctx context.Context) ([]datatug.CardBrief, error
 	var total int
 	for _, id := range ids {
 		card, err := s.readCard(ctx, id)
-		if err != nil {
+		if errors.Is(err, errInvalidCardContent) {
 			log.Printf("githubstore: skipping invalid card %q: %v", id, err)
 			continue
+		}
+		if err != nil {
+			return nil, err // a read failure is not a bad card: never serve a partial list
 		}
 		brief := card.Brief()
 		encoded, _ := json.Marshal(brief)
@@ -176,11 +179,19 @@ func (s *ProjectSnapshot) Card(ctx context.Context, id string) (*datatug.Card, e
 		return nil, ErrInvalidProjectSnapshot
 	}
 	card, err := s.readCard(ctx, id)
-	if errors.Is(err, errNoProjectAsset) {
+	switch {
+	case errors.Is(err, errNoProjectAsset):
 		return nil, ErrProjectFileMissing
+	case errors.Is(err, errInvalidCardContent):
+		return nil, ErrInvalidProjectSnapshot
 	}
 	return card, err
 }
+
+// errInvalidCardContent marks a card file that was read but is not a valid card.
+// The list skips such a card; a failure to read the file (network, rate limit,
+// cancellation) is never this error and always propagates.
+var errInvalidCardContent = errors.New("invalid card content")
 
 // readCard reads the card of an id that already passed CardIDPattern.
 func (s *ProjectSnapshot) readCard(ctx context.Context, id string) (*datatug.Card, error) {
@@ -188,11 +199,18 @@ func (s *ProjectSnapshot) readCard(ctx context.Context, id string) (*datatug.Car
 		if _, exists := s.files[name]; !exists {
 			continue
 		}
-		contents, err := s.readAssetCandidates(ctx, name)
+		content, err := s.ReadFile(ctx, name)
 		if err != nil {
 			return nil, err
 		}
-		return decodeCard(contents[0], id)
+		if len(content) > maxProjectAssetBytes || !json.Valid(content) {
+			return nil, errInvalidCardContent
+		}
+		card, err := decodeCard(content, id)
+		if err != nil {
+			return nil, errInvalidCardContent
+		}
+		return card, nil
 	}
 	return nil, errNoProjectAsset
 }
