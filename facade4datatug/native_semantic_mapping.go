@@ -73,15 +73,11 @@ func (s *DetectiveService) AddNativeSemanticMapping(ctx context.Context, actor s
 			if current.revision != request.IfMatch {
 				return dto.ErrAssetRevisionConflict
 			}
-			// Canonical codec deep-copy preserves every other field/table/pattern.
-			encoded, _, e := projectAssetJSON("entity", current.entity)
-			if e != nil {
-				return e
-			}
-			var next datatug.Entity
-			if e = strictAssetDecode(encoded, &next); e != nil {
-				return e
-			}
+			// loadProjectAsset already normalized a fresh Core-decoded private
+			// entity through the canonical codec. It is not shared with the earlier
+			// LoadEntities projection or the persisted assetDocument bytes.
+			// Only this owned entity's selected field is changed below.
+			next := *current.entity
 			var field *datatug.EntityField
 			for _, f := range next.Fields {
 				if f != nil && f.ID == request.FieldID {

@@ -84,13 +84,12 @@ func semanticUniqueResolution(entities []*datatug.Entity, source, collection str
 	return candidates[0], nil
 }
 func semanticResolveSelection(ctx context.Context, actor string, request models4datatug.NativeSemanticSelectionRequest, read nativeSemanticRead) (models4datatug.NativeSemanticResolution, semantic.SemanticValue, error) {
-	c, value, err := semanticSelect(ctx, actor, request.NativeSemanticScope, read, request.Selection)
+	col, value, err := semanticSelect(ctx, actor, request.NativeSemanticScope, read, request.Selection)
 	if err != nil {
 		return models4datatug.NativeSemanticResolution{}, semantic.SemanticValue{}, err
 	}
-	col, _ := semanticColumn(c, request.Selection.Column)
 	out := models4datatug.NativeSemanticResolution{Column: col.Name, Value: value}
-	r, err := semanticUniqueResolution(semanticEntities(read), read.pin.SourceID, c.Name, semantic.Column{Name: col.Name, Type: semanticType(col.Type)})
+	r, err := semanticUniqueResolution(semanticEntities(read), read.pin.SourceID, request.Selection.Collection, semantic.Column{Name: col.Name, Type: semanticType(col.Type)})
 	if err != nil {
 		return models4datatug.NativeSemanticResolution{}, semantic.SemanticValue{}, err
 	}
@@ -111,7 +110,7 @@ func semanticResolveSelection(ctx context.Context, actor string, request models4
 			return models4datatug.NativeSemanticResolution{}, semantic.SemanticValue{}, ErrDetectiveInvalid
 		}
 	}
-	selected := semantic.SemanticValue{Entity: out.Entity, Field: out.Field, Value: value, Source: read.pin.SourceID, Collection: c.Name, Column: col.Name, Provenance: out.Provenance}
+	selected := semantic.SemanticValue{Entity: out.Entity, Field: out.Field, Value: value, Source: read.pin.SourceID, Collection: request.Selection.Collection, Column: col.Name, Provenance: out.Provenance}
 	return out, selected, nil
 }
 func (s *DetectiveService) ResolveNativeSemantic(ctx context.Context, actor string, request models4datatug.NativeSemanticSelectionRequest) (models4datatug.NativeSemanticResolution, error) {

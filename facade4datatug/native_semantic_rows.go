@@ -77,9 +77,7 @@ func semanticReadRows(ctx context.Context, actor string, scope models4datatug.Na
 				return zero, e
 			}
 			args = append(args, sql.Named("selected_value", n))
-		default:
-			return zero, ErrDetectiveInvalid
-		}
+		} // The preceding semanticType equality admits only string or integer.
 	}
 	query.WriteString(" LIMIT 1001")
 	var out models4datatug.NativeSemanticRows
@@ -152,22 +150,20 @@ func (s *DetectiveService) BrowseNativeSemantic(ctx context.Context, actor strin
 	}
 	return rows, nil
 }
-func semanticSelect(ctx context.Context, actor string, scope models4datatug.NativeSemanticScope, read nativeSemanticRead, selection models4datatug.NativeSemanticSelection) (models4datatug.NativeSemanticCollection, apicontract.TypedValue, error) {
+func semanticSelect(ctx context.Context, actor string, scope models4datatug.NativeSemanticScope, read nativeSemanticRead, selection models4datatug.NativeSemanticSelection) (models4datatug.NativeSemanticColumn, apicontract.TypedValue, error) {
 	var zero apicontract.TypedValue
 	if selection.SchemaToken != read.schema.SchemaToken || len(selection.RowToken) != 64 {
-		return models4datatug.NativeSemanticCollection{}, zero, ErrDetectiveInvalid
+		return models4datatug.NativeSemanticColumn{}, zero, ErrDetectiveInvalid
 	}
 	rows, err := semanticReadRows(ctx, actor, scope, read, selection.Collection, "", nil)
 	if err != nil {
-		return models4datatug.NativeSemanticCollection{}, zero, err
+		return models4datatug.NativeSemanticColumn{}, zero, err
 	}
-	c, ok := semanticCollection(read.schema, selection.Collection)
-	if !ok {
-		return c, zero, ErrDetectiveInvalid
-	}
-	_, index := semanticColumn(c, selection.Column)
+	// The row owner already admitted this collection and returned its exact
+	// immutable schema columns. Return the selected column projection directly.
+	column, index := semanticColumn(models4datatug.NativeSemanticCollection{Columns: rows.Columns}, selection.Column)
 	if index < 0 {
-		return c, zero, ErrDetectiveInvalid
+		return column, zero, ErrDetectiveInvalid
 	}
 	matches := 0
 	for _, row := range rows.Rows {
@@ -177,9 +173,9 @@ func semanticSelect(ctx context.Context, actor string, scope models4datatug.Nati
 		}
 	}
 	if matches != 1 || zero.Type == apicontract.ValueTypeNull {
-		return c, apicontract.TypedValue{}, ErrDetectiveInvalid
+		return column, apicontract.TypedValue{}, ErrDetectiveInvalid
 	}
-	return c, zero, nil
+	return column, zero, nil
 }
 func semanticInteger(value string) (int64, error) {
 	n, err := strconv.ParseInt(value, 10, 64)
