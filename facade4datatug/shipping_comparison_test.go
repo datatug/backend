@@ -184,10 +184,37 @@ func TestShippingComparisonReceiptCorruptionDenied(t *testing.T) {
 }
 
 func TestShippingComparisonActualCorrectionReplayAndFreshOrder(t *testing.T) {
+	// Export only responses produced by the actual provider, never assembled rows.
+	path := os.Getenv("DATATUG_COMPARISON_RECOVERY_FIXTURE")
+	exported := make(map[string]json.RawMessage)
+	capture := func(name string, value any) {
+		if path == "" {
+			return
+		}
+		raw, err := json.Marshal(value)
+		assetAssert.NoError(t, err)
+		exported[name] = raw // Freeze request maps before later test mutations.
+	}
+	captureRun := func(name string, request HostedQueryRunRequest, run HostedQueryRunResponse) {
+		if path == "" {
+			return
+		}
+		evidence := run.Result.RowEvidence
+		selectors := make([]apicontract.RowEvidenceSelector, 0, len(evidence.Rows))
+		for _, row := range evidence.Rows {
+			selectors = append(selectors, apicontract.RowEvidenceSelector{Execution: evidence.Execution, RecordsetFingerprint: evidence.RecordsetFingerprint, Scope: evidence.Scope, Source: evidence.Source, RowKeyColumn: evidence.RowKeyColumn, RowKey: row.RowKey, SlotColumn: "evidence_ref"})
+		}
+		capture(name, struct {
+			Request          HostedQueryRunRequest             `json:"request"`
+			Run              HostedQueryRunResponse            `json:"run"`
+			InspectSelectors []apicontract.RowEvidenceSelector `json:"inspectSelectors"`
+		}{request, run, selectors})
+	}
 	s, a, r, _ := comparisonFixture(t)
 	ctx := context.Background()
 	initial, err := s.RunSavedQuery(ctx, "actor", r)
 	assetAssert.NoError(t, err)
+	captureRun("initial", r, initial)
 	correction := a
 	correction.Action = "correct"
 	correction.OperationID = "comparison-correction"
@@ -198,6 +225,7 @@ func TestShippingComparisonActualCorrectionReplayAndFreshOrder(t *testing.T) {
 	unchanged, err := s.RunSavedQuery(ctx, "actor", r)
 	assetAssert.NoError(t, err)
 	assetAssert.Equal(t, initial.Result.Recordset, unchanged.Result.Recordset)
+	captureRun("correction", r, unchanged)
 	replay := a
 	replay.Action = "replay"
 	replay.OperationID = "comparison-replay"
@@ -209,6 +237,7 @@ func TestShippingComparisonActualCorrectionReplayAndFreshOrder(t *testing.T) {
 	recovery, err := s.RunSavedQuery(ctx, "actor", r)
 	assetAssert.NoError(t, err)
 	assetAssert.Len(t, recovery.Result.Recordset.Rows, 12)
+	captureRun("replay", r, recovery)
 	count := 0
 	for _, row := range recovery.Result.Recordset.Rows {
 		if row[2].Str == "attempt-11045-2" {
@@ -230,6 +259,10 @@ func TestShippingComparisonActualCorrectionReplayAndFreshOrder(t *testing.T) {
 			if opened.OriginalEvidence == nil || opened.OriginalEvidence.Status != "available" || opened.OriginalEvidence.Log.Artifact != "logs/recovery-11045.jsonl" {
 				t.Fatal("actual admitted recovery original missing", opened.OriginalEvidence)
 			}
+			capture("recoveryOriginalOpen", struct {
+				Request  ShippingEvidenceOpenRequest  `json:"request"`
+				Response ShippingEvidenceOpenResponse `json:"response"`
+			}{ShippingEvidenceOpenRequest{SpaceID: a.SpaceID, ProjectID: a.ProjectID, Environment: "demo", Selector: selector}, opened})
 			break
 		}
 	}
@@ -243,6 +276,7 @@ func TestShippingComparisonActualCorrectionReplayAndFreshOrder(t *testing.T) {
 	fresh, err := s.RunSavedQuery(ctx, "actor", r)
 	assetAssert.NoError(t, err)
 	assetAssert.Len(t, fresh.Result.Recordset.Rows, 9)
+	captureRun("freshInitial", r, fresh)
 	for _, row := range fresh.Result.Recordset.Rows {
 		if strings.Contains(row[2].Str, "11045") || row[2].Str == "attempt-11062-2" {
 			t.Fatal("foreign/future recovery lane", row)
@@ -257,6 +291,7 @@ func TestShippingComparisonActualCorrectionReplayAndFreshOrder(t *testing.T) {
 	freshRecovery, err := s.RunSavedQuery(ctx, "actor", r)
 	assetAssert.NoError(t, err)
 	assetAssert.Len(t, freshRecovery.Result.Recordset.Rows, 12)
+	captureRun("freshReplay", r, freshRecovery)
 	count = 0
 	for _, row := range freshRecovery.Result.Recordset.Rows {
 		if row[2].Str == "attempt-11062-2" {
@@ -270,6 +305,13 @@ func TestShippingComparisonActualCorrectionReplayAndFreshOrder(t *testing.T) {
 	heldFresh, err := s.ReadShippingExecution(ctx, "actor", a.SpaceID, a.ProjectID, "demo", *fresh.Result.Execution)
 	assetAssert.NoError(t, err)
 	assetAssert.Equal(t, fresh.Result, heldFresh.Result)
+	capture("heldInitial", held)
+	capture("heldFresh", heldFresh)
+	if path != "" {
+		raw, err := json.MarshalIndent(exported, "", "  ")
+		assetAssert.NoError(t, err)
+		assetAssert.NoError(t, os.WriteFile(path, append(raw, '\n'), 0600))
+	}
 }
 
 type comparisonPublicationMovingDB struct {
