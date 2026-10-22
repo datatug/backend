@@ -3,7 +3,6 @@ package facade4datatug
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -128,12 +127,9 @@ func readNativeSemanticRows(ctx context.Context, conn *sql.Conn, actor string, s
 			return models4datatug.NativeSemanticRows{}, e
 		}
 		out.Rows = append(out.Rows, models4datatug.NativeSemanticRow{RowToken: token, Cells: cells})
-		body, e := json.Marshal(out)
+		out, e = boundedJSONValue(out, maxHostedSnapshotBytes, ErrDetectiveCapacity)
 		if e != nil {
 			return models4datatug.NativeSemanticRows{}, e
-		}
-		if len(body) > maxHostedSnapshotBytes {
-			return models4datatug.NativeSemanticRows{}, ErrDetectiveCapacity
 		}
 	}
 	if err := rows.Err(); err != nil {

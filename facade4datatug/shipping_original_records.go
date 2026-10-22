@@ -144,14 +144,8 @@ func shippingOriginalReadRecords(ctx context.Context, pin models4datatug.Shippin
 	if err != nil {
 		return nil, shippingOriginalLookup{}, err
 	}
-	encoded, err := json.Marshal(records)
-	if err != nil {
-		return nil, lookup, err
-	}
-	if len(encoded) > 32<<10 {
-		return nil, lookup, errOriginalLimit
-	}
-	return records, lookup, nil
+	records, err = boundedJSONValue(records, 32<<10, errOriginalLimit)
+	return records, lookup, err
 }
 
 // readShippingOriginalRecords owns the bounded physical evidence chain on the
