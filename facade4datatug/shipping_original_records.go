@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"reflect"
 	"sort"
@@ -137,93 +138,8 @@ func shippingOriginalReadRecords(ctx context.Context, pin models4datatug.Shippin
 		if e := configureShippingSQLConnection(ctx, conn); e != nil {
 			return e
 		}
-		schema, e := shippingFixture.ReadFile(shippingFixturePath + "schema.sql")
-		if e != nil || shippingHash(schema) != shippingSchemaHash {
-			return errOriginalInvalid
-		}
-		// Validate the actual SQLite schema, not only the retained metadata claim.
-		// Source writes already verify this schema; this read independently refuses drift.
-		if e = shippingValidateSchema(ctx, conn, schema); e != nil {
-			return errOriginalInvalid
-		}
-		rows, e := readShippingOriginalRows(ctx, conn, "events", "event_id=?", []any{selected["event_id"].Str}, 2)
-		if e != nil {
-			return e
-		}
-		if len(rows) != 1 {
-			return errOriginalMissing
-		}
-		event := rows[0]
-		records = append(records, event)
-		one := func(collection, where string, args ...any) (ShippingOriginalRecord, error) {
-			items, e := readShippingOriginalRows(ctx, conn, collection, where, args, 2)
-			if e != nil {
-				return ShippingOriginalRecord{}, e
-			}
-			if len(items) != 1 {
-				return ShippingOriginalRecord{}, errOriginalMissing
-			}
-			records = append(records, items[0])
-			return items[0], nil
-		}
-		attempt, e := one("attempts", "attempt_id=?", event.Fields["attempt_id"].Str)
-		if e != nil {
-			return e
-		}
-		request, e := one("requests", "request_id=?", attempt.Fields["request_id"].Str)
-		if e != nil {
-			return e
-		}
-		config, e := one("configurations", "revision=?", attempt.Fields["config_revision"].Str)
-		if e != nil {
-			return e
-		}
-		if request.Fields["order_id"] != order {
-			return errOriginalInvalid
-		}
-		for name, value := range event.Fields {
-			if selected[name] != value {
-				return errOriginalInvalid
-			}
-		}
-		if selected["attempt_id"] != attempt.Key || selected["order_id"] != request.Fields["order_id"] || selected["config_revision"] != config.Key {
-			return errOriginalInvalid
-		}
-		routes, e := readShippingOriginalRows(ctx, conn, "routes", "shipper_id=? AND revision=?", []any{request.Fields["shipper_id"].Str, config.Key.Str}, 17)
-		if e != nil {
-			return e
-		}
-		if len(routes) > 16 {
-			return errOriginalLimit
-		}
-		records = append(records, routes...)
-		partners := map[string]bool{}
-		for _, route := range routes {
-			partners[route.Fields["partner_id"].Str] = true
-		}
-		if len(partners) > 16 {
-			return errOriginalLimit
-		}
-		ids := make([]string, 0, len(partners))
-		for id := range partners {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			if _, e = one("partners", "partner_id=?", id); e != nil {
-				return e
-			}
-		}
-		start, e := strconv.ParseInt(event.Fields["byte_start"].Str, 10, 64)
-		if e != nil {
-			return errOriginalInvalid
-		}
-		end, e := strconv.ParseInt(event.Fields["byte_end"].Str, 10, 64)
-		if e != nil {
-			return errOriginalInvalid
-		}
-		lookup = shippingOriginalLookup{artifact: models4datatug.ShippingArtifact{ID: event.Fields["artifact"].Str, SHA256: event.Fields["artifact_sha256"].Str}, start: start, end: end, event: event.Key.Str, attempt: attempt.Key.Str, kind: event.Fields["kind"].Str, order: order.Str}
-		return nil
+		records, lookup, e = readShippingOriginalRecords(ctx, conn, selected, order)
+		return e
 	})
 	if err != nil {
 		return nil, shippingOriginalLookup{}, err
@@ -235,6 +151,106 @@ func shippingOriginalReadRecords(ctx context.Context, pin models4datatug.Shippin
 	if len(encoded) > 32<<10 {
 		return nil, lookup, errOriginalLimit
 	}
+	return records, lookup, nil
+}
+
+// readShippingOriginalRecords owns the bounded physical evidence chain on the
+// already configured SQLite connection. Historical pin/config admission stays
+// in shippingOriginalReadRecords and no request can choose a connection.
+func readShippingOriginalRecords(ctx context.Context, conn *sql.Conn, selected map[string]apicontract.TypedValue, order apicontract.TypedValue) ([]ShippingOriginalRecord, shippingOriginalLookup, error) {
+	return readShippingOriginalRecordsFrom(ctx, conn, shippingFixture, selected, order)
+}
+
+func readShippingOriginalRecordsFrom(ctx context.Context, conn *sql.Conn, source fs.FS, selected map[string]apicontract.TypedValue, order apicontract.TypedValue) ([]ShippingOriginalRecord, shippingOriginalLookup, error) {
+	var records []ShippingOriginalRecord
+	var lookup shippingOriginalLookup
+	schema, e := fs.ReadFile(source, shippingFixturePath+"schema.sql")
+	if e != nil || shippingHash(schema) != shippingSchemaHash {
+		return nil, shippingOriginalLookup{}, errOriginalInvalid
+	}
+	// Validate the actual SQLite schema, not only the retained metadata claim.
+	// Source writes already verify this schema; this read independently refuses drift.
+	if e = shippingValidateSchema(ctx, conn, schema); e != nil {
+		return nil, shippingOriginalLookup{}, errOriginalInvalid
+	}
+	rows, e := readShippingOriginalRows(ctx, conn, "events", "event_id=?", []any{selected["event_id"].Str}, 2)
+	if e != nil {
+		return nil, shippingOriginalLookup{}, e
+	}
+	if len(rows) != 1 {
+		return nil, shippingOriginalLookup{}, errOriginalMissing
+	}
+	event := rows[0]
+	records = append(records, event)
+	one := func(collection, where string, args ...any) (ShippingOriginalRecord, error) {
+		items, e := readShippingOriginalRows(ctx, conn, collection, where, args, 2)
+		if e != nil {
+			return ShippingOriginalRecord{}, e
+		}
+		if len(items) != 1 {
+			return ShippingOriginalRecord{}, errOriginalMissing
+		}
+		records = append(records, items[0])
+		return items[0], nil
+	}
+
+	attempt, e := one("attempts", "attempt_id=?", event.Fields["attempt_id"].Str)
+	if e != nil {
+		return nil, shippingOriginalLookup{}, e
+	}
+	request, e := one("requests", "request_id=?", attempt.Fields["request_id"].Str)
+	if e != nil {
+		return nil, shippingOriginalLookup{}, e
+	}
+	config, e := one("configurations", "revision=?", attempt.Fields["config_revision"].Str)
+	if e != nil {
+		return nil, shippingOriginalLookup{}, e
+	}
+	if request.Fields["order_id"] != order {
+		return nil, shippingOriginalLookup{}, errOriginalInvalid
+	}
+	for name, value := range event.Fields {
+		if selected[name] != value {
+			return nil, shippingOriginalLookup{}, errOriginalInvalid
+		}
+	}
+	if selected["attempt_id"] != attempt.Key || selected["order_id"] != request.Fields["order_id"] || selected["config_revision"] != config.Key {
+		return nil, shippingOriginalLookup{}, errOriginalInvalid
+	}
+	routes, e := readShippingOriginalRows(ctx, conn, "routes", "shipper_id=? AND revision=?", []any{request.Fields["shipper_id"].Str, config.Key.Str}, 17)
+	if e != nil {
+		return nil, shippingOriginalLookup{}, e
+	}
+	if len(routes) > 16 {
+		return nil, shippingOriginalLookup{}, errOriginalLimit
+	}
+	records = append(records, routes...)
+	partners := map[string]bool{}
+	for _, route := range routes {
+		partners[route.Fields["partner_id"].Str] = true
+	}
+	if len(partners) > 16 {
+		return nil, shippingOriginalLookup{}, errOriginalLimit
+	}
+	ids := make([]string, 0, len(partners))
+	for id := range partners {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if _, e = one("partners", "partner_id=?", id); e != nil {
+			return nil, shippingOriginalLookup{}, e
+		}
+	}
+	start, e := strconv.ParseInt(event.Fields["byte_start"].Str, 10, 64)
+	if e != nil {
+		return nil, shippingOriginalLookup{}, errOriginalInvalid
+	}
+	end, e := strconv.ParseInt(event.Fields["byte_end"].Str, 10, 64)
+	if e != nil {
+		return nil, shippingOriginalLookup{}, errOriginalInvalid
+	}
+	lookup = shippingOriginalLookup{artifact: models4datatug.ShippingArtifact{ID: event.Fields["artifact"].Str, SHA256: event.Fields["artifact_sha256"].Str}, start: start, end: end, event: event.Key.Str, attempt: attempt.Key.Str, kind: event.Fields["kind"].Str, order: order.Str}
 	return records, lookup, nil
 }
 func readShippingOriginalRows(ctx context.Context, conn *sql.Conn, collection, where string, args []any, limit int) ([]ShippingOriginalRecord, error) {
