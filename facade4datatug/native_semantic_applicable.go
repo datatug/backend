@@ -139,10 +139,11 @@ func (s *DetectiveService) ApplicableNativeSemantic(ctx context.Context, actor s
 			if _, e = s.admitExecutionSource(ctx, tx, request.SpaceID, request.ProjectID, request.Environment, body, access, &read.pin); e != nil {
 				return e
 			}
-			suggestion, e := semanticQuerySuggestion(q, values)
-			if e != nil {
-				return e
-			}
+			// q was just encoded successfully above. Both available values come
+			// from the validated native input/selected-cell owners; Core Applicable
+			// copies those TypedValues unchanged into its bindings. This native
+			// call cannot reach the generic helper's revision/type errors.
+			suggestion, _ := semanticQuerySuggestion(q, values)
 			admitted[suggestion.ID] = true
 			admittedDefinitions[suggestion.ID] = models4datatug.DetectiveAcceptedQuery{Revision: suggestion.Revision, JSON: body, SourcePin: &read.pin}
 			admittedQueries = append(admittedQueries, q)

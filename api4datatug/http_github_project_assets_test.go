@@ -3,6 +3,7 @@ package api4datatug
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -125,5 +126,64 @@ func TestWriteGitHubAssetSnapshotJSONRejectsUnencodableAndOversizedPayloads(t *t
 		if w.Header().Get("X-Datatug-Branch-Head") != "" {
 			t.Fatalf("branch head advertised for failed response: %v", w.Header())
 		}
+	}
+}
+
+func TestHostedGitHubCardReadsListAndDetail(t *testing.T) {
+	stubRoutePrincipal(t)
+	options, provider, _ := routeOptions(t, githubauth4datatug.RepositoryRead)
+	add := func(path, body string) {
+		content := []byte(body)
+		oid := routeBlobOID(content)
+		provider.repo.blobs[oid] = content
+		provider.repo.tree = append(provider.repo.tree, githubauth4datatug.GitHubTreeEntry{Path: "datatug/" + path, Type: "blob", OID: oid, Mode: "100644", Size: int64(len(content))})
+	}
+	add("cards/customer/card.json", `{"title":"Customer","parameters":[{"id":"customerId","type":"string","isRequired":true,"match":[{"column":"CustomerID"}]}],"widget":{"name":"text","data":{"markdown":"x"}}}`)
+	const base = "/?storage=github.com&project=repo@owner@datatug&branch=work"
+	w := httptest.NewRecorder()
+	httpGetGitHubAllCards(options)(w, httptest.NewRequest(http.MethodGet, base, nil))
+	if w.Code != http.StatusOK || w.Header().Get("X-Datatug-Branch-Head") != routeHead || !strings.Contains(w.Body.String(), `"match":[{"column":"CustomerID"}]`) {
+		t.Fatalf("list status=%d header=%v body=%s", w.Code, w.Header(), w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	httpGetGitHubCard(options)(w, httptest.NewRequest(http.MethodGet, base+"&id=customer", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"customer"`) || !strings.Contains(w.Body.String(), `"markdown":"x"`) {
+		t.Fatalf("detail status=%d body=%s", w.Code, w.Body.String())
+	}
+	for id, status := range map[string]int{"../escape": http.StatusBadRequest, "missing": http.StatusNotFound} {
+		w = httptest.NewRecorder()
+		httpGetGitHubCard(options)(w, httptest.NewRequest(http.MethodGet, base+"&id="+id, nil))
+		if w.Code != status {
+			t.Fatalf("id %q status=%d want=%d body=%s", id, w.Code, status, w.Body.String())
+		}
+	}
+	// A stray file or a corrupt card is left out of the list; the single read fails closed.
+	add("cards/bad@id.card.json", `{}`)
+	add("cards/foo.bar.card.json", `{}`)
+	add("cards/broken/card.json", `{not json`)
+	w = httptest.NewRecorder()
+	httpGetGitHubAllCards(options)(w, httptest.NewRequest(http.MethodGet, base, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"customer"`) || strings.Contains(w.Body.String(), "broken") {
+		t.Fatalf("list with stray files status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	httpGetGitHubCard(options)(w, httptest.NewRequest(http.MethodGet, base+"&id=broken", nil))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_project") {
+		t.Fatalf("corrupt detail status=%d body=%s", w.Code, w.Body.String())
+	}
+	// More cards than a project may hold fail the list closed.
+	for i := 0; i < 101; i++ {
+		add("cards/many"+strconv.Itoa(i)+"/card.json", `{"title":"T","widget":{"name":"text","data":{"markdown":"x"}}}`)
+	}
+	w = httptest.NewRecorder()
+	httpGetGitHubAllCards(options)(w, httptest.NewRequest(http.MethodGet, base, nil))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_project") {
+		t.Fatalf("too many cards status=%d body=%s", w.Code, w.Body.String())
+	}
+	// Firestore projects are not served from GitHub.
+	w = httptest.NewRecorder()
+	httpGetGitHubAllCards(options)(w, httptest.NewRequest(http.MethodGet, "/?storage=firestore&project=p&branch=main", nil))
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("firestore status=%d", w.Code)
 	}
 }

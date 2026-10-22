@@ -21,8 +21,8 @@ func TestQuickSearchProjectionRejectsEveryFabricatedField(t *testing.T) {
 		t.Fatal("canonical projection rejected")
 	}
 }
-func TestQuickSearchDerivedTagsOnlyFromAdmittedItems(t *testing.T) {
-	s, _, _, a, scope := setup()
+func TestQuickSearchDerivedTagsAndPersistedStatusCounts(t *testing.T) {
+	s, _, p, _, scope := setup()
 	ctx := context.Background()
 	if _, e := s.Index(ctx, "owner", scope, snapshot("Customers"), true); e != nil {
 		t.Fatal(e)
@@ -31,13 +31,10 @@ func TestQuickSearchDerivedTagsOnlyFromAdmittedItems(t *testing.T) {
 	if e != nil || len(r.Items) != 1 || r.Items[0].Kind != "tag" || r.Items[0].Name != "sales" {
 		t.Fatal(r, e)
 	}
-	a.revoked = "Customers"
-	r, e = s.Search(ctx, "owner", scope, Query{Q: "sales", Kinds: []string{"tag"}})
-	if e != nil || len(r.Items) != 0 || len(r.Tags) != 0 {
-		t.Fatal("revoked tag leaked", r, e)
-	}
+	// Status serves the persisted publication counts without a provider read.
+	p.failOnRead = true
 	status, e := s.Status(ctx, "owner", scope)
-	if e != nil || status.DocumentCount != 0 || status.SourceCoverage[0].Count != 0 {
-		t.Fatal("revoked status count leaked", status, e)
+	if e != nil || status.DocumentCount != 1 || status.SourceCoverage[0].Count != 1 || status.SchemaVersion != SearchSchemaVersion || status.LastIndexedAt == nil || status.CountsUnavailable != "" {
+		t.Fatal("persisted counts", status, e)
 	}
 }

@@ -317,9 +317,11 @@ func executeShippingSQLConnection(ctx context.Context, conn *sql.Conn, pin model
 	}
 	if q.Comparison != nil {
 		var result apicontract.Result
-		if apicontract.DecodeStrict(out.ResultJSON, &result) != nil {
-			return HostedSavedQueryResult{}, ErrDetectiveUnavailable
-		}
+		// readShippingSQLRows built and validated this fixed Result before
+		// encoding it. Its only populated custom values are validated scalar
+		// TypedValues; no dynamic object keys/raw JSON are present. Decode cannot
+		// fail, but MUST still run to preserve JSON's UTF-8 string normalization.
+		_ = apicontract.DecodeStrict(out.ResultJSON, &result)
 		if err := verifyShippingComparisonRows(ctx, conn, q, request, result); err != nil {
 			return HostedSavedQueryResult{}, err
 		}

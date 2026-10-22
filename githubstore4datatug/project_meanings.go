@@ -68,6 +68,7 @@ func (s *ProjectSnapshot) meaningCatalogForDocument(ctx context.Context, documen
 	}
 	return datatug.BuildProjectMeaningsCatalog(document, queries, boards, datatug.MeaningScope{Storage: "github.com", Project: project, Branch: s.Branch}, writable, true)
 }
+
 func (s *ProjectSnapshot) meaningQueries(ctx context.Context) ([]datatug.MeaningQuerySource, error) {
 	queries := []datatug.MeaningQuerySource{}
 	seen := map[string]bool{}
