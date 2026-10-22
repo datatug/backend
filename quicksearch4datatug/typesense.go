@@ -13,13 +13,18 @@ import (
 	"strings"
 )
 
+// TypesenseOptions: APIKey is the scoped lifecycle credential (create, import,
+// export, delete). SearchAPIKey is a separate search-only credential; without it
+// Search is unavailable while lifecycle operations keep working.
 type TypesenseOptions struct {
 	Origin, APIKey, CollectionPrefix string
+	SearchAPIKey                     string
 	CredentialGeneration             string
 	HTTPClient                       *http.Client
 }
 type Typesense struct {
 	origin, key, prefix  string
+	searchKey            string
 	credentialGeneration string
 	client               *http.Client
 }
@@ -38,7 +43,7 @@ func NewTypesense(o TypesenseOptions) (*Typesense, error) {
 	}
 	copyClient := *client
 	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Typesense{origin: strings.TrimRight(o.Origin, "/"), key: o.APIKey, prefix: o.CollectionPrefix, credentialGeneration: o.CredentialGeneration, client: &copyClient}, nil
+	return &Typesense{origin: strings.TrimRight(o.Origin, "/"), key: o.APIKey, searchKey: o.SearchAPIKey, prefix: o.CollectionPrefix, credentialGeneration: o.CredentialGeneration, client: &copyClient}, nil
 }
 func (t *Typesense) name(collection string) (string, error) {
 	if !collectionPattern.MatchString(collection) {
@@ -47,6 +52,9 @@ func (t *Typesense) name(collection string) (string, error) {
 	return t.prefix + collection, nil
 }
 func (t *Typesense) request(ctx context.Context, method, path string, body []byte) ([]byte, int, error) {
+	return t.requestWithKey(ctx, t.key, method, path, body)
+}
+func (t *Typesense) requestWithKey(ctx context.Context, key, method, path string, body []byte) ([]byte, int, error) {
 	if e := checkWriterFence(ctx); e != nil {
 		return nil, 0, e
 	}
@@ -54,7 +62,7 @@ func (t *Typesense) request(ctx context.Context, method, path string, body []byt
 	if e != nil {
 		return nil, 0, ErrProvider
 	}
-	req.Header.Set("X-TYPESENSE-API-KEY", t.key)
+	req.Header.Set("X-TYPESENSE-API-KEY", key)
 	req.Header.Set("Content-Type", "application/json")
 	resp, e := t.client.Do(req)
 	if e != nil {
@@ -201,6 +209,9 @@ func (t *Typesense) Search(ctx context.Context, collection string, req ProviderS
 	if req.Query == "" || !partitionPattern.MatchString(req.Partition) || len(req.TagKeys) > 32 {
 		return nil, ErrInvalid
 	}
+	if t.searchKey == "" {
+		return nil, ErrUnavailable
+	}
 	for _, k := range req.TagKeys {
 		if !tagKeyPattern.MatchString(k) {
 			return nil, ErrInvalid
@@ -209,7 +220,7 @@ func (t *Typesense) Search(ctx context.Context, collection string, req ProviderS
 	docs := []ProviderDocument{}
 	found := -1
 	for page := 1; ; page++ {
-		b, code, e := t.request(ctx, http.MethodGet, "/collections/"+name+"/documents/search?"+searchParams(req, page).Encode(), nil)
+		b, code, e := t.requestWithKey(ctx, t.searchKey, http.MethodGet, "/collections/"+name+"/documents/search?"+searchParams(req, page).Encode(), nil)
 		if e != nil || code != http.StatusOK {
 			return nil, ErrProvider
 		}

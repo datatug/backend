@@ -14,7 +14,7 @@ var searchCollection = strings.Repeat("a", 64) + "_" + strings.Repeat("b", 32)
 var searchPartition = strings.Repeat("c", 64)
 
 func searchProviderWith(handler func(*http.Request) (*http.Response, error)) *Typesense {
-	p, _ := NewTypesense(TypesenseOptions{Origin: "https://engine.test", APIKey: "key", CollectionPrefix: "datatug_project_", HTTPClient: &http.Client{Transport: roundTripFunc(handler)}})
+	p, _ := NewTypesense(TypesenseOptions{Origin: "https://engine.test", APIKey: "key", SearchAPIKey: "search-key", CollectionPrefix: "datatug_project_", HTTPClient: &http.Client{Transport: roundTripFunc(handler)}})
 	return p
 }
 
@@ -42,7 +42,7 @@ func TestTypesenseSearchRequestShape(t *testing.T) {
 	if e != nil || len(docs) != 1 || docs[0].ID != "T0" || docs[0].Score != 100 {
 		t.Fatal(docs, e)
 	}
-	if seen.Method != "GET" || seen.URL.Host != "engine.test" || seen.URL.Path != "/collections/datatug_project_"+searchCollection+"/documents/search" || seen.Header.Get("X-TYPESENSE-API-KEY") != "key" {
+	if seen.Method != "GET" || seen.URL.Host != "engine.test" || seen.URL.Path != "/collections/datatug_project_"+searchCollection+"/documents/search" || seen.Header.Get("X-TYPESENSE-API-KEY") != "search-key" {
 		t.Fatal(seen.URL)
 	}
 	q := seen.URL.Query()
@@ -202,5 +202,27 @@ func TestTypesenseReadStripsSearchFields(t *testing.T) {
 	docs, e := p.Read(context.Background(), searchCollection)
 	if e != nil || len(docs) != 1 || docs[0].ID != "T0" {
 		t.Fatal(docs, e)
+	}
+}
+
+func TestTypesenseSearchUsesSearchOnlyKey(t *testing.T) {
+	var key string
+	p := searchProviderWith(func(r *http.Request) (*http.Response, error) {
+		key = r.Header.Get("X-TYPESENSE-API-KEY")
+		return response(200, hitPage(1, 0, 1)), nil
+	})
+	if _, e := p.Search(context.Background(), searchCollection, ProviderSearchRequest{Query: "t0", Partition: searchPartition, Generation: 3}); e != nil || key != "search-key" {
+		t.Fatalf("search must use the search-only key: %q %v", key, e)
+	}
+}
+
+func TestTypesenseSearchWithoutSearchKeyIsUnavailable(t *testing.T) {
+	calls := 0
+	p, _ := NewTypesense(TypesenseOptions{Origin: "https://engine.test", APIKey: "key", CollectionPrefix: "datatug_project_", HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return response(200, hitPage(1, 0, 1)), nil
+	})}})
+	if _, e := p.Search(context.Background(), searchCollection, ProviderSearchRequest{Query: "t0", Partition: searchPartition, Generation: 3}); e != ErrUnavailable || calls != 0 {
+		t.Fatalf("missing search key must be unavailable without a provider call: %v %d", e, calls)
 	}
 }

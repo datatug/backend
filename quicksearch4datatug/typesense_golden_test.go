@@ -22,7 +22,7 @@ func goldenService(t *testing.T) (*Service, Scope) {
 	if origin == "" || key == "" {
 		t.Skip("DATATUG_QS_TYPESENSE_TEST_ORIGIN / DATATUG_QS_TYPESENSE_TEST_KEY not set")
 	}
-	provider := &Typesense{origin: strings.TrimRight(origin, "/"), key: key, prefix: "datatug_project_", client: &http.Client{Timeout: 20 * time.Second}}
+	provider := &Typesense{origin: strings.TrimRight(origin, "/"), key: key, searchKey: key, prefix: "datatug_project_", client: &http.Client{Timeout: 20 * time.Second}}
 	m := &memoryState{data: map[string]State{}}
 	s, _ := NewService(m, provider, &testAuthority{})
 	return s, Scope{Storage: "github.com", Project: "golden", Branch: "main", RepositoryID: 4242}
