@@ -21,14 +21,8 @@ func semanticDigest(value any) (string, error) {
 }
 
 func semanticResponseCapacity(value any) error {
-	body, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	if len(body) > maxHostedSnapshotBytes {
-		return ErrDetectiveCapacity
-	}
-	return nil
+	_, err := boundedJSONValue(value, maxHostedSnapshotBytes, ErrDetectiveCapacity)
+	return err
 }
 func semanticQuote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 func semanticType(declared string) string {

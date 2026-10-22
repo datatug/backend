@@ -3,7 +3,6 @@ package facade4datatug
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -60,12 +59,5 @@ func readShippingOriginalLog(ctx context.Context, files fs.FS, artifact models4d
 		return nil, err
 	}
 	log := &ShippingOriginalLog{Artifact: artifact.ID, ArtifactSHA256: artifact.SHA256, ArtifactBytes: artifact.Bytes, ByteStart: lookup.start, ByteEnd: lookup.end, SourceRef: gotRef, Parser: parser, ParseStatus: status, RawBase64: base64.StdEncoding.EncodeToString([]byte(raw))}
-	encoded, err := json.Marshal(log)
-	if err != nil {
-		return nil, err
-	}
-	if len(encoded) > 24<<10 {
-		return nil, errOriginalLimit
-	}
-	return log, nil
+	return boundedJSONValue(log, 24<<10, errOriginalLimit)
 }
