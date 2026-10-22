@@ -116,12 +116,9 @@ func (s *DetectiveService) AddNativeSemanticMapping(ctx context.Context, actor s
 		if next.Validate() != nil {
 			return ErrDetectiveInvalid
 		}
-		body, revision, e := projectAssetJSON("entity", &next)
+		_, revision, e := projectAssetJSON("entity", &next)
 		if e != nil {
 			return e
-		}
-		if len(body) > 256<<10 {
-			return ErrDetectiveCapacity
 		}
 		response := dto.SaveEntityResponse{Entity: next, Revision: revision, Receipt: request.OperationID}
 		receipt := nativeSemanticReceipt{Version: 1, Actor: actor, Space: request.SpaceID, Project: request.ProjectID, Environment: request.Environment, Digest: digest, Response: response}

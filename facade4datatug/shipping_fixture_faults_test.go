@@ -129,6 +129,9 @@ func (c *shippingSQLConn) QueryContext(ctx context.Context, q string, args []dri
 		}
 	}
 	rows, e := c.Conn.(driver.QueryerContext).QueryContext(ctx, q, args)
+	if e == nil && c.fault.mode == "close" && strings.Contains(q, c.fault.match) {
+		return nativeResidualCloseErrorRows{Rows: rows}, nil
+	}
 	if e == nil && c.fault.mode == "cancel-after-schema" && strings.Contains(q, "sqlite_master") {
 		return &shippingCancelRows{Rows: rows, cancel: c.fault.cancel}, nil
 	}
