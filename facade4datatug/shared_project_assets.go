@@ -151,6 +151,12 @@ func (s *DetectiveService) ListProjectCards(ctx context.Context, actor, space, p
 			}
 			for _, card := range cards {
 				if err = s.admitCard(ctx, tx, actor, space, project, environment, card, access); err != nil {
+					// Cell matching reads this list on every grid: a card the actor
+					// cannot admit (a query or source no longer visible, a definition
+					// that no longer validates) is left out instead of hiding all cards.
+					if errors.Is(err, ErrDetectiveInvalid) || errors.Is(err, ErrDetectiveUnauthorized) || errors.Is(err, ErrDetectiveUnavailable) {
+						continue
+					}
 					return err
 				}
 				out = append(out, card.Brief())

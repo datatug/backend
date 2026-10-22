@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"regexp"
 	"sort"
 	"strings"
@@ -116,19 +117,47 @@ func (s *ProjectSnapshot) Board(ctx context.Context, id string) (*datatug.Board,
 }
 
 // Cards lists the briefs of the project's cards. A card stored in both layouts
-// is read from the folder form, which wins (spec: project-cards).
+// is read from the folder form, which wins (spec: project-cards). A stray file
+// whose name is no card id, or a card that does not validate, is left out of
+// the list (and logged): one bad file must not hide the project's cards.
 func (s *ProjectSnapshot) Cards(ctx context.Context) ([]datatug.CardBrief, error) {
-	paths, err := s.assetFiles("cards/", ".card.json", "card.json")
-	if err != nil {
-		return nil, err
+	seen := map[string]bool{}
+	for name := range s.files {
+		rest, ok := strings.CutPrefix(name, "cards/")
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rest, "/")
+		var id string
+		switch {
+		case len(parts) == 1 && strings.HasSuffix(parts[0], ".card.json"):
+			id = strings.TrimSuffix(parts[0], ".card.json")
+		case len(parts) == 2 && parts[1] == "card.json":
+			id = parts[0]
+		default:
+			continue
+		}
+		if !datatug.CardIDPattern.MatchString(id) {
+			log.Printf("githubstore: skipping %s: not a card id", name)
+			continue
+		}
+		seen[id] = true
 	}
-	ids := sortedAssetIDs(paths)
+	if len(seen) > maxProjectAssets {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
 	out := make([]datatug.CardBrief, 0, len(ids))
 	var total int
 	for _, id := range ids {
 		card, err := s.readCard(ctx, id)
 		if err != nil {
-			return nil, err
+			log.Printf("githubstore: skipping invalid card %q: %v", id, err)
+			continue
 		}
 		brief := card.Brief()
 		encoded, _ := json.Marshal(brief)
@@ -153,10 +182,8 @@ func (s *ProjectSnapshot) Card(ctx context.Context, id string) (*datatug.Card, e
 	return card, err
 }
 
+// readCard reads the card of an id that already passed CardIDPattern.
 func (s *ProjectSnapshot) readCard(ctx context.Context, id string) (*datatug.Card, error) {
-	if !datatug.CardIDPattern.MatchString(id) {
-		return nil, ErrInvalidProjectSnapshot
-	}
 	for _, name := range []string{"cards/" + id + "/card.json", "cards/" + id + ".card.json"} {
 		if _, exists := s.files[name]; !exists {
 			continue

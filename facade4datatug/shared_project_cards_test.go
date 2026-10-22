@@ -126,9 +126,10 @@ func TestSharedCardCurrentReferenceAdmissionOnReadListAndReplay(t *testing.T) {
 			read, err := s.ReadProjectCard(ctx, "actor", space, r.ProjectID, "demo", r.Card.ID)
 			assetAssert.Error(t, err)
 			assetAssert.Empty(t, read.Card.ID)
+			// The list leaves out the card the actor can no longer admit.
 			list, err := s.ListProjectCards(ctx, "actor", space, r.ProjectID, "demo")
-			assetAssert.Error(t, err)
-			assetAssert.Nil(t, list)
+			assetAssert.NoError(t, err)
+			assetAssert.Len(t, list, 0)
 			retry, err := s.SaveProjectCard(ctx, "actor", space, r)
 			assetAssert.Error(t, err)
 			assetAssert.Empty(t, retry.Card.ID)
@@ -309,4 +310,46 @@ func TestSharedCardStorageFaults(t *testing.T) {
 	_, err = loadProjectAsset(ctx, nil, "unsupported", "id")
 	assetAssert.Error(t, err)
 	assetAssert.Error(t, normalizeProjectAsset([]byte(`{"unknown":true}`), new(datatug.Card)))
+}
+
+// A malformed match rule is admitted on purpose, and a lookup on a scalar is not.
+func TestSharedCardMatchRulesAndLookupParity(t *testing.T) {
+	s, r, space := cardFixture(t)
+	ctx := context.Background()
+	odd := r
+	odd.Card.Parameters = append([]datatug.CardParameterDef(nil), r.Card.Parameters...)
+	odd.Card.Parameters[0].Match = []datatug.CardMatchRule{{Table: "Orders"}, {}}
+	_, err := s.SaveProjectCard(ctx, "actor", space, odd)
+	assetAssert.NoError(t, err)
+
+	bad := r
+	bad.OperationID = "lookup-card"
+	bad.Card.ID = "lookup"
+	bad.Card.Parameters = append([]datatug.CardParameterDef(nil), r.Card.Parameters...)
+	bad.Card.Parameters[0].Lookup = &datatug.ParameterLookup{DB: "d", SQL: "select 1"}
+	_, err = s.SaveProjectCard(ctx, "actor", space, bad)
+	assetAssert.ErrorIs(t, err, ErrDetectiveInvalid)
+}
+
+func TestSharedCardAdmissionFailuresOnSaveAndList(t *testing.T) {
+	s, r, space := cardFixture(t)
+	ctx := context.Background()
+	_, err := s.SaveProjectCard(ctx, "actor", space, r)
+	assetAssert.NoError(t, err)
+
+	// A save whose query the actor cannot see is refused after validation.
+	unknown := r
+	unknown.OperationID = "unknown-query"
+	unknown.Card.ID = "unknown"
+	unknown.Card.Widget = cardWidget(t, `{"name":"fields","data":{"source":{"queryId":"missing"}}}`)
+	_, err = s.SaveProjectCard(ctx, "actor", space, unknown)
+	assetAssert.ErrorIs(t, err, ErrDetectiveUnauthorized)
+
+	// An infrastructure failure while admitting is not hidden by skipping the card.
+	base := s.project.db
+	s.project.db = detectivePersistenceFaultDB{DB: base, collection: "queries", err: errors.New("read fault")}
+	list, err := s.ListProjectCards(ctx, "actor", space, r.ProjectID, "demo")
+	assetAssert.Error(t, err)
+	assetAssert.Nil(t, list)
+	s.project.db = base
 }

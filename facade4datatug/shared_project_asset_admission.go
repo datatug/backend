@@ -51,7 +51,11 @@ func (s *DetectiveService) admitBoard(ctx context.Context, tx dal.ReadTransactio
 				}
 				continue
 			}
-			if err := admission.visit(*card.Widget, 0); err != nil {
+			err := ErrDetectiveInvalid // a card with neither widget nor ref
+			if card.Widget != nil {
+				err = admission.visit(*card.Widget, 0)
+			}
+			if err != nil {
 				return err
 			}
 		}

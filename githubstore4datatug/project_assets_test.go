@@ -606,7 +606,7 @@ func TestSnapshotCardsListReadAndFolderFormWins(t *testing.T) {
 	}
 }
 
-func TestSnapshotCardsFailClosedOnCorruptFiles(t *testing.T) {
+func TestSnapshotCardsSkipStrayAndInvalidFilesButSingleReadFailsClosed(t *testing.T) {
 	for name, tc := range map[string]struct{ file, body string }{
 		"broken json":        {"cards/bad/card.json", `{not json`},
 		"id mismatch":        {"cards/bad/card.json", `{"id":"other","title":"T","widget":{"name":"text"}}`},
@@ -616,16 +616,20 @@ func TestSnapshotCardsFailClosedOnCorruptFiles(t *testing.T) {
 		"unsafe file id":     {"cards/bad@id.card.json", `{}`},
 		"id with a dot":      {"cards/a.b.card.json", cardJSON("T")},
 		"unsafe folder name": {"cards/bad@id/card.json", `{}`},
+		"unrelated file":     {"cards/readme.md", `x`},
+		"nested too deep":    {"cards/a/b/card.json", `{}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake, _ := openAssetSnapshot(t)
+			addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
 			addSnapshotFile(t, fake, tc.file, tc.body)
 			snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = snapshot.Cards(context.Background()); !errors.Is(err, ErrInvalidProjectSnapshot) {
-				t.Fatalf("list: %v", err)
+			cards, err := snapshot.Cards(context.Background())
+			if err != nil || len(cards) != 1 || cards[0].ID != "good" {
+				t.Fatalf("list keeps the valid cards: %+v %v", cards, err)
 			}
 			if strings.HasPrefix(tc.file, "cards/bad/") {
 				if _, err = snapshot.Card(context.Background(), "bad"); !errors.Is(err, ErrInvalidProjectSnapshot) {
@@ -633,6 +637,20 @@ func TestSnapshotCardsFailClosedOnCorruptFiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A card with a malformed match rule is valid: TypeScript admits it on purpose.
+func TestSnapshotCardWithMalformedMatchRuleIsListed(t *testing.T) {
+	fake, _ := openAssetSnapshot(t)
+	addSnapshotFile(t, fake, "cards/odd/card.json", `{"title":"Odd","parameters":[{"id":"p","type":"string","match":[{"table":"Orders"},{}]}],"widget":{"name":"text","data":{"markdown":"x"}}}`)
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := snapshot.Cards(context.Background())
+	if err != nil || len(cards) != 1 || len(cards[0].Parameters[0].Match) != 2 {
+		t.Fatalf("cards=%+v err=%v", cards, err)
 	}
 }
 

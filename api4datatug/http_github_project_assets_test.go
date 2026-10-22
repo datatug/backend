@@ -3,6 +3,7 @@ package api4datatug
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -156,12 +157,28 @@ func TestHostedGitHubCardReadsListAndDetail(t *testing.T) {
 			t.Fatalf("id %q status=%d want=%d body=%s", id, w.Code, status, w.Body.String())
 		}
 	}
-	// A corrupt card makes the list and the detail fail closed.
+	// A stray file or a corrupt card is left out of the list; the single read fails closed.
 	add("cards/bad@id.card.json", `{}`)
+	add("cards/foo.bar.card.json", `{}`)
+	add("cards/broken/card.json", `{not json`)
+	w = httptest.NewRecorder()
+	httpGetGitHubAllCards(options)(w, httptest.NewRequest(http.MethodGet, base, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"customer"`) || strings.Contains(w.Body.String(), "broken") {
+		t.Fatalf("list with stray files status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	httpGetGitHubCard(options)(w, httptest.NewRequest(http.MethodGet, base+"&id=broken", nil))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_project") {
+		t.Fatalf("corrupt detail status=%d body=%s", w.Code, w.Body.String())
+	}
+	// More cards than a project may hold fail the list closed.
+	for i := 0; i < 101; i++ {
+		add("cards/many"+strconv.Itoa(i)+"/card.json", `{"title":"T","widget":{"name":"text","data":{"markdown":"x"}}}`)
+	}
 	w = httptest.NewRecorder()
 	httpGetGitHubAllCards(options)(w, httptest.NewRequest(http.MethodGet, base, nil))
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_project") {
-		t.Fatalf("corrupt list status=%d body=%s", w.Code, w.Body.String())
+		t.Fatalf("too many cards status=%d body=%s", w.Code, w.Body.String())
 	}
 	// Firestore projects are not served from GitHub.
 	w = httptest.NewRecorder()
