@@ -124,6 +124,8 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		return response, err
 	}
 	var manifest *models4datatug.ShippingAppliedManifest
+	var serverStartedAt time.Time
+	var caseIncidentRefs []string
 	runID := detectiveRunID(actor, request.OperationID)
 	var catalog detective.Catalog
 	var snapshotResult apicontract.Result
@@ -156,11 +158,20 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		}
 		runAccess = access
 		receiptRecord, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.Project, actor, request.OperationID)
-		_ = tx.Get(txCtx, receiptRecord)
+		if err := tx.Get(txCtx, receiptRecord); err != nil && !record.IsNotFound(err) {
+			return err
+		}
 		acceptRecord, acceptance := models4datatug.NewDetectiveRunAcceptanceRecord(request.SpaceID, request.Project, actor, request.OperationID)
-		_ = tx.Get(txCtx, acceptRecord)
+		if err := tx.Get(txCtx, acceptRecord); err != nil && !record.IsNotFound(err) {
+			return err
+		}
 		if acceptRecord.Exists() && request.sessionNative != nil {
 			if err := request.sessionNative.matchesAcceptance(acceptance); err != nil {
+				return err
+			}
+		}
+		if acceptRecord.Exists() && request.Type == "run-check" {
+			if err := rejectCheckComparisonQueries(acceptance.AcceptedQueries); err != nil {
 				return err
 			}
 		}
@@ -199,7 +210,10 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 				return ErrDetectiveConflict
 			}
 			if at.Before(acceptance.LeaseUntil) {
-				run, _ := readDetectiveRun(txCtx, tx, request.SpaceID, request.Project, runID)
+				run, err := readDetectiveRun(txCtx, tx, request.SpaceID, request.Project, runID)
+				if err != nil || run == nil {
+					return ErrDetectiveUnavailable
+				}
 				response.Run = run
 				return nil
 			}
@@ -220,6 +234,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 				return ErrDetectiveConflict
 			}
 			caseContext = current.Context
+			caseIncidentRefs = append([]string(nil), current.IncidentRefs...)
 			acceptedCaseContextDigest = caseContextDigest(caseContext)
 		}
 		if request.sessionNative != nil {
@@ -294,6 +309,11 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			}
 		}
 		if request.Type == "run-check" {
+			if err := rejectCheckComparisonQueries(acceptedQueries); err != nil {
+				return err
+			}
+		}
+		if request.Type == "run-check" {
 			effectiveInputs, err = caseBoundCheckInputs(catalog.Checks[request.CheckID].Inputs, request.Inputs, caseContext)
 			if err != nil {
 				return err
@@ -335,13 +355,22 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 				return err
 			}
 		}
+		var root *models4datatug.DetectiveRootAcceptance
+		var criterionWrites []criterionFenceWrite
+		if request.Type == "run-check" {
+			root, criterionWrites, err = s.prepareRootAcceptance(txCtx, tx, actor, request, catalog, acceptedQueries, effectiveInputs, shippingPin, manifest, caseIncidentRefs, at)
+			if err != nil {
+				return err
+			}
+		}
+		serverStartedAt = at
 		if request.aiConfirmation != nil {
 			if err := request.aiConfirmation.accept(txCtx, tx, at, runID); err != nil {
 				return err
 			}
 		}
 		if !acceptRecord.Exists() {
-			*acceptance = models4datatug.DetectiveRunAcceptance{Manifest: manifest, Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, RequestDigest: digest, CaseContextDigest: acceptedCaseContextDigest, AcceptedQueries: acceptedQueries, RunID: runID, Generation: 1, LeaseUntil: at.Add(detectiveRunLease)}
+			*acceptance = models4datatug.DetectiveRunAcceptance{Root: root, Manifest: manifest, Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, RequestDigest: digest, CaseContextDigest: acceptedCaseContextDigest, AcceptedQueries: acceptedQueries, RunID: runID, Generation: 1, LeaseUntil: at.Add(detectiveRunLease)}
 			if request.sessionNative != nil {
 				fence := request.sessionNative.fence
 				pin := request.sessionNative.pin
@@ -349,7 +378,12 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 				acceptance.SessionFence = &fence
 				acceptance.SessionPin = &pin
 			}
-			_ = tx.Insert(txCtx, acceptRecord)
+			if err := writeCriterionBatch(txCtx, tx, criterionWrites); err != nil {
+				return err
+			}
+			if err := tx.Insert(txCtx, acceptRecord); err != nil {
+				return err
+			}
 			pending := detective.CheckRun{ID: runID, Kind: "check", CheckID: request.CheckID, QueryID: request.QueryID, CaseID: request.CaseID, Environment: request.Environment, ExecutionStatus: "pending", Outcome: "unknown", StartedAt: at, Actor: actor}
 			if request.Type == "run-query-validators" {
 				pending.Kind = "query-validators"
@@ -383,8 +417,12 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			}
 			sort.Strings(pending.InputNames)
 			r, doc := models4datatug.NewDetectiveDocumentRecord(request.SpaceID, request.Project, models4datatug.DetectiveRunsCollection, runID)
-			_ = writeDetectiveDocument(txCtx, tx, r, doc, request.SpaceID, request.Project, models4datatug.DetectiveRunsCollection, runID, 1, pending, at)
-			_ = writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-accepted", detective.AuditEvent{ID: runID + "-accepted", At: at, Actor: actor, Project: request.Project, Action: "run-accepted", CaseID: request.CaseID, CheckID: request.CheckID, QueryID: request.QueryID, RunID: runID, Environment: request.Environment})
+			if err := writeDetectiveDocument(txCtx, tx, r, doc, request.SpaceID, request.Project, models4datatug.DetectiveRunsCollection, runID, 1, pending, at); err != nil {
+				return err
+			}
+			if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-accepted", detective.AuditEvent{ID: runID + "-accepted", At: at, Actor: actor, Project: request.Project, Action: "run-accepted", CaseID: request.CaseID, CheckID: request.CheckID, QueryID: request.QueryID, RunID: runID, Environment: request.Environment}); err != nil {
+				return err
+			}
 		}
 		generation = acceptance.Generation
 		accepted = true
@@ -458,10 +496,12 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		if len(encoded) > maxSessionProducedRunBytes {
 			run = detective.CheckRun{ID: runID, Kind: "check", CheckID: request.CheckID, CaseID: request.CaseID, Environment: request.Environment, Actor: actor, InputReference: request.InputReference, ExecutionStatus: "error", Outcome: "unknown", StartedAt: s.now().UTC(), Steps: []detective.StepResult{{StepID: "checkpoint", Kind: "check", ExecutionStatus: "error", Outcome: "unknown", ErrorCode: "produced_checkpoint_capacity"}}}
 		}
+		run.StartedAt = serverStartedAt
 		if err := s.persistSessionProduced(ctx, actor, request, digest, generation, run, nodeSnapshots); err != nil {
 			return HostedDetectiveResponse{}, fmt.Errorf("native produced checkpoint: %w", err)
 		}
 	}
+	run.StartedAt = serverStartedAt
 	caseLinkStatus, finalError := s.finalizeRun(ctx, actor, request, digest, generation, run, nodeSnapshots, contextAuthority)
 	if finalError != nil {
 		if request.sessionNative != nil {
@@ -630,6 +670,11 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		}
 		if acceptance.Version != 1 || acceptance.ActorID != actor || acceptance.RequestDigest != digest || acceptance.Generation != generation || acceptance.Completed || (request.sessionNative == nil || acceptance.ProducedRun == "") && !s.now().UTC().Before(acceptance.LeaseUntil) {
 			return ErrDetectiveConflict
+		}
+		if request.Type == "run-check" {
+			if err := rejectCheckComparisonQueries(acceptance.AcceptedQueries); err != nil {
+				return err
+			}
 		}
 		sessionFenced := false
 		if request.sessionNative != nil {

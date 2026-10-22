@@ -2,6 +2,7 @@ package api4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"net/http"
 
@@ -37,7 +38,14 @@ func httpPostShippingEvidenceOpen(options ShippingRouteOptions) http.HandlerFunc
 			detectiveHTTPError(w, err)
 			return
 		}
-		writeGitHubJSON(w, http.StatusOK, out)
+		body, err := json.Marshal(out)
+		if err != nil || len(body) > 512<<10 {
+			detectiveHTTPError(w, facade4datatug.ErrDetectiveUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
 	}
 }
 func httpGetShippingContextScope(options ShippingRouteOptions) http.HandlerFunc {

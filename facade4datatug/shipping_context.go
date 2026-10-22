@@ -19,9 +19,13 @@ import (
 // ConfigureShippingSessionContext binds the existing native session owner, not
 // a browser-defined namespace or replacement context store.
 func (s *DetectiveService) ConfigureShippingSessionContext(service *HostedSessionDetectiveService) error {
-	if s == nil || service == nil || service.options.Detective != s || !service.Enabled() {
+	if s == nil || service == nil || service.options.Detective != s || !service.Enabled() || s.project == nil || !sameNativePort(service.options.Mounted.DB(), s.project.db) {
 		return ErrDetectiveUnavailable
 	}
+	// Bind the actual owned DB port, not its public ID or a later value from a
+	// mutable MountedDatabase. Project ownership is immutable in product code;
+	// a wrapper used by the host must be the SAME port at this binding seam.
+	s.shippingAccountDB = s.project.db
 	s.shippingSessions = service
 	return nil
 }

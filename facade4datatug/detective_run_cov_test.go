@@ -582,8 +582,9 @@ func TestDetectiveRun_AdditionalBranches(t *testing.T) {
 
 	// 3. Multi query-validators sorting in pending run doc (lines 329-330)
 	qvCheck := detective.Check{
-		ID:    "multi-qv-check",
-		Title: "Multi QV check",
+		ID:      "multi-qv-check",
+		Version: 1,
+		Title:   "Multi QV check",
 		Steps: []detective.Step{
 			{
 				ID: "s1", Kind: "query", QueryID: "detective/invoice-list",
@@ -598,8 +599,8 @@ func TestDetectiveRun_AdditionalBranches(t *testing.T) {
 	_ = service.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		v2Record, v2Doc := models4datatug.NewDetectiveDocumentRecord(spaceID, projectID, models4datatug.DetectiveValidatorsCollection, "pub-val-2")
 		v1Record, v1Doc := models4datatug.NewDetectiveDocumentRecord(spaceID, projectID, models4datatug.DetectiveValidatorsCollection, "pub-val-1")
-		val2 := detective.PublishedValidator{ID: "pub-val-2", Title: "Val 2", Validator: detective.Validator{ID: "v2", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_id"}}
-		val1 := detective.PublishedValidator{ID: "pub-val-1", Title: "Val 1", Validator: detective.Validator{ID: "v1", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_id"}}
+		val2 := detective.PublishedValidator{Version: 1, ID: "pub-val-2", Title: "Val 2", Validator: detective.Validator{ID: "v2", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_id"}}
+		val1 := detective.PublishedValidator{Version: 1, ID: "pub-val-1", Title: "Val 1", Validator: detective.Validator{ID: "v1", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_id"}}
 		_ = writeDetectiveDocument(txCtx, tx, v2Record, v2Doc, spaceID, projectID, models4datatug.DetectiveValidatorsCollection, "pub-val-2", 1, val2, time.Now().UTC())
 		_ = writeDetectiveDocument(txCtx, tx, v1Record, v1Doc, spaceID, projectID, models4datatug.DetectiveValidatorsCollection, "pub-val-1", 1, val1, time.Now().UTC())
 
@@ -607,8 +608,8 @@ func TestDetectiveRun_AdditionalBranches(t *testing.T) {
 		qvDetailKey := queryDocumentID("detective/invoice-detail")
 		qvListRec, qvListDoc := models4datatug.NewDetectiveDocumentRecord(spaceID, projectID, models4datatug.DetectiveQueryValidatorsCollection, qvListKey)
 		qvDetailRec, qvDetailDoc := models4datatug.NewDetectiveDocumentRecord(spaceID, projectID, models4datatug.DetectiveQueryValidatorsCollection, qvDetailKey)
-		qvList := detective.QueryValidators{QueryID: "detective/invoice-list", Validators: []detective.Validator{{ID: "qv1", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_id"}}}
-		qvDetail := detective.QueryValidators{QueryID: "detective/invoice-detail", Validators: []detective.Validator{{ID: "qv2", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_id"}}}
+		qvList := detective.QueryValidators{Version: 1, QueryID: "detective/invoice-list", Validators: []detective.Validator{{ID: "qv1", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_id"}}}
+		qvDetail := detective.QueryValidators{Version: 1, QueryID: "detective/invoice-detail", Validators: []detective.Validator{{ID: "qv2", Scope: "row", Kind: "non-null", Severity: "error", Field: "invoice_id"}}}
 		_ = writeDetectiveDocument(txCtx, tx, qvListRec, qvListDoc, spaceID, projectID, models4datatug.DetectiveQueryValidatorsCollection, qvListKey, 1, qvList, time.Now().UTC())
 		_ = writeDetectiveDocument(txCtx, tx, qvDetailRec, qvDetailDoc, spaceID, projectID, models4datatug.DetectiveQueryValidatorsCollection, qvDetailKey, 1, qvDetail, time.Now().UTC())
 

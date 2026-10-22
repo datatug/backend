@@ -17,7 +17,7 @@ import (
 )
 
 func TestShippingCheckColdReaderRefusesCorruptRetainedRun(t *testing.T) {
-	for _, mode := range []string{"rewrite-control", "node-read", "run-read", "revision", "deleted-check", "empty-steps", "count", "actor", "step-revision", "definition", "run-binding", "invalid-scope", "environment"} {
+	for _, mode := range []string{"rewrite-control", "node-read", "run-read", "revision", "deleted-check", "empty-steps", "count", "actor", "step-revision", "definition", "definition-valid-mismatch", "run-binding", "invalid-scope", "environment"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			s, a, request, _, _ := shippingEvidenceFixtureWithCase(t, false)
@@ -49,7 +49,7 @@ func TestShippingCheckColdReaderRefusesCorruptRetainedRun(t *testing.T) {
 					if e = json.Unmarshal(doc.Payload, &run); e != nil {
 						return e
 					}
-					if mode == "definition" || mode == "run-binding" {
+					if mode == "definition" || mode == "definition-valid-mismatch" || mode == "run-binding" {
 						nr, nd, e := readDetectiveDocument(ctx, tx, a.SpaceID, a.ProjectID, models4datatug.DetectivePinnedQuerySnapshotsCollection, run.Steps[0].Execution.ExecutionID)
 						if e != nil {
 							return e
@@ -58,9 +58,17 @@ func TestShippingCheckColdReaderRefusesCorruptRetainedRun(t *testing.T) {
 						if e = json.Unmarshal(nd.Payload, &node); e != nil {
 							return e
 						}
-						if mode == "definition" {
+						switch mode {
+						case "definition":
 							node.Pinned.CheckDefinition = json.RawMessage(`{}`)
-						} else {
+						case "definition-valid-mismatch":
+							definition := run.Definition
+							definition.Title = "Changed retained definition"
+							node.Pinned.CheckDefinition, e = json.Marshal(definition)
+							if e != nil {
+								return e
+							}
+						default:
 							node.Pinned.CheckRun.CheckVersion++
 						}
 						nd.Payload, e = detectiveJSON(node)
@@ -176,6 +184,24 @@ func TestShippingCheckColdReaderBoundsCombinedStoredProjection(t *testing.T) {
 		if e != nil {
 			return e
 		}
+		// Keep the owning success receipt coherent with the enlarged held run;
+		// this test exercises the combined response bound, not a swapped run.
+		receiptRecord, receipt := models4datatug.NewDetectiveReceiptRecord(a.SpaceID, a.ProjectID, "actor", "produce-many-cold")
+		if e = tx.Get(ctx, receiptRecord); e != nil {
+			return e
+		}
+		var response HostedDetectiveResponse
+		if e = json.Unmarshal(receipt.Response, &response); e != nil {
+			return e
+		}
+		response.Run = &run
+		if receipt.Response, e = detectiveJSON(response); e != nil {
+			return e
+		}
+		if e = tx.Set(ctx, receiptRecord); e != nil {
+			return e
+		}
+
 		for _, r := range records {
 			if e = tx.Set(ctx, r); e != nil {
 				return e

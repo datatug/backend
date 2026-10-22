@@ -3,5 +3,5 @@ package template4datatug
 
 const ShippingComponentID = "shipping-investigation"
 const ShippingComponentVersion = 1
-const ShippingComponentCommit = "cb841345e88d01229857b2bdb51cc07f4ef4bec7"
-const ShippingComponentDigest = "58d3bf62b78c7f43a1d905ffd8a9ff056f418ea4b8a6efd5fb921b635da01d2e"
+const ShippingComponentCommit = "f97d71ea1b16e4494f4b57e42c5dbc43234930b9"
+const ShippingComponentDigest = "be0e32a305f233a14568d815b23fe8bc735ab270a0854cc1f7d05a8251bdc248"
