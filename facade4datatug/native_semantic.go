@@ -8,6 +8,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/storage/dalgostore"
 )
 
 type nativeSemanticRead struct {
@@ -104,14 +105,9 @@ func (s *DetectiveService) prepareNativeSemantic(ctx context.Context, actor stri
 	if err != nil {
 		return out, err
 	}
-	if authority == nil {
-		return out, ErrDetectiveInvalid
-	}
-	// This is only input derivation. captureShippingManifest below validates the
-	// actual entry/revision/bag/applied slot in the owning transaction.
-	if len(scope.Evidence.Context.Bindings) != 1 {
-		return out, ErrDetectiveInvalid
-	}
+	// prepareShippingContext received a nonnil evidence address and admitted
+	// exactly one binding. captureShippingManifest still validates the actual
+	// entry/revision/bag/applied slot in the owning transaction below.
 	binding := scope.Evidence.Context.Bindings[0]
 	var value *apicontract.TypedValue
 	for _, r := range authority.snapshot.Revisions {
@@ -134,12 +130,11 @@ func (s *DetectiveService) prepareNativeSemantic(ctx context.Context, actor stri
 		if e != nil {
 			return e
 		}
-		store, e := assetItemsStore(tx, scope.SpaceID, scope.ProjectID)
-		if e != nil {
+		return withAssetItemsStore(tx, scope.SpaceID, scope.ProjectID, func(store *dalgostore.ProjectStore) error {
+			var e error
+			out.entities, e = store.LoadEntities(ctx)
 			return e
-		}
-		out.entities, e = store.LoadEntities(ctx)
-		return e
+		})
 	})
 	if err != nil {
 		return nativeSemanticRead{}, err
@@ -159,18 +154,16 @@ func (s *DetectiveService) fenceNativeSemantic(ctx context.Context, tx dal.ReadT
 		return ErrDetectiveConflict
 	}
 	// A concurrent mapping edit must not publish offers computed from old entities.
-	store, err := assetItemsStore(tx, scope.SpaceID, scope.ProjectID)
-	if err != nil {
-		return err
-	}
-	entities, err := store.LoadEntities(ctx)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(entities, read.entities) {
-		return ErrDetectiveConflict
-	}
-	return nil
+	return withAssetItemsStore(tx, scope.SpaceID, scope.ProjectID, func(store *dalgostore.ProjectStore) error {
+		entities, err := store.LoadEntities(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(entities, read.entities) {
+			return ErrDetectiveConflict
+		}
+		return nil
+	})
 }
 func (s *DetectiveService) finishNativeSemantic(ctx context.Context, actor string, scope models4datatug.NativeSemanticScope, read nativeSemanticRead) error {
 	return s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
