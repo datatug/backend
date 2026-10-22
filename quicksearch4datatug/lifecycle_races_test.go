@@ -2,7 +2,9 @@ package quicksearch4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -16,6 +18,9 @@ type publicationPauseStore struct {
 	published, release chan struct{}
 }
 
+func (s *publicationPauseStore) UpdateMany(ctx context.Context, keys []string, fn func(map[string]*State) error) error {
+	return s.Store.(TransactionalStore).UpdateMany(ctx, keys, fn)
+}
 func (s *publicationPauseStore) Update(ctx context.Context, key string, fn func(*State) error) error {
 	pause := false
 	err := s.Store.Update(ctx, key, func(st *State) error {
@@ -113,16 +118,23 @@ func TestQuickSearchOldCleanupCannotDeleteLaterCandidateOrPublication(t *testing
 		})
 	}
 }
-func TestQuickSearchStatusSuppressesCountsWhenEntitlementExpiresDuringRead(t *testing.T) {
+func TestQuickSearchStatusOmitsCountsWhenNotEligible(t *testing.T) {
 	s, _, p, a, scope := setup()
 	ctx := context.Background()
 	if _, e := s.Index(ctx, "owner", scope, snapshot("Customers"), true); e != nil {
 		t.Fatal(e)
 	}
-	p.mutate = func(d []ProviderDocument) []ProviderDocument { a.mu.Lock(); a.expired = true; a.mu.Unlock(); return d }
+	p.failOnRead = true
+	a.mu.Lock()
+	a.expired = true
+	a.mu.Unlock()
 	status, e := s.Status(ctx, "owner", scope)
-	if e != nil || status.Eligible || !status.CanManage || status.DocumentCount != 0 || status.SourceCoverage[0].Count != 0 {
-		t.Fatal("expired status leaked initial eligibility/counts", status, e)
+	if e != nil || status.Eligible || !status.CanManage || status.CountsUnavailable != "not_eligible" || status.DocumentCount != 0 || status.SourceCoverage[0].Count != 0 {
+		t.Fatal("expired status leaked counts", status, e)
+	}
+	raw, _ := json.Marshal(status)
+	if strings.Contains(string(raw), "documentCount") || strings.Contains(string(raw), `"count"`) {
+		t.Fatal("counts serialized", string(raw))
 	}
 }
 func TestQuickSearchDisableRecordsCurrentCredentialGeneration(t *testing.T) {
@@ -152,6 +164,7 @@ func TestQuickSearchDisablePendingWriterKeepsOriginalKeyAndFinalAuthority(t *tes
 	s, b, m, p, a, scope := faultFixture()
 	canonical := scope
 	canonical.Audience = "private"
+	mustIndex(t, s, scope)
 	_ = m.Update(ctx, canonical.Key(), func(st *State) error { st.Lease = "in-flight"; st.CredentialGeneration = "original-key"; return nil })
 	p.generation = "rotated-key"
 	status, err := s.Disable(ctx, "owner", scope)

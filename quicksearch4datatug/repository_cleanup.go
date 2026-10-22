@@ -35,9 +35,6 @@ func (s *Service) cleanupScope(ctx context.Context, actor string, input Scope) (
 	return scope, nil
 }
 func (s *Service) claim(ctx context.Context, scope Scope, epoch uint64, fn func(*State) error) error {
-	if scope.Storage != "github.com" {
-		return s.store.Update(ctx, scope.Key(), fn)
-	}
 	tx, ok := s.store.(TransactionalStore)
 	if !ok {
 		return ErrUnavailable
@@ -70,9 +67,6 @@ func (s *Service) claim(ctx context.Context, scope Scope, epoch uint64, fn func(
 	})
 }
 func (s *Service) checkCatalogue(ctx context.Context, scope Scope, epoch uint64) error {
-	if scope.Storage != "github.com" {
-		return nil
-	}
 	gate, e := s.catalogue(ctx, scope)
 	if e != nil {
 		return ErrUnavailable
@@ -209,6 +203,9 @@ func (s *Service) disableRepository(ctx context.Context, actor string, input Sco
 }
 func cloneCatalogue(st State) State { st.KnownScopes = append([]Scope{}, st.KnownScopes...); return st }
 func (s *Service) revokeScope(ctx context.Context, scope Scope) error {
+	if e := s.clearNames(ctx, scope.Key()); e != nil {
+		return e
+	}
 	return s.store.Update(ctx, scope.Key(), func(st *State) error {
 		if st.Scope.Key() != scope.Key() {
 			return ErrUnavailable
@@ -220,6 +217,7 @@ func (s *Service) revokeScope(ctx context.Context, scope Scope) error {
 		st.Active = ""
 		st.Count = 0
 		st.Coverage = nil
+		st.NameKeys = nil
 		st.Phase = "deleting"
 		return nil
 	})

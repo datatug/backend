@@ -67,7 +67,7 @@ func TestQuickSearchCleanupFailsClosedWithoutCatalogueOrAtomicStorage(t *testing
 		t.Fatal(e)
 	}
 	s.authority = a
-	s.store = &boundaryStore{Store: b.memoryState}
+	s.store = struct{ Store }{b.memoryState}
 	if _, e := s.Disable(ctx, "admin", input); e != ErrUnavailable {
 		t.Fatal(e)
 	}

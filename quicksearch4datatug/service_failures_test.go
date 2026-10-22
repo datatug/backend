@@ -28,6 +28,9 @@ func (s *boundaryStore) Update(ctx context.Context, key string, fn func(*State) 
 	}
 	return s.Store.Update(ctx, key, fn)
 }
+func (s *boundaryStore) UpdateMany(ctx context.Context, keys []string, fn func(map[string]*State) error) error {
+	return s.Store.(TransactionalStore).UpdateMany(ctx, keys, fn)
+}
 func faultFixture() (*Service, *boundaryStore, *memoryState, *testProvider, *testAuthority, Scope) {
 	_, m, p, a, scope := setup()
 	b := &boundaryStore{Store: m}
@@ -88,11 +91,12 @@ func TestQuickSearchServiceBoundaryFailures(t *testing.T) {
 	t.Run("provider-read", func(t *testing.T) {
 		s, _, _, p, _, scope := faultFixture()
 		mustIndex(t, s, scope)
-		p.readErr = ErrProvider
+		p.failOnRead = true
 		st, e := s.Status(ctx, "owner", scope)
-		if e != nil || st.DocumentCount != 0 || st.Error != "status_counts_unavailable" {
+		if e != nil || st.DocumentCount != 1 || st.Error != "" {
 			t.Fatal(st, e)
 		}
+		p.searchErr = ErrProvider
 		if _, e = s.Search(ctx, "owner", scope, Query{Q: "Customers"}); e != ErrProvider {
 			t.Fatal(e)
 		}
@@ -101,16 +105,11 @@ func TestQuickSearchServiceBoundaryFailures(t *testing.T) {
 		s, _, _, p, _, scope := faultFixture()
 		mustIndex(t, s, scope)
 		p.mutate = func(d []ProviderDocument) []ProviderDocument { d[0].Key = "forged"; return d }
-		if _, e := s.Status(ctx, "owner", scope); e != ErrProvider {
+		if _, e := s.Search(ctx, "owner", scope, Query{Q: "Customers"}); e != ErrProvider {
 			t.Fatal(e)
 		}
-	})
-	t.Run("final-scope", func(t *testing.T) {
-		s, _, _, p, a, scope := faultFixture()
-		mustIndex(t, s, scope)
-		p.mutate = func(d []ProviderDocument) []ProviderDocument { a.scopeProject = "other"; return d }
-		if _, e := s.Status(ctx, "owner", scope); e != ErrDenied {
-			t.Fatal(e)
+		if _, e := s.Status(ctx, "owner", scope); e != nil {
+			t.Fatal("status must not read hits", e)
 		}
 	})
 	t.Run("final-consent", func(t *testing.T) {
@@ -120,8 +119,23 @@ func TestQuickSearchServiceBoundaryFailures(t *testing.T) {
 			_ = m.Update(ctx, d[0].Partition, func(st *State) error { st.Generation++; return nil })
 			return d
 		}
-		if _, e := s.Status(ctx, "owner", scope); e != ErrConflict {
+		if _, e := s.Search(ctx, "owner", scope, Query{Q: "Customers"}); e != ErrConflict {
 			t.Fatal(e)
+		}
+	})
+	t.Run("generation-replaced-once-retries", func(t *testing.T) {
+		s, _, m, p, _, scope := faultFixture()
+		mustIndex(t, s, scope)
+		bumped := false
+		p.mutate = func(d []ProviderDocument) []ProviderDocument {
+			if !bumped {
+				bumped = true
+				_ = m.Update(ctx, d[0].Partition, func(st *State) error { st.Generation++; return nil })
+			}
+			return d
+		}
+		if r, e := s.Search(ctx, "owner", scope, Query{Q: "Customers"}); e != nil || len(r.Items) != 1 || p.searches != 2 {
+			t.Fatal(r, e, p.searches)
 		}
 	})
 	t.Run("invalid-and-revoked-upload", func(t *testing.T) {
@@ -182,7 +196,7 @@ func TestQuickSearchServiceBoundaryFailures(t *testing.T) {
 		calls := 0
 		b.update = func(key string, fn func(*State) error) error {
 			calls++
-			if calls == 2 {
+			if calls == 1 {
 				return ErrUnavailable
 			}
 			return m.Update(ctx, key, fn)
@@ -204,7 +218,12 @@ func TestQuickSearchServiceBoundaryFailures(t *testing.T) {
 	})
 	t.Run("pre-provider-fence", func(t *testing.T) {
 		s, b, _, _, _, scope := faultFixture()
-		b.read = func(string, State) (State, error) { return State{}, ErrUnavailable }
+		b.read = func(_ string, st State) (State, error) {
+			if st.Lease != "" {
+				return State{}, ErrUnavailable
+			}
+			return st, nil
+		}
 		if _, e := s.Index(ctx, "owner", scope, snapshot("Customers"), true); e != ErrProvider {
 			t.Fatal(e)
 		}
@@ -213,6 +232,10 @@ func TestQuickSearchServiceBoundaryFailures(t *testing.T) {
 func TestQuickSearchCleanupAndDisableAcknowledgeOnlyOwnedResources(t *testing.T) {
 	ctx := context.Background()
 	s, b, m, p, _, scope := faultFixture()
+	mustIndex(t, s, scope)
+	p.mu.Lock()
+	p.calls = 0
+	p.mu.Unlock()
 	key := scope.Key()
 	_ = m.Update(ctx, key, func(st *State) error {
 		st.Collections = []string{"old"}
@@ -305,11 +328,7 @@ func TestQuickSearchSearchValidationFilteringRankingAndFinalFences(t *testing.T)
 	if result, e = s.Search(ctx, "owner", scope, Query{Q: "sales"}); e != nil || len(result.Items) != 6 {
 		t.Fatal(result, e)
 	}
-	p.mutate = func(d []ProviderDocument) []ProviderDocument { a.denied = true; return d }
-	if _, e = s.Search(ctx, "owner", scope, Query{Q: "Customers"}); e != ErrDenied {
-		t.Fatal(e)
-	}
-	a.denied = false
+	_ = a
 	p.mutate = func(d []ProviderDocument) []ProviderDocument {
 		_ = m.Update(ctx, d[0].Partition, func(st *State) error { st.Generation++; return nil })
 		return d

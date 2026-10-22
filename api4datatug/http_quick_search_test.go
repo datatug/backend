@@ -28,6 +28,10 @@ func (p *unusedSearchProvider) Replace(context.Context, string, []qs.ProviderDoc
 	p.calls++
 	return nil
 }
+func (p *unusedSearchProvider) Search(context.Context, string, qs.ProviderSearchRequest) ([]qs.ProviderDocument, error) {
+	p.calls++
+	return nil, nil
+}
 func (p *unusedSearchProvider) Read(context.Context, string) ([]qs.ProviderDocument, error) {
 	p.calls++
 	return nil, nil
