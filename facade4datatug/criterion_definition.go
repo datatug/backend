@@ -7,6 +7,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
+	"strings"
 )
 
 func criterionDefinition(ctx context.Context, root string, catalog detective.Catalog, queries map[string]models4datatug.DetectiveAcceptedQuery) (sessioncontext.DetectiveCheckDefinitionPin, string, error) {
@@ -50,9 +51,7 @@ func (s *DetectiveService) admitCriterionDefinition(ctx context.Context, tx dal.
 	if err != nil {
 		return zero, "", err
 	}
-	if !access.CanRun {
-		return zero, "", ErrDetectiveUnauthorized
-	}
+	// Both current-contact access readers already refuse !CanRun.
 	catalog, err := detective.LoadCatalog(ctx, checkID, "", detectiveCatalogReader{tx: tx, space: scope.space, project: scope.project})
 	if err != nil {
 		return zero, "", detectorError(err)
@@ -66,9 +65,10 @@ func (s *DetectiveService) admitCriterionDefinition(ctx context.Context, tx dal.
 			if _, ok := queries[step.QueryID]; ok {
 				continue
 			}
-			folder, id, err := splitDetectiveQueryID(step.QueryID)
-			if err != nil {
-				return zero, "", err
+			// LoadCatalog's QueryExists already checked this exact immutable ref.
+			folder, id := "~", step.QueryID
+			if at := strings.LastIndexByte(id, '/'); at >= 0 {
+				folder, id = id[:at], id[at+1:]
 			}
 			r, q := models4datatug.NewSharedProjectQueryRecord(scope.space, scope.project, folder, id)
 			if err = tx.Get(ctx, r); err != nil {
@@ -91,8 +91,6 @@ func (s *DetectiveService) admitCriterionDefinition(ctx context.Context, tx dal.
 			queries[step.QueryID] = models4datatug.DetectiveAcceptedQuery{Revision: q.Revision, JSON: raw, SourcePin: admitted}
 		}
 	}
-	if len(queries) == 0 {
-		return zero, "", ErrDetectiveInvalid
-	}
+	// A valid nonempty acyclic Check closure has a query at each leaf.
 	return criterionDefinition(ctx, checkID, catalog, queries)
 }

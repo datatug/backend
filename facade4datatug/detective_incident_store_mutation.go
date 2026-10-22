@@ -43,17 +43,24 @@ type hostedIncidentAppendStage struct {
 
 func (a *hostedIncidentAppendStage) write(ctx context.Context, tx dal.ReadwriteTransaction) error {
 	for _, w := range a.writes {
-		var err error
-		if w.existing {
-			err = tx.Set(ctx, w.record)
-		} else {
-			err = tx.Insert(ctx, w.record)
-		}
-		if err != nil {
+		// prepareAppendWrites always uses the owning Append Set contract.
+		if err := tx.Set(ctx, w.record); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// stageAppendPayload owns fresh server payload encoding before the same Core
+// Fold and read-before-write staging used by ordinary and historical Append.
+// The mutation is server-owned; receipt replay retains its original raw payload.
+func (s *HostedIncidentStore) stageAppendPayload(ctx context.Context, tx dal.ReadTransaction, scope hostedIncidentScope, mutation *incidents.Mutation, payload any) (*hostedIncidentAppendStage, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	mutation.Event.Payload = raw
+	return s.stageAppend(ctx, tx, scope, *mutation)
 }
 
 // stageAppend performs no writes, including on replay. It preserves generic

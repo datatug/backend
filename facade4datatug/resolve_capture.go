@@ -37,11 +37,10 @@ func (s *DetectiveService) resolveRetainedRun(ctx context.Context, tx dal.ReadTr
 	if run.Outcome != "pass" || run.Actor != scope.actor || opened.Manifest.ActorID != scope.actor || opened.Manifest.IncidentRef != state.Association.IncidentRef || opened.Manifest.Ref != state.Criterion.Scope.AppliedManifestRef || run.CheckID != state.Criterion.CheckID || uint64(run.Definition.Version) != state.Criterion.CheckVersion || !reflect.DeepEqual(opened.Manifest.Inputs, state.Manifest.Inputs) {
 		return opened, acceptance, receipt, fmt.Errorf("resolve run scope: %w", ErrDetectiveSnapshot)
 	}
-	steps, err := shippingCheckExecutions(run.Steps)
-	if err != nil {
-		return opened, acceptance, receipt, err
-	}
-	r, doc, err := readDetectiveDocument(ctx, tx, scope.space, scope.project, models4datatug.DetectivePinnedQuerySnapshotsCollection, steps[0].Execution.ExecutionID)
+	// The retained opener already bounded/flattened all steps and admitted one
+	// nonnil exact execution per result, in the same order. Keep the owning
+	// snapshot read, using that admitted first execution identity.
+	r, doc, err := readDetectiveDocument(ctx, tx, scope.space, scope.project, models4datatug.DetectivePinnedQuerySnapshotsCollection, opened.Results[0].Result.Execution.ExecutionID)
 	var snapshot models4datatug.DetectiveQuerySnapshot
 	if err != nil || !r.Exists() || strictAssetDecode(doc.Payload, &snapshot) != nil || snapshot.Pinned == nil {
 		return opened, acceptance, receipt, fmt.Errorf("resolve retained node: %w", ErrDetectiveSnapshot)

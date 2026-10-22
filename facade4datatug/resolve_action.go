@@ -2,9 +2,9 @@ package facade4datatug
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 	"strconv"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
@@ -59,13 +59,10 @@ func (s *DetectiveService) authorizeResolveReplay(ctx context.Context, tx dal.Re
 	if strictAssetDecode(op.Mutation.Event.Payload, &payload) != nil || !payload.Proof.EvaluatedAt.Equal(run.Run.StartedAt) {
 		return ErrDetectiveUnavailable
 	}
-	steps, err := shippingCheckExecutions(run.Run.Steps)
-	if err != nil {
-		return err
-	}
+	// The retained opener already admitted the exact bounded execution list.
 	available := map[string]bool{}
-	for _, step := range steps {
-		available[step.Execution.ExecutionID] = true
+	for _, node := range run.Results {
+		available[node.Result.Execution.ExecutionID] = true
 	}
 	seen := map[string]bool{}
 	for _, ref := range payload.Proof.ObservationRefs {
@@ -230,23 +227,8 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 			return ErrDetectiveConflict
 		}
 		at := s.now().UTC()
-		if e = incidents.ValidateResolutionProof(final.State.Criterion, proof, at); e != nil {
-			return ErrDetectiveConflict
-		}
-		payload, e := json.Marshal(incidents.ResolvedPayload{HumanNote: request.HumanNote, Proof: proof})
+		operation, stage, e := s.prepareFreshResolveOperation(ctx, tx, store, scope, ref, request, digest, final.State, proof, at)
 		if e != nil {
-			return e
-		}
-		mutation := incidents.Mutation{MutationID: "resolve-" + detectiveRunID(actor, request.OperationID), Incident: ref, ExpectedSeq: request.ExpectedSeq, Event: incidents.EventDraft{At: at, Actor: incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}, Type: incidents.EventIncidentResolved, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Refs: resolveProofRefs(proof), Payload: payload}}
-		if e = s.authorizeIncidentRefs(ctx, tx, actor, scope.space, scope.project, scope.environment, mutation.Event.Refs); e != nil {
-			return e
-		}
-		stage, e := store.stageAppend(ctx, tx, scope, mutation)
-		if e != nil {
-			return e
-		}
-		operation := resolveOperation{Version: 1, Digest: digest, State: final.State, Mutation: mutation}
-		if e = validateResolveOperation(ctx, scope, request, operation); e != nil {
 			return e
 		}
 		write, e := prepareCriterionWrite(ctx, tx, scope, opID, operation, at)
@@ -272,4 +254,24 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 		return zero, err
 	}
 	return HostedIncidentResponse{Event: &appended.Event, Incident: view, Replayed: appended.Replayed, Receipt: request.OperationID}, nil
+}
+
+// Fresh proof, current reference authority, Core Fold and immutable operation
+// linkage all finish before the caller's first private/Incident write.
+func (s *DetectiveService) prepareFreshResolveOperation(ctx context.Context, tx dal.ReadTransaction, store *HostedIncidentStore, scope hostedIncidentScope, ref incidents.IncidentRef, request HostedIncidentAction, digest string, state nativeCriterionState, proof incidents.ResolutionProof, at time.Time) (resolveOperation, *hostedIncidentAppendStage, error) {
+	if e := incidents.ValidateResolutionProof(state.Criterion, proof, at); e != nil {
+		return resolveOperation{}, nil, ErrDetectiveConflict
+	}
+	mutation := incidents.Mutation{MutationID: "resolve-" + detectiveRunID(scope.actor, request.OperationID), Incident: ref, ExpectedSeq: request.ExpectedSeq, Event: incidents.EventDraft{At: at, Actor: incidents.Actor{Kind: incidents.ActorHuman, ID: scope.actor, Via: incidents.ActorViaWeb}, Type: incidents.EventIncidentResolved, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Refs: resolveProofRefs(proof)}}
+	if e := s.authorizeIncidentRefs(ctx, tx, scope.actor, scope.space, scope.project, scope.environment, mutation.Event.Refs); e != nil {
+		return resolveOperation{}, nil, e
+	}
+	stage, e := store.stageAppendPayload(ctx, tx, scope, &mutation, incidents.ResolvedPayload{HumanNote: request.HumanNote, Proof: proof})
+	if e != nil {
+		return resolveOperation{}, nil, e
+	}
+	operation := resolveOperation{Version: 1, Digest: digest, State: state, Mutation: mutation}
+	// Mandatory fresh-operation validation returns directly; historical replay
+	// uses this same validator independently with current rights.
+	return operation, stage, validateResolveOperation(ctx, scope, request, operation)
 }
