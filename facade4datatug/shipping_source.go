@@ -202,6 +202,11 @@ func (s *DetectiveService) executeHostedQuery(ctx context.Context, request Hoste
 		return HostedSavedQueryResult{}, err
 	}
 	err = s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		if request.comparison != nil {
+			if _, e := s.shippingOperationAccess(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID, request.Environment); e != nil {
+				return e
+			}
+		}
 		access, e := s.detectiveExecutionAccess(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID)
 		if e != nil {
 			return e

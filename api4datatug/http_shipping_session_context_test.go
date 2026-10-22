@@ -7,12 +7,21 @@ import (
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"testing"
+	"time"
 )
 
 func TestShippingSessionHelperPreservesAlternatePortsAndRejectsForgedIdentity(t *testing.T) {
 	ctx := context.Background()
 	mount := sessionContextUnitMount{db: sneatcoretesting.NewMemoryDB(), id: "mounted", engine: "firestore"}
-	detective := &facade4datatug.DetectiveService{}
+	ports := deniedSessionContactPorts{}
+	project, err := facade4datatug.NewDetectiveSharedProjectService(mount.db, fakeIDs{}, time.Now, &facade4datatug.PaidProjectOwnerLinksOptions{Roles: facade4datatug.ProjectRoleCatalog{Version: "test", Roles: []string{"owner"}, OwnerRole: "owner"}, Owner: ports, Contacts: ports})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detective, err := facade4datatug.NewDetectiveService(project, neverSessionQueryExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	active := func(context.Context, string) error { return nil }
 	if _, e := WithHostedShippingSessionContext(SessionContextRouteOptions{}, mount, detective, active); e == nil {
 		t.Fatal("missing base accepted")

@@ -200,14 +200,18 @@ func readShippingOutput(dir string, prior []byte, generation string, meta models
 	return accepted, meta, shippingHash(prior) == meta.SHA256, nil
 }
 
-func shippingValidateSchema(ctx context.Context, db *sql.DB, schema []byte) error {
+type shippingSchemaReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func shippingValidateSchema(ctx context.Context, db shippingSchemaReader, schema []byte) error {
 	reference := openShippingSQLite(":memory:")
 	defer func() { _ = reference.Close() }()
 	reference.SetMaxOpenConns(1)
 	if _, err := reference.ExecContext(ctx, string(schema)); err != nil {
 		return err
 	}
-	read := func(d *sql.DB) (string, error) {
+	read := func(d shippingSchemaReader) (string, error) {
 		rows, e := d.QueryContext(ctx, "SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_master ORDER BY type,name")
 		if e != nil {
 			return "", e

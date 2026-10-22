@@ -79,7 +79,7 @@ func testShippingComponentActualHTTPInstallAndOrdinaryReopen(t *testing.T, datab
 	request := models4datatug.ShippingComponentInstallRequest{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, SourceID: models4datatug.ShippingSourceID, Environment: "demo", OperationID: "http-component-install", ComponentID: state.Available.ComponentID, Version: state.Available.Version, ComponentDigest: state.Available.Digest}
 	ack := call("POST", "/v0/datatug/shipping/component", nil, request, 200)
 	var installed models4datatug.ShippingComponentInstallation
-	if json.Unmarshal(ack.Body.Bytes(), &installed) != nil || installed.ActorID != projectActorTestID || installed.OperationID != request.OperationID || len(installed.QueryIDs) != 8 {
+	if json.Unmarshal(ack.Body.Bytes(), &installed) != nil || installed.ActorID != projectActorTestID || installed.OperationID != request.OperationID || len(installed.QueryIDs) != 9 {
 		t.Fatal("actual actor/operation or definitions lost")
 	}
 	current := call("GET", "/v0/datatug/shipping/component", componentScope, nil, 200)

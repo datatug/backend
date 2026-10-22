@@ -71,6 +71,7 @@ type DetectiveService struct {
 	componentCodec          *shippingComponentRecordCodec
 	shippingSQL             bool
 	shippingSessions        *HostedSessionDetectiveService
+	shippingAccountDB       dal.DB
 }
 
 // The owning host supplies admitted logical environments and physical source
@@ -150,6 +151,7 @@ type HostedDetectiveQueryExecutor interface {
 }
 
 type HostedSavedQueryExecution struct {
+	comparison                                                  *models4datatug.ShippingComparisonAdmission
 	shippingEvidence                                            *models4datatug.ShippingEvidenceRequest
 	shippingManifest                                            *models4datatug.ShippingAppliedManifest
 	ActorID, SpaceID, ProjectID, QueryID, Revision, Environment string

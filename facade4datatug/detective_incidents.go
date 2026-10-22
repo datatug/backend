@@ -19,21 +19,27 @@ import (
 )
 
 type HostedIncidentAction struct {
-	Storage     string                          `json:"storage"`
-	SpaceID     string                          `json:"spaceID"`
-	Project     string                          `json:"project"`
-	OperationID string                          `json:"operationId"`
-	IfMatch     int64                           `json:"ifMatch,omitempty"`
-	ExpectedSeq *uint64                         `json:"expectedSeq,omitempty"`
-	Message     *HostedIncidentMessage          `json:"message,omitempty"`
-	Type        string                          `json:"type"` // create | link | start-case | append-message
-	CaseID      string                          `json:"caseId,omitempty"`
-	IncidentRef string                          `json:"incidentRef,omitempty"`
-	Environment string                          `json:"environment"`
-	Title       string                          `json:"title,omitempty"`
-	Description string                          `json:"description,omitempty"`
-	Context     map[string]detective.InputValue `json:"context,omitempty"`
-	Case        *detective.Case                 `json:"case,omitempty"`
+	Run              *incidents.CheckRunRef                  `json:"run,omitempty"`
+	Recovery         *incidents.SourceOperationRef           `json:"recovery,omitempty"`
+	HumanNote        string                                  `json:"humanNote,omitempty"`
+	Criterion        *HostedCriterionDraft                   `json:"criterion,omitempty"`
+	CriterionVersion uint64                                  `json:"criterionVersion,omitempty"`
+	Evidence         *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
+	Storage          string                                  `json:"storage"`
+	SpaceID          string                                  `json:"spaceID"`
+	Project          string                                  `json:"project"`
+	OperationID      string                                  `json:"operationId"`
+	IfMatch          int64                                   `json:"ifMatch,omitempty"`
+	ExpectedSeq      *uint64                                 `json:"expectedSeq,omitempty"`
+	Message          *HostedIncidentMessage                  `json:"message,omitempty"`
+	Type             string                                  `json:"type"` // create | link | start-case | append-message
+	CaseID           string                                  `json:"caseId,omitempty"`
+	IncidentRef      string                                  `json:"incidentRef,omitempty"`
+	Environment      string                                  `json:"environment"`
+	Title            string                                  `json:"title,omitempty"`
+	Description      string                                  `json:"description,omitempty"`
+	Context          map[string]detective.InputValue         `json:"context,omitempty"`
+	Case             *detective.Case                         `json:"case,omitempty"`
 }
 
 type HostedIncidentMessage struct {
@@ -239,6 +245,12 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 	}
 	if request.Storage != models4datatug.FirestoreStoreID || detectiveScope(actor, request.SpaceID, request.Project) != nil || !detectiveID(request.OperationID) || request.Environment == "" || request.IfMatch < 0 || !incidentActionShape(request) {
 		return result, ErrDetectiveInvalid
+	}
+	if request.Type == "resolve" {
+		return s.resolveIncident(ctx, actor, request)
+	}
+	if request.Type == "criterion-draft" || request.Type == "criterion-finalize" {
+		return s.criterionAction(ctx, actor, request)
 	}
 	if request.Type == "append-message" {
 		return s.appendIncidentMessage(ctx, actor, request)
@@ -479,6 +491,18 @@ func (s *DetectiveService) acceptIncidentCreate(ctx context.Context, actor strin
 
 func incidentActionShape(r HostedIncidentAction) bool {
 	if len(r.Description) > 4000 || len(r.Title) > 200 || strings.TrimSpace(r.Environment) != r.Environment {
+		return false
+	}
+	if r.Type == "resolve" {
+		return resolveActionShape(r)
+	}
+	if r.Run != nil || r.Recovery != nil || r.HumanNote != "" {
+		return false
+	}
+	if r.Type == "criterion-draft" || r.Type == "criterion-finalize" {
+		return criterionActionShape(r)
+	}
+	if r.Criterion != nil || r.CriterionVersion != 0 || r.Evidence != nil {
 		return false
 	}
 	if r.Type != "append-message" && (r.Message != nil || r.ExpectedSeq != nil) {

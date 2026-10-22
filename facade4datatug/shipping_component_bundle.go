@@ -32,7 +32,7 @@ func loadShippingComponent() (shippingComponentBundle, error) {
 		return zero, ErrDetectiveUnavailable
 	}
 	bundle := shippingComponentBundle{}
-	for _, id := range []string{"assignment-outcome", "current-route", "events", "historical-route", "partner-enabled", "readiness", "request-receipt", "timings"} {
+	for _, id := range []string{"assignment-outcome", "current-route", "events", "events-comparison", "historical-route", "partner-enabled", "readiness", "request-receipt", "timings"} {
 		var q datatug.QueryDef
 		if strictAssetDecode(files["queries/shipping/"+id+".query.json"], &q) != nil || q.ID != id {
 			return zero, ErrDetectiveUnavailable

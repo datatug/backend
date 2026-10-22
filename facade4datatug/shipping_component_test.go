@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
+	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/dto"
@@ -70,7 +71,7 @@ func TestShippingComponentActualCanonicalInstallReopenRetryAndBaselineBeforeCase
 	s.project.db = componentFaultDB{DB: s.project.db}
 	first, err := s.InstallShippingComponent(ctx, "actor", request)
 	assetAssert.NoError(t, err)
-	if len(first.QueryIDs) != 8 || len(first.CheckIDs) != 1 || len(first.EntityIDs) != 2 || len(first.BoardIDs) != 1 || first.ActorID != "actor" || first.OperationID != request.OperationID {
+	if len(first.QueryIDs) != 9 || len(first.CheckIDs) != 1 || len(first.EntityIDs) != 2 || len(first.BoardIDs) != 1 || first.ActorID != "actor" || first.OperationID != request.OperationID {
 		t.Fatal("incomplete install receipt")
 	}
 	current, err := s.ReadShippingComponent(ctx, "actor", a.SpaceID, a.ProjectID, a.SourceID, "demo")
@@ -90,6 +91,22 @@ func TestShippingComponentActualCanonicalInstallReopenRetryAndBaselineBeforeCase
 	}
 	if cards != 3 {
 		t.Fatal("three-chart Board lost")
+	}
+
+	if len(board.Board.Parameters) != 2 || board.Board.Parameters[0].ID != "order_id" || board.Board.Parameters[1].ID != "comparison_order_id" || !board.Board.Parameters[1].IsRequired {
+		t.Fatal("installed board lost explicit control input")
+	}
+	milestoneBytes, err := json.Marshal(board.Board.Rows[0].Cards[0].Widget.Data)
+	assetAssert.NoError(t, err)
+	var milestone datatug.ChartWidgetDef
+	assetAssert.NoError(t, strictAssetDecode(milestoneBytes, &milestone))
+	if len(milestone.Sources) != 1 || milestone.Sources[0].QueryID != "shipping/events-comparison" || len(milestone.Sources[0].Parameters) != 2 || milestone.Chart.Timeline == nil || milestone.Chart.Timeline.TimeMode != "elapsed" || milestone.Chart.Timeline.AnchorColumn != "elapsed_anchor" || milestone.Chart.Timeline.EvidenceRefColumn != "evidence_ref" {
+		t.Fatal("installed milestone chart lost comparison/elapsed/Inspect mapping")
+	}
+	for _, binding := range milestone.Sources[0].Parameters {
+		if binding.ID != binding.BoardParameterID {
+			t.Fatal("comparison board input substituted")
+		}
 	}
 	for _, id := range first.EntityIDs {
 		entity, err := second.ReadProjectEntity(ctx, "actor", a.SpaceID, a.ProjectID, "demo", id)
@@ -116,7 +133,7 @@ func TestShippingComponentActualCanonicalInstallReopenRetryAndBaselineBeforeCase
 	}
 	after, err := s.project.ListSharedProjectQueries(ctx, "actor", a.SpaceID, a.ProjectID)
 	assetAssert.NoError(t, err)
-	assetAssert.Equal(t, len(before)+8, len(after))
+	assetAssert.Equal(t, len(before)+9, len(after))
 	for _, existing := range before {
 		found := false
 		for _, now := range after {
@@ -151,6 +168,24 @@ func TestShippingComponentActualCanonicalInstallReopenRetryAndBaselineBeforeCase
 	assetAssert.NoError(t, err)
 	if result.Run == nil || result.Run.Outcome != "pass" || result.Run.CaseID != "" {
 		t.Fatalf("actual baseline before Case %+v", result.Run)
+	}
+	// Execute the actual installed comparison definition, not a separately authored test query.
+	comparison, err := s.project.ReadSharedProjectQuery(ctx, "actor", a.SpaceID, a.ProjectID, "shipping", "events-comparison")
+	assetAssert.NoError(t, err)
+	var comparisonDef datatug.QueryDefWithFolderPath
+	assetAssert.NoError(t, json.Unmarshal(comparison.Query, &comparisonDef))
+	if comparisonDef.Comparison == nil || comparisonDef.Comparison.Projection.ObservationColumn != "event_id" || len(comparisonDef.Parameters) != 2 {
+		t.Fatal("installed query lost comparison declaration or typed inputs")
+	}
+	compareRequest := run
+	compareRequest.OperationID = "installed-comparison"
+	compareRequest.QueryID = "shipping/events-comparison"
+	compareRequest.Comparison = comparisonDef.Comparison
+	compareRequest.Inputs["comparison_order_id"] = apicontract.ScalarValue(apicontract.NewIntegerValue("11038"))
+	compared, err := s.RunSavedQuery(ctx, "actor", compareRequest)
+	assetAssert.NoError(t, err)
+	if compared.Comparison == nil || compared.Result.RowEvidence == nil || compared.Result.RowEvidence.RowKeyColumn != "event_id" || len(compared.Result.Recordset.Rows) != 9 {
+		t.Fatal("installed comparison did not retain actual pair with declared row identity")
 	}
 	// A user edit is not overwritten by an exact lost-response retry.
 	board.Board.Title = "User edited dashboard"

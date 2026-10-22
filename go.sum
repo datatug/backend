@@ -62,8 +62,8 @@ github.com/dal-go/dalgo2firestore v0.10.40 h1:eC3aFK+5iZ1aJRkGWprRdWn2V53GM+mOvT
 github.com/dal-go/dalgo2firestore v0.10.40/go.mod h1:4hJaO+8hDp60f3P/0KP0oymvUQCfwk7HAzDb9aS/gf8=
 github.com/dal-go/dalgo2http v0.4.0 h1:vtkwd8x88kP4XLEZCt7kTFa5xJfQojJWJRKBHGEBg0k=
 github.com/dal-go/dalgo2http v0.4.0/go.mod h1:9D70F2oimIPSz9r5iKki5xuepReCAMSSla9TmgmuVcs=
-github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058 h1:ZzmxwOWoRl5HkVDbNd3rZHnXZF545oHKX81LkQZtoUM=
-github.com/dal-go/dalgo2logs v0.0.0-20261019103811-62c8d1efd058/go.mod h1:xxSGb2CjdReMkWazG0xDP4hko86Szog3a+RP2BWyVLE=
+github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037 h1:a7sQPtBY7dX9q3jY0xEbBqaUuwYsJTefPZQaGYh/HvQ=
+github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037/go.mod h1:lRlaVBhwbdxJNI8N6uzVM/kfdr3ZpmTgS0q53+o/j8Y=
 github.com/dal-go/dalgo2mysql v0.2.2 h1:RLilKnl+6FBncKQ6SThVumNifwvNX0KBn0GccZe8UdQ=
 github.com/dal-go/dalgo2mysql v0.2.2/go.mod h1:R4gD1rMSghwfw06inlSMKW/AnJGvyiQqydLIciKp+PI=
 github.com/dal-go/dalgo2postgres v0.9.1 h1:UGGEIQXTlTr/9pneyz9fSKT6x+CJhvugX/6PMBukPUc=
@@ -74,14 +74,8 @@ github.com/dal-go/dalgo2sqlite v0.2.3 h1:iev3CYdLE5F+ejnIdv9SZZmzSaaCj70E3ulrIJM
 github.com/dal-go/dalgo2sqlite v0.2.3/go.mod h1:P9k6p7FcAUVKfrrCs7y8YQRead/B5zTe8q9nFoXQPZ0=
 github.com/dal-go/record v0.1.5 h1:lkPxiJA7S2oE5tA0WUayezd+lmaiEekrEcGz/HRhzLg=
 github.com/dal-go/record v0.1.5/go.mod h1:PuoOCH74/Vf+pIVWSdrMg7OdUmlSlPgj68yJ+gM42To=
-github.com/datatug/datatug-core v0.65.0 h1:VOJlFYZYq0ZzztSupHUKyhPf4+H7ApiXeuMUwnUrJNs=
-github.com/datatug/datatug-core v0.65.0/go.mod h1:wso0YIEvVauLuZU19/Q4rn5WRWJJzuWGmpQc5U0M6D8=
-github.com/datatug/datatug-core v0.66.1 h1:6NCT/PGZQhGBRi5t/+xWya1QGMFrOaJEFI4FhRrOuTg=
-github.com/datatug/datatug-core v0.66.1/go.mod h1:wso0YIEvVauLuZU19/Q4rn5WRWJJzuWGmpQc5U0M6D8=
-github.com/datatug/datatug-core v0.68.0 h1:nEXZ0lYkg3QcwoDcNHUHELcYtOBy61fwN0mHVcSctpo=
-github.com/datatug/datatug-core v0.68.0/go.mod h1:wso0YIEvVauLuZU19/Q4rn5WRWJJzuWGmpQc5U0M6D8=
-github.com/datatug/datatug-core v0.69.0 h1:0suu+shRvUrxHCSjHdCEtITk8a1YbYzgHsZ/47madN8=
-github.com/datatug/datatug-core v0.69.0/go.mod h1:wso0YIEvVauLuZU19/Q4rn5WRWJJzuWGmpQc5U0M6D8=
+github.com/datatug/datatug-core v0.71.0 h1:3riYnkdEuXw5S8/HBhcfqz14OrEYrtHx2QsUdXH97D8=
+github.com/datatug/datatug-core v0.71.0/go.mod h1:wso0YIEvVauLuZU19/Q4rn5WRWJJzuWGmpQc5U0M6D8=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
 github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
