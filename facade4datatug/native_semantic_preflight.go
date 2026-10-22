@@ -32,7 +32,19 @@ func semanticCheckContextInputs(read nativeSemanticRead, scope models4datatug.Na
 }
 
 func semanticCheckSuggestion(ctx context.Context, root string, catalog detective.Catalog, queries map[string]models4datatug.DetectiveAcceptedQuery, inputs map[string]detective.InputValue) (models4datatug.NativeSemanticCheckSuggestion, error) {
-	definition, digest, err := criterionDefinition(ctx, root, catalog, queries)
+	// The catalog is the selected Check's full transitive closure, while the
+	// native query catalogue also includes unrelated standalone comparisons.
+	closure := map[string]models4datatug.DetectiveAcceptedQuery{}
+	for _, check := range catalog.Checks {
+		for _, step := range check.Steps {
+			if step.Kind == "query" {
+				if query, ok := queries[step.QueryID]; ok {
+					closure[step.QueryID] = query
+				}
+			}
+		}
+	}
+	definition, digest, err := criterionDefinition(ctx, root, catalog, closure)
 	if err != nil {
 		return models4datatug.NativeSemanticCheckSuggestion{}, err
 	}

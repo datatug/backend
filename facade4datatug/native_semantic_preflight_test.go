@@ -10,10 +10,14 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
 
-type semanticPreflightCatalog struct{ checks map[string]detective.Check }
+type semanticPreflightCatalog struct {
+	checks  map[string]detective.Check
+	queries map[string]bool
+}
 
 func (c semanticPreflightCatalog) GetCheck(_ context.Context, id string) (detective.Check, error) {
 	v, ok := c.checks[id]
@@ -29,7 +33,7 @@ func (c semanticPreflightCatalog) GetQueryValidators(context.Context, string) (d
 	return detective.QueryValidators{}, false, nil
 }
 func (c semanticPreflightCatalog) QueryExists(_ context.Context, id string) (bool, error) {
-	return id == "shipping/probe", nil
+	return id == "shipping/probe" || c.queries[id], nil
 }
 
 func TestNativeSemanticPreflightAgreesWithActualCoreMapping(t *testing.T) {
@@ -181,4 +185,41 @@ func TestNativeSemanticPreflightPublishedInputWire(t *testing.T) {
 	if output := os.Getenv("DATATUG_NATIVE_PREFLIGHT_INPUT_VALUES_FIXTURE"); output != "" {
 		assetAssert.NoError(t, os.WriteFile(output, raw, 0600))
 	}
+}
+
+func TestNativeSemanticPreflightIgnoresUnrelatedComparisonButRefusesChildComparison(t *testing.T) {
+	ctx := context.Background()
+	ordinary := shippingSQLDefinition("SELECT @order_id AS n")
+	ordinary.ID = "probe"
+	comparisonBytes, err := os.ReadFile("testdata/shipping-comparison.query.json")
+	assetAssert.NoError(t, err)
+	var comparison datatug.QueryDefWithFolderPath
+	assetAssert.NoError(t, strictAssetDecode(comparisonBytes, &comparison))
+	raw, err := json.Marshal(ordinary)
+	assetAssert.NoError(t, err)
+	queries := map[string]models4datatug.DetectiveAcceptedQuery{
+		"shipping/probe":      {Revision: models4datatug.SharedProjectQueryRevision(ordinary), JSON: raw},
+		"shipping/comparison": {Revision: models4datatug.SharedProjectQueryRevision(comparison), JSON: comparisonBytes},
+	}
+	root := detective.Check{ID: "root", Title: "Root", Version: 1, Inputs: []detective.Input{{Name: "order_id", Type: "integer", Cardinality: "scalar", Required: true}}, Steps: []detective.Step{{ID: "probe", Kind: "query", QueryID: "shipping/probe", Bindings: []detective.Binding{{Input: "order_id", FromInput: "order_id"}}}}}
+	checks := map[string]detective.Check{"root": root}
+	catalog, err := detective.LoadCatalog(ctx, "root", "", semanticPreflightCatalog{checks: checks})
+	assetAssert.NoError(t, err)
+	value := apicontract.NewIntegerValue("11045")
+	result, err := semanticCheckSuggestion(ctx, "root", catalog, queries, map[string]detective.InputValue{"order_id": {Scalar: &value}})
+	assetAssert.NoError(t, err)
+	if !result.Ready || len(result.DefinitionDigest) != 64 {
+		t.Fatal("unrelated comparison poisoned ordinary full-closure binding", result)
+	}
+	child := root
+	child.ID = "child"
+	child.Title = "Child"
+	child.Steps = append([]detective.Step(nil), root.Steps...)
+	child.Steps[0].QueryID = "shipping/comparison"
+	root.Steps = []detective.Step{{ID: "child", Kind: "check", CheckID: "child", Bindings: []detective.Binding{{Input: "order_id", FromInput: "order_id"}}}}
+	checks = map[string]detective.Check{"root": root, "child": child}
+	catalog, err = detective.LoadCatalog(ctx, "root", "", semanticPreflightCatalog{checks: checks, queries: map[string]bool{"shipping/comparison": true}})
+	assetAssert.NoError(t, err)
+	_, err = semanticCheckSuggestion(ctx, "root", catalog, queries, map[string]detective.InputValue{"order_id": {Scalar: &value}})
+	assetAssert.ErrorIs(t, err, ErrDetectiveUnavailable)
 }

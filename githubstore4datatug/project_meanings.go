@@ -96,7 +96,20 @@ func (s *ProjectSnapshot) meaningQueries(ctx context.Context) ([]datatug.Meaning
 			return nil, ErrInvalidProjectSnapshot
 		}
 		var query datatug.QueryDef
-		if json.Unmarshal(body, &query) != nil {
+		if strings.HasSuffix(name, ".sql.json") {
+			// Legacy browser definitions are deliberately not canonical QueryDefs.
+			// Project only the owning Meaning reference fields for this read-only
+			// catalogue; raw legacy bytes and unsupported-save policy remain intact.
+			var metadata struct {
+				Title         string                      `json:"title"`
+				SemanticModel *datatug.QuerySemanticModel `json:"semanticModel"`
+				Targets       []datatug.QueryDefTarget    `json:"targets"`
+			}
+			if json.Unmarshal(body, &metadata) != nil {
+				return nil, ErrInvalidProjectSnapshot
+			}
+			query.Title, query.SemanticModel, query.Targets = metadata.Title, metadata.SemanticModel, metadata.Targets
+		} else if json.Unmarshal(body, &query) != nil {
 			return nil, ErrInvalidProjectSnapshot
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(name, "queries/"), ".query.json"), ".sql.json")
