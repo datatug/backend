@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"reflect"
 	"sort"
@@ -157,9 +158,13 @@ func shippingOriginalReadRecords(ctx context.Context, pin models4datatug.Shippin
 // already configured SQLite connection. Historical pin/config admission stays
 // in shippingOriginalReadRecords and no request can choose a connection.
 func readShippingOriginalRecords(ctx context.Context, conn *sql.Conn, selected map[string]apicontract.TypedValue, order apicontract.TypedValue) ([]ShippingOriginalRecord, shippingOriginalLookup, error) {
+	return readShippingOriginalRecordsFrom(ctx, conn, shippingFixture, selected, order)
+}
+
+func readShippingOriginalRecordsFrom(ctx context.Context, conn *sql.Conn, source fs.FS, selected map[string]apicontract.TypedValue, order apicontract.TypedValue) ([]ShippingOriginalRecord, shippingOriginalLookup, error) {
 	var records []ShippingOriginalRecord
 	var lookup shippingOriginalLookup
-	schema, e := shippingFixture.ReadFile(shippingFixturePath + "schema.sql")
+	schema, e := fs.ReadFile(source, shippingFixturePath+"schema.sql")
 	if e != nil || shippingHash(schema) != shippingSchemaHash {
 		return nil, shippingOriginalLookup{}, errOriginalInvalid
 	}

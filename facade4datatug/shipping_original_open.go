@@ -10,6 +10,11 @@ import (
 )
 
 func shippingReadOriginalEvidence(ctx context.Context, snapshot shippingPinnedRead, blob []byte, selector apicontract.RowEvidenceSelector) (*ShippingOriginalEvidence, error) {
+	return shippingReadOriginalEvidenceFrom(ctx, shippingFixture, snapshot, blob, selector)
+}
+
+// source is the same immutable server-owned resource dependency used by loadShippingFixture.
+func shippingReadOriginalEvidenceFrom(ctx context.Context, source fs.FS, snapshot shippingPinnedRead, blob []byte, selector apicontract.RowEvidenceSelector) (*ShippingOriginalEvidence, error) {
 	selected, reason, err := shippingOriginalProfile(snapshot, selector)
 	if err != nil {
 		return nil, err
@@ -43,11 +48,11 @@ func shippingReadOriginalEvidence(ctx context.Context, snapshot shippingPinnedRe
 	if err != nil {
 		return unavailable(err)
 	}
-	artifact, err := shippingOriginalArtifact(snapshot.Pinned.SourcePin, lookup)
+	artifact, err := shippingOriginalArtifactFrom(source, snapshot.Pinned.SourcePin, lookup)
 	if err != nil {
 		return unavailable(err)
 	}
-	files, err := fs.Sub(shippingFixture, shippingFixturePath[:len(shippingFixturePath)-1])
+	files, err := fs.Sub(source, shippingFixturePath[:len(shippingFixturePath)-1])
 	if err != nil {
 		return unavailable(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"strconv"
 	"strings"
 
@@ -13,8 +14,13 @@ import (
 // A retained revision must admit the exact packaged artifact and event span.
 // Merely finding a recovery file in the binary never grants access to it.
 func shippingOriginalArtifact(pin models4datatug.ShippingSourcePin, lookup shippingOriginalLookup) (models4datatug.ShippingArtifact, error) {
+	return shippingOriginalArtifactFrom(shippingFixture, pin, lookup)
+}
+
+// source is server-owned and immutable; no caller supplies it through any API.
+func shippingOriginalArtifactFrom(source fs.FS, pin models4datatug.ShippingSourcePin, lookup shippingOriginalLookup) (models4datatug.ShippingArtifact, error) {
 	var zero models4datatug.ShippingArtifact
-	manifestBytes, err := shippingFixture.ReadFile(shippingFixturePath + "manifest.json")
+	manifestBytes, err := fs.ReadFile(source, shippingFixturePath+"manifest.json")
 	if err != nil {
 		return zero, errOriginalMissing
 	}
