@@ -33,15 +33,20 @@ func readShippingOriginalLog(ctx context.Context, files fs.FS, artifact models4d
 	ref := fmt.Sprintf("%s:%s:%s:%d:%d", shippingOriginalReaderID, shippingOriginalCollection, artifact.SHA256, lookup.start, lookup.end)
 	data := map[string]any{}
 	r := record.NewRecordWithData(record.NewKeyWithID(shippingOriginalCollection, shippingHash([]byte(ref))), data)
-	closer, ok := db.(io.Closer)
-	if !ok {
-		return nil, errOriginalInvalid
-	}
+	// The pinned immutable-FS constructor returns only *dalgo2logs.fileHandle,
+	// whose Close method owns its admission lifetime; no arbitrary DB enters.
+	closer := db.(io.Closer)
 	err = db.Get(ctx, r)
 	err = errors.Join(err, closer.Close(), ctx.Err())
 	if err != nil {
 		return nil, err
 	}
+	return shippingOriginalLogFromFields(data, artifact, lookup, ref)
+}
+
+// shippingOriginalLogFromFields validates actual adapter field representations
+// against the admitted artifact/span. It frames or parses no source entry.
+func shippingOriginalLogFromFields(data map[string]any, artifact models4datatug.ShippingArtifact, lookup shippingOriginalLookup, ref string) (*ShippingOriginalLog, error) {
 	raw, rawOK := data["raw"].(string)
 	gotRef, refOK := data["source_ref"].(string)
 	parser, parserOK := data["parser"].(string)
@@ -55,7 +60,7 @@ func readShippingOriginalLog(ctx context.Context, files fs.FS, artifact models4d
 	default:
 		return nil, errOriginalInvalid
 	}
-	if err = shippingOriginalIdentity([]byte(raw), lookup); err != nil {
+	if err := shippingOriginalIdentity([]byte(raw), lookup); err != nil {
 		return nil, err
 	}
 	log := &ShippingOriginalLog{Artifact: artifact.ID, ArtifactSHA256: artifact.SHA256, ArtifactBytes: artifact.Bytes, ByteStart: lookup.start, ByteEnd: lookup.end, SourceRef: gotRef, Parser: parser, ParseStatus: status, RawBase64: base64.StdEncoding.EncodeToString([]byte(raw))}
