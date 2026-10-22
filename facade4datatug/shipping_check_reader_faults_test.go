@@ -17,7 +17,7 @@ import (
 )
 
 func TestShippingCheckColdReaderRefusesCorruptRetainedRun(t *testing.T) {
-	for _, mode := range []string{"rewrite-control", "node-read", "run-read", "revision", "deleted-check", "empty-steps", "count", "actor", "step-revision", "definition", "run-binding", "invalid-scope", "environment"} {
+	for _, mode := range []string{"rewrite-control", "node-read", "run-read", "revision", "deleted-check", "empty-steps", "count", "actor", "step-revision", "definition", "definition-valid-mismatch", "run-binding", "invalid-scope", "environment"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			s, a, request, _, _ := shippingEvidenceFixtureWithCase(t, false)
@@ -49,7 +49,7 @@ func TestShippingCheckColdReaderRefusesCorruptRetainedRun(t *testing.T) {
 					if e = json.Unmarshal(doc.Payload, &run); e != nil {
 						return e
 					}
-					if mode == "definition" || mode == "run-binding" {
+					if mode == "definition" || mode == "definition-valid-mismatch" || mode == "run-binding" {
 						nr, nd, e := readDetectiveDocument(ctx, tx, a.SpaceID, a.ProjectID, models4datatug.DetectivePinnedQuerySnapshotsCollection, run.Steps[0].Execution.ExecutionID)
 						if e != nil {
 							return e
@@ -60,6 +60,13 @@ func TestShippingCheckColdReaderRefusesCorruptRetainedRun(t *testing.T) {
 						}
 						if mode == "definition" {
 							node.Pinned.CheckDefinition = json.RawMessage(`{}`)
+						} else if mode == "definition-valid-mismatch" {
+							definition := run.Definition
+							definition.Title = "Changed retained definition"
+							node.Pinned.CheckDefinition, e = json.Marshal(definition)
+							if e != nil {
+								return e
+							}
 						} else {
 							node.Pinned.CheckRun.CheckVersion++
 						}
