@@ -344,6 +344,17 @@ func writeShippingSQLFile(file interface {
 	}
 	return errors.Join(err, file.Close())
 }
+
+// withShippingSQLConfiguration owns the configured read-only continuation.
+// The connection is already lifecycle-owned by the caller; configuration must
+// succeed before any semantic/original/recovery reader can run.
+func withShippingSQLConfiguration(ctx context.Context, conn *sql.Conn, work func(*sql.Conn) error) error {
+	if err := configureShippingSQLConnection(ctx, conn); err != nil {
+		return err
+	}
+	return work(conn)
+}
+
 func configureShippingSQLConnection(ctx context.Context, conn *sql.Conn) error {
 	// Public modernc limits apply before preparing untrusted SQL. Numeric IDs
 	// are SQLite's stable SQLITE_LIMIT_* ABI constants.
