@@ -1105,3 +1105,43 @@ func TestSharedProjectQueryUndatedRecordFailsClosed(t *testing.T) {
 		t.Fatal("persistence accepted missing mandatory creation metadata")
 	}
 }
+
+func TestSharedProjectQueryHTTPBlockSavesReadsAndLists(t *testing.T) {
+	_, service := sharedProjectQueryServiceFixture(t)
+	created, err := service.Create(context.Background(), sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := sharedQuerySaveRequest(created.ProjectID, "save-http-query")
+	request.Query.ID, request.Query.Title = "github-repo", "GitHub repo"
+	request.Query.Type, request.Query.ConnectionID = datatug.QueryTypeHTTP, ""
+	request.Query.Text = "https://api.github.com/repos/datatug/datatug"
+	request.Query.HTTP = &datatug.QueryHTTPRequest{
+		Method: "POST", Headers: []datatug.HTTPHeaderItem{{Name: "Accept", Value: "application/json"}}, Body: `{"q":1}`,
+	}
+	saved, err := service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, request)
+	if err != nil {
+		t.Fatalf("save HTTP query: %v", err)
+	}
+	if !reflect.DeepEqual(saved.Query.HTTP, request.Query.HTTP) {
+		t.Fatalf("http block lost on save: %+v", saved.Query.HTTP)
+	}
+	read, err := service.ReadSharedProjectQuery(context.Background(), "actor", created.SpaceID, created.ProjectID, "~", "github-repo")
+	if err != nil || !read.SaveSupported || read.Revision != saved.Revision {
+		t.Fatalf("read = %+v, %v", read, err)
+	}
+	if !strings.Contains(string(read.Query), `"http":{"method":"POST","headers":[{"name":"Accept","value":"application/json"}],"body":"{\"q\":1}"}`) {
+		t.Fatalf("read query JSON lacks the http block: %s", read.Query)
+	}
+	listed, err := service.ListSharedProjectQueries(context.Background(), "actor", created.SpaceID, created.ProjectID)
+	if err != nil || len(listed) != 1 || !reflect.DeepEqual(listed[0].HTTP, request.Query.HTTP) {
+		t.Fatalf("list = %+v, %v", listed, err)
+	}
+	// A credential header never reaches storage.
+	bad := request
+	bad.OperationID, bad.IfNoneMatch, bad.IfMatch = "save-http-bad", false, saved.Revision
+	bad.Query.HTTP = &datatug.QueryHTTPRequest{Headers: []datatug.HTTPHeaderItem{{Name: "Authorization", Value: "Bearer x"}}}
+	if _, err = service.SaveSharedProjectQuery(context.Background(), "actor", created.SpaceID, bad); !errors.Is(err, ErrSharedProjectQueryInvalid) {
+		t.Fatalf("credential header save = %v", err)
+	}
+}

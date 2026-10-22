@@ -236,3 +236,40 @@ func TestPreviewQueryCreationTimestampPersistsAndPreserves(t *testing.T) {
 		t.Fatal("creation changed during GitHub mutation")
 	}
 }
+
+func TestHTTPQueryRoundTripsThroughPreviewAndRead(t *testing.T) {
+	request := queryRequest()
+	request.Query.Federation = nil
+	request.Query.ID, request.Query.Title = "gh", "GitHub repo"
+	request.Query.Type = datatug.QueryTypeHTTP
+	request.Query.Text = "https://api.github.com/repos/datatug/datatug"
+	request.Query.HTTP = &datatug.QueryHTTPRequest{
+		Method: "POST", Headers: []datatug.HTTPHeaderItem{{Name: "Accept", Value: "application/json"}}, Body: `{"q":1}`,
+	}
+	created, err := PreviewQueryMutation(context.Background(), request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(created.Response.Query.HTTP, request.Query.HTTP) {
+		t.Fatalf("http block lost: %+v", created.Response.Query.HTTP)
+	}
+	snapshot := map[string][]byte{}
+	for _, c := range created.Changes {
+		snapshot[c.Path] = c.Content
+	}
+	if !strings.Contains(string(snapshot["queries/gh.query.json"]), `"http"`) || string(snapshot["queries/gh.query.http"]) != request.Query.Text {
+		t.Fatalf("pair not persisted as designed: %v", snapshot)
+	}
+	// An existing HTTP query with an http block is a supported base for the next save.
+	request.IfNoneMatch, request.IfMatch = false, created.Response.Revision
+	request.Query.HTTP.Method = "PUT"
+	updated, err := PreviewQueryMutation(context.Background(), request, snapshot)
+	if err != nil || updated.Response.Query.HTTP.Method != "PUT" {
+		t.Fatalf("update with existing http block: %v %+v", err, updated)
+	}
+	// Credential headers are never saved.
+	request.Query.HTTP.Headers = []datatug.HTTPHeaderItem{{Name: "Authorization", Value: "Bearer x"}}
+	if _, err = PreviewQueryMutation(context.Background(), request, snapshot); err == nil {
+		t.Fatal("credential header must be refused")
+	}
+}
