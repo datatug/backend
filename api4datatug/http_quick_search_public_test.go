@@ -28,6 +28,16 @@ func (p *quickSearchMemoryProvider) Replace(_ context.Context, key string, d []q
 	p.data[key] = d
 	return nil
 }
+func (p *quickSearchMemoryProvider) Search(_ context.Context, key string, req qs.ProviderSearchRequest) ([]qs.ProviderDocument, error) {
+	p.calls++
+	out := []qs.ProviderDocument{}
+	for _, d := range p.data[key] {
+		if d.Generation == req.Generation {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
 func (p *quickSearchMemoryProvider) Read(_ context.Context, key string) ([]qs.ProviderDocument, error) {
 	p.calls++
 	return p.data[key], nil
@@ -44,7 +54,7 @@ func TestQuickSearchPublicConsentAnonymousSearchAndFreshRevocation(t *testing.T)
 	client := &http.Client{Transport: quickSearchRoundTrip(func(r *http.Request) (*http.Response, error) {
 		var body string
 		if strings.HasPrefix(r.URL.Path, "/repos/") {
-			raw, _ := json.Marshal(map[string]any{"id": 9, "name": "repo", "owner": map[string]string{"login": "owner"}, "private": private, "visibility": "public", "default_branch": "main"})
+			raw, _ := json.Marshal(map[string]any{"id": 9, "name": "repo", "owner": map[string]any{"id": 5, "login": "owner"}, "private": private, "visibility": "public", "default_branch": "main"})
 			body = string(raw)
 		} else {
 			content := manifest

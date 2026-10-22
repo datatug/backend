@@ -27,7 +27,17 @@ var (
 	ErrConsent         = errors.New("consent_required")
 	ErrProvider        = errors.New("provider_unavailable")
 	ErrProviderUnknown = errors.New("provider_completion_unknown")
+	// ErrReindexRequired: the active generation predates provider-side search.
+	// ErrRateLimited: per-instance abuse limits were exceeded before any upstream call.
+	ErrRateLimited     = errors.New("quick_search_rate_limited")
+	ErrReindexRequired = errors.New("quick_search_reindex_required")
+	// ErrUnsupportedStorage: provider-backed search does not serve hosted projects yet.
+	ErrUnsupportedStorage = errors.New("quick_search_unsupported_storage")
 )
+
+// SearchSchemaVersion is the collection schema that supports provider-side matching.
+// An absent persisted version means version 1 (export-based, no longer served).
+const SearchSchemaVersion = 2
 
 type Scope struct {
 	Audience     string `json:"audience,omitempty"`
@@ -100,6 +110,36 @@ type Status struct {
 	Error                   string     `json:"error,omitempty"`
 	SourceCoverage          []Coverage `json:"sourceCoverage"`
 	Revision                uint64     `json:"revision"`
+	SchemaVersion           int        `json:"schemaVersion,omitempty"`
+	// CountsUnavailable explains why documentCount and coverage counts are omitted
+	// ("not_eligible", "unsupported_storage"); zero is never reported as truth.
+	CountsUnavailable string `json:"countsUnavailable,omitempty"`
+	// Warning is "default_branch_changed" for a manager when no consented scope covers the
+	// repository's current default branch.
+	Warning string `json:"warning,omitempty"`
+}
+
+// MarshalJSON omits every count when CountsUnavailable is set.
+func (s Status) MarshalJSON() ([]byte, error) {
+	type plain Status
+	if s.CountsUnavailable == "" {
+		return json.Marshal(plain(s))
+	}
+	type coverage struct {
+		Kind   string `json:"kind"`
+		Status string `json:"status"`
+		Error  string `json:"error,omitempty"`
+	}
+	covered := make([]coverage, len(s.SourceCoverage))
+	for i, c := range s.SourceCoverage {
+		covered[i] = coverage{Kind: c.Kind, Status: c.Status, Error: c.Error}
+	}
+	p := plain(s)
+	return json.Marshal(struct {
+		plain
+		DocumentCount  *int       `json:"documentCount,omitempty"`
+		SourceCoverage []coverage `json:"sourceCoverage"`
+	}{plain: p, SourceCoverage: covered})
 }
 
 // Access is always server-derived, including the immutable canonical scope.
@@ -108,6 +148,13 @@ type Access struct {
 	CanManage, Eligible     bool
 	Audience                string
 	GitHubOwner, GitHubName string
+	// OwnerID is the immutable GitHub owner ID of a public repository (0 otherwise).
+	OwnerID int64
+	// DefaultBranch is the repository's current default branch when known.
+	DefaultBranch string
+	// RegisteredSpaceID and SharedProjectID bind a private GitHub scope to the
+	// registration that authorized it; both are empty for public repositories.
+	RegisteredSpaceID, SharedProjectID string
 }
 type Authority interface {
 	Resolve(context.Context, string, Scope) (Access, error)
@@ -134,6 +181,15 @@ type State struct {
 	Count                int
 	Coverage             []Coverage
 	Error                string
+	// SchemaVersion is the provider collection schema of the active generation (absent = 1).
+	SchemaVersion int `json:",omitempty"`
+	// RegisteredSpaceID and SharedProjectID are the private registration persisted at publication.
+	RegisteredSpaceID string `json:",omitempty"`
+	SharedProjectID   string `json:",omitempty"`
+	// OwnerID is the public repository owner ID observed at publication.
+	OwnerID int64 `json:",omitempty"`
+	// NameKeys lists the anonymous name-index entries written for this scope at publication.
+	NameKeys []string `json:",omitempty"`
 }
 
 // Store serializes mutations durably across processes. A missing scope is a zero State.
@@ -157,11 +213,32 @@ type ProviderDocument struct {
 	Partition  string `json:"partition"`
 	Generation uint64 `json:"generation"`
 	Key        string `json:"key"`
+	// Score is the engine text-match score of a search hit; it is never stored.
+	Score int64 `json:"-"`
+}
+
+// ProviderSearchRequest is engine-agnostic: Query is already folded, TagKeys are
+// TagKey values (never raw tag text) and Generation selects the published documents.
+// The adapter owns paging and must return the complete matched set.
+type ProviderSearchRequest struct {
+	Partition  string
+	Query      string
+	Generation uint64
+	TagKeys    []string
 }
 type Provider interface {
 	Replace(context.Context, string, []ProviderDocument) error
+	// Search performs matching in the engine over a bounded collection.
+	Search(context.Context, string, ProviderSearchRequest) ([]ProviderDocument, error)
+	// Read exports the whole collection; maintenance and migration only, never on the search path.
 	Read(context.Context, string) ([]ProviderDocument, error)
 	Delete(context.Context, string) error
+}
+
+// TagKey is the filterable form of a tag: hex(sha256(Fold(tag))).
+func TagKey(tag string) string {
+	h := sha256.Sum256([]byte(Fold(tag)))
+	return hex.EncodeToString(h[:])
 }
 
 func Fold(s string) string { return cases.Fold().String(norm.NFKC.String(strings.TrimSpace(s))) }

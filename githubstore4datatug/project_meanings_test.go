@@ -414,3 +414,47 @@ func TestGitHubMeaningsLegacyReferenceProjectionPreservesRawAndStrictModernMetad
 		t.Fatal("unknown modern metadata admitted", err)
 	}
 }
+
+// Legacy "<id>.sql.json" files may carry fields the strict QueryDef wire refuses
+// (per-query widgets, a stored id); "<id>.query.json" files may not.
+func TestMeaningQueriesLegacyAndStrictDecodingBoundary(t *testing.T) {
+	ctx := context.Background()
+	open := func(name, body string) (*ProjectSnapshot, error) {
+		fake := newSnapshotFake(t)
+		addSnapshotFile(t, fake, name, body)
+		return OpenProjectSnapshot(ctx, fake, "demo-project-1", "work")
+	}
+	has := func(queries []datatug.MeaningQuerySource, id string) bool {
+		for _, q := range queries {
+			if q.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	snapshot, err := open("queries/legacy/zz.sql.json", `{"id":"stored","title":"Legacy","type":"SQL","widgets":[{"name":"grid"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, err := snapshot.meaningQueries(ctx)
+	if err != nil || !has(queries, "legacy/zz") {
+		t.Fatalf("legacy .sql.json: %v %+v", err, queries)
+	}
+
+	snapshot, err = open("queries/strict/zz.query.json", `{"id":"zz","title":"Strict","type":"SQL","unknownKey":1}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = snapshot.meaningQueries(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatalf(".query.json with an unknown key: %v", err)
+	}
+
+	snapshot, err = open("queries/legacy/broken.sql.json", `{not json`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = snapshot.meaningQueries(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatalf("broken .sql.json: %v", err)
+	}
+}
