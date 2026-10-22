@@ -15,7 +15,7 @@ import (
 // Core's strict decoder also rejects semantic duplicates in typed descendants.
 func decodeShippingEnvelope(body []byte, out any) (bool, error) {
 	switch out.(type) {
-	case *facade4datatug.HostedQueryRunRequest, *facade4datatug.HostedDetectiveAction, *facade4datatug.ShippingEvidenceOpenRequest:
+	case *facade4datatug.HostedQueryRunRequest, *facade4datatug.HostedDetectiveAction, *facade4datatug.ShippingEvidenceOpenRequest, *facade4datatug.ShippingSourceOperationOpenRequest:
 	default:
 		return false, nil
 	}
@@ -46,6 +46,19 @@ func decodeShippingEnvelope(body []byte, out any) (bool, error) {
 	for name := range members {
 		if !allowed[name] {
 			return true, facade4datatug.ErrDetectiveInvalid
+		}
+	}
+	if _, selected := out.(*facade4datatug.ShippingSourceOperationOpenRequest); selected {
+		root, err := shippingRequiredMembers(body, "spaceID", "projectId", "environment", "reference")
+		if err != nil {
+			return true, err
+		}
+		ref, err := shippingRequiredMembers(root["reference"], "storeId", "spaceID", "projectId", "sourceId", "receiptActorId", "operationId", "requestSHA256", "result")
+		if err != nil {
+			return true, err
+		}
+		if _, err = shippingRequiredMembers(ref["result"], "generation", "revision", "sha256"); err != nil {
+			return true, err
 		}
 	}
 	if _, selected := out.(*facade4datatug.ShippingEvidenceOpenRequest); selected {

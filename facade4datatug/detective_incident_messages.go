@@ -291,6 +291,10 @@ func (s *DetectiveService) authorizeIncidentRefs(ctx context.Context, tx dal.Rea
 			if err != nil {
 				return err
 			}
+		case incidents.RefSourceOperation:
+			if _, _, err := s.readShippingSourceOperation(ctx, tx, actor, space, project, environment, *ref.SourceOperation); err != nil {
+				return err
+			}
 		case incidents.RefCheckRun:
 			if _, err := s.readShippingCheckRun(ctx, tx, actor, space, project, environment, *ref.CheckRun); err != nil {
 				return err
