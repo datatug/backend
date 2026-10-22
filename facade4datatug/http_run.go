@@ -26,6 +26,7 @@ const (
 	HTTPRunMaxRedirects         = 5
 	HTTPRunTimeout              = 30 * time.Second
 	httpRunMaxHeaders           = 50
+	httpRunMaxParameters        = 100
 )
 
 var (
@@ -37,11 +38,20 @@ var (
 
 // HTTPRunRequest is one proxied request. Credential headers are allowed here:
 // this is a run, not a save. Neither headers nor body are ever logged.
+//
+// A request that carries Parameters, even an empty list, is in template mode
+// (datatug-apps spec http-query-parameters REQ:server-template-endpoint): URL,
+// headers and body are {name} templates that the server substitutes itself
+// with datatug.SubstituteHTTPRunParameters, so the SSRF guard below always
+// evaluates the FINAL URL and a client-substituted URL is never trusted as
+// template output. Without Parameters the request is literal, as before:
+// braces in its URL are sent as they are.
 type HTTPRunRequest struct {
-	Method  string                   `json:"method,omitempty"`
-	URL     string                   `json:"url"`
-	Headers []datatug.HTTPHeaderItem `json:"headers,omitempty"`
-	Body    string                   `json:"body,omitempty"`
+	Method     string                   `json:"method,omitempty"`
+	URL        string                   `json:"url"`
+	Headers    []datatug.HTTPHeaderItem `json:"headers,omitempty"`
+	Body       string                   `json:"body,omitempty"`
+	Parameters *[]datatug.Parameter     `json:"parameters,omitempty"`
 }
 
 // HTTPRunResponse is the upstream answer, whatever its status.
@@ -285,6 +295,19 @@ func invalidRun(format string, args ...any) error {
 // Run executes the request. It returns ErrHTTPRunInvalid (400) for a bad
 // request or blocked target and ErrHTTPRunUpstream (502) for upstream failures.
 func (r *HTTPRunner) Run(ctx context.Context, req HTTPRunRequest) (*HTTPRunResponse, error) {
+	if req.Parameters != nil {
+		if len(*req.Parameters) > httpRunMaxParameters {
+			return nil, invalidRun("at most %d parameters are allowed", httpRunMaxParameters)
+		}
+		out, err := datatug.SubstituteHTTPRunParameters(datatug.HTTPRequestTemplate{
+			Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body,
+		}, *req.Parameters)
+		if err != nil {
+			// The template error names the parameter and position, never a value.
+			return nil, invalidRun("%s", err.Error())
+		}
+		req = HTTPRunRequest{Method: out.Method, URL: out.URL, Headers: out.Headers, Body: out.Body}
+	}
 	method := req.Method
 	if method == "" {
 		method = http.MethodGet
