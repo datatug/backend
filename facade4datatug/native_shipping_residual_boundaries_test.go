@@ -551,9 +551,10 @@ func TestNativeResidualResourceManifestRejectsIncoherentArtifactAndSpanBounds(t 
 			log.Entries[lookup.event] = entry
 			out, err := selectShippingOriginalArtifact(m, fence.Snapshot.Pinned.SourcePin, l)
 			expected := errOriginalInvalid
-			if mode == "oversize-entry" {
+			switch mode {
+			case "oversize-entry":
 				expected = errOriginalLimit
-			} else if mode == "duplicate-artifact" {
+			case "duplicate-artifact":
 				expected = errOriginalMissing
 			}
 			assetAssert.ErrorIs(t, err, expected)
