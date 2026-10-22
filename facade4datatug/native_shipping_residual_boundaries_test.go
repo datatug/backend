@@ -352,3 +352,21 @@ func TestNativeResidualOriginalReaderRefusesFilesystemAndPhysicalTypeFailures(t 
 		}
 	})
 }
+
+func TestNativeResidualOriginalConnectionChainRefusesActualDriverFailures(t *testing.T) {
+	_, _, request, fence, _ := shippingOriginalFixture(t)
+	selected, _, err := shippingOriginalProfile(fence.Snapshot, request.Selector)
+	assetAssert.NoError(t, err)
+	order := *fence.Snapshot.Inputs["order_id"].Scalar
+	for _, table := range []string{"events", "attempts", "requests", "configurations", "routes", "partners"} {
+		for _, mode := range []string{"query", "scan", "next", "close"} {
+			t.Run(table+"-"+mode, func(t *testing.T) {
+				conn := nativeCoverageSQLiteConnection(t, "FROM "+table, mode)
+				out, lookup, err := readShippingOriginalRecords(context.Background(), conn, selected, order)
+				if err == nil || out != nil || !reflect.DeepEqual(lookup, shippingOriginalLookup{}) {
+					t.Fatal("driver failure exposed incomplete physical original proof", table, mode, err)
+				}
+			})
+		}
+	}
+}
