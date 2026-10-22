@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 type QuickSearchRouteOptions struct{ Service *qs.Service }
@@ -44,6 +45,11 @@ func quickSearchHTTP(o QuickSearchRouteOptions, op string) http.HandlerFunc {
 			quickSearchError(w, qs.ErrInvalid)
 			return
 		}
+		if (op == "search" || op == "status") && !quickSearchLimits.allow(clientIP(r), scope.Storage+"\x00"+scope.SpaceID+"\x00"+qs.CanonicalProjectKey(scope.Project)+"\x00"+scope.Branch) {
+			w.Header().Set("Retry-After", "1")
+			quickSearchError(w, qs.ErrRateLimited)
+			return
+		}
 		ctx := r.Context()
 		actor := ""
 		if scope.Storage == "firestore" || op != "search" && op != "status" || r.Header.Get("Authorization") != "" {
@@ -58,6 +64,8 @@ func quickSearchHTTP(o QuickSearchRouteOptions, op string) http.HandlerFunc {
 			}
 			ctx = verified
 		}
+		started := time.Now()
+		ctx, timings := qs.WithTimings(ctx)
 		ctx = context.WithValue(ctx, quickSearchCacheKey{}, &quickSearchRequestCache{readers: map[string]func(string) ([]byte, error){}})
 		var result any
 		switch op {
@@ -87,6 +95,9 @@ func quickSearchHTTP(o QuickSearchRouteOptions, op string) http.HandlerFunc {
 				return
 			}
 			result, e = o.Service.Search(ctx, actor, scope, query)
+		}
+		if op == "search" || op == "status" {
+			recordQuickSearchTiming(w, op, timings, time.Since(started), e)
 		}
 		if e != nil {
 			quickSearchError(w, e)
@@ -128,6 +139,12 @@ func quickSearchError(w http.ResponseWriter, e error) {
 		status, code = 409, qs.ErrCapacity.Error()
 	case errors.Is(e, qs.ErrConflict):
 		status, code = 409, qs.ErrConflict.Error()
+	case errors.Is(e, qs.ErrRateLimited):
+		status, code = 429, qs.ErrRateLimited.Error()
+	case errors.Is(e, qs.ErrReindexRequired):
+		status, code = 409, qs.ErrReindexRequired.Error()
+	case errors.Is(e, qs.ErrUnsupportedStorage):
+		status, code = 409, qs.ErrUnsupportedStorage.Error()
 	case errors.Is(e, qs.ErrProvider):
 		code = qs.ErrProvider.Error()
 	}
@@ -148,6 +165,15 @@ type quickSearchAuthority struct {
 	detective *facade4datatug.DetectiveService
 	github    GitHubProjectRouteOptions
 	public    *qs.PublicGitHubVerifier
+	// accessOverride replaces the shared-project membership read in tests.
+	accessOverride func(ctx context.Context, actor, space, project string, github bool) (manage, eligible bool, err error)
+}
+
+func (a quickSearchAuthority) quickSearchAccess(ctx context.Context, actor, space, project string, github bool) (bool, bool, error) {
+	if a.accessOverride != nil {
+		return a.accessOverride(ctx, actor, space, project, github)
+	}
+	return a.shared.ReadQuickSearchAccess(ctx, actor, space, project, github)
 }
 
 func (a quickSearchAuthority) Resolve(ctx context.Context, actor string, scope qs.Scope) (qs.Access, error) {
@@ -156,7 +182,7 @@ func (a quickSearchAuthority) Resolve(ctx context.Context, actor string, scope q
 		if scope.Branch != "" || scope.SpaceID == "" {
 			return access, qs.ErrInvalid
 		}
-		manage, eligible, e := a.shared.ReadQuickSearchAccess(ctx, actor, scope.SpaceID, scope.Project, false)
+		manage, eligible, e := a.quickSearchAccess(ctx, actor, scope.SpaceID, scope.Project, false)
 		access.CanManage, access.Eligible = manage, eligible
 		return access, e
 	}
@@ -168,15 +194,29 @@ func (a quickSearchAuthority) Resolve(ctx context.Context, actor string, scope q
 		return access, qs.ErrInvalid
 	}
 	access.GitHubOwner, access.GitHubName = owner, repo
-	public, e := a.public.Resolve(ctx, owner, repo, folder, scope.Branch)
+	// The search path needs only live repository visibility: one GitHub call, no manifest
+	// read and no CanManage lookup. Status and Index keep both.
+	searching := qs.IsSearchPath(ctx)
+	var public qs.PublicRepository
+	var e error
+	if searching {
+		public, e = a.public.ResolveRepository(ctx, owner, repo, folder, scope.Branch)
+	} else {
+		public, e = a.public.Resolve(ctx, owner, repo, folder, scope.Branch)
+	}
+	if errors.Is(e, qs.ErrUnavailable) {
+		return access, qs.ErrUnavailable
+	}
 	if e == nil {
 		scope.RepositoryID = public.RepositoryID
 		scope.Branch = public.Branch
 		scope.Project = folder
 		access.Scope = scope
 		access.Audience = "public"
+		access.OwnerID = public.OwnerID
+		access.DefaultBranch = public.DefaultBranch
 		access.Eligible = true
-		if actor != "" && a.github.provider() != nil {
+		if !searching && actor != "" && a.github.provider() != nil {
 			selected, err := a.github.provider().ResolveRepositoryByName(ctx, actor, owner, repo)
 			access.CanManage = err == nil && selected.ID == public.RepositoryID && selected.Permissions.Admin
 		}
@@ -198,7 +238,9 @@ func (a quickSearchAuthority) Resolve(ctx context.Context, actor string, scope q
 	}
 	scope.Project = folder
 	access.Scope = scope
-	manage, eligible, e := a.shared.ReadQuickSearchAccess(ctx, actor, registered.SpaceID, registered.SharedProjectID, true)
+	access.DefaultBranch = selected.DefaultBranch
+	access.RegisteredSpaceID, access.SharedProjectID = registered.SpaceID, registered.SharedProjectID
+	manage, eligible, e := a.quickSearchAccess(ctx, actor, registered.SpaceID, registered.SharedProjectID, true)
 	access.CanManage = manage && selected.Permissions.Admin
 	access.Eligible = eligible
 	return access, e

@@ -252,7 +252,7 @@ func TestSharedAssetPayloadAndReceiptLimits(t *testing.T) {
 	_, err = s.SaveProjectBoard(ctx, "actor", space, r)
 	assetAssert.ErrorIs(t, err, ErrDetectiveInvalid)
 	r.Board.Parameters = nil
-	assetAssert.ErrorIs(t, s.saveProjectAsset(ctx, "", space, r.AssetWriteCondition, "board", &r.Board, new(dto.SaveBoardResponse), nil), ErrDetectiveInvalid)
+	assetAssert.ErrorIs(t, s.saveProjectAsset(ctx, "", space, r.AssetWriteCondition, "board", &r.Board, new(dto.SaveBoardResponse), nil, nil), ErrDetectiveInvalid)
 }
 
 func TestSharedBoardCorruptQueryRefused(t *testing.T) {

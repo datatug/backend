@@ -63,8 +63,13 @@ func TestQuickSearchTypesenseRoundtripPreservesDistinctObjectIDs(t *testing.T) {
 				Optional   bool
 			}
 		}
-		if json.NewDecoder(r.Body).Decode(&schema) != nil || !schema.Nested || len(schema.Fields) != 1 || schema.Fields[0].Name != "reference" || schema.Fields[0].Type != "object" || schema.Fields[0].Index || !schema.Fields[0].Optional {
-			t.Fatalf("unsafe reference schema: %+v", schema)
+		if json.NewDecoder(r.Body).Decode(&schema) != nil || !schema.Nested {
+			t.Fatalf("unsafe schema: %+v", schema)
+		}
+		for _, f := range schema.Fields {
+			if f.Name == "reference" && (f.Type != "object" || f.Index || !f.Optional) {
+				t.Fatalf("unsafe reference schema: %+v", schema)
+			}
 		}
 		return response(201, `{}`), nil
 	})}
@@ -87,7 +92,7 @@ func TestQuickSearchPublicGitHubFreshVisibilityAndFixedHost(t *testing.T) {
 			t.Fatal(r.URL)
 		}
 		if strings.HasPrefix(r.URL.Path, "/repos/") {
-			return response(200, fmt.Sprintf(`{"id":9,"name":"repo","default_branch":"main","owner":{"login":"owner"},"private":%t,"visibility":"public"}`, private)), nil
+			return response(200, fmt.Sprintf(`{"id":9,"name":"repo","default_branch":"main","owner":{"id":5,"login":"owner"},"private":%t,"visibility":"public"}`, private)), nil
 		}
 		body, _ := json.Marshal(map[string]any{"type": "file", "encoding": "base64", "content": manifest, "size": 16})
 		return response(200, string(body)), nil

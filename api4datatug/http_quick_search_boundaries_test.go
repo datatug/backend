@@ -19,7 +19,11 @@ import (
 type allowedSearchAuthority struct{}
 
 func (allowedSearchAuthority) Resolve(_ context.Context, _ string, s qs.Scope) (qs.Access, error) {
+	s.RepositoryID, s.Project = 1, "project"
 	return qs.Access{Scope: s, Audience: "private", CanManage: true, Eligible: true}, nil
+}
+func (allowedSearchAuthority) ResolveCleanup(_ context.Context, _ string, s qs.Scope) (qs.Scope, error) {
+	return qs.Scope{Storage: "github.com", RepositoryID: 1, Project: "project"}, nil
 }
 func (allowedSearchAuthority) Admit(context.Context, string, qs.Access, qs.Document) error {
 	return nil
@@ -36,10 +40,11 @@ func TestQuickSearchHTTPConsentLifecycleAndInvalidBoundaries(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", target, strings.NewReader(body))
 		r.Header.Set("Content-Type", media)
+		r.Header.Set("Authorization", "Bearer test")
 		quickSearchHTTP(options, op)(w, r)
 		return w
 	}
-	target := "/?storage=firestore&spaceID=space&project=project"
+	target := "/?storage=github.com&project=repo@owner@project&branch=main"
 	snap := qs.Snapshot{Consent: true, ConsentVersion: qs.ConsentVersion, Documents: []qs.Document{qs.NamedDocument("query", "q", "Customers", nil, qs.Reference{ObjectID: "q"})}, SourceCoverage: []qs.Coverage{{Kind: "query", Status: "complete", Count: 1}}}
 	raw, _ := json.Marshal(snap)
 	for _, op := range []string{"status", "enable", "refresh", "search", "disable"} {
@@ -65,7 +70,7 @@ func TestQuickSearchHTTPConsentLifecycleAndInvalidBoundaries(t *testing.T) {
 			t.Fatal(test, w.Code)
 		}
 	}
-	for _, err := range []error{qs.ErrConsent, qs.ErrConflict, qs.ErrCapacity, qs.ErrProvider} {
+	for _, err := range []error{qs.ErrConsent, qs.ErrConflict, qs.ErrCapacity, qs.ErrProvider, qs.ErrReindexRequired, qs.ErrUnsupportedStorage, qs.ErrRateLimited, qs.ErrUnavailable} {
 		w := httptest.NewRecorder()
 		quickSearchError(w, err)
 		if w.Code < 400 {
