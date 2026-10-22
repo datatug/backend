@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -288,6 +289,39 @@ var hopByHop = map[string]bool{
 	"host": true, "content-length": true,
 }
 
+// HTTPRunTemplateError is a template-mode failure (HTTP 400) that keeps the
+// core error's structure. Its text is fixed: the free-text Detail and the
+// caller-chosen parameter and header names never reach it, so use
+// Sanitised for anything that goes on the wire.
+type HTTPRunTemplateError struct {
+	Template *datatug.HTTPTemplateError
+}
+
+func (e *HTTPRunTemplateError) Error() string {
+	return ErrHTTPRunInvalid.Error() + ": the request template is not valid"
+}
+
+// Unwrap lets errors.Is match ErrHTTPRunInvalid and errors.As the core error.
+func (e *HTTPRunTemplateError) Unwrap() []error { return []error{ErrHTTPRunInvalid, e.Template} }
+
+var (
+	safeParameterID = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
+	safeHeaderName  = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
+)
+
+// Sanitised returns the error's wire fields. A parameter id or header name
+// that is not plain (the caller chose it) is dropped, never echoed.
+func (e *HTTPRunTemplateError) Sanitised() (code, parameter, position, header string) {
+	code, position = string(e.Template.Code), string(e.Template.Position)
+	if safeParameterID.MatchString(e.Template.Parameter) {
+		parameter = e.Template.Parameter
+	}
+	if safeHeaderName.MatchString(e.Template.Header) {
+		header = e.Template.Header
+	}
+	return
+}
+
 func invalidRun(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrHTTPRunInvalid, fmt.Sprintf(format, args...))
 }
@@ -304,7 +338,11 @@ func (r *HTTPRunner) Run(ctx context.Context, req HTTPRunRequest) (*HTTPRunRespo
 		}, *req.Parameters)
 		if err != nil {
 			// The template error names the parameter and position, never a value.
-			return nil, invalidRun("%s", err.Error())
+			var te *datatug.HTTPTemplateError
+			if errors.As(err, &te) {
+				return nil, &HTTPRunTemplateError{Template: te}
+			}
+			return nil, invalidRun("the request template is not valid")
 		}
 		req = HTTPRunRequest{Method: out.Method, URL: out.URL, Headers: out.Headers, Body: out.Body}
 	}

@@ -72,6 +72,8 @@ func httpPostHTTPRun(options HTTPRunRouteOptions) http.HandlerFunc {
 		switch {
 		case err == nil:
 			writeGitHubJSON(w, http.StatusOK, result)
+		case isTemplateError(err):
+			writeHTTPTemplateError(w, err)
 		case errors.Is(err, facade4datatug.ErrHTTPRunInvalid):
 			httpRunError(w, http.StatusBadRequest, "invalid_http_run", runErrorMessage(err, facade4datatug.ErrHTTPRunInvalid))
 		case errors.Is(err, facade4datatug.ErrHTTPRunUpstream):
@@ -82,8 +84,9 @@ func httpPostHTTPRun(options HTTPRunRouteOptions) http.HandlerFunc {
 	}
 }
 
-// runErrorMessage is the human message after the sentinel's prefix; the
-// facade builds every such message from fixed text, never from request data.
+// runErrorMessage is the human message after the sentinel's prefix. Except for
+// template errors (answered by writeHTTPTemplateError, which sanitises the
+// caller-chosen names), the facade builds every message from fixed text.
 func runErrorMessage(err, sentinel error) string {
 	return strings.TrimPrefix(err.Error(), sentinel.Error()+": ")
 }
@@ -92,4 +95,31 @@ func httpRunError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
+
+func isTemplateError(err error) bool {
+	var te *facade4datatug.HTTPRunTemplateError
+	return errors.As(err, &te)
+}
+
+// writeHTTPTemplateError answers a template failure with its structure, so the
+// web app can write its own message: the template error code, and the
+// parameter, position and header when they are plain.
+func writeHTTPTemplateError(w http.ResponseWriter, err error) {
+	var te *facade4datatug.HTTPRunTemplateError
+	_ = errors.As(err, &te)
+	code, parameter, position, header := te.Sanitised()
+	body := map[string]string{
+		"code":         "http_template",
+		"message":      "The request template is not valid.",
+		"templateCode": code,
+	}
+	for k, v := range map[string]string{"parameter": parameter, "position": position, "header": header} {
+		if v != "" {
+			body[k] = v
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": body})
 }
