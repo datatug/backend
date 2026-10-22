@@ -261,3 +261,78 @@ func TestMatchEverythingQueriesAreInvalid(t *testing.T) {
 		t.Fatal("a wildcard inside a real token is not match-everything")
 	}
 }
+
+func TestAliasSyncStoreFaultsAndConcurrentRevocation(t *testing.T) {
+	ctx := context.Background()
+	resolved := Scope{Storage: "github.com", Project: "folder", Branch: "main", RepositoryID: 7, Audience: "public"}
+	entry := nameKey("repo@owner@folder", "main")
+	// The owning scope cannot be re-read after the alias write.
+	s, b, _, _, _, _ := faultFixture()
+	b.read = func(key string, st State) (State, error) {
+		if key == resolved.Key() {
+			return State{}, ErrUnavailable
+		}
+		return st, nil
+	}
+	if e := s.syncNames(ctx, resolved, 1, []string{entry}, nil); !errors.Is(e, ErrUnavailable) {
+		t.Fatal(e)
+	}
+	// The scope is not live, so the alias is dropped; a failing drop is reported.
+	s, b, _, _, _, _ = faultFixture()
+	writes := 0
+	b.update = func(key string, fn func(*State) error) error {
+		if key == entry {
+			writes++
+			if writes == 2 {
+				return ErrUnavailable
+			}
+		}
+		return b.Store.Update(ctx, key, fn)
+	}
+	if e := s.syncNames(ctx, resolved, 1, []string{entry}, nil); !errors.Is(e, ErrUnavailable) {
+		t.Fatal(e)
+	}
+}
+
+func TestIndexAndDisableStoreFaultPaths(t *testing.T) {
+	ctx := context.Background()
+	// A concurrent consent generation bump between claim and publication is a conflict.
+	s, _, m, p, _, scope := faultFixture()
+	p.onReplace = func() {
+		canonical := scope
+		canonical.Audience = "private"
+		_ = m.Update(ctx, canonical.Key(), func(st *State) error { st.Generation++; return nil })
+	}
+	if _, e := s.Index(ctx, "owner", scope, snapshot("Customers"), true); !errors.Is(e, ErrConflict) {
+		t.Fatal(e)
+	}
+	// The repository catalogue cannot be read while resolving for Index.
+	s, b, _, _, _, scope := faultFixture()
+	b.read = func(key string, st State) (State, error) {
+		if key == catalogueKey(scope) {
+			return State{}, ErrUnavailable
+		}
+		return st, nil
+	}
+	if _, e := s.Index(ctx, "owner", scope, snapshot("Customers"), true); !errors.Is(e, ErrUnavailable) {
+		t.Fatal(e)
+	}
+	// Hosted disable: alias listing fails, then the post-update state read fails.
+	hosted := Scope{Storage: "firestore", SpaceID: "space", Project: "project"}
+	s, b, _, _, _, _ = faultFixture()
+	b.read = func(string, State) (State, error) { return State{}, ErrUnavailable }
+	if _, e := s.Disable(ctx, "owner", hosted); !errors.Is(e, ErrUnavailable) {
+		t.Fatal(e)
+	}
+	reads := 0
+	b.read = func(_ string, st State) (State, error) {
+		reads++
+		if reads == 2 {
+			return State{}, ErrUnavailable
+		}
+		return st, nil
+	}
+	if _, e := s.Disable(ctx, "owner", hosted); !errors.Is(e, ErrUnavailable) {
+		t.Fatal(e)
+	}
+}

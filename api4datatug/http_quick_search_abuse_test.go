@@ -366,3 +366,15 @@ func TestQuickSearchErrorMappingForNewCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestQuickSearchPublicAuthorityUnavailableOnStatusPath(t *testing.T) {
+	client := &http.Client{Transport: quickSearchRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 503, Body: http.NoBody, Header: make(http.Header)}, nil
+	})}
+	authority := quickSearchAuthority{public: qs.NewPublicGitHubVerifier(client)}
+	scope := qs.Scope{Storage: "github.com", Project: "repo@owner@datatug", Branch: "main"}
+	// Status and index resolve with the manifest read; a GitHub incident is unavailable, not denied.
+	if _, e := authority.Resolve(context.Background(), "", scope); !errors.Is(e, qs.ErrUnavailable) {
+		t.Fatal(e)
+	}
+}
