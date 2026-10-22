@@ -279,13 +279,20 @@ func (s *DetectiveService) OpenShippingEvidence(ctx context.Context, actor strin
 	originalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	out.OriginalEvidence, err = shippingReadOriginalEvidence(originalCtx, before.Snapshot, blob, selector)
 	cancel()
+	return s.completeShippingOriginalOpen(ctx, actor, request, before, out, err)
+}
+
+// completeShippingOriginalOpen owns completion of the actual outside-transaction
+// original read. Parent cancellation precedes the read error; only a successful
+// completed read can enter the existing current-rights and unchanged-proof fence.
+func (s *DetectiveService) completeShippingOriginalOpen(ctx context.Context, actor string, request ShippingEvidenceOpenRequest, before shippingOriginalFence, prepared ShippingEvidenceOpenResponse, readErr error) (ShippingEvidenceOpenResponse, error) {
 	if ctx.Err() != nil {
 		return ShippingEvidenceOpenResponse{}, ctx.Err()
 	}
-	if err != nil {
-		return ShippingEvidenceOpenResponse{}, err
+	if readErr != nil {
+		return ShippingEvidenceOpenResponse{}, readErr
 	}
-	return s.finishShippingOriginalOpen(ctx, actor, request, before, out)
+	return s.finishShippingOriginalOpen(ctx, actor, request, before, prepared)
 }
 
 // ReadShippingExecution opens the exact retained ordinary execution without a
