@@ -196,6 +196,7 @@ func (s *DetectiveService) stageCriterionRoot(ctx context.Context, tx dal.ReadTr
 	if err != nil {
 		return nil, err
 	}
+	currentFences := map[string]nativeCriterionState{}
 	// A missing/truncated discovery index cannot hide a current designation
 	// carried by an authoritative associated Incident projection.
 	for _, association := range root.Associations {
@@ -228,6 +229,7 @@ func (s *DetectiveService) stageCriterionRoot(ctx context.Context, tx dal.ReadTr
 		if !indexed {
 			return nil, ErrDetectiveUnavailable
 		}
+		currentFences[criterionFenceID(state)] = state
 	}
 	writes := []criterionFenceWrite{}
 	for _, id := range index.Fences {
@@ -255,6 +257,15 @@ func (s *DetectiveService) stageCriterionRoot(ctx context.Context, tx dal.ReadTr
 		}
 		if criterionFenceID(state) != id {
 			return nil, ErrDetectiveUnavailable
+		}
+		if current, required := currentFences[id]; required {
+			// Root admission advances Accepted on the indexed copy alone. Every
+			// other immutable/current designation fact must still agree, before
+			// an inactive historical fence can be skipped.
+			current.Accepted = state.Accepted
+			if !reflect.DeepEqual(current, state) {
+				return nil, ErrDetectiveUnavailable
+			}
 		}
 		if !state.Active {
 			continue
