@@ -78,31 +78,9 @@ func withSemanticSQLite(ctx context.Context, blob []byte, pin models4datatug.Shi
 func inspectSemanticSchema(ctx context.Context, blob []byte, pin models4datatug.ShippingSourcePin) (models4datatug.NativeSemanticSchema, error) {
 	out := models4datatug.NativeSemanticSchema{Source: models4datatug.NativeSemanticSource{SourceID: pin.SourceID, Environment: pin.Environment, Generation: pin.Revision.Generation, Revision: pin.Revision.Revision, SHA256: pin.Revision.SHA256, BindingRevision: pin.BindingRevision, SchemaSHA256: pin.Revision.SchemaSHA256}, Collections: []models4datatug.NativeSemanticCollection{}}
 	err := withSemanticSQLite(ctx, blob, pin, func(conn *sql.Conn) error {
-		rows, err := conn.QueryContext(ctx, "SELECT name,type FROM sqlite_master WHERE type IN ('table','view') ORDER BY name")
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var name, kind string
-			if err = rows.Scan(&name, &kind); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			if shippingSQLTables[name] {
-				out.Collections = append(out.Collections, models4datatug.NativeSemanticCollection{Name: name, Kind: kind, Columns: []models4datatug.NativeSemanticColumn{}, ForeignKeys: []models4datatug.NativeSemanticForeignKey{}})
-			}
-		}
-		err = rows.Err()
-		_ = rows.Close()
-		if err != nil {
-			return err
-		}
-		for i := range out.Collections {
-			if err = inspectSemanticCollection(ctx, conn, &out.Collections[i]); err != nil {
-				return err
-			}
-		}
-		return nil
+		var e error
+		out.Collections, e = inspectNativeSemanticCollections(ctx, conn)
+		return e
 	})
 	if err != nil {
 		return models4datatug.NativeSemanticSchema{}, err
@@ -118,6 +96,37 @@ func inspectSemanticSchema(ctx context.Context, blob []byte, pin models4datatug.
 	}
 	out.SchemaToken = token
 	return out, nil
+}
+
+// inspectNativeSemanticCollections reads only SQLite-owned schema facts from
+// the already configured connection; source proof remains in its caller.
+func inspectNativeSemanticCollections(ctx context.Context, conn *sql.Conn) ([]models4datatug.NativeSemanticCollection, error) {
+	collections := []models4datatug.NativeSemanticCollection{}
+	rows, err := conn.QueryContext(ctx, "SELECT name,type FROM sqlite_master WHERE type IN ('table','view') ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var name, kind string
+		if err = rows.Scan(&name, &kind); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if shippingSQLTables[name] {
+			collections = append(collections, models4datatug.NativeSemanticCollection{Name: name, Kind: kind, Columns: []models4datatug.NativeSemanticColumn{}, ForeignKeys: []models4datatug.NativeSemanticForeignKey{}})
+		}
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for i := range collections {
+		if err = inspectSemanticCollection(ctx, conn, &collections[i]); err != nil {
+			return nil, err
+		}
+	}
+	return collections, nil
 }
 func inspectSemanticCollection(ctx context.Context, conn *sql.Conn, c *models4datatug.NativeSemanticCollection) error {
 	rows, err := conn.QueryContext(ctx, "PRAGMA table_xinfo("+semanticQuote(c.Name)+")")

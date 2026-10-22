@@ -83,52 +83,65 @@ func semanticReadRows(ctx context.Context, actor string, scope models4datatug.Na
 		}
 	}
 	query.WriteString(" LIMIT 1001")
-	out := models4datatug.NativeSemanticRows{SchemaToken: read.schema.SchemaToken, Collection: name, Columns: c.Columns, Rows: []models4datatug.NativeSemanticRow{}}
+	var out models4datatug.NativeSemanticRows
 	err = withSemanticSQLite(ctx, read.blob, read.pin, func(conn *sql.Conn) error {
-		rows, e := conn.QueryContext(ctx, query.String(), args...)
-		if e != nil {
-			return e
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			if len(out.Rows) >= shippingSQLMaxRows {
-				return ErrDetectiveCapacity
-			}
-			raw := make([]any, len(c.Columns))
-			dest := make([]any, len(raw))
-			for i := range raw {
-				dest[i] = &raw[i]
-			}
-			if e = rows.Scan(dest...); e != nil {
-				return e
-			}
-			cells := make([]apicontract.TypedValue, len(raw))
-			for i, v := range raw {
-				cells[i], e = shippingSQLCell(v, semanticType(c.Columns[i].Type))
-				if e != nil {
-					return e
-				}
-			}
-			token, e := semanticRowToken(actor, scope, read, c, cells)
-			if e != nil {
-				return e
-			}
-			out.Rows = append(out.Rows, models4datatug.NativeSemanticRow{RowToken: token, Cells: cells})
-			body, e := json.Marshal(out)
-			if e != nil {
-				return e
-			}
-			if len(body) > maxHostedSnapshotBytes {
-				return ErrDetectiveCapacity
-			}
-		}
-		return rows.Err()
+		var e error
+		out, e = readNativeSemanticRows(ctx, conn, actor, scope, read, c, query.String(), args)
+		return e
 	})
 	if err != nil {
 		return zero, err
 	}
 	return out, nil
 }
+
+// readNativeSemanticRows owns the typed scan on the already admitted SQLite
+// connection. Connection/pin admission remains in semanticReadRows.
+func readNativeSemanticRows(ctx context.Context, conn *sql.Conn, actor string, scope models4datatug.NativeSemanticScope, read nativeSemanticRead, c models4datatug.NativeSemanticCollection, query string, args []any) (models4datatug.NativeSemanticRows, error) {
+	out := models4datatug.NativeSemanticRows{SchemaToken: read.schema.SchemaToken, Collection: c.Name, Columns: c.Columns, Rows: []models4datatug.NativeSemanticRow{}}
+	rows, e := conn.QueryContext(ctx, query, args...)
+	if e != nil {
+		return models4datatug.NativeSemanticRows{}, e
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		if len(out.Rows) >= shippingSQLMaxRows {
+			return models4datatug.NativeSemanticRows{}, ErrDetectiveCapacity
+		}
+		raw := make([]any, len(c.Columns))
+		dest := make([]any, len(raw))
+		for i := range raw {
+			dest[i] = &raw[i]
+		}
+		if e = rows.Scan(dest...); e != nil {
+			return models4datatug.NativeSemanticRows{}, e
+		}
+		cells := make([]apicontract.TypedValue, len(raw))
+		for i, v := range raw {
+			cells[i], e = shippingSQLCell(v, semanticType(c.Columns[i].Type))
+			if e != nil {
+				return models4datatug.NativeSemanticRows{}, e
+			}
+		}
+		token, e := semanticRowToken(actor, scope, read, c, cells)
+		if e != nil {
+			return models4datatug.NativeSemanticRows{}, e
+		}
+		out.Rows = append(out.Rows, models4datatug.NativeSemanticRow{RowToken: token, Cells: cells})
+		body, e := json.Marshal(out)
+		if e != nil {
+			return models4datatug.NativeSemanticRows{}, e
+		}
+		if len(body) > maxHostedSnapshotBytes {
+			return models4datatug.NativeSemanticRows{}, ErrDetectiveCapacity
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return models4datatug.NativeSemanticRows{}, err
+	}
+	return out, nil
+}
+
 func (s *DetectiveService) BrowseNativeSemantic(ctx context.Context, actor string, request models4datatug.NativeSemanticBrowseRequest) (models4datatug.NativeSemanticRows, error) {
 	read, err := s.prepareNativeSemantic(ctx, actor, request.NativeSemanticScope, request.SchemaToken)
 	if err != nil {
