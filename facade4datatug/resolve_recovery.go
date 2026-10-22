@@ -77,13 +77,10 @@ func readResolveRecovery(ctx context.Context, blob []byte, meta models4datatug.S
 func readResolveRecoveryConnection(ctx context.Context, conn *sql.Conn, meta models4datatug.ShippingRevision, order int64, after bool) (resolveRecoveryRow, error) {
 	var out resolveRecoveryRow
 	err := func() error {
-		schema, e := shippingFixture.ReadFile(shippingFixturePath + "schema.sql")
-		if e != nil || shippingHash(schema) != shippingSchemaHash {
-			return ErrDetectiveSnapshot
-		}
-		if e = shippingValidateSchema(ctx, conn, schema); e != nil {
+		if e := validateShippingSchemaResource(ctx, conn, shippingFixture, ErrDetectiveSnapshot); e != nil {
 			return e
 		}
+		var e error
 		if e = conn.QueryRowContext(ctx, "SELECT request_id,message_id FROM requests WHERE order_id=?", order).Scan(&out.Request, &out.Message); e != nil {
 			return e
 		}
