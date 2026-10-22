@@ -10,7 +10,7 @@ import (
 func (s *Service) Search(ctx context.Context, actor string, scope Scope, q Query) (Results, error) {
 	empty := Results{Items: []Document{}, Tags: []string{}}
 	text := neutralizeQuery(Fold(q.Q))
-	if text == "" || text == "*" || !validText(q.Q, 256, true) || len(q.Kinds) > 10 || len(q.Tags) > 32 {
+	if strings.Trim(text, "* ") == "" || !validText(q.Q, 256, true) || len(q.Kinds) > 10 || len(q.Tags) > 32 {
 		return empty, ErrInvalid
 	}
 	for _, k := range q.Kinds {

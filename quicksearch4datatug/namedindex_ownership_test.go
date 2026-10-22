@@ -216,3 +216,48 @@ func TestRevalidatedRequestsAndSeparateBudgets(t *testing.T) {
 		t.Fatal("anonymous load denied an authenticated user", e)
 	}
 }
+
+func TestDisableBetweenPublishAndAliasWriteLeavesNoLiveAlias(t *testing.T) {
+	ctx := context.Background()
+	s, b, _, _, a, scope := faultFixture()
+	a.audience, a.defaultBranch, a.scopeProject = "public", "main", "folder"
+	scope.Project, scope.Branch = "repo@owner@folder", "HEAD"
+	entry := nameKey(scope.Project, "HEAD")
+	disabled := false
+	b.update = func(key string, fn func(*State) error) error {
+		if key == entry && !disabled {
+			disabled = true
+			if _, e := s.Disable(ctx, "owner", scope); e != nil {
+				t.Fatal(e)
+			}
+		}
+		return b.Store.Update(ctx, key, fn)
+	}
+	if _, e := s.Index(ctx, "owner", scope, snapshot("Customers"), true); e != nil && !errors.Is(e, ErrDenied) && !errors.Is(e, ErrConsent) {
+		t.Log("index result after concurrent disable:", e)
+	}
+	if !disabled {
+		t.Fatal("interleaving did not happen")
+	}
+	b.update = nil
+	for _, branch := range []string{"HEAD", "main"} {
+		anon := scope
+		anon.Branch = branch
+		if enabled, e := s.anonymousGate(ctx, "", anon); e != nil || enabled {
+			t.Fatal("alias resurrected for a disabled scope", branch, e)
+		}
+	}
+}
+
+func TestMatchEverythingQueriesAreInvalid(t *testing.T) {
+	s, _, _, _, scope := setup()
+	mustIndex(t, s, scope)
+	for _, q := range []string{"*", "* *", "**", " ** * ", `"*"`, "-*"} {
+		if _, e := s.Search(context.Background(), "owner", scope, Query{Q: q}); !errors.Is(e, ErrInvalid) {
+			t.Fatal(q, e)
+		}
+	}
+	if _, e := s.Search(context.Background(), "owner", scope, Query{Q: "cust*"}); errors.Is(e, ErrInvalid) {
+		t.Fatal("a wildcard inside a real token is not match-everything")
+	}
+}

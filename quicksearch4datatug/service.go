@@ -330,7 +330,7 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 	}
 	// Aliases are recorded on the published state above and written only now, after the fenced
 	// publication; cleanup always finds them through State.NameKeys.
-	nameErr := s.syncNames(context.WithoutCancel(ctx), a.Scope, names, previousNames)
+	nameErr := s.syncNames(context.WithoutCancel(ctx), a.Scope, generation, names, previousNames)
 	// Remove obsolete resources without ever touching a future generation.
 	s.cleanupOld(context.WithoutCancel(ctx), key, op, obsolete)
 	if nameErr != nil {

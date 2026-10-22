@@ -59,12 +59,28 @@ func nameKeysFor(requested, resolved Scope, defaultBranch string) []string {
 
 // syncNames runs after a successful, fenced publication: it points every current alias at the
 // scope and drops aliases the previous publication produced that the scope no longer owns.
-func (s *Service) syncNames(ctx context.Context, resolved Scope, current, previous []string) error {
+func (s *Service) syncNames(ctx context.Context, resolved Scope, generation uint64, current, previous []string) error {
 	have := map[string]bool{}
 	for _, key := range current {
 		have[key] = true
 		if e := s.store.Update(ctx, key, func(st *State) error { st.Scope = resolved; st.Phase = "ready"; return nil }); e != nil {
 			return ErrUnavailable
+		}
+		// A disable or newer publication may have landed since the fenced publication: never
+		// leave a live alias for a scope that is no longer consented and active at this generation.
+		owner, e := s.store.Read(ctx, resolved.Key())
+		if e != nil {
+			return ErrUnavailable
+		}
+		live := owner.ConsentVersion == ConsentVersion && owner.Active != "" && owner.ActiveGeneration == generation
+		listed := false
+		for _, k := range owner.NameKeys {
+			listed = listed || k == key
+		}
+		if !live || !listed {
+			if e := s.dropNames(ctx, resolved.Key(), []string{key}); e != nil {
+				return e
+			}
 		}
 	}
 	var stale []string
