@@ -152,3 +152,21 @@ func TestHTTPRunRoute_IsRegistered(t *testing.T) {
 	}
 	t.Fatal("POST /v0/datatug/http/run is not registered")
 }
+
+func TestHTTPRunRoute_TemplateMode(t *testing.T) {
+	stubHTTPRunAuth(t, facade.NewUserContext("u1"), false)
+	fake := &httpRunFake{resp: &facade4datatug.HTTPRunResponse{Status: 200}}
+	h := httpPostHTTPRun(HTTPRunRouteOptions{Runner: fake})
+	if w := postHTTPRun(h, "application/json", `{"url":"https://a.example/r?u={u}","parameters":[]}`); w.Code != 200 || fake.got.Parameters == nil || len(*fake.got.Parameters) != 0 {
+		t.Fatalf("empty parameters must select template mode: %d %+v", w.Code, fake.got)
+	}
+	if w := postHTTPRun(h, "application/json", `{"url":"https://a.example/r?u={u}"}`); w.Code != 200 || fake.got.Parameters != nil {
+		t.Fatalf("no parameters must stay literal: %d %+v", w.Code, fake.got)
+	}
+	// The default runner substitutes, then names the host position in a 400.
+	w := postHTTPRun(httpPostHTTPRun(HTTPRunRouteOptions{}), "application/json",
+		`{"url":"http://{host}/","parameters":[{"id":"host","type":"string","value":"169.254.169.254"}]}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "position host") || strings.Contains(w.Body.String(), "169.254") {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
