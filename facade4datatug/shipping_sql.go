@@ -310,8 +310,21 @@ func executeShippingSQLConnection(ctx context.Context, conn *sql.Conn, pin model
 	if err != nil {
 		return out, ErrDetectiveInvalid
 	}
-	defer func() { _ = rows.Close() }()
-	return readShippingSQLRows(rows, pin, q, request, at)
+	out, err = readShippingSQLRows(rows, pin, q, request, at)
+	err = errors.Join(err, rows.Close())
+	if err != nil {
+		return HostedSavedQueryResult{}, err
+	}
+	if q.Comparison != nil {
+		var result apicontract.Result
+		if apicontract.DecodeStrict(out.ResultJSON, &result) != nil {
+			return HostedSavedQueryResult{}, ErrDetectiveUnavailable
+		}
+		if err := verifyShippingComparisonRows(ctx, conn, q, request, result); err != nil {
+			return HostedSavedQueryResult{}, err
+		}
+	}
+	return out, ctx.Err()
 }
 
 func materializeShippingSQL(root *os.Root, bytes []byte) error {

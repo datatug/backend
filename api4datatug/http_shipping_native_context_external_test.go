@@ -291,6 +291,7 @@ func testShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T, databa
 	}
 	evidence := &models4datatug.ShippingEvidenceRequest{Retention: "project-pinned", IncidentRef: incident.Incident.Ref.String(), Context: models4datatug.ShippingEvidenceContext{SessionID: snap.Session.ID, ExpectedSessionVersion: snap.Session.Version, ExpectedContextSetID: snap.ContextSet.ID, Scope: scope, Bindings: []models4datatug.ShippingEvidenceBinding{{InputName: "order_id", EntryID: "order", RevisionID: "order-r1"}}}}
 	testNativeSemanticActualHTTP(t, ctx, detective, ref, evidence, handlers)
+	testShippingComparisonActualHTTP(t, ctx, db, ref, evidence, handlers)
 	action := facade4datatug.HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "baseline", Evidence: evidence, ActionRequest: detectivecore.ActionRequest{Type: "run-check", Project: ref.ProjectID, CheckID: check.ID, Environment: "demo", Inputs: map[string]detectivecore.InputValue{"order_id": {Scalar: &value}}}}
 	// Detective actions intentionally have no query selectors.
 	actionBody, _ := json.Marshal(action)
