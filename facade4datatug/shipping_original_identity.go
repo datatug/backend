@@ -91,18 +91,17 @@ func shippingOriginalIdentity(raw []byte, lookup shippingOriginalLookup) error {
 		if !isDelim {
 			return token, nil
 		}
-		switch delim {
-		case '{':
+		// At a value position Token can return only opening delimiters;
+		// misplaced closing delimiters are errors before this branch.
+		if delim == '{' {
 			object := map[string]any{}
 			for dec.More() {
 				name, err := dec.Token()
 				if err != nil {
 					return nil, err
 				}
-				key, ok := name.(string)
-				if !ok {
-					return nil, errOriginalInvalid
-				}
+				// Decoder.Token returns a string in object-key state or an error.
+				key := name.(string)
 				if _, exists := object[key]; exists {
 					return nil, errOriginalInvalid
 				}
@@ -117,20 +116,17 @@ func shippingOriginalIdentity(raw []byte, lookup shippingOriginalLookup) error {
 				return nil, errOriginalInvalid
 			}
 			return object, nil
-		case '[':
-			for dec.More() {
-				if _, err := scan(); err != nil {
-					return nil, err
-				}
+		}
+		for dec.More() {
+			if _, err := scan(); err != nil {
+				return nil, err
 			}
-			close, err := dec.Token()
-			if err != nil || close != json.Delim(']') {
-				return nil, errOriginalInvalid
-			}
-			return []any{}, nil
-		default:
+		}
+		close, err := dec.Token()
+		if err != nil || close != json.Delim(']') {
 			return nil, errOriginalInvalid
 		}
+		return []any{}, nil
 	}
 	value, err := scan()
 	if err != nil {
