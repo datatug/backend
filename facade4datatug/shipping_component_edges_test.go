@@ -155,7 +155,7 @@ func TestShippingComponentBundleFailuresAndProjectedCatalogNoGrant(t *testing.T)
 	_, err = s.ReadShippingComponent(ctx, "actor", a.SpaceID, a.ProjectID, a.SourceID, "demo")
 	assetAssert.ErrorIs(t, err, ErrDetectiveUnavailable)
 	shippingComponentFiles = saved
-	for _, path := range []string{"queries/shipping/events.query.json", "checks/shipping-request-received.json", "entities/Order/Order.entity.json", "boards/shipping/board.json"} {
+	for _, path := range []string{"queries/shipping/events.query.json", "queries/shipping/events-comparison.query.json", "checks/shipping-request-received.json", "entities/Order/Order.entity.json", "boards/shipping/board.json"} {
 		files, err := saved()
 		assetAssert.NoError(t, err)
 		files[path] = []byte(`{"id":"foreign"}`)
