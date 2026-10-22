@@ -25,12 +25,19 @@ type SharedProjectAssetRouteService interface {
 	ListProjectBoards(context.Context, string, string, string, string) ([]datatug.ProjBoardBrief, error)
 	ReadProjectEntity(context.Context, string, string, string, string, string) (dto.SaveEntityResponse, error)
 	ListProjectEntities(context.Context, string, string, string, string) ([]datatug.ProjEntityBrief, error)
+	ReadProjectCard(context.Context, string, string, string, string, string) (dto.SaveCardResponse, error)
+	ListProjectCards(context.Context, string, string, string, string) ([]datatug.CardBrief, error)
+	SaveProjectCard(context.Context, string, string, dto.SaveCardRequest) (dto.SaveCardResponse, error)
 	SaveProjectBoard(context.Context, string, string, dto.SaveBoardRequest) (dto.SaveBoardResponse, error)
 	SaveProjectEntity(context.Context, string, string, dto.SaveEntityRequest) (dto.SaveEntityResponse, error)
 }
 type sharedBoardSaveRequest struct {
 	SpaceID string `json:"spaceID"`
 	dto.SaveBoardRequest
+}
+type sharedCardSaveRequest struct {
+	SpaceID string `json:"spaceID"`
+	dto.SaveCardRequest
 }
 type sharedEntitySaveRequest struct {
 	SpaceID string `json:"spaceID"`
@@ -78,6 +85,14 @@ func sharedAssetRead(options SharedProjectAssetRouteOptions, kind string, list b
 				var result dto.SaveBoardResponse
 				result, err = options.Service.ReadProjectBoard(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"), q.Get("id"))
 				body, revision = result.Board, result.Revision
+			}
+		} else if kind == "card" {
+			if list {
+				body, err = options.Service.ListProjectCards(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"))
+			} else {
+				var result dto.SaveCardResponse
+				result, err = options.Service.ReadProjectCard(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"), q.Get("id"))
+				body, revision = result.Card, result.Revision
 			}
 		} else {
 			if list {
@@ -167,6 +182,18 @@ func httpPostSharedProjectAsset(options SharedProjectAssetRouteOptions, kind str
 				return
 			}
 			result, err := options.Service.SaveProjectBoard(ctx, actor, request.SpaceID, request.SaveBoardRequest)
+			if err != nil {
+				assetHTTPError(w, err)
+				return
+			}
+			writeGitHubJSON(w, http.StatusOK, result)
+		} else if kind == "card" {
+			var request sharedCardSaveRequest
+			if decoder.Decode(&request) != nil || ensureJSONEnd(decoder) != nil {
+				detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
+				return
+			}
+			result, err := options.Service.SaveProjectCard(ctx, actor, request.SpaceID, request.SaveCardRequest)
 			if err != nil {
 				assetHTTPError(w, err)
 				return

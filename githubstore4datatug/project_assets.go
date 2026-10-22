@@ -115,6 +115,61 @@ func (s *ProjectSnapshot) Board(ctx context.Context, id string) (*datatug.Board,
 	return board, err
 }
 
+// Cards lists the briefs of the project's cards. A card stored in both layouts
+// is read from the folder form, which wins (spec: project-cards).
+func (s *ProjectSnapshot) Cards(ctx context.Context) ([]datatug.CardBrief, error) {
+	paths, err := s.assetFiles("cards/", ".card.json", "card.json")
+	if err != nil {
+		return nil, err
+	}
+	ids := sortedAssetIDs(paths)
+	out := make([]datatug.CardBrief, 0, len(ids))
+	var total int
+	for _, id := range ids {
+		card, err := s.readCard(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		brief := card.Brief()
+		encoded, _ := json.Marshal(brief)
+		total += len(encoded)
+		if total > maxProjectAssetListLen {
+			return nil, ErrInvalidProjectSnapshot
+		}
+		out = append(out, brief)
+	}
+	return out, nil
+}
+
+// Card reads one card by id.
+func (s *ProjectSnapshot) Card(ctx context.Context, id string) (*datatug.Card, error) {
+	if !validProjectAssetID(id) || !datatug.CardIDPattern.MatchString(id) {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	card, err := s.readCard(ctx, id)
+	if errors.Is(err, errNoProjectAsset) {
+		return nil, ErrProjectFileMissing
+	}
+	return card, err
+}
+
+func (s *ProjectSnapshot) readCard(ctx context.Context, id string) (*datatug.Card, error) {
+	if !datatug.CardIDPattern.MatchString(id) {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	for _, name := range []string{"cards/" + id + "/card.json", "cards/" + id + ".card.json"} {
+		if _, exists := s.files[name]; !exists {
+			continue
+		}
+		contents, err := s.readAssetCandidates(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		return decodeCard(contents[0], id)
+	}
+	return nil, errNoProjectAsset
+}
+
 func (s *ProjectSnapshot) Entities(ctx context.Context) ([]datatug.ProjEntityBrief, error) {
 	paths, err := s.assetFiles("entities/", ".entity.json", "")
 	if err != nil {
@@ -336,6 +391,24 @@ func safeEnvironmentPresentation(content []byte) *EnvironmentPresentation {
 func decodeBoard(content []byte, id string) (*datatug.Board, error) {
 	var value datatug.Board
 	if json.Unmarshal(content, &value) != nil || (value.ID != "" && value.ID != id) {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	value.SetID(id)
+	if value.Validate() != nil {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	return &value, nil
+}
+
+func decodeCard(content []byte, id string) (*datatug.Card, error) {
+	var stored struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(content, &stored) != nil || (stored.ID != "" && stored.ID != id) {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	var value datatug.Card
+	if json.Unmarshal(content, &value) != nil {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	value.SetID(id)

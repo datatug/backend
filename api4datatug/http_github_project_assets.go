@@ -57,6 +57,28 @@ func httpGetGitHubBoard(options GitHubProjectRouteOptions) http.HandlerFunc {
 	})
 }
 
+func httpGetGitHubAllCards(options GitHubProjectRouteOptions) http.HandlerFunc {
+	return withGitHubAssetSnapshot(options, func(w http.ResponseWriter, r *http.Request, snapshot *githubstore4datatug.ProjectSnapshot) {
+		items, err := snapshot.Cards(r.Context())
+		if err != nil {
+			githubReadError(w, err)
+			return
+		}
+		writeGitHubAssetSnapshotJSON(w, snapshot.Head, items)
+	})
+}
+
+func httpGetGitHubCard(options GitHubProjectRouteOptions) http.HandlerFunc {
+	return withGitHubAssetSnapshot(options, func(w http.ResponseWriter, r *http.Request, snapshot *githubstore4datatug.ProjectSnapshot) {
+		item, err := snapshot.Card(r.Context(), r.URL.Query().Get("id"))
+		if err != nil {
+			githubReadError(w, err)
+			return
+		}
+		writeGitHubAssetSnapshotJSON(w, snapshot.Head, item)
+	})
+}
+
 func httpGetGitHubAllEntities(options GitHubProjectRouteOptions) http.HandlerFunc {
 	return withGitHubAssetSnapshot(options, func(w http.ResponseWriter, r *http.Request, snapshot *githubstore4datatug.ProjectSnapshot) {
 		items, err := snapshot.Entities(r.Context())

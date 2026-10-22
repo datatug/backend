@@ -21,6 +21,7 @@ type assetRouteFixture struct {
 	actor  string
 	board  datatug.Board
 	entity datatug.Entity
+	card   datatug.Card
 }
 
 func (f *assetRouteFixture) ReadProjectBoard(_ context.Context, a, _, _, _, _ string) (dto.SaveBoardResponse, error) {
@@ -32,6 +33,21 @@ func (f *assetRouteFixture) ListProjectBoards(_ context.Context, a, _, _, _ stri
 	f.calls++
 	f.actor = a
 	return []datatug.ProjBoardBrief{}, f.err
+}
+func (f *assetRouteFixture) ReadProjectCard(_ context.Context, a, _, _, _, _ string) (dto.SaveCardResponse, error) {
+	f.calls++
+	f.actor = a
+	return dto.SaveCardResponse{Card: f.card, Revision: "revision"}, f.err
+}
+func (f *assetRouteFixture) ListProjectCards(_ context.Context, a, _, _, _ string) ([]datatug.CardBrief, error) {
+	f.calls++
+	f.actor = a
+	return []datatug.CardBrief{}, f.err
+}
+func (f *assetRouteFixture) SaveProjectCard(_ context.Context, a, _ string, r dto.SaveCardRequest) (dto.SaveCardResponse, error) {
+	f.calls++
+	f.actor = a
+	return dto.SaveCardResponse{Card: r.Card}, f.err
 }
 func (f *assetRouteFixture) ReadProjectEntity(_ context.Context, a, _, _, _, _ string) (dto.SaveEntityResponse, error) {
 	f.calls++
@@ -63,7 +79,7 @@ func TestSharedAssetHTTPReadConditionalRechecksAdmission(t *testing.T) {
 	f := &assetRouteFixture{}
 	f.board.ID = "b"
 	f.board.Title = "Protected title"
-	for _, kind := range []string{"board", "entity"} {
+	for _, kind := range []string{"board", "entity", "card"} {
 		for _, list := range []bool{false, true} {
 			url := "/?storage=firestore&spaceID=space&project=project&environment=demo"
 			if !list {
@@ -140,7 +156,7 @@ func TestSharedAssetHTTPReadValidationAndFallback(t *testing.T) {
 func TestSharedAssetHTTPWriteStrictEnvelopeAndConflicts(t *testing.T) {
 	assetRouteAuth(t)
 	f := &assetRouteFixture{}
-	for _, kind := range []string{"board", "entity"} {
+	for _, kind := range []string{"board", "entity", "card"} {
 		handler := httpPostSharedProjectAsset(SharedProjectAssetRouteOptions{Service: f}, kind)
 		for _, tc := range []struct {
 			body, url, mime string

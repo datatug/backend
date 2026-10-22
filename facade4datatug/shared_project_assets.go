@@ -22,6 +22,7 @@ type sharedAssetReceipt struct {
 	Actor, Space, Project, Environment, Kind, Digest string
 	Board                                            *dto.SaveBoardResponse  `json:"board,omitempty"`
 	Entity                                           *dto.SaveEntityResponse `json:"entity,omitempty"`
+	Card                                             *dto.SaveCardResponse   `json:"card,omitempty"`
 }
 
 func assetRequestScope(s *DetectiveService, actor, space, project, environment string) error {
@@ -106,6 +107,62 @@ func (s *DetectiveService) ListProjectBoards(ctx context.Context, actor, space, 
 	}
 	return out, nil
 }
+func (s *DetectiveService) ReadProjectCard(ctx context.Context, actor, space, project, environment, id string) (dto.SaveCardResponse, error) {
+	var out dto.SaveCardResponse
+	if err := assetRequestScope(s, actor, space, project, environment); err != nil {
+		return out, err
+	}
+	err := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		access, err := s.assetAccess(ctx, tx, actor, space, project, environment, false)
+		if err != nil {
+			return err
+		}
+		return withAssetItemsStore(tx, space, project, func(store *dalgostore.ProjectStore) error {
+			loaded, err := loadProjectAsset(ctx, store, "card", id)
+			if err != nil {
+				return err
+			}
+			if err = s.admitCard(ctx, tx, actor, space, project, environment, loaded.card, access); err != nil {
+				return err
+			}
+			out = dto.SaveCardResponse{Card: *loaded.card, Revision: loaded.revision}
+			return nil
+		})
+	})
+	if err != nil {
+		return dto.SaveCardResponse{}, assetFailure(err)
+	}
+	return out, nil
+}
+func (s *DetectiveService) ListProjectCards(ctx context.Context, actor, space, project, environment string) ([]datatug.CardBrief, error) {
+	out := []datatug.CardBrief{}
+	if err := assetRequestScope(s, actor, space, project, environment); err != nil {
+		return nil, err
+	}
+	err := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		access, err := s.assetAccess(ctx, tx, actor, space, project, environment, false)
+		if err != nil {
+			return err
+		}
+		return withAssetItemsStore(tx, space, project, func(store *dalgostore.ProjectStore) error {
+			cards, err := store.LoadCards(ctx)
+			if err != nil {
+				return err
+			}
+			for _, card := range cards {
+				if err = s.admitCard(ctx, tx, actor, space, project, environment, card, access); err != nil {
+					return err
+				}
+				out = append(out, card.Brief())
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, assetFailure(err)
+	}
+	return out, nil
+}
 func (s *DetectiveService) ReadProjectEntity(ctx context.Context, actor, space, project, environment, id string) (dto.SaveEntityResponse, error) {
 	var out dto.SaveEntityResponse
 	if err := assetRequestScope(s, actor, space, project, environment); err != nil {
@@ -160,9 +217,20 @@ func (s *DetectiveService) SaveProjectBoard(ctx context.Context, actor, space st
 	if request.StoreID != models4datatug.FirestoreStoreID || request.Validate() != nil {
 		return response, ErrDetectiveInvalid
 	}
-	err := s.saveProjectAsset(ctx, actor, space, request.AssetWriteCondition, "board", &request.Board, &response, nil)
+	err := s.saveProjectAsset(ctx, actor, space, request.AssetWriteCondition, "board", &request.Board, &response, nil, nil)
 	if err != nil {
 		return dto.SaveBoardResponse{}, err
+	}
+	return response, nil
+}
+func (s *DetectiveService) SaveProjectCard(ctx context.Context, actor, space string, request dto.SaveCardRequest) (dto.SaveCardResponse, error) {
+	var response dto.SaveCardResponse
+	if request.StoreID != models4datatug.FirestoreStoreID || request.Validate() != nil {
+		return response, ErrDetectiveInvalid
+	}
+	err := s.saveProjectAsset(ctx, actor, space, request.AssetWriteCondition, "card", &request.Card, nil, nil, &response)
+	if err != nil {
+		return dto.SaveCardResponse{}, err
 	}
 	return response, nil
 }
@@ -171,13 +239,13 @@ func (s *DetectiveService) SaveProjectEntity(ctx context.Context, actor, space s
 	if request.StoreID != models4datatug.FirestoreStoreID || request.Validate() != nil {
 		return response, ErrDetectiveInvalid
 	}
-	err := s.saveProjectAsset(ctx, actor, space, request.AssetWriteCondition, "entity", &request.Entity, nil, &response)
+	err := s.saveProjectAsset(ctx, actor, space, request.AssetWriteCondition, "entity", &request.Entity, nil, &response, nil)
 	if err != nil {
 		return dto.SaveEntityResponse{}, err
 	}
 	return response, nil
 }
-func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space string, condition dto.AssetWriteCondition, kind string, asset any, boardResponse *dto.SaveBoardResponse, entityResponse *dto.SaveEntityResponse) error {
+func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space string, condition dto.AssetWriteCondition, kind string, asset any, boardResponse *dto.SaveBoardResponse, entityResponse *dto.SaveEntityResponse, cardResponse *dto.SaveCardResponse) error {
 	if err := assetRequestScope(s, actor, space, condition.ProjectID, condition.Environment); err != nil {
 		return err
 	}
@@ -204,6 +272,11 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 				return err
 			}
 		}
+		if card, ok := asset.(*datatug.Card); ok {
+			if err = s.admitCard(ctx, tx, actor, space, condition.ProjectID, condition.Environment, card, access); err != nil {
+				return err
+			}
+		}
 		receiptID := models4datatug.DetectiveProjectScopeKey("asset-operation", actor, condition.OperationID)
 		rr, doc, err := readDetectiveDocument(ctx, tx, space, condition.ProjectID, projectAssetReceipts, receiptID)
 		if err != nil {
@@ -223,6 +296,15 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 					return ErrDetectiveUnavailable
 				}
 				*boardResponse = *receipt.Board
+			} else if cardResponse != nil {
+				if receipt.Card == nil || receipt.Card.Card.Validate() != nil || receipt.Card.Receipt != condition.OperationID {
+					return ErrDetectiveUnavailable
+				}
+				revision, revisionErr := dto.ProjectAssetRevision("card", &receipt.Card.Card)
+				if revisionErr != nil || revision != receipt.Card.Revision {
+					return ErrDetectiveUnavailable
+				}
+				*cardResponse = *receipt.Card
 			} else {
 				if receipt.Entity == nil || receipt.Entity.Entity.Validate() != nil || receipt.Entity.Receipt != condition.OperationID {
 					return ErrDetectiveUnavailable
@@ -242,6 +324,8 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 			case *datatug.Board:
 				id = value.ID
 			case *datatug.Entity:
+				id = value.ID
+			case *datatug.Card:
 				id = value.ID
 			}
 			current, readErr := loadProjectAsset(ctx, store, kind, id)
@@ -265,6 +349,8 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 				receipt.Board = &dto.SaveBoardResponse{Board: *value, Revision: revision, Receipt: condition.OperationID}
 			case *datatug.Entity:
 				receipt.Entity = &dto.SaveEntityResponse{Entity: *value, Revision: revision, Receipt: condition.OperationID}
+			case *datatug.Card:
+				receipt.Card = &dto.SaveCardResponse{Card: *value, Revision: revision, Receipt: condition.OperationID}
 			}
 			encoded, err := detectiveJSON(receipt)
 			if err != nil || len(encoded) > models4datatug.MaxDetectiveRecordBytes {
@@ -277,6 +363,8 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 				err = store.SaveBoard(ctx, value)
 			case *datatug.Entity:
 				err = store.SaveEntity(ctx, value)
+			case *datatug.Card:
+				err = store.SaveCard(ctx, value)
 			}
 			if err != nil {
 				return err
@@ -284,9 +372,12 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 			if err = writeDetectiveDocument(ctx, tx, rr, doc, space, condition.ProjectID, projectAssetReceipts, receiptID, 1, receipt, at); err != nil {
 				return err
 			}
-			if boardResponse != nil {
+			switch {
+			case boardResponse != nil:
 				*boardResponse = *receipt.Board
-			} else {
+			case cardResponse != nil:
+				*cardResponse = *receipt.Card
+			default:
 				*entityResponse = *receipt.Entity
 			}
 			return nil
@@ -310,6 +401,7 @@ func withAssetItemsStore(tx dal.ReadSession, space, project string, work func(*d
 type loadedProjectAsset struct {
 	board    *datatug.Board
 	entity   *datatug.Entity
+	card     *datatug.Card
 	revision string
 }
 
@@ -322,6 +414,9 @@ func loadProjectAsset(ctx context.Context, store *dalgostore.ProjectStore, kind,
 	case "entity":
 		loaded.entity, err = store.LoadEntity(ctx, id)
 		value = loaded.entity
+	case "card":
+		loaded.card, err = store.LoadCard(ctx, id)
+		value = loaded.card
 	default:
 		return loaded, dto.ErrUnsupportedCapability
 	}
@@ -352,6 +447,8 @@ func normalizeProjectAsset(body []byte, asset any) error {
 	case *datatug.Board:
 		return normalizeAssetValue(body, value)
 	case *datatug.Entity:
+		return normalizeAssetValue(body, value)
+	case *datatug.Card:
 		return normalizeAssetValue(body, value)
 	default:
 		return ErrDetectiveInvalid

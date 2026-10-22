@@ -38,15 +38,53 @@ func (s *DetectiveService) admitBoard(ctx context.Context, tx dal.ReadTransactio
 		return err
 	}
 	queries := map[string]*datatug.QueryDefWithFolderPath{}
-	admission := assetBoardAdmission{s, ctx, tx, actor, space, project, environment, parameters, queries, access}
+	admission := assetBoardAdmission{service: s, ctx: ctx, tx: tx, actor: actor, space: space, project: project, environment: environment, parameters: parameters, queries: queries, access: access}
 	for _, row := range board.Rows {
 		for _, card := range row.Cards {
+			if card.Ref != nil {
+				// A reference resolves at view time ("Card not found" when absent), so
+				// only its bindings are admitted here: each may name a board parameter.
+				for _, binding := range card.Ref.Parameters {
+					if _, exists := parameters[binding.BoardParameterID]; binding.BoardParameterID != "" && !exists {
+						return ErrDetectiveInvalid
+					}
+				}
+				continue
+			}
 			if err := admission.visit(*card.Widget, 0); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// admitCard checks a project card's definition only, like admitBoard: scalar
+// card parameters bind saved-query parameters, record parameters feed widgets
+// that read their rows from a parameter.
+func (s *DetectiveService) admitCard(ctx context.Context, tx dal.ReadTransaction, actor, space, project, environment string, card *datatug.Card, access sharedProjectQueryAccess) error {
+	if card.Validate() != nil {
+		return ErrDetectiveInvalid
+	}
+	var scalar datatug.Parameters
+	records := map[string]bool{}
+	for _, p := range card.Parameters {
+		switch p.Type {
+		case "record", "recordset":
+			if p.Lookup != nil || p.DefaultValue != nil || p.IsMultiValue {
+				return ErrDetectiveInvalid
+			}
+			records[p.ID] = p.Type == "record"
+		default:
+			scalar = append(scalar, p.ParameterDef)
+		}
+	}
+	parameters, err := assetParameterDefinitions(scalar)
+	if err != nil {
+		return err
+	}
+	admission := assetBoardAdmission{service: s, ctx: ctx, tx: tx, actor: actor, space: space, project: project, environment: environment, parameters: parameters, queries: map[string]*datatug.QueryDefWithFolderPath{}, access: access, recordParameters: records}
+	return admission.visit(*card.Widget, 0)
 }
 
 // assetBoardAdmission shares one query cache across recursive widget validation.
@@ -58,6 +96,8 @@ type assetBoardAdmission struct {
 	parameters                         map[string]datatug.ParameterDef
 	queries                            map[string]*datatug.QueryDefWithFolderPath
 	access                             sharedProjectQueryAccess
+	// recordParameters are the card's record (true) and recordset (false) parameters.
+	recordParameters map[string]bool
 }
 
 func (a assetBoardAdmission) visit(widget datatug.BoardWidget, depth int) error {
@@ -106,6 +146,11 @@ func (a assetBoardAdmission) visit(widget datatug.BoardWidget, depth int) error 
 			return ErrDetectiveInvalid
 		}
 		for _, tab := range value.Tabs {
+			for _, widget := range tab.Widgets {
+				if err := a.visit(widget, depth+1); err != nil {
+					return err
+				}
+			}
 			if tab.Widget.Name == "" && tab.Widget.Data == nil {
 				continue
 			}
@@ -113,6 +158,23 @@ func (a assetBoardAdmission) visit(widget datatug.BoardWidget, depth int) error 
 				return err
 			}
 		}
+	case "text":
+		var value datatug.TextWidgetDef
+		if strictAssetDecode(encoded, &value) != nil {
+			return ErrDetectiveInvalid
+		}
+	case "fields":
+		var value datatug.FieldsWidgetDef
+		if strictAssetDecode(encoded, &value) != nil {
+			return ErrDetectiveInvalid
+		}
+		if value.Source.Parameter != "" {
+			if isRecord, exists := a.recordParameters[value.Source.Parameter]; !exists || !isRecord {
+				return ErrDetectiveInvalid
+			}
+			return nil
+		}
+		return a.service.admitBoardQuery(a.ctx, a.tx, a.actor, a.space, a.project, a.environment, value.Source.QueryID, value.Source.Parameters, a.parameters, a.queries, a.access)
 	default:
 		return ErrDetectiveInvalid
 	}
