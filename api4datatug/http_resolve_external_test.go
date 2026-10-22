@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,7 +131,7 @@ func TestResolveActualRegisteredHTTPNativeJourney(t *testing.T) {
 		}
 		seq = view.Incident.LastSeq
 		runRef := incidents.CheckRunRef{StoreID: "firestore", ProjectID: ref.ProjectID, Environment: "demo", CheckID: greenResponse.Run.CheckID, CheckVersion: uint64(greenResponse.Run.Definition.Version), RunID: greenResponse.Run.ID}
-		var greenOpen, beforeResolve json.RawMessage
+		var greenOpen, beforeResolve, recoveryOpen, redOpen, stillRedOpen, stateBeforeResolve, beforeResolveEvents, afterResolve, afterResolveEvents json.RawMessage
 		if os.Getenv("DATATUG_RESOLVE_HTTP_FIXTURE") != "" {
 			checkQuery := maps.Clone(query)
 			checkQuery.Set("checkId", runRef.CheckID)
@@ -141,9 +142,44 @@ func TestResolveActualRegisteredHTTPNativeJourney(t *testing.T) {
 			if json.Unmarshal(greenOpen, &opened) != nil || opened.Run.ID != runRef.RunID || opened.Run.CheckID != runRef.CheckID || opened.Run.Outcome != "pass" || len(opened.Results) == 0 || opened.SourcePin.Revision.SHA256 == "" {
 				t.Fatal("actual retained green Check absent")
 			}
+			recoveryOpen, _ = call("POST", "/v0/datatug/shipping/source-operation/open", facade4datatug.ShippingSourceOperationOpenRequest{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, Environment: "demo", Reference: *recovery})
+			var openedRecovery facade4datatug.ShippingSourceOperationOpenResponse
+			if json.Unmarshal(recoveryOpen, &openedRecovery) != nil || !reflect.DeepEqual(openedRecovery.Reference, *recovery) || openedRecovery.Receipt.OperationID != recovery.OperationID || openedRecovery.Receipt.ActorID != recovery.ReceiptActorID || openedRecovery.Receipt.RequestSHA256 != recovery.RequestSHA256 || openedRecovery.Receipt.Revision.Generation != recovery.Result.Generation || openedRecovery.Receipt.Revision.Revision != recovery.Result.Revision || openedRecovery.Receipt.Revision.SHA256 != recovery.Result.SHA256 {
+				t.Fatal("actual same-actor recovery receipt absent")
+			}
+			openHistorical := func(raw json.RawMessage) json.RawMessage {
+				t.Helper()
+				var action facade4datatug.HostedDetectiveResponse
+				if json.Unmarshal(raw, &action) != nil || action.Run == nil {
+					t.Fatal("actual historical Check absent")
+				}
+				q := maps.Clone(query)
+				q.Set("checkId", action.Run.CheckID)
+				q.Set("checkVersion", strconv.FormatInt(int64(action.Run.Definition.Version), 10))
+				q.Set("runId", action.Run.ID)
+				openedRaw, _ := call("GET", "/v0/datatug/shipping/check-run?"+q.Encode(), nil)
+				var historical facade4datatug.ShippingCheckRunOpenResponse
+				if json.Unmarshal(openedRaw, &historical) != nil || historical.Run.ID != action.Run.ID || historical.Run.Outcome != "fail" || len(historical.Results) == 0 {
+					t.Fatal("actual retained failing Check absent")
+				}
+				return openedRaw
+			}
+			redOpen, stillRedOpen = openHistorical(red), openHistorical(stillRed)
+			stateQuery := maps.Clone(query)
+			stateQuery.Del("environment")
+			stateBeforeResolve, _ = call("GET", "/v0/datatug/detective/state?"+stateQuery.Encode(), nil)
+			var state detective.State
+			if json.Unmarshal(stateBeforeResolve, &state) != nil || len(state.Runs) < 3 {
+				t.Fatal("actual Check discovery absent")
+			}
 			incidentQuery := maps.Clone(query)
 			incidentQuery.Set("incidentRef", evidence.IncidentRef)
 			beforeResolve, _ = call("GET", "/v0/datatug/detective/incident?"+incidentQuery.Encode(), nil)
+			beforeResolveEvents, _ = call("GET", "/v0/datatug/detective/incident_events?"+incidentQuery.Encode(), nil)
+			var beforeEvents facade4datatug.HostedIncidentEvents
+			if json.Unmarshal(beforeResolveEvents, &beforeEvents) != nil || beforeEvents.HasMore || beforeEvents.NextAfterSeq != seq {
+				t.Fatal("actual pre-Resolve history absent or partial")
+			}
 			var before facade4datatug.HostedProjectIncident
 			if json.Unmarshal(beforeResolve, &before) != nil || before.Incident.LastSeq != seq || before.Incident.ResolutionCriterion == nil || before.Incident.Resolution != nil {
 				t.Fatal("actual pre-Resolve Incident absent")
@@ -164,22 +200,38 @@ func TestResolveActualRegisteredHTTPNativeJourney(t *testing.T) {
 			t.Fatal("exact HTTP retry duplicated resolution")
 		}
 		if path := os.Getenv("DATATUG_RESOLVE_HTTP_FIXTURE"); path != "" {
+			incidentQuery := maps.Clone(query)
+			incidentQuery.Set("incidentRef", evidence.IncidentRef)
+			afterResolve, _ = call("GET", "/v0/datatug/detective/incident?"+incidentQuery.Encode(), nil)
+			afterResolveEvents, _ = call("GET", "/v0/datatug/detective/incident_events?"+incidentQuery.Encode(), nil)
+			var after facade4datatug.HostedProjectIncident
+			var afterEvents facade4datatug.HostedIncidentEvents
+			if json.Unmarshal(afterResolve, &after) != nil || !reflect.DeepEqual(after.Incident.Resolution, resolved.Incident.Resolution) || after.Incident.Status != incidents.StatusResolved || json.Unmarshal(afterResolveEvents, &afterEvents) != nil || afterEvents.HasMore || len(afterEvents.Events) == 0 || afterEvents.Events[len(afterEvents.Events)-1].ID != resolved.Event.ID {
+				t.Fatal("actual cold resolved projection/history absent")
+			}
 			requestRaw, err := json.Marshal(request)
 			if err != nil {
 				t.Fatal(err)
 			}
 			fixture, err := json.MarshalIndent(struct {
-				Request       json.RawMessage `json:"request"`
-				Success       json.RawMessage `json:"success"`
-				Retry         json.RawMessage `json:"retry"`
-				Baseline      json.RawMessage `json:"baseline"`
-				Red           json.RawMessage `json:"red"`
-				StillRed      json.RawMessage `json:"stillRed"`
-				Green         json.RawMessage `json:"green"`
-				Discovery     json.RawMessage `json:"discovery"`
-				GreenOpen     json.RawMessage `json:"greenOpen"`
-				BeforeResolve json.RawMessage `json:"beforeResolve"`
-			}{requestRaw, success, retry, baselineRaw, red, stillRed, green, discovered, greenOpen, beforeResolve}, "", "  ")
+				Request             json.RawMessage `json:"request"`
+				Success             json.RawMessage `json:"success"`
+				Retry               json.RawMessage `json:"retry"`
+				Baseline            json.RawMessage `json:"baseline"`
+				Red                 json.RawMessage `json:"red"`
+				StillRed            json.RawMessage `json:"stillRed"`
+				Green               json.RawMessage `json:"green"`
+				Discovery           json.RawMessage `json:"discovery"`
+				GreenOpen           json.RawMessage `json:"greenOpen"`
+				BeforeResolve       json.RawMessage `json:"beforeResolve"`
+				RecoveryOpen        json.RawMessage `json:"recoveryOpen"`
+				RedOpen             json.RawMessage `json:"redOpen"`
+				StillRedOpen        json.RawMessage `json:"stillRedOpen"`
+				StateBeforeResolve  json.RawMessage `json:"stateBeforeResolve"`
+				BeforeResolveEvents json.RawMessage `json:"beforeResolveEvents"`
+				AfterResolve        json.RawMessage `json:"afterResolve"`
+				AfterResolveEvents  json.RawMessage `json:"afterResolveEvents"`
+			}{requestRaw, success, retry, baselineRaw, red, stillRed, green, discovered, greenOpen, beforeResolve, recoveryOpen, redOpen, stillRedOpen, stateBeforeResolve, beforeResolveEvents, afterResolve, afterResolveEvents}, "", "  ")
 			if err != nil {
 				t.Fatal(err)
 			}
