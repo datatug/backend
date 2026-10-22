@@ -153,6 +153,9 @@ func (s *DetectiveService) readShippingPinnedSnapshot(ctx context.Context, tx da
 		if !found || query.Revision != snapshot.Revision || !reflect.DeepEqual(query.SourcePin, &proof.SourcePin) || !reflect.DeepEqual(query.JSON, []byte(proof.SavedQuery)) {
 			return shippingPinnedRead{}, true, ErrDetectiveSnapshot
 		}
+		if err = shippingAdmitPinnedCheckReceipt(ctx, tx, space, project, environment, snapshot, ref, accepted); err != nil {
+			return shippingPinnedRead{}, true, err
+		}
 	}
 	if !shippingEnvironment(access, environment) {
 		return shippingPinnedRead{}, true, ErrDetectiveUnauthorized

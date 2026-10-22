@@ -78,14 +78,6 @@ func (s *DetectiveService) captureShippingOriginalFence(ctx context.Context, tx 
 		if err != nil {
 			return shippingOriginalFence{}, nil, err
 		}
-		receiptRecord, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.ProjectID, snapshot.ActorID, proof.OperationID)
-		if err = tx.Get(ctx, receiptRecord); err != nil {
-			return shippingOriginalFence{}, nil, err
-		}
-		out.Receipt, err = json.Marshal(receipt)
-		if err != nil {
-			return shippingOriginalFence{}, nil, err
-		}
 	} else {
 		acceptedRecord, accepted := models4datatug.NewDetectiveRunAcceptanceRecord(request.SpaceID, request.ProjectID, snapshot.ActorID, proof.OperationID)
 		if err = tx.Get(ctx, acceptedRecord); err != nil {
@@ -95,6 +87,14 @@ func (s *DetectiveService) captureShippingOriginalFence(ctx context.Context, tx 
 		if err != nil {
 			return shippingOriginalFence{}, nil, err
 		}
+	}
+	receiptRecord, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.ProjectID, snapshot.ActorID, proof.OperationID)
+	if err = tx.Get(ctx, receiptRecord); err != nil {
+		return shippingOriginalFence{}, nil, err
+	}
+	out.Receipt, err = json.Marshal(receipt)
+	if err != nil {
+		return shippingOriginalFence{}, nil, err
 	}
 	return out, blob, nil
 }

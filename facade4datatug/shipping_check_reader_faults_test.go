@@ -176,6 +176,24 @@ func TestShippingCheckColdReaderBoundsCombinedStoredProjection(t *testing.T) {
 		if e != nil {
 			return e
 		}
+		// Keep the owning success receipt coherent with the enlarged held run;
+		// this test exercises the combined response bound, not a swapped run.
+		receiptRecord, receipt := models4datatug.NewDetectiveReceiptRecord(a.SpaceID, a.ProjectID, "actor", "produce-many-cold")
+		if e = tx.Get(ctx, receiptRecord); e != nil {
+			return e
+		}
+		var response HostedDetectiveResponse
+		if e = json.Unmarshal(receipt.Response, &response); e != nil {
+			return e
+		}
+		response.Run = &run
+		if receipt.Response, e = detectiveJSON(response); e != nil {
+			return e
+		}
+		if e = tx.Set(ctx, receiptRecord); e != nil {
+			return e
+		}
+
 		for _, r := range records {
 			if e = tx.Set(ctx, r); e != nil {
 				return e
