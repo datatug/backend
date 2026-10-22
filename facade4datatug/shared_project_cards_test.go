@@ -154,6 +154,12 @@ func TestSharedCardAdmissionRefusesUnsafeDefinitions(t *testing.T) {
 		})
 	}
 	assetAssert.NoError(t, admit(func(*datatug.Card) {}))
+	// A grid may take its rows from a record or a recordset parameter.
+	for _, parameter := range []string{"row", "rows"} {
+		assetAssert.NoError(t, admit(func(c *datatug.Card) {
+			c.Widget = cardWidget(t, `{"name":"SQL","data":{"source":{"parameter":"`+parameter+`"}}}`)
+		}))
+	}
 	for name, mutate := range map[string]func(*datatug.Card){
 		"invalid card": func(c *datatug.Card) { c.Title = "" },
 		"record with default": func(c *datatug.Card) {
@@ -171,6 +177,12 @@ func TestSharedCardAdmissionRefusesUnsafeDefinitions(t *testing.T) {
 		},
 		"scalar of unsupported type": func(c *datatug.Card) {
 			c.Parameters = append(c.Parameters, datatug.CardParameterDef{ParameterDef: datatug.ParameterDef{ID: "x", Type: "blob"}})
+		},
+		"SQL source on an undeclared parameter": func(c *datatug.Card) {
+			c.Widget = cardWidget(t, `{"name":"SQL","data":{"source":{"parameter":"nope"}}}`)
+		},
+		"SQL source on a scalar parameter": func(c *datatug.Card) {
+			c.Widget = cardWidget(t, `{"name":"SQL","data":{"source":{"parameter":"customerId"}}}`)
 		},
 		"fields reads a recordset": func(c *datatug.Card) {
 			c.Widget = cardWidget(t, `{"name":"fields","data":{"source":{"parameter":"rows"}}}`)
@@ -206,6 +218,9 @@ func TestSharedWidgetAdmissionRefusesMalformedTextAndFields(t *testing.T) {
 	for _, widget := range []datatug.BoardWidget{
 		{Name: "text", Data: map[string]any{"markdown": "x", "html": "<b>"}},
 		{Name: "fields", Data: map[string]any{"source": map[string]any{"parameter": "p"}, "extra": 1}},
+		{Name: "SQL", Data: map[string]any{"source": map[string]any{"parameter": "p"}, "extra": 1}},
+		{Name: "SQL", Data: map[string]any{"title": "no query and no source"}},
+		{Name: "SQL", Data: map[string]any{"source": map[string]any{"parameter": "p"}, "sql": map[string]any{"queryId": "q"}}},
 	} {
 		assetAssert.Error(t, a.visit(widget, 0))
 	}
@@ -238,6 +253,12 @@ func TestSharedBoardAdmitsCardRefsAndTabWidgets(t *testing.T) {
 		b.Rows[0].Cards[0].Ref.Parameters[0].BoardParameterID = "undeclared"
 	}); err == nil {
 		t.Error("a ref bound to an undeclared board parameter was admitted")
+	}
+	// Nor can a dashboard grid.
+	if err := admit(func(b *datatug.Board) {
+		b.Rows[0].Cards[1].Widget = cardWidget(t, `{"name":"SQL","data":{"source":{"parameter":"row"}}}`)
+	}); err == nil {
+		t.Error("a board SQL widget reading a parameter was admitted")
 	}
 	// A dashboard cannot read rows from a parameter: it has no record parameters.
 	if err := admit(func(b *datatug.Board) {

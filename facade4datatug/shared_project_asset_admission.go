@@ -128,9 +128,20 @@ func (a assetBoardAdmission) visit(widget datatug.BoardWidget, depth int) error 
 		type settings datatug.SQLWidgetSettings
 		var value struct {
 			datatug.WidgetBase
-			SQL settings `json:"sql"`
+			SQL    *settings                    `json:"sql"`
+			Source *datatug.ParameterRowsSource `json:"source"`
 		}
 		if strictAssetDecode(encoded, &value) != nil {
+			return ErrDetectiveInvalid
+		}
+		if value.Source != nil {
+			// Rows come from a record or recordset parameter of the card, not a query.
+			if _, declared := a.recordParameters[value.Source.Parameter]; value.SQL != nil || !declared {
+				return ErrDetectiveInvalid
+			}
+			return nil
+		}
+		if value.SQL == nil {
 			return ErrDetectiveInvalid
 		}
 		return a.service.admitBoardQuery(a.ctx, a.tx, a.actor, a.space, a.project, a.environment, value.SQL.QueryID, value.SQL.Parameters, a.parameters, a.queries, a.access)
