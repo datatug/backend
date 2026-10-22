@@ -48,7 +48,7 @@ func TestNativeCoverageComparisonRetainedProofAndProfileAreClosed(t *testing.T) 
 				copy.Result = []byte("{")
 			case "wrong-sidecar-column":
 				result := nativeCoverageCopy(t, run.Result)
-				result.RowEvidence.RowKeyColumn = "wrong"
+				result.RowEvidence.RowKeyColumn = "source_record_key"
 				copy.Result, _ = json.Marshal(result)
 			}
 			e := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
@@ -63,6 +63,7 @@ func TestNativeCoverageComparisonRetainedProofAndProfileAreClosed(t *testing.T) 
 			copy.Pinned = nativeCoverageCopy(t, snapshot.Pinned)
 			copy.Comparison = nativeCoverageCopy(t, snapshot.Comparison)
 			copy.decoded = nativeCoverageCopy(t, run.Result)
+			copy.decoded.RowEvidence = nil // Exercise the profile itself, after independent retained sidecar validation.
 			sel := selector
 			switch mode {
 			case "nil-pin":
@@ -96,6 +97,8 @@ func TestNativeCoverageComparisonRetainedProofAndProfileAreClosed(t *testing.T) 
 							row[i] = apicontract.NewStringValue("wrong")
 							if mode == "wrong-member" {
 								row[i] = apicontract.NewIntegerValue("11062")
+							} else if mode == "wrong-artifact-type" {
+								row[i] = apicontract.NewIntegerValue("1")
 							}
 						}
 					}
@@ -114,6 +117,7 @@ func TestNativeCoverageComparisonRetainedProofAndProfileAreClosed(t *testing.T) 
 			if mode == "no-declaration" {
 				def.Comparison = nil
 			} else {
+				result.RowEvidence = nil
 				result.Recordset.Columns[0].Name = "other"
 			}
 			_, e := comparisonPositions(def.QueryDef, result)
@@ -163,7 +167,7 @@ func TestNativeCoverageComparisonVerifierRefusesBrokenPhysicalChain(t *testing.T
 	assetAssert.NoError(t, e)
 	execution := HostedSavedQueryExecution{QueryID: request.QueryID, Revision: run.QueryRevision, comparison: run.Comparison, shippingManifest: accepted.Manifest}
 	for _, tc := range []struct{ name, sql string }{
-		{"missing-event", `DELETE FROM events`}, {"missing-attempt", `DELETE FROM attempts`}, {"missing-request", `DELETE FROM requests`}, {"invalid-time", `UPDATE events SET occurred_at='not-time'`}, {"unsupported-kind", `UPDATE events SET kind='unexpected'`},
+		{"missing-event", `DELETE FROM events`}, {"missing-attempt", `DELETE FROM attempts`}, {"missing-request", `DELETE FROM requests`}, {"invalid-time", `UPDATE events SET occurred_at='not-time'`}, {"unsupported-kind", `UPDATE events SET kind='unexpected'`}, {"foreign-member", `UPDATE requests SET order_id=99999 WHERE order_id=11038`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pin, b := originalMutatedSQLite(t, *run.SourcePin, blob, tc.sql)
@@ -173,6 +177,16 @@ func TestNativeCoverageComparisonVerifierRefusesBrokenPhysicalChain(t *testing.T
 			}
 		})
 	}
+
+	missingAdmission := execution
+	missingAdmission.comparison = nil
+	assetAssert.ErrorIs(t, withSemanticSQLite(ctx, blob, *run.SourcePin, func(conn *sql.Conn) error {
+		return verifyShippingComparisonRows(ctx, conn, q, missingAdmission, run.Result)
+	}), ErrDetectiveInvalid)
+	duplicate := nativeCoverageCopy(t, run.Result)
+	duplicate.RowEvidence = nil
+	duplicate.Recordset.Rows = append(duplicate.Recordset.Rows, duplicate.Recordset.Rows[0])
+	assetAssert.Error(t, withSemanticSQLite(ctx, blob, *run.SourcePin, func(conn *sql.Conn) error { return verifyShippingComparisonRows(ctx, conn, q, execution, duplicate) }))
 	bad := nativeCoverageCopy(t, run.Result)
 	bad.Recordset.Rows[0] = bad.Recordset.Rows[0][:1]
 	err := withSemanticSQLite(ctx, blob, *run.SourcePin, func(conn *sql.Conn) error { return verifyShippingComparisonRows(ctx, conn, q, execution, bad) })
@@ -182,4 +196,19 @@ func TestNativeCoverageComparisonVerifierRefusesBrokenPhysicalChain(t *testing.T
 	if reflect.DeepEqual(execution.comparison, nil) {
 		t.Fatal("comparison fixture absent")
 	}
+}
+
+func TestNativeCoverageComparisonPublicationRefusesEveryOwningReadFailure(t *testing.T) {
+	ctx := context.Background()
+	s, a, request, _ := comparisonFixture(t)
+	run, err := s.RunSavedQuery(ctx, "actor", request)
+	assetAssert.NoError(t, err)
+	r, accepted := models4datatug.NewDetectiveQueryAcceptanceRecord(a.SpaceID, a.ProjectID, "actor", request.OperationID)
+	assetAssert.NoError(t, s.project.db.Get(ctx, r))
+	nativeCoverageEveryRead(t, s, func() (any, error) {
+		err := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+			return s.shippingComparisonPublicationFence(ctx, tx, "actor", request, *accepted, run.Comparison)
+		})
+		return err == nil, err
+	})
 }

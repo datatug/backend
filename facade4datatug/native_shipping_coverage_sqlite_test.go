@@ -161,3 +161,25 @@ func TestNativeCoverageSemanticCodecErrorsNeverBecomeProof(t *testing.T) {
 		t.Fatal("nil persisted components not ignored safely")
 	}
 }
+
+func TestNativeCoverageOriginalRowsRejectNullDuplicateAndWrongTypedIdentities(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, fence, blob := shippingOriginalFixture(t)
+	for _, tc := range []struct{ name, sql string }{
+		{"null-key", `ALTER TABLE events RENAME TO old_events; CREATE TABLE events AS SELECT * FROM old_events; UPDATE events SET event_id=NULL;`},
+		{"duplicate-key", `ALTER TABLE events RENAME TO old_events; CREATE TABLE events AS SELECT * FROM old_events; INSERT INTO events SELECT * FROM old_events;`},
+		{"wrong-integer", `ALTER TABLE events RENAME TO old_events; CREATE TABLE events AS SELECT * FROM old_events; UPDATE events SET sequence='not-an-integer';`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pin, b := originalMutatedSQLite(t, fence.Snapshot.Pinned.SourcePin, blob, tc.sql)
+			err := withSemanticSQLite(ctx, b, pin, func(conn *sql.Conn) error {
+				rows, e := readShippingOriginalRows(ctx, conn, "events", "1=1", nil, 100)
+				if rows != nil {
+					t.Fatal("invalid identity exposed partial rows")
+				}
+				return e
+			})
+			assetAssert.ErrorIs(t, err, errOriginalInvalid)
+		})
+	}
+}
