@@ -368,6 +368,15 @@ func detectivePostBody(w http.ResponseWriter, r *http.Request, out any) (facade.
 		}
 		return nil, false
 	}
+	if action, ok := out.(*facade4datatug.HostedIncidentAction); ok {
+		if handled, err := facade4datatug.DecodeIncidentCriterionAction(body, action); handled {
+			if err != nil {
+				detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)
+				return nil, false
+			}
+			return ctx, true
+		}
+	}
 	if handled, err := decodeShippingEnvelope(body, out); handled {
 		if err != nil {
 			detectiveHTTPError(w, facade4datatug.ErrDetectiveInvalid)

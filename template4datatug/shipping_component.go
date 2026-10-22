@@ -44,7 +44,7 @@ func decodeShippingComponent(body []byte) (map[string][]byte, error) {
 		"boards/shipping/board.json": true, "checks/shipping-request-received.json": true,
 		"entities/Order/Order.entity.json": true, "entities/ShippingRequest/ShippingRequest.entity.json": true,
 	}
-	for _, id := range []string{"assignment-outcome", "current-route", "events", "historical-route", "partner-enabled", "readiness", "request-receipt", "timings"} {
+	for _, id := range []string{"assignment-outcome", "current-route", "events", "events-comparison", "historical-route", "partner-enabled", "readiness", "request-receipt", "timings"} {
 		for _, ext := range []string{"json", "sql"} {
 			expected["queries/shipping/"+id+".query."+ext] = true
 		}

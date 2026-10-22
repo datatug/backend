@@ -339,3 +339,122 @@ func TestGitHubMeaningWriteInputAndCapacity(t *testing.T) {
 		t.Fatalf("capacity mutation %v", err)
 	}
 }
+
+func TestGitHubMeaningsLegacyReferenceProjectionPreservesRawAndStrictModernMetadata(t *testing.T) {
+	ctx := context.Background()
+	client := newSnapshotFake(t)
+	snapshot, err := OpenProjectSnapshot(ctx, client, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := snapshot.ReadFile(ctx, "queries/tracks/tracks_by_title.sql.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := os.ReadFile("testdata/query_semantic_model.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(original, &fields) != nil {
+		t.Fatal("legacy fixture")
+	}
+	fields["semanticModel"] = model
+	legacy, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid := testGitBlobOID(legacy)
+	client.files[oid] = legacy
+	for i, entry := range client.tree {
+		if entry.Path == "demo-project-1/queries/tracks/tracks_by_title.sql.json" {
+			client.tree[i].OID, client.tree[i].Size = oid, int64(len(legacy))
+		}
+	}
+	snapshot, err = OpenProjectSnapshot(ctx, client, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, err := snapshot.meaningQueries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, query := range queries {
+		if query.ID == "tracks/tracks_by_title" {
+			found = query.SemanticModel != nil && len(query.SemanticModel.Meaning.Concepts) > 0
+		}
+	}
+	if !found {
+		t.Fatal("legacy semantic references disappeared")
+	}
+	raw, err := snapshot.ReadFile(ctx, "queries/tracks/tracks_by_title.sql.json")
+	if err != nil || string(raw) != string(legacy) {
+		t.Fatal("legacy bytes changed", err)
+	}
+	revision, err := snapshot.ReadQueryRevision(ctx, "tracks", "tracks_by_title")
+	if err != nil || revision.SaveSupported || !strings.Contains(string(revision.Query), `"widgets"`) || !strings.Contains(string(revision.Query), `"semanticModel"`) {
+		t.Fatal("legacy raw read/save policy changed", err)
+	}
+	addSnapshotFile(t, client, "queries/broken.sql.json", `{"title":"Broken legacy","semanticModel":[]}`)
+	broken, err := OpenProjectSnapshot(ctx, client, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = broken.meaningQueries(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatal("malformed legacy semantic authority admitted", err)
+	}
+	client.tree = client.tree[:len(client.tree)-1]
+	addSnapshotFile(t, client, "queries/modern.query.json", `{"id":"modern","title":"Modern","type":"SQL","unknownMetadata":true}`)
+	snapshot, err = OpenProjectSnapshot(ctx, client, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = snapshot.meaningQueries(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatal("unknown modern metadata admitted", err)
+	}
+}
+
+// Legacy "<id>.sql.json" files may carry fields the strict QueryDef wire refuses
+// (per-query widgets, a stored id); "<id>.query.json" files may not.
+func TestMeaningQueriesLegacyAndStrictDecodingBoundary(t *testing.T) {
+	ctx := context.Background()
+	open := func(name, body string) (*ProjectSnapshot, error) {
+		fake := newSnapshotFake(t)
+		addSnapshotFile(t, fake, name, body)
+		return OpenProjectSnapshot(ctx, fake, "demo-project-1", "work")
+	}
+	has := func(queries []datatug.MeaningQuerySource, id string) bool {
+		for _, q := range queries {
+			if q.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	snapshot, err := open("queries/legacy/zz.sql.json", `{"id":"stored","title":"Legacy","type":"SQL","widgets":[{"name":"grid"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, err := snapshot.meaningQueries(ctx)
+	if err != nil || !has(queries, "legacy/zz") {
+		t.Fatalf("legacy .sql.json: %v %+v", err, queries)
+	}
+
+	snapshot, err = open("queries/strict/zz.query.json", `{"id":"zz","title":"Strict","type":"SQL","unknownKey":1}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = snapshot.meaningQueries(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatalf(".query.json with an unknown key: %v", err)
+	}
+
+	snapshot, err = open("queries/legacy/broken.sql.json", `{not json`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = snapshot.meaningQueries(ctx); !errors.Is(err, ErrInvalidProjectSnapshot) {
+		t.Fatalf("broken .sql.json: %v", err)
+	}
+}

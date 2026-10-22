@@ -31,6 +31,7 @@ func NewService(store Store, provider Provider, authority Authority) (*Service, 
 	return &Service{store: store, provider: provider, authority: authority, now: time.Now}, nil
 }
 func (s *Service) resolveSource(ctx context.Context, actor string, scope Scope, manage, paid bool) (Access, error) {
+	ctx = withActor(ctx, actor)
 	a, e := s.authority.Resolve(ctx, actor, scope)
 	if e != nil {
 		return Access{}, e
@@ -62,6 +63,7 @@ func (s *Service) Status(ctx context.Context, actor string, scope Scope) (Status
 	if scope.Storage == "github.com" && actor != "" && (e != nil || result.State == "disabled") {
 		cleanup, _, err := s.repositoryStatus(ctx, actor, scope)
 		if err == nil && (e != nil || cleanup.State != "disabled") {
+			cleanup.Warning = result.Warning
 			return cleanup, nil
 		}
 	}
@@ -71,72 +73,57 @@ func (s *Service) Status(ctx context.Context, actor string, scope Scope) (Status
 	return result, e
 }
 func (s *Service) currentStatus(ctx context.Context, actor string, scope Scope) (Status, error) {
-	a, e := s.resolve(ctx, actor, scope, false, false)
+	if enabled, err := s.anonymousGate(ctx, actor, scope); err != nil {
+		return Status{}, err
+	} else if !enabled {
+		return Status{State: "disabled", Provider: "Typesense", SourceCoverage: []Coverage{}}, nil
+	}
+	done := stage(ctx, "auth")
+	a, e := s.resolveSource(ctx, actor, scope, false, false)
+	done()
 	if e != nil {
 		return Status{}, e
 	}
-	st, e := s.store.Read(ctx, a.Scope.Key())
+	// Status reads persisted state only: no provider read and no item admission.
+	done = stage(ctx, "state")
+	st, gate, e := s.readStateAndGate(ctx, a.Scope)
+	done()
 	if e != nil {
-		return Status{}, ErrUnavailable
+		return Status{}, e
 	}
-	result := status(st, a)
-	result.DocumentCount = 0
-	result.SourceCoverage = append([]Coverage{}, st.Coverage...)
-	for i := range result.SourceCoverage {
-		result.SourceCoverage[i].Count = 0
-	}
-	if st.Active != "" && st.ConsentVersion == ConsentVersion && a.Eligible {
-		call, cancel := context.WithTimeout(ctx, operationTimeout)
-		docs, err := s.provider.Read(call, st.Active)
-		cancel()
-		if err != nil || len(docs) > MaxDocuments || len(docs) != st.Count {
-			result.Error = "status_counts_unavailable"
-			return s.finishStatus(ctx, actor, scope, a, st, result)
-		}
-		counts := map[string]int{}
-		seen := map[string]bool{}
-		for _, doc := range docs {
-			if doc.Partition != a.Scope.Key() || doc.Generation != st.ActiveGeneration || doc.Validate() != nil || doc.Key != metadataKey(doc.Document) || seen[doc.Key] {
-				return Status{}, ErrProvider
-			}
-			seen[doc.Key] = true
-		}
-		documents := make([]Document, len(docs))
-		for i, doc := range docs {
-			documents[i] = doc.Document
-		}
-		outcomes := s.admitDocuments(ctx, actor, a, documents)
-		if err := ctx.Err(); err != nil {
-			return Status{}, err
-		}
-		for i, doc := range docs {
-			if outcomes[i] == nil {
-				result.DocumentCount++
-				counts[doc.Kind]++
-			}
-		}
-		for i := range result.SourceCoverage {
-			result.SourceCoverage[i].Count = counts[result.SourceCoverage[i].Kind]
-		}
-	}
-	return s.finishStatus(ctx, actor, scope, a, st, result)
-}
-func (s *Service) finishStatus(ctx context.Context, actor string, scope Scope, a Access, st State, result Status) (Status, error) {
-	final, err := s.resolve(ctx, actor, scope, false, false)
-	if err != nil || final.Scope.Key() != a.Scope.Key() || final.Audience != a.Audience {
+	if st.Active != "" && st.ConsentVersion == ConsentVersion && !st.bindingMatches(a) {
 		return Status{}, ErrDenied
 	}
-	result.Eligible = final.Eligible
-	result.CanManage = final.CanManage
-	if !final.Eligible {
+	result := status(st, a)
+	result.SchemaVersion = st.SchemaVersion
+	result.SourceCoverage = append([]Coverage{}, st.Coverage...)
+	if st.Active == "" || st.ConsentVersion != ConsentVersion {
 		result.DocumentCount = 0
 		for i := range result.SourceCoverage {
 			result.SourceCoverage[i].Count = 0
 		}
 	}
-	current, err := s.store.Read(ctx, a.Scope.Key())
-	if err != nil || current.Generation != st.Generation || current.Active != st.Active || current.ConsentVersion != st.ConsentVersion {
-		return Status{}, ErrConflict
+	if a.CanManage && st.ConsentVersion != ConsentVersion && a.DefaultBranch != "" && len(gate.KnownScopes) > 0 {
+		covered := false
+		for _, known := range gate.KnownScopes {
+			covered = covered || known.Branch == a.DefaultBranch
+		}
+		if !covered {
+			result.Warning = "default_branch_changed"
+		}
+	}
+	switch {
+	case a.Scope.Storage == "firestore":
+		result.Error = "unsupported_storage"
+		result.CountsUnavailable = "unsupported_storage"
+	case !a.Eligible:
+		result.CountsUnavailable = "not_eligible"
+	}
+	if result.CountsUnavailable != "" {
+		result.DocumentCount = 0
+		for i := range result.SourceCoverage {
+			result.SourceCoverage[i].Count = 0
+		}
 	}
 	return result, nil
 }
@@ -159,14 +146,14 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 	if e != nil {
 		return Status{}, e
 	}
-	var epoch uint64
-	if a.Scope.Storage == "github.com" {
-		gate, err := s.catalogue(ctx, a.Scope)
-		if err != nil {
-			return Status{}, ErrUnavailable
-		}
-		epoch = gate.CleanupEpoch
+	if a.Scope.Storage == "firestore" {
+		return Status{}, ErrUnsupportedStorage
 	}
+	gate, err := s.catalogue(ctx, a.Scope)
+	if err != nil {
+		return Status{}, ErrUnavailable
+	}
+	epoch := gate.CleanupEpoch
 	if snapshot.Validate() != nil {
 		return Status{}, ErrInvalid
 	}
@@ -266,9 +253,13 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 	if e == nil {
 		var final Access
 		final, e = s.resolve(ctx, actor, scope, true, true)
-		if e == nil && (final.Scope.Key() != a.Scope.Key() || final.Audience != a.Audience) {
+		if e == nil && (final.Scope.Key() != a.Scope.Key() || final.Audience != a.Audience || final.RegisteredSpaceID != a.RegisteredSpaceID || final.SharedProjectID != a.SharedProjectID || final.OwnerID != a.OwnerID) {
 			e = ErrDenied
 		}
+	}
+	var names, previousNames []string
+	if a.Audience == "public" {
+		names = nameKeysFor(scope, a.Scope, a.DefaultBranch)
 	}
 	// Publication is fenced by both consent generation and the durable writer identity.
 	stale := false
@@ -312,6 +303,11 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 		st.ActiveGeneration = generation
 		st.LastIndexedAt = &now
 		st.Count = len(docs)
+		st.SchemaVersion = SearchSchemaVersion
+		st.RegisteredSpaceID = a.RegisteredSpaceID
+		st.SharedProjectID = a.SharedProjectID
+		st.OwnerID = a.OwnerID
+		previousNames, st.NameKeys = st.NameKeys, names
 		st.Coverage = append([]Coverage(nil), snapshot.SourceCoverage...)
 		st.Phase = "ready"
 		return nil
@@ -332,8 +328,14 @@ func (s *Service) Index(ctx context.Context, actor string, scope Scope, snapshot
 		}
 		return Status{}, publishErr
 	}
+	// Aliases are recorded on the published state above and written only now, after the fenced
+	// publication; cleanup always finds them through State.NameKeys.
+	nameErr := s.syncNames(context.WithoutCancel(ctx), a.Scope, generation, names, previousNames)
 	// Remove obsolete resources without ever touching a future generation.
 	s.cleanupOld(context.WithoutCancel(ctx), key, op, obsolete)
+	if nameErr != nil {
+		return Status{}, nameErr
+	}
 	return s.Status(ctx, actor, scope)
 }
 
@@ -401,6 +403,9 @@ func (s *Service) Disable(ctx context.Context, actor string, scope Scope) (Statu
 func (s *Service) disableState(ctx context.Context, scope Scope) error {
 	var e error
 	key := scope.Key()
+	if e = s.clearNames(ctx, key); e != nil {
+		return e
+	}
 	op := token()
 	var collections []string
 	e = s.store.Update(ctx, key, func(st *State) error {
@@ -411,6 +416,7 @@ func (s *Service) disableState(ctx context.Context, scope Scope) error {
 		st.Active = ""
 		st.Count = 0
 		st.Coverage = nil
+		st.NameKeys = nil
 		st.Phase = "deleting"
 		st.Error = ""
 		if st.Lease != "" {

@@ -332,3 +332,99 @@ func (tx *presentationReceiptFault) Get(ctx context.Context, r record.Record) er
 	}
 	return tx.ReadwriteTransaction.Get(ctx, r)
 }
+
+func TestIncidentHistoryPresentationCapability(t *testing.T) {
+	s, r := presentationFixture(t)
+	seen := 0
+	s.project.db = shippingReadFaultDB{DB: s.project.db, collection: shippingComponentInstallations, nth: 2, seen: &seen}
+	page, err := s.IncidentEvents(context.Background(), "actor", r.SpaceID, r.Project, r.Environment, r.IncidentRef, 0, 1)
+	assetAssert.NoError(t, err)
+	data, err := json.Marshal(page)
+	assetAssert.NoError(t, err)
+	var wire struct {
+		MessagePresentation *struct {
+			Status       string   `json:"status"`
+			Kind         string   `json:"kind"`
+			CharacterIDs []string `json:"characterIds"`
+		} `json:"messagePresentation"`
+	}
+	assetAssert.NoError(t, json.Unmarshal(data, &wire))
+	if wire.MessagePresentation == nil || wire.MessagePresentation.Status != "available" || wire.MessagePresentation.Kind != "demo-character" || strings.Join(wire.MessagePresentation.CharacterIDs, ",") != "sarah,maya,daniel" {
+		t.Fatalf("missing current canonical presentation capability: %s", data)
+	}
+	if seen != 1 {
+		t.Fatalf("expected one owning admission, got %d installation reads", seen)
+	}
+	if len(page.Events) != 1 || page.NextAfterSeq != 1 {
+		t.Fatalf("capability changed history: %+v", page)
+	}
+	// A second page must evaluate current admission again, even when empty.
+	page, err = s.IncidentEvents(context.Background(), "actor", r.SpaceID, r.Project, r.Environment, r.IncidentRef, 1, 1)
+	assetAssert.NoError(t, err)
+	if seen != 2 || len(page.Events) != 0 || page.MessagePresentation.Status != "unavailable" {
+		t.Fatalf("page reused stale admission: %+v, reads %d", page, seen)
+	}
+}
+
+func TestIncidentHistoryPresentationRefusalAndOutage(t *testing.T) {
+	for _, kind := range []string{"disabled", "uninstalled", "source-missing", "adapter-disabled"} {
+		t.Run(kind, func(t *testing.T) {
+			s, r := presentationFixture(t)
+			first, err := s.IncidentAction(context.Background(), "actor", r)
+			assetAssert.NoError(t, err)
+			revokePresentation(t, s, r, kind)
+			page, err := s.IncidentEvents(context.Background(), "actor", r.SpaceID, r.Project, r.Environment, r.IncidentRef, 1, 1)
+			assetAssert.NoError(t, err)
+			if page.MessagePresentation == nil || page.MessagePresentation.Status != func() string {
+				if kind == "source-missing" {
+					return "unavailable"
+				}
+				return "not-eligible"
+			}() || len(page.MessagePresentation.CharacterIDs) != 0 || len(page.Events) != 1 || page.Events[0].ID != first.Event.ID {
+				t.Fatalf("optional refusal changed admitted history: %+v", page)
+			}
+			_, err = s.IncidentAction(context.Background(), "actor", r)
+			if err == nil {
+				t.Fatal("stale capability authorized persona retry")
+			}
+			r.Message.Presentation = nil
+			r.OperationID = "ordinary-after-refusal"
+			seq := first.Incident.LastSeq
+			r.ExpectedSeq = &seq
+			_, err = s.IncidentAction(context.Background(), "actor", r)
+			assetAssert.NoError(t, err)
+		})
+	}
+	t.Run("optional-storage-outage", func(t *testing.T) {
+		s, r := presentationFixture(t)
+		seen := 0
+		s.project.db = shippingReadFaultDB{DB: s.project.db, collection: shippingComponentInstallations, nth: 1, seen: &seen}
+		page, err := s.IncidentEvents(context.Background(), "actor", r.SpaceID, r.Project, r.Environment, r.IncidentRef, 0, 1)
+		assetAssert.NoError(t, err)
+		if len(page.Events) != 1 || page.MessagePresentation.Status != "unavailable" {
+			t.Fatalf("optional failure hid valid history: %+v", page)
+		}
+	})
+}
+
+func TestIncidentHistoryPresentationCanonicalSetFailsClosed(t *testing.T) {
+	s, r := presentationFixture(t)
+	for _, ids := range [][]string{nil, {"sarah", "maya"}, {"sarah", "maya", "actor"}, {"sarah", "maya", "maya"}, {"maya", "sarah", "daniel"}} {
+		// A failing transaction proves malformed configuration cannot even reach admission.
+		reads := 0
+		capability := s.incidentMessagePresentationInTx(context.Background(), presentationNoReadTx{reads: &reads}, "actor", r.SpaceID, r.Project, r.Environment, ids)
+		if capability.Status != "unavailable" || len(capability.CharacterIDs) != 0 || reads != 0 {
+			t.Fatalf("invalid set advertised: %+v", capability)
+		}
+	}
+}
+
+type presentationNoReadTx struct {
+	dal.ReadTransaction
+	reads *int
+}
+
+func (tx presentationNoReadTx) Get(context.Context, record.Record) error {
+	*tx.reads++
+	return errors.New("unexpected admission read")
+}

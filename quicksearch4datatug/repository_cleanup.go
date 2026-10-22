@@ -209,6 +209,9 @@ func (s *Service) disableRepository(ctx context.Context, actor string, input Sco
 }
 func cloneCatalogue(st State) State { st.KnownScopes = append([]Scope{}, st.KnownScopes...); return st }
 func (s *Service) revokeScope(ctx context.Context, scope Scope) error {
+	if e := s.clearNames(ctx, scope.Key()); e != nil {
+		return e
+	}
 	return s.store.Update(ctx, scope.Key(), func(st *State) error {
 		if st.Scope.Key() != scope.Key() {
 			return ErrUnavailable
@@ -220,6 +223,7 @@ func (s *Service) revokeScope(ctx context.Context, scope Scope) error {
 		st.Active = ""
 		st.Count = 0
 		st.Coverage = nil
+		st.NameKeys = nil
 		st.Phase = "deleting"
 		return nil
 	})
