@@ -62,6 +62,22 @@ func readResolveRecovery(ctx context.Context, blob []byte, meta models4datatug.S
 		if e := configureShippingSQLConnection(ctx, conn); e != nil {
 			return e
 		}
+		var e error
+		out, e = readResolveRecoveryConnection(ctx, conn, meta, order, after)
+		return e
+	})
+	if err != nil {
+		return resolveRecoveryRow{}, err
+	}
+	return out, nil
+}
+
+// readResolveRecoveryConnection owns the bounded recovery SQL protocol. The
+// caller retains immutable blob admission, native-driver limits, and the private
+// connection lifecycle. The connection must already be configured read-only.
+func readResolveRecoveryConnection(ctx context.Context, conn *sql.Conn, meta models4datatug.ShippingRevision, order int64, after bool) (resolveRecoveryRow, error) {
+	var out resolveRecoveryRow
+	err := func() error {
 		schema, e := shippingFixture.ReadFile(shippingFixturePath + "schema.sql")
 		if e != nil || shippingHash(schema) != shippingSchemaHash {
 			return ErrDetectiveSnapshot
@@ -131,12 +147,13 @@ func readResolveRecovery(ctx context.Context, blob []byte, meta models4datatug.S
 			return ErrDetectiveSnapshot
 		}
 		return nil
-	})
+	}()
 	if err != nil {
 		return resolveRecoveryRow{}, err
 	}
 	return out, nil
 }
+
 func resolveExpectedCells(order int64, row resolveRecoveryRow) []apicontract.TypedValue {
 	return []apicontract.TypedValue{apicontract.NewIntegerValue(strconv.FormatInt(order, 10)), apicontract.NewStringValue(row.Request), apicontract.NewStringValue(row.Attempt), apicontract.NewIntegerValue(strconv.FormatInt(row.Configuration, 10)), apicontract.NewStringValue(row.Assignment), apicontract.NewStringValue(row.Partner), apicontract.NewStringValue(row.Accepted), apicontract.NewStringValue(row.Dedup)}
 }

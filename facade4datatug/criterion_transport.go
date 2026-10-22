@@ -94,24 +94,21 @@ func criterionMembers(raw []byte, required []string, optional ...string) (map[st
 	return fields, nil
 }
 
-// DecodeIncidentCriterionAction is the strict disjoint HTTP boundary. The
-// caller's common JSON walker rejects duplicate members before this function.
+// DecodeIncidentCriterionAction owns the strict disjoint action dispatch.
 func DecodeIncidentCriterionAction(raw []byte, out *HostedIncidentAction) (bool, error) {
-	if handled, err := decodeIncidentResolve(raw, out); handled {
-		return handled, err
-	}
-	var probe struct {
-		Type string `json:"type"`
-	}
-	if json.Unmarshal(raw, &probe) != nil {
+	var fields map[string]json.RawMessage
+	if apicontract.DecodeStrict(raw, &fields) != nil {
 		return true, ErrDetectiveInvalid
 	}
-	if probe.Type != "criterion-draft" && probe.Type != "criterion-finalize" {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
-			return true, ErrDetectiveInvalid
-		}
-		for _, name := range []string{"criterion", "criterionVersion", "evidence"} {
+	var actionType string
+	if value, exists := fields["type"]; exists && json.Unmarshal(value, &actionType) != nil {
+		return true, ErrDetectiveInvalid
+	}
+	if actionType == "resolve" {
+		return true, decodeIncidentResolve(raw, out)
+	}
+	if actionType != "criterion-draft" && actionType != "criterion-finalize" {
+		for _, name := range []string{"criterion", "criterionVersion", "evidence", "run", "recovery", "humanNote"} {
 			if _, exists := fields[name]; exists {
 				return true, ErrDetectiveInvalid
 			}
@@ -119,7 +116,7 @@ func DecodeIncidentCriterionAction(raw []byte, out *HostedIncidentAction) (bool,
 		return false, nil
 	}
 	required := []string{"storage", "spaceID", "project", "environment", "operationId", "incidentRef", "expectedSeq", "type"}
-	if probe.Type == "criterion-draft" {
+	if actionType == "criterion-draft" {
 		required = append(required, "criterion", "evidence")
 	} else {
 		required = append(required, "criterionVersion")
@@ -128,7 +125,7 @@ func DecodeIncidentCriterionAction(raw []byte, out *HostedIncidentAction) (bool,
 	if err != nil {
 		return true, err
 	}
-	if probe.Type == "criterion-draft" {
+	if actionType == "criterion-draft" {
 		if _, err = criterionMembers(fields["criterion"], []string{"version", "checkID", "maxAgeSeconds"}); err != nil {
 			return true, err
 		}
