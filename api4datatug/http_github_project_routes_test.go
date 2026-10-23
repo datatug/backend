@@ -767,26 +767,6 @@ func TestHostedGitHubPrivateReadsRefuseWrongManifestAndMissingQueryBody(t *testi
 			}
 		}, http.StatusNotFound},
 		{"invalid query ID", "/v0/datatug/queries/query_revision?storage=github.com&project=repo@owner@datatug&branch=work&id=/absolute", func(*routeRepo) {}, http.StatusBadRequest},
-		{"missing connection catalog", "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
-			for i, entry := range r.tree {
-				if entry.Path == "datatug/connections/demo-db.json" {
-					r.tree = append(r.tree[:i], r.tree[i+1:]...)
-					break
-				}
-			}
-		}, http.StatusNotFound},
-		{"invalid connection catalog", "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
-			for i, entry := range r.tree {
-				if entry.Path == "datatug/connections/demo-db.json" {
-					content := []byte(`not json`)
-					oid := routeBlobOID(content)
-					r.blobs[oid] = content
-					r.tree[i].OID = oid
-					r.tree[i].Size = int64(len(content))
-					break
-				}
-			}
-		}, http.StatusUnprocessableEntity},
 		{"corrupted project summary JSON", "/v0/datatug/projects/project_summary?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
 			for i, entry := range r.tree {
 				if entry.Path == "datatug/datatug-project.json" {
@@ -958,6 +938,63 @@ func TestGitHubProjectCreateRequestsWorkflowScopeOnlyWhenPlanNeedsMutation(t *te
 			}
 			if test.ciEnabled && preflightRepo.preflightHead != strings.Repeat("a", 40) {
 				t.Fatalf("workflow scope preflight used head %q instead of the immutable requested base", preflightRepo.preflightHead)
+			}
+		})
+	}
+}
+
+func TestHostedGitHubConnectionCatalogMergesEveryFileAndReportsBadOnes(t *testing.T) {
+	stubRoutePrincipal(t)
+	const path = "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+		skip  string
+	}{
+		{"two files merged", map[string]string{
+			"datatug/connections/demo-db.json":  `{"connections":[{"id":"chinook-sqlite"}]}`,
+			"datatug/connections/shipping.json": `{"connections":[{"id":"shipping-sqlite"}]}`,
+		}, []string{"chinook-sqlite", "shipping-sqlite"}, ""},
+		{"malformed file is reported", map[string]string{
+			"datatug/connections/demo-db.json":  `{"connections":[{"id":"chinook-sqlite"}]}`,
+			"datatug/connections/shipping.json": `not json`,
+		}, []string{"chinook-sqlite"}, `"skippedFiles":[{"file":"connections/shipping.json","error":"invalid_json"}]`},
+		{"no connection files", map[string]string{}, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options, provider, _ := routeOptions(t, githubauth4datatug.RepositoryRead)
+			kept := provider.repo.tree[:0]
+			for _, entry := range provider.repo.tree {
+				if !strings.HasPrefix(entry.Path, "datatug/connections/") {
+					kept = append(kept, entry)
+				}
+			}
+			provider.repo.tree = kept
+			for name, body := range tc.files {
+				content := []byte(body)
+				oid := routeBlobOID(content)
+				provider.repo.blobs[oid] = content
+				provider.repo.tree = append(provider.repo.tree, githubauth4datatug.GitHubTreeEntry{Path: name, Type: "blob", OID: oid, Mode: "100644", Size: int64(len(content))})
+			}
+			w := httptest.NewRecorder()
+			httpGetGitHubConnectionCatalog(options)(w, httptest.NewRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			var got struct {
+				Connections []struct{ ID string } `json:"connections"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Connections) != len(tc.want) {
+				t.Fatalf("body=%s err=%v", w.Body.String(), err)
+			}
+			for i, id := range tc.want {
+				if got.Connections[i].ID != id {
+					t.Fatalf("body=%s", w.Body.String())
+				}
+			}
+			if tc.skip != "" && !strings.Contains(w.Body.String(), tc.skip) {
+				t.Fatalf("missing %s in %s", tc.skip, w.Body.String())
 			}
 		})
 	}
