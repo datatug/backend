@@ -245,8 +245,17 @@ func (s *ProjectSnapshot) QueryFiles(ctx context.Context, folderPath, id string)
 			bodyPath = path.Join(dir, id+".sql")
 		} else {
 			switch header.Type {
-			case "SQL", "DTQL", "HTTP":
+			case "SQL", "TugQL", "HTTP":
 				bodyPath = path.Join(dir, id+".query."+strings.ToLower(header.Type))
+				if header.Type == "TugQL" {
+					_, textExists := s.files[bodyPath]
+					if _, structuredExists := s.files[bodyPath+".yaml"]; structuredExists {
+						if textExists {
+							return nil, "", ErrInvalidProjectSnapshot
+						}
+						bodyPath += ".yaml"
+					}
+				}
 			default:
 				return nil, "", ErrInvalidProjectSnapshot
 			}

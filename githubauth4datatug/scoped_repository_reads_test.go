@@ -31,7 +31,7 @@ func TestScopedRepositoryReadsBranchesRefsTreesAndBlobs(t *testing.T) {
 			if request.URL.Query().Get("recursive") != "1" {
 				t.Fatalf("tree request missing recursive traversal: %s", request.URL)
 			}
-			return jsonResponse(`{"truncated":false,"tree":[{"path":"queries/sub/query.dtql","mode":"100644","type":"blob","sha":"` + blobOID + `","size":12},{"path":"queries/sub","mode":"040000","type":"tree","sha":"` + treeOID + `","size":0}]}`), nil
+			return jsonResponse(`{"truncated":false,"tree":[{"path":"queries/sub/query.tugql","mode":"100644","type":"blob","sha":"` + blobOID + `","size":12},{"path":"queries/sub","mode":"040000","type":"tree","sha":"` + treeOID + `","size":0}]}`), nil
 		case "/repos/acme/private/git/blobs/" + blobOID:
 			return jsonResponse(`{"sha":"` + blobOID + `","encoding":"base64","content":"cXVlcnkgeyBwaW5nIH0="}`), nil
 		default:
@@ -52,7 +52,7 @@ func TestScopedRepositoryReadsBranchesRefsTreesAndBlobs(t *testing.T) {
 		t.Fatalf("GetRef() = (%+v, %v)", ref, err)
 	}
 	tree, err := repository.GetTree(context.Background(), treeOID)
-	if err != nil || len(tree) != 2 || tree[0].Path != "queries/sub/query.dtql" || tree[0].Type != "blob" || tree[0].OID != blobOID || tree[1].Type != "tree" {
+	if err != nil || len(tree) != 2 || tree[0].Path != "queries/sub/query.tugql" || tree[0].Type != "blob" || tree[0].OID != blobOID || tree[1].Type != "tree" {
 		t.Fatalf("GetTree() = (%+v, %v)", tree, err)
 	}
 	blob, err := repository.GetBlob(context.Background(), blobOID)

@@ -8,13 +8,13 @@ require (
 	cloud.google.com/go/kms v1.33.0
 	firebase.google.com/go/v4 v4.22.0
 	github.com/crediterra/money v0.4.2
-	github.com/dal-go/dalgo v0.95.1
+	github.com/dal-go/dalgo v0.95.2
 	github.com/dal-go/dalgo2firestore v0.10.40
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-core v0.74.0
+	github.com/datatug/datatug-core v0.76.0
 	github.com/googleapis/gax-go/v2 v2.26.2
-	github.com/openvaultdb/openvaultdb-go v0.25.8-0.20261019044937-64e07ec41c4b
+	github.com/openvaultdb/openvaultdb-go v0.26.1
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.6.1
 	github.com/sneat-co/paymentus/backend v0.56.6
@@ -33,7 +33,7 @@ require (
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	modernc.org/sqlite v1.60.1
+	modernc.org/sqlite v1.61.0
 )
 
 require (
@@ -59,10 +59,10 @@ require (
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/dal-go/dalgo2http v0.4.0 // indirect
 	github.com/dal-go/dalgo2mysql v0.2.2 // indirect
-	github.com/dal-go/dalgo2postgres v0.9.1 // indirect
-	github.com/dal-go/dalgo2sql v0.29.0 // indirect
-	github.com/dal-go/dalgo2sqlite v0.2.3 // indirect
-	github.com/dustin/go-humanize v1.0.1 // indirect
+	github.com/dal-go/dalgo2postgres v0.9.4 // indirect
+	github.com/dal-go/dalgo2sql v0.29.7 // indirect
+	github.com/dal-go/dalgo2sqlite v0.4.5 // indirect
+	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.37.0 // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
@@ -82,7 +82,7 @@ require (
 	github.com/googleapis/enterprise-certificate-proxy v0.3.23 // indirect
 	github.com/gosimple/slug v1.15.0 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
-	github.com/ingitdb/dalgo2ingitdb v0.6.2 // indirect
+	github.com/ingitdb/dalgo2ingitdb v0.7.3 // indirect
 	github.com/ingitdb/dalgo2ingitdb4github v0.2.3 // indirect
 	github.com/ingitdb/ingitdb-go/ingitdb v0.9.1 // indirect
 	github.com/ingr-io/ingr-go v0.0.2 // indirect
@@ -92,7 +92,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
-	github.com/ncruces/go-strftime v1.0.0 // indirect
+	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
@@ -130,7 +130,7 @@ require (
 	google.golang.org/genproto v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261005182115-fad411399dd8 // indirect
-	modernc.org/libc v1.77.1 // indirect
+	modernc.org/libc v1.79.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )

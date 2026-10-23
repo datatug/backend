@@ -292,7 +292,7 @@ func (s *DetectiveService) admitAssetQuerySource(ctx context.Context, tx dal.Rea
 	}
 	if access.builtinDemoCatalogue {
 		var query datatug.QueryDefWithFolderPath
-		if environment != "demo" || access.TemplateCommit != template4datatug.DemoProjectCommit || json.Unmarshal(body, &query) != nil || query.Type != datatug.QueryTypeDTQL || query.ConnectionID != "" {
+		if environment != "demo" || access.TemplateCommit != template4datatug.DemoProjectCommit || json.Unmarshal(body, &query) != nil || query.Type != datatug.QueryTypeTugQL || query.ConnectionID != "" {
 			return ErrDetectiveUnauthorized
 		}
 		access.Demo = false

@@ -2,11 +2,11 @@
 package template4datatug
 
 const (
-	DemoProjectCommit = "436350d41371103be11144ffa346c605f85e1342"
+	DemoProjectCommit = "9277f638803d6b1fcf4b1380bd5b727747605288"
 	// DemoProjectFileCount is the exact number of regular files in this pinned template.
-	DemoProjectFileCount = 637
-	archiveSHA256        = "acb6ee2767a4e5ca62596d2212d7fbba5515a74edaad47c72e60df9cfe6a0c23"
-	manifestSHA256       = "c9bb528ca9088e684defdb7a5162d0fa9e17fe6480bb1afb0395d05a798616ae"
+	DemoProjectFileCount = 750
+	archiveSHA256        = "2df60ef873c2aebfbb4eb42cb5207bf6891c0df1a1dbf425a398768c1ec9a596"
+	manifestSHA256       = "449a7b93f4bee1c1309fd3e2c2e1c4a09f83961df37d40ef5631912b00c6053a"
 	maxTemplateFiles     = DemoProjectFileCount
-	maxTemplateBytes     = 284565
+	maxTemplateBytes     = 587729
 )

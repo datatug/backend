@@ -518,7 +518,7 @@ func TestHostedAIAdapterRejectsCorruptDraftBeforeMutation(t *testing.T) {
 		{Kind: detectiveai.KindValidator, Validator: &detective.PublishedValidator{ID: "invalid-validator"}},
 		{Kind: detectiveai.KindScenario, Scenario: &detective.Scenario{ID: "invalid-scenario"}},
 		{Kind: detectiveai.KindCase, Case: &detectiveai.CaseEdit{CaseID: "missing-case", ExpectedVersion: 1}},
-		{Kind: detectiveai.KindQuery, Query: &detectiveai.QueryDraft{ID: "detective/new-query", Type: "DTQL"}},
+		{Kind: detectiveai.KindQuery, Query: &detectiveai.QueryDraft{ID: "detective/new-query", Type: "TugQL"}},
 		{Kind: detectiveai.KindQuery, Query: &detectiveai.QueryDraft{ID: "detective/invoice-list", ExpectedRevision: "stale-revision"}},
 	} {
 		t.Run(draft.Kind+"/"+func() string {

@@ -370,7 +370,7 @@ func admittedChinookCatalog(body []byte) bool {
 	for _, c := range catalog.Connections {
 		if c.ID == "chinook-sqlite" {
 			count++
-			if c.Dataset != "chinook" || c.Storage != "sqlite" || c.Readiness != "public-api" || c.Source != "https://demodb.dev/ovdb/v1/databases/chinook" || c.FixtureSHA256 != "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15" || c.BrowserFixture.URL != "https://chinook.demodb.dev/data/chinook.sqlite" || c.BrowserFixture.Bytes != 1007616 {
+			if c.Dataset != "chinook" || c.Storage != "sqlite" || c.Readiness != "public-api" || c.Source != "https://demodb.dev/ovdb/v1/databases/chinook" || c.FixtureSHA256 != "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15" || (c.BrowserFixture.URL != "https://chinook.demodb.dev/data/chinook.sqlite" && c.BrowserFixture.URL != "/assets/showcase/chinook.sqlite") || c.BrowserFixture.Bytes != 1007616 {
 				return false
 			}
 		}

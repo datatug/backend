@@ -328,13 +328,13 @@ func TestDetectiveAIDispatch_Coverage(t *testing.T) {
 	// 4. aiQueryTemplateInTx edge branches
 	_ = service.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Environments: []string{"demo"}}
-		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "", datatug.QueryTypeDTQL, access); !errors.Is(err, detectiveai.ErrInvalid) {
+		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "", datatug.QueryTypeTugQL, access); !errors.Is(err, detectiveai.ErrInvalid) {
 			t.Fatalf("expected ErrInvalid on empty selector, got %v", err)
 		}
-		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, strings.Repeat("a", 129), datatug.QueryTypeDTQL, access); !errors.Is(err, detectiveai.ErrInvalid) {
+		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, strings.Repeat("a", 129), datatug.QueryTypeTugQL, access); !errors.Is(err, detectiveai.ErrInvalid) {
 			t.Fatalf("expected ErrInvalid on long selector, got %v", err)
 		}
-		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "non-existent-selector", datatug.QueryTypeDTQL, access); !errors.Is(err, detectiveai.ErrUnauthorized) {
+		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "non-existent-selector", datatug.QueryTypeTugQL, access); !errors.Is(err, detectiveai.ErrUnauthorized) {
 			t.Fatalf("expected ErrUnauthorized on unmatched selector, got %v", err)
 		}
 		return nil
@@ -344,10 +344,10 @@ func TestDetectiveAIDispatch_Coverage(t *testing.T) {
 	if err := validateAIQuerySource(datatug.QueryDefWithFolderPath{
 		QueryDef: datatug.QueryDef{Type: "sql"},
 	}); !errors.Is(err, detectiveai.ErrInvalid) {
-		t.Fatalf("expected ErrInvalid on non-dtql query, got %v", err)
+		t.Fatalf("expected ErrInvalid on non-tugql query, got %v", err)
 	}
 	if err := validateAIQuerySource(datatug.QueryDefWithFolderPath{
-		QueryDef: datatug.QueryDef{Type: datatug.QueryTypeDTQL, Federation: nil},
+		QueryDef: datatug.QueryDef{Type: datatug.QueryTypeTugQL, Federation: nil},
 	}); !errors.Is(err, detectiveai.ErrInvalid) {
 		t.Fatalf("expected ErrInvalid on nil federation, got %v", err)
 	}
@@ -585,7 +585,7 @@ func TestDetectiveAI_AdditionalBranches(t *testing.T) {
 		// Invalid query candidate text
 		invalidQueryCmd := detectiveai.Command{
 			Proposal: detectiveai.Proposal{Draft: detectiveai.Draft{Query: &detectiveai.QueryDraft{
-				ID: "folder/new-invalid-q", Type: "dtql", Title: "", Text: "", // empty title/text invalid
+				ID: "folder/new-invalid-q", Type: "tugql", Title: "", Text: "", // empty title/text invalid
 			}}},
 		}
 		if _, _, err := ports.saveConfirmedQueryInTx(txCtx, tx, invalidQueryCmd, access); !errors.Is(err, detectiveai.ErrInvalid) {
@@ -803,13 +803,13 @@ func TestDetectiveAI_AdditionalBranches(t *testing.T) {
 	// 15. aiQueryTemplateInTx branches: queryType mismatch (line 307), unadmitted source (line 326)
 	_ = service.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Environments: []string{"demo"}}
-		// queryType mismatch (SQL vs DTQL)
+		// queryType mismatch (SQL vs TugQL)
 		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "detective/invoice-list", datatug.QueryTypeSQL, access); !errors.Is(err, detectiveai.ErrUnauthorized) {
 			t.Fatalf("expected ErrUnauthorized on queryType mismatch, got %v", err)
 		}
 		// unadmitted source (demo=false without bindings)
 		unadmittedAccess := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: false, Environments: []string{"demo"}}
-		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "detective/invoice-list", datatug.QueryTypeDTQL, unadmittedAccess); !errors.Is(err, detectiveai.ErrUnauthorized) {
+		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "detective/invoice-list", datatug.QueryTypeTugQL, unadmittedAccess); !errors.Is(err, detectiveai.ErrUnauthorized) {
 			t.Fatalf("expected ErrUnauthorized on unadmitted template access, got %v", err)
 		}
 		return nil
@@ -924,7 +924,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 
 	// 3. authorizeRunSourcesInTx query missing or invalid (line 201)
 	invQ := datatug.QueryDefWithFolderPath{
-		ID: "invalid-q", FolderPath: "folder", Type: "DTQL", Title: "Inv", Text: "SELECT 1",
+		ID: "invalid-q", FolderPath: "folder", Type: "TugQL", Title: "Inv", Text: "SELECT 1",
 		ConnectionID: "demo-invoices",
 		Federation:   &datatug.QueryFederation{Tables: []datatug.QueryFederationTable{{Database: "db", Name: "invoices"}}},
 	}
@@ -1147,12 +1147,12 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	}
 
 	// 8. saveConfirmedQueryInTx branches:
-	var sampleDTQL string
+	var sampleTugQL string
 	_ = service.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		folder, qID, _ := splitDetectiveQueryID("detective/invoice-list")
 		rq, storedQ := models4datatug.NewSharedProjectQueryRecord(ports.space, ports.scope.Project, folder, qID)
 		_ = tx.Get(ctx, rq)
-		sampleDTQL = storedQ.Query.Text
+		sampleTugQL = storedQ.Query.Text
 		return nil
 	})
 
@@ -1161,7 +1161,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: true, Environments: []string{"demo"}}
 		inputsDraftCmd := detectiveai.Command{
 			Proposal: detectiveai.Proposal{Draft: detectiveai.Draft{Query: &detectiveai.QueryDraft{
-				ID: "folder/q-with-inputs", Type: "DTQL", Title: "With Inputs", Text: sampleDTQL,
+				ID: "folder/q-with-inputs", Type: "TugQL", Title: "With Inputs", Text: sampleTugQL,
 				ConnectionID: "detective/invoice-list",
 				Inputs: []detective.Input{
 					{Name: "id", Type: "integer", Required: true, Cardinality: "scalar"},
@@ -1182,7 +1182,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: true, Environments: []string{"demo"}}
 		largeTextDraftCmd := detectiveai.Command{
 			Proposal: detectiveai.Proposal{Draft: detectiveai.Draft{Query: &detectiveai.QueryDraft{
-				ID: "folder/q-large", Type: "DTQL", Title: "Large", Text: sampleDTQL + strings.Repeat(" ", 600000),
+				ID: "folder/q-large", Type: "TugQL", Title: "Large", Text: sampleTugQL + strings.Repeat(" ", 600000),
 				ConnectionID: "detective/invoice-list",
 			}}},
 		}
@@ -1199,7 +1199,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 		_ = tx.Get(ctx, rq)
 		unadmittedConnCmd := detectiveai.Command{
 			Proposal: detectiveai.Proposal{Draft: detectiveai.Draft{Query: &detectiveai.QueryDraft{
-				ID: "detective/invoice-list", Type: "DTQL", Title: "Unadmitted", Text: sampleDTQL,
+				ID: "detective/invoice-list", Type: "TugQL", Title: "Unadmitted", Text: sampleTugQL,
 				ConnectionID:     storedQ.Query.ConnectionID,
 				ExpectedRevision: storedQ.Revision,
 			}}},
@@ -1218,7 +1218,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 		_ = tx.Get(ctx, rq)
 		writeSvcCmd := detectiveai.Command{
 			Proposal: detectiveai.Proposal{Draft: detectiveai.Draft{Query: &detectiveai.QueryDraft{
-				ID: "detective/invoice-list", Type: "DTQL", Title: "Write Svc", Text: sampleDTQL,
+				ID: "detective/invoice-list", Type: "TugQL", Title: "Write Svc", Text: sampleTugQL,
 				ConnectionID:     storedQ.Query.ConnectionID,
 				ExpectedRevision: storedQ.Revision,
 			}}},
@@ -1240,7 +1240,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: true, Environments: []string{"demo"}}
 		badInputCmd := detectiveai.Command{
 			Proposal: detectiveai.Proposal{Draft: detectiveai.Draft{Query: &detectiveai.QueryDraft{
-				ID: "folder/q-bad-input", Type: "DTQL", Title: "Bad Input", Text: sampleDTQL,
+				ID: "folder/q-bad-input", Type: "TugQL", Title: "Bad Input", Text: sampleTugQL,
 				ConnectionID: "detective/invoice-list",
 				Inputs:       []detective.Input{{Name: "", Type: "integer"}},
 			}}},
@@ -1265,7 +1265,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 		}
 		zeroTimeCmd := detectiveai.Command{
 			Proposal: detectiveai.Proposal{Draft: detectiveai.Draft{Query: &detectiveai.QueryDraft{
-				ID: "folder/q-zero-time", Type: "DTQL", Title: "Zero Time", Text: sampleDTQL,
+				ID: "folder/q-zero-time", Type: "TugQL", Title: "Zero Time", Text: sampleTugQL,
 				ConnectionID: "detective/invoice-list",
 			}}},
 		}
@@ -1280,7 +1280,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	// Add 2 queries with same ConnectionID and Table
 	_ = service.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		dup1 := datatug.QueryDefWithFolderPath{
-			CreatedAt: "2026-10-01T00:00:00Z", ID: "invoice-list-dup1", FolderPath: "detective", Type: "DTQL", Title: "Dup 1",
+			CreatedAt: "2026-10-01T00:00:00Z", ID: "invoice-list-dup1", FolderPath: "detective", Type: "TugQL", Title: "Dup 1",
 			ConnectionID: "demo-invoices",
 			Federation:   &datatug.QueryFederation{Tables: []datatug.QueryFederationTable{{Database: "db", Name: "invoices"}}},
 		}
@@ -1289,7 +1289,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 		_ = tx.Insert(ctx, rDup1)
 
 		dup2 := datatug.QueryDefWithFolderPath{
-			CreatedAt: "2026-10-01T00:00:00Z", ID: "invoice-list-dup2", FolderPath: "detective", Type: "DTQL", Title: "Dup 2",
+			CreatedAt: "2026-10-01T00:00:00Z", ID: "invoice-list-dup2", FolderPath: "detective", Type: "TugQL", Title: "Dup 2",
 			ConnectionID: "demo-invoices",
 			Federation:   &datatug.QueryFederation{Tables: []datatug.QueryFederationTable{{Database: "db", Name: "invoices"}}},
 		}
@@ -1299,7 +1299,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	})
 	_ = service.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: true, Environments: []string{"demo"}}
-		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "demo-invoices", datatug.QueryTypeDTQL, access); !errors.Is(err, detectiveai.ErrInvalid) {
+		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "demo-invoices", datatug.QueryTypeTugQL, access); !errors.Is(err, detectiveai.ErrInvalid) {
 			t.Fatalf("expected ErrInvalid from aiQueryTemplateInTx on ambiguous template match, got %v", err)
 		}
 		return nil
@@ -1316,7 +1316,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	// 9b. aiQueryTemplateInTx invalid query record in DB -> ErrDetectiveUnavailable (line 300)
 	if err := service.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		rBad, storedBad := models4datatug.NewSharedProjectQueryRecord(spaceID, projectID, "detective", "000-bad-rec")
-		q := datatug.QueryDefWithFolderPath{ID: "000-bad-rec", FolderPath: "detective", Type: "DTQL", Title: "title", CreatedAt: "2026-10-01T00:00:00Z"}
+		q := datatug.QueryDefWithFolderPath{ID: "000-bad-rec", FolderPath: "detective", Type: "TugQL", Title: "title", CreatedAt: "2026-10-01T00:00:00Z"}
 		*storedBad = models4datatug.SharedProjectQuery{
 			Version: 1, SpaceID: "other-space", ProjectID: projectID, FolderPath: "detective",
 			QueryID: "000-bad-rec", Query: q, Revision: models4datatug.SharedProjectQueryRevision(q),
@@ -1328,7 +1328,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	}
 	_ = service.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: true, Environments: []string{"demo"}}
-		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "demo-invoices", datatug.QueryTypeDTQL, access); !errors.Is(err, ErrDetectiveUnavailable) {
+		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "demo-invoices", datatug.QueryTypeTugQL, access); !errors.Is(err, ErrDetectiveUnavailable) {
 			t.Fatalf("expected ErrDetectiveUnavailable on invalid stored query, got %v", err)
 		}
 		return nil
@@ -1343,7 +1343,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	if err := service.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		for i := 0; i < 201; i++ {
 			id := fmt.Sprintf("q-cap-%03d", i)
-			q := datatug.QueryDefWithFolderPath{ID: id, FolderPath: "detective", Type: "DTQL", Title: id, CreatedAt: "2026-10-01T00:00:00Z"}
+			q := datatug.QueryDefWithFolderPath{ID: id, FolderPath: "detective", Type: "TugQL", Title: id, CreatedAt: "2026-10-01T00:00:00Z"}
 			r, stored := models4datatug.NewSharedProjectQueryRecord(spaceID, projectID, "detective", id)
 			*stored = models4datatug.SharedProjectQuery{
 				Version: 1, SpaceID: spaceID, ProjectID: projectID, FolderPath: "detective",
@@ -1360,7 +1360,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	}
 	_ = service.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: true, Environments: []string{"demo"}}
-		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "demo-invoices", datatug.QueryTypeDTQL, access); !errors.Is(err, ErrDetectiveCapacity) {
+		if _, err := ports.aiQueryTemplateInTx(txCtx, tx, "demo-invoices", datatug.QueryTypeTugQL, access); !errors.Is(err, ErrDetectiveCapacity) {
 			t.Fatalf("expected ErrDetectiveCapacity on >200 queries, got %v", err)
 		}
 		return nil
@@ -1379,7 +1379,7 @@ func TestDetectiveAI_FinalBranches(t *testing.T) {
 	_ = service.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		access := sharedProjectQueryAccess{CanSave: true, CanRun: true, Demo: true, Environments: []string{"demo"}}
 		faultTx := faultQueryTx{ReadTransaction: tx}
-		if _, err := ports.aiQueryTemplateInTx(txCtx, faultTx, "demo-invoices", datatug.QueryTypeDTQL, access); err == nil {
+		if _, err := ports.aiQueryTemplateInTx(txCtx, faultTx, "demo-invoices", datatug.QueryTypeTugQL, access); err == nil {
 			t.Fatal("expected error from aiQueryTemplateInTx on query reader failure")
 		}
 		return nil

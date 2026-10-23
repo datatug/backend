@@ -105,7 +105,7 @@ func TestBuiltinDemoCompositionRechecksActorScopePinAndLinkage(t *testing.T) {
 	}
 }
 func TestBuiltinDemoCompositionRefusesUnknownAliasesAndForeignSources(t *testing.T) {
-	for _, mode := range []string{"shipping-sql", "shipping-dtql-alias", "foreign-origin"} {
+	for _, mode := range []string{"shipping-sql", "shipping-tugql-alias", "foreign-origin"} {
 		t.Run(mode, func(t *testing.T) {
 			s, r, space := assetFixture(t)
 			assetAssert.NoError(t, s.ConfigureBuiltinDemoAndPaidEnvironments(paidEnvironmentFixture{}))
@@ -115,10 +115,11 @@ func TestBuiltinDemoCompositionRefusesUnknownAliasesAndForeignSources(t *testing
 			switch mode {
 			case "shipping-sql":
 				q.Type = datatug.QueryTypeSQL
+				q.StructuredBody = false
 				q.Text = "SELECT * FROM requests"
 				q.Federation = nil
 				q.ConnectionID = "shipping-working-copy"
-			case "shipping-dtql-alias":
+			case "shipping-tugql-alias":
 				q.ConnectionID = "shipping-working-copy"
 			case "foreign-origin":
 				q.Federation.OVDBBaseURL = "https://foreign.invalid"

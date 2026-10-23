@@ -231,7 +231,7 @@ func TestQueryRepositoryUpdatesBodyTypeAndProvesSidecarDeletionAtomically(t *tes
 	var deletedOld, addedBody bool
 	for _, change := range plan.Changes {
 		deletedOld = deletedOld || change.Delete && strings.HasSuffix(change.Path, "customers.query.sql")
-		addedBody = addedBody || !change.Delete && strings.HasSuffix(change.Path, "customers.query.dtql")
+		addedBody = addedBody || !change.Delete && strings.HasSuffix(change.Path, "customers.query.tugql")
 	}
 	if !deletedOld || !addedBody {
 		t.Fatalf("type transition did not include exact delete and add: %+v", plan.Changes)
@@ -248,7 +248,7 @@ func TestQueryRepositoryUpdatesBodyTypeAndProvesSidecarDeletionAtomically(t *tes
 func TestQueryRepositorySavesPairAtExpectedHeadAndRecoversExactCommit(t *testing.T) {
 	fake := &queryFake{snapshotFake: newSnapshotFake(t)}
 	repo := &queryRepository{client: fake}
-	request := dto.SaveQueryRequest{ProjectRef: dto.ProjectRef{StoreID: "github.com", ProjectID: "repo@owner@demo-project-1"}, Branch: "work", ExpectedBranchHead: createCommittedHead, OperationID: "save-1", IfNoneMatch: true, Query: datatug.QueryDefWithFolderPath{FolderPath: "~", QueryDef: datatug.QueryDef{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: "new-query", Title: "New query"}}, Type: "DTQL", Text: "SELECT CustomerId FROM chinook.Customer"}}}
+	request := dto.SaveQueryRequest{ProjectRef: dto.ProjectRef{StoreID: "github.com", ProjectID: "repo@owner@demo-project-1"}, Branch: "work", ExpectedBranchHead: createCommittedHead, OperationID: "save-1", IfNoneMatch: true, Query: datatug.QueryDefWithFolderPath{FolderPath: "~", QueryDef: datatug.QueryDef{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: "new-query", Title: "New query"}}, Type: "TugQL", Text: "SELECT CustomerId FROM chinook.Customer"}}}
 	plan, err := repo.PrepareQuerySave(context.Background(), "demo-project-1", "datatug-demo-project", "work", request)
 	if err != nil || len(plan.Changes) != 2 || plan.Response.Revision == "" || !plan.BodyChanged {
 		t.Fatalf("plan=%+v err=%v", plan, err)

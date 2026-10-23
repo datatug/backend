@@ -158,7 +158,7 @@ func validateBrowserSqliteConnection(ctx context.Context, snapshot *ProjectSnaps
 		if connection.Dataset != "chinook" || connection.Storage != "sqlite" || connection.Readiness != "public-api" ||
 			connection.Source != "https://demodb.dev/ovdb/v1/databases/chinook" ||
 			connection.FixtureSHA256 != "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15" ||
-			connection.BrowserFixture.URL != "https://chinook.demodb.dev/data/chinook.sqlite" || connection.BrowserFixture.Bytes != 1007616 {
+			(connection.BrowserFixture.URL != "https://chinook.demodb.dev/data/chinook.sqlite" && connection.BrowserFixture.URL != "/assets/showcase/chinook.sqlite") || connection.BrowserFixture.Bytes != 1007616 {
 			return facade4datatug.ErrGitHubQueryInvalid
 		}
 	}

@@ -93,14 +93,14 @@ func TestHostedCustomerPreviewSurvivesTemplateClone(t *testing.T) {
 	if err := json.Unmarshal(cloned[prefix+"json"], &query); err != nil {
 		t.Fatalf("decode hosted query metadata: %v", err)
 	}
-	if query.ID != "chinook-customer-preview" || query.Type != "DTQL" || query.Federation.OVDBBaseURL != "https://demodb.dev/ovdb" || len(query.Federation.Tables) != 1 {
+	if query.ID != "chinook-customer-preview" || query.Type != "TugQL" || query.Federation.OVDBBaseURL != "https://demodb.dev/ovdb" || len(query.Federation.Tables) != 1 {
 		t.Fatalf("unexpected hosted query metadata: %+v", query)
 	}
 	table := query.Federation.Tables[0]
 	if table.Database != "chinook" || table.Name != "Customer" || !reflect.DeepEqual(table.Fields, []string{"CustomerId", "FirstName", "LastName", "Country"}) {
 		t.Fatalf("unexpected hosted source: %+v", table)
 	}
-	text := string(cloned[prefix+"dtql"])
+	text := string(cloned[prefix+"tugql.yaml"])
 	for _, want := range []string{"name: Customer", "field: CustomerId", "field: FirstName", "field: LastName", "field: Country", "limit: 20"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("hosted query text missing %q", want)
