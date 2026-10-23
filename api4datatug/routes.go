@@ -10,7 +10,7 @@ import (
 // RegisterHttpRoutes registers the DataTug module's HTTP routes.
 //
 // ids is the host's adapter for the domain's IDGenerator port; the host supplies
-// it at composition time (sneat-go/pkg/modules/datatug).
+// it at composition time (datatug-cloud, internal/datatug/adapters.go).
 //
 // Route paths are literal: the host mounts them verbatim, with no module-id or
 // /v0/ prefix added. These are the paths the datatug-apps client already calls.
