@@ -99,6 +99,7 @@ func TestConnectionCatalogSkipsBadFilesWithTypedErrors(t *testing.T) {
 		"connections/4-notlist.json":   `{"connections":{"id":"x"}}`,
 		"connections/5-badentry.json":  `{"connections":[{"id":"y"},7]}`,
 		"connections/6-badid.json":     `{"connections":[{"id":9}]}`,
+		"connections/7-null.json":      `{"connections":[null]}`,
 	})
 	catalog, err := snapshot.ConnectionCatalog(context.Background())
 	if err != nil {
@@ -113,6 +114,7 @@ func TestConnectionCatalogSkipsBadFilesWithTypedErrors(t *testing.T) {
 		{"connections/4-notlist.json", SkipInvalidCatalog},
 		{"connections/5-badentry.json", SkipInvalidCatalog},
 		{"connections/6-badid.json", SkipInvalidCatalog},
+		{"connections/7-null.json", SkipInvalidCatalog},
 	}
 	if body, err := json.Marshal(catalog); err != nil || !strings.Contains(string(body), `"skippedFiles":[{"file":"connections/2-malformed.json","error":"invalid_json"}`) {
 		t.Fatalf("body=%s err=%v", body, err)

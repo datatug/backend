@@ -999,3 +999,18 @@ func TestHostedGitHubConnectionCatalogMergesEveryFileAndReportsBadOnes(t *testin
 		})
 	}
 }
+
+func TestHostedGitHubConnectionCatalogFailsClosedOnCorruptedFile(t *testing.T) {
+	stubRoutePrincipal(t)
+	options, provider, _ := routeOptions(t, githubauth4datatug.RepositoryRead)
+	for i, entry := range provider.repo.tree {
+		if entry.Path == "datatug/connections/demo-db.json" {
+			provider.repo.tree[i].Size++
+		}
+	}
+	w := httptest.NewRecorder()
+	httpGetGitHubConnectionCatalog(options)(w, httptest.NewRequest(http.MethodGet, "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work", nil))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_project") {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}

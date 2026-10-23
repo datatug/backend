@@ -150,7 +150,7 @@ func decodeConnectionEntries(content []byte) ([]connectionEntry, map[string]json
 		var declaration struct {
 			ID *string `json:"id"`
 		}
-		if json.Unmarshal(raw, &declaration) != nil {
+		if string(raw) == "null" || json.Unmarshal(raw, &declaration) != nil {
 			return nil, nil, SkipInvalidCatalog
 		}
 		entries = append(entries, connectionEntry{id: declaration.ID, raw: raw})
