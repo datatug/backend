@@ -285,13 +285,14 @@ func workCaseIncidentRefs(ctx context.Context, tx dal.ReadTransaction, item m.Wo
 }
 
 // prepareWorkResolve stages the shared half of an explicit, native verified
-// resolution. The native criterion proof satisfies closure acceptance; the
-// ordinary Work edge still requires recovering -> resolved. All staging reads
+// resolution. Native proof verifies the machine criterion; independent manual
+// Work criteria require explicit caller acceptance. The ordinary Work edge
+// still requires recovering -> resolved. All staging reads
 // precede both the Incident stream writes and these canonical writes.
 func prepareWorkResolve(ctx context.Context, tx dal.ReadwriteTransaction, scope hostedIncidentScope, item m.WorkItem, request HostedIncidentAction, at time.Time) (*workUnit, error) {
 	before := item
-	if err := item.Transition("resolved", request.HumanNote, "resolved", scope.actor, true, at); err != nil {
-		return nil, err
+	if err := item.Transition("resolved", request.HumanNote, "resolved", scope.actor, request.CriteriaAccepted, at); err != nil {
+		return nil, ErrDetectiveConflict
 	}
 	item.Version++
 	item.UpdatedAt = at

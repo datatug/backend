@@ -90,7 +90,7 @@ func bindResolveWork(t *testing.T, s *DetectiveService, request HostedIncidentAc
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := m.WorkItem{ID: "work-resolve", SpaceID: request.SpaceID, ProjectID: request.Project, Type: "incident", Title: "Delayed shipment", Status: "recovering", Lifecycle: "active", Version: 1, OwnerID: "actor", AssigneeIDs: []string{"actor"}, PrimaryAssigneeID: "actor", CreatedBy: "actor", CreatedAt: s.now(), UpdatedAt: s.now(), Priority: "high", Criteria: "Verify the native resolution criterion", ContextSessionID: "work_resolve_session", Incident: &m.WorkIncident{Environment: request.Environment, Severity: "major", LegacyRef: &ref}}
+	w := m.WorkItem{ID: "work-resolve", SpaceID: request.SpaceID, ProjectID: request.Project, Type: "incident", Title: "Delayed shipment", Status: "recovering", Lifecycle: "active", Version: 1, OwnerID: "actor", AssigneeIDs: []string{"actor"}, PrimaryAssigneeID: "actor", CreatedBy: "actor", CreatedAt: s.now(), UpdatedAt: s.now(), Priority: "high", Criteria: "Lead approval received", ContextSessionID: "work_resolve_session", Incident: &m.WorkIncident{Environment: request.Environment, Severity: "major", LegacyRef: &ref}}
 	err = s.project.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		var current incidents.Incident
 		if e := readDetectiveTyped(ctx, tx, w.SpaceID, w.ProjectID, m.DetectiveIncidentRecordsCollection, ref.IncidentID, &current); e != nil {
@@ -114,7 +114,25 @@ func bindResolveWork(t *testing.T, s *DetectiveService, request HostedIncidentAc
 func TestWorkNativeResolveAtomicCanonicalStateAndReplay(t *testing.T) {
 	s, _, _, request, _, _ := resolveJourneyFixture(t)
 	w := bindResolveWork(t, s, request)
+	request.ExpectedWorkVersion = w.Version
 	ctx := context.Background()
+	if _, err := s.IncidentAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("native proof silently accepted manual lead approval: %v", err)
+	}
+	request.CriteriaAccepted = true
+	request.ExpectedWorkVersion = w.Version + 1
+	if _, err := s.IncidentAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("stale manual criteria approval accepted: %v", err)
+	}
+	request.ExpectedWorkVersion = w.Version
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded HostedIncidentAction
+	if err = decodeIncidentResolve(encoded, &decoded); err != nil || !decoded.CriteriaAccepted || decoded.ExpectedWorkVersion != w.Version {
+		t.Fatalf("approval transport lost binding: %+v %v", decoded, err)
+	}
 	base := s.project.db
 	// Native resolve already stages four writes; fail the fifth canonical write.
 	for _, fail := range []int{5, 6} {
@@ -164,6 +182,11 @@ func TestWorkNativeResolveAtomicCanonicalStateAndReplay(t *testing.T) {
 		t.Fatalf("replay=%+v %v", replay, err)
 	}
 	assertWork(2, "resolved", 1)
+	unapprovedReplay := request
+	unapprovedReplay.CriteriaAccepted = false
+	if _, err := s.IncidentAction(ctx, "actor", unapprovedReplay); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("approval flag not bound to immutable receipt: %v", err)
+	}
 	// The generic append API cannot diverge Work status from immutable history.
 	payload, _ := json.Marshal(incidents.StatusPayload{Status: incidents.StatusWatching, LifecycleVersion: 1})
 	seq := result.Event.Seq
@@ -251,7 +274,9 @@ func TestWorkCaseRelationshipProjectionDoesNotResurrectDeletedLink(t *testing.T)
 
 func TestWorkNativeResolveAfterReopenRequiresFreshRun(t *testing.T) {
 	s, _, run, request, _, _ := resolveJourneyFixture(t)
+	request.CriteriaAccepted = true
 	w := bindResolveWork(t, s, request)
+	request.ExpectedWorkVersion = w.Version
 	ctx := context.Background()
 	if _, err := s.IncidentAction(ctx, "actor", request); err != nil {
 		t.Fatal(err)
@@ -289,6 +314,7 @@ func TestWorkNativeResolveAfterReopenRequiresFreshRun(t *testing.T) {
 	seq := view.Incident.LastSeq
 	request.ExpectedSeq = &seq
 	request.OperationID = "resolve-old-run-after-reopen"
+	request.ExpectedWorkVersion = 4
 	if _, err = s.IncidentAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveConflict) {
 		t.Fatalf("old proof accepted after reopening: %v", err)
 	}
@@ -323,5 +349,38 @@ func TestWorkNativeResolveAfterReopenRequiresFreshRun(t *testing.T) {
 	}
 	if detail.Item.Version != 5 || detail.Item.Status != "resolved" {
 		t.Fatalf("canonical re-resolution: %+v", detail.Item)
+	}
+}
+
+func TestWorkNativeResolveApprovalIsBoundToDisplayedCriteria(t *testing.T) {
+	s, _, _, request, _, _ := resolveJourneyFixture(t)
+	w := bindResolveWork(t, s, request)
+	request.ExpectedWorkVersion = w.Version
+	request.CriteriaAccepted = true
+	ctx := context.Background()
+	// Another authorized edit replaces the criterion after the lead read it.
+	w.Criteria = "Security owner approved the recovery"
+	w.Version++
+	err := s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		u := &workUnit{tx: tx, space: w.SpaceID, project: w.ProjectID, at: s.now()}
+		if e := u.put(ctx, m.WorkItemsCollection, w.ID, w.Version, w); e != nil {
+			return e
+		}
+		return u.flush(ctx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.IncidentAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("approval of superseded criteria accepted: %v", err)
+	}
+	request.ExpectedWorkVersion = w.Version
+	request.CriteriaAccepted = false
+	if _, err = s.IncidentAction(ctx, "actor", request); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("new criteria silently approved: %v", err)
+	}
+	request.CriteriaAccepted = true
+	if _, err = s.IncidentAction(ctx, "actor", request); err != nil {
+		t.Fatalf("explicit current criteria acceptance refused: %v", err)
 	}
 }

@@ -175,6 +175,11 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 			replayExpected = true
 			return nil
 		}
+		// Approval binds the exact Work criteria the client displayed. Capture
+		// and final transaction checks alone cannot protect a stale form.
+		if currentWork != nil && currentWork.Version != request.ExpectedWorkVersion || currentWork == nil && request.ExpectedWorkVersion != 0 {
+			return ErrDetectiveConflict
+		}
 		if current.LastSeq != *request.ExpectedSeq || current.Resolution != nil || current.ResolutionCriterion == nil {
 			return incidents.ErrSequenceConflict
 		}
