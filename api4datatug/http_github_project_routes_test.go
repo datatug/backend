@@ -953,9 +953,9 @@ func TestHostedGitHubConnectionCatalogMergesEveryFileAndReportsBadOnes(t *testin
 		skip  string
 	}{
 		{"two files merged", map[string]string{
-			"datatug/connections/demo-db.json":  `{"connections":[{"id":"chinook-sqlite"}]}`,
+			"datatug/connections/demo-db.json":  `{"format":"datatug-demo-connections/v1","comparisonFixtures":[],"connections":[{"id":"chinook-sqlite"}]}`,
 			"datatug/connections/shipping.json": `{"connections":[{"id":"shipping-sqlite"}]}`,
-		}, []string{"chinook-sqlite", "shipping-sqlite"}, ""},
+		}, []string{"chinook-sqlite", "shipping-sqlite"}, `"format":"datatug-demo-connections/v1"`},
 		{"malformed file is reported", map[string]string{
 			"datatug/connections/demo-db.json":  `{"connections":[{"id":"chinook-sqlite"}]}`,
 			"datatug/connections/shipping.json": `not json`,

@@ -68,6 +68,27 @@ func TestConnectionCatalogMergesAllFilesFirstIDWins(t *testing.T) {
 	if len(catalog.SkippedFiles) != 0 {
 		t.Fatalf("skipped=%+v", catalog.SkippedFiles)
 	}
+	// Top-level keys survive from the first file that declares connections;
+	// a file without connections (log-sources) never donates its format.
+	body, err := json.Marshal(catalog)
+	if err != nil || !strings.Contains(string(body), `"format":"x"`) || strings.Contains(string(body), "log-sources") {
+		t.Fatalf("body=%s err=%v", body, err)
+	}
+}
+
+func TestConnectionCatalogExtraKeysCannotOverrideReservedOnes(t *testing.T) {
+	snapshot := openConnectionsSnapshot(t, map[string]string{
+		"connections/a.json": `{"format":"f","skippedFiles":"forged","connections":[{"id":"a"}]}`,
+		"connections/b.json": `{"format":"other","comparisonFixtures":[1],"connections":[]}`,
+	})
+	catalog, err := snapshot.ConnectionCatalog(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(catalog)
+	if string(body) != `{"comparisonFixtures":[1],"connections":[{"id":"a"}],"format":"f"}` {
+		t.Fatalf("body=%s", body)
+	}
 }
 
 func TestConnectionCatalogSkipsBadFilesWithTypedErrors(t *testing.T) {
@@ -92,6 +113,9 @@ func TestConnectionCatalogSkipsBadFilesWithTypedErrors(t *testing.T) {
 		{"connections/4-notlist.json", SkipInvalidCatalog},
 		{"connections/5-badentry.json", SkipInvalidCatalog},
 		{"connections/6-badid.json", SkipInvalidCatalog},
+	}
+	if body, err := json.Marshal(catalog); err != nil || !strings.Contains(string(body), `"skippedFiles":[{"file":"connections/2-malformed.json","error":"invalid_json"}`) {
+		t.Fatalf("body=%s err=%v", body, err)
 	}
 	if len(catalog.SkippedFiles) != len(want) {
 		t.Fatalf("skipped=%+v", catalog.SkippedFiles)

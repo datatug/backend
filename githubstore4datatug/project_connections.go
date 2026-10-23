@@ -36,10 +36,28 @@ type SkippedConnectionFile struct {
 }
 
 // ConnectionCatalog is the merge of every connections/*.json file. Its
-// connections keep each declaration's own fields untouched.
+// connections keep each declaration's own fields untouched, and the other
+// top-level keys of the files that declare connections (format, source,
+// comparisonFixtures, ...) are kept too, the first file in sorted order
+// winning, so existing readers of the catalog keep working.
 type ConnectionCatalog struct {
-	Connections  []json.RawMessage       `json:"connections"`
-	SkippedFiles []SkippedConnectionFile `json:"skippedFiles,omitempty"`
+	Connections  []json.RawMessage
+	SkippedFiles []SkippedConnectionFile
+	Extra        map[string]json.RawMessage
+}
+
+// MarshalJSON writes the extra top-level keys, then connections and, only when
+// files were skipped, skippedFiles; neither can be overridden by a file.
+func (c ConnectionCatalog) MarshalJSON() ([]byte, error) {
+	out := make(map[string]any, len(c.Extra)+2)
+	for key, value := range c.Extra {
+		out[key] = value
+	}
+	out["connections"] = c.Connections
+	if len(c.SkippedFiles) > 0 {
+		out["skippedFiles"] = c.SkippedFiles
+	}
+	return json.Marshal(out)
 }
 
 // ConnectionCatalog merges the project's connections/*.json files the same way
@@ -55,7 +73,7 @@ func (s *ProjectSnapshot) ConnectionCatalog(ctx context.Context) (*ConnectionCat
 		}
 	}
 	sort.Strings(names)
-	catalog := &ConnectionCatalog{}
+	catalog := &ConnectionCatalog{Extra: map[string]json.RawMessage{}}
 	if len(names) > maxConnectionFiles {
 		names = names[:maxConnectionFiles]
 		catalog.SkippedFiles = append(catalog.SkippedFiles, SkippedConnectionFile{File: connectionFilesGlob, Error: SkipTooManyFiles})
@@ -81,10 +99,15 @@ func (s *ProjectSnapshot) ConnectionCatalog(ctx context.Context) (*ConnectionCat
 			return nil, err
 		}
 		total += size
-		entries, reason := decodeConnectionEntries(content)
+		entries, extra, reason := decodeConnectionEntries(content)
 		if reason != "" {
 			skip(reason)
 			continue
+		}
+		for key, value := range extra {
+			if _, found := catalog.Extra[key]; !found {
+				catalog.Extra[key] = value
+			}
 		}
 		for _, entry := range entries {
 			if entry.id == nil {
@@ -104,22 +127,23 @@ type connectionEntry struct {
 	raw json.RawMessage
 }
 
-func decodeConnectionEntries(content []byte) ([]connectionEntry, string) {
+func decodeConnectionEntries(content []byte) ([]connectionEntry, map[string]json.RawMessage, string) {
 	if !json.Valid(content) {
-		return nil, SkipInvalidJSON
+		return nil, nil, SkipInvalidJSON
 	}
-	var document struct {
-		Connections json.RawMessage `json:"connections"`
-	}
+	var document map[string]json.RawMessage
 	if json.Unmarshal(content, &document) != nil {
-		return nil, SkipInvalidCatalog
+		return nil, nil, SkipInvalidCatalog
 	}
-	if len(document.Connections) == 0 {
-		return nil, ""
+	list, declared := document["connections"]
+	if !declared {
+		return nil, nil, ""
 	}
+	delete(document, "connections")
+	delete(document, "skippedFiles")
 	var raws []json.RawMessage
-	if json.Unmarshal(document.Connections, &raws) != nil {
-		return nil, SkipInvalidCatalog
+	if json.Unmarshal(list, &raws) != nil {
+		return nil, nil, SkipInvalidCatalog
 	}
 	entries := make([]connectionEntry, 0, len(raws))
 	for _, raw := range raws {
@@ -127,9 +151,9 @@ func decodeConnectionEntries(content []byte) ([]connectionEntry, string) {
 			ID *string `json:"id"`
 		}
 		if json.Unmarshal(raw, &declaration) != nil {
-			return nil, SkipInvalidCatalog
+			return nil, nil, SkipInvalidCatalog
 		}
 		entries = append(entries, connectionEntry{id: declaration.ID, raw: raw})
 	}
-	return entries, ""
+	return entries, document, ""
 }
