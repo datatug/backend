@@ -14,7 +14,7 @@ require (
 	github.com/dal-go/record v0.1.5
 	github.com/datatug/datatug-core v0.76.0
 	github.com/googleapis/gax-go/v2 v2.26.2
-	github.com/openvaultdb/openvaultdb-go v0.26.1
+	github.com/openvaultdb/openvaultdb-go v0.26.2
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.6.1
 	github.com/sneat-co/paymentus/backend v0.56.6
@@ -61,7 +61,7 @@ require (
 	github.com/dal-go/dalgo2mysql v0.2.2 // indirect
 	github.com/dal-go/dalgo2postgres v0.9.4 // indirect
 	github.com/dal-go/dalgo2sql v0.29.7 // indirect
-	github.com/dal-go/dalgo2sqlite v0.4.5 // indirect
+	github.com/dal-go/dalgo2sqlite v0.4.7 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.37.0 // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
