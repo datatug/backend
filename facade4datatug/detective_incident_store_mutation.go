@@ -19,9 +19,23 @@ func (s *HostedIncidentStore) Append(ctx context.Context, mutation incidents.Mut
 	if err != nil {
 		return incidents.AppendResult{}, err
 	}
+	if mutation.Validate() != nil || mutation.Incident.StoreID != s.scopedStoreID(scope) || mutation.Event.Actor.ID != scope.actor {
+		return incidents.AppendResult{}, ErrDetectiveUnauthorized
+	}
 	var stage *hostedIncidentAppendStage
 	err = s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		var e error
+		item, e := authorizeLegacyWorkMutation(ctx, tx, s.project, scope.actor, scope.space, scope.project, "incident", mutation.Incident.IncidentID, false)
+		if e != nil {
+			return e
+		}
+		if item != nil {
+			switch mutation.Event.Type {
+			case incidents.EventIncidentCreated, incidents.EventIncidentStatus, incidents.EventIncidentOutcome, incidents.EventIncidentReopened, incidents.EventIncidentResolved, incidents.EventIncidentMerged:
+				// Shared lifecycle is only writable through Work or the native
+				// evidence-checked resolve bridge, never generic Append.
+				return ErrDetectiveConflict
+			}
+		}
 		stage, e = s.stageAppend(ctx, tx, scope, mutation)
 		if e != nil {
 			return e
@@ -74,9 +88,15 @@ func (s *HostedIncidentStore) stageAppend(txCtx context.Context, tx dal.ReadTran
 	digest := s.mutationDigest(scope, "append", mutation.MutationID, mutation)
 	stage := new(hostedIncidentAppendStage)
 	var result incidents.AppendResult
+	var workItem *models4datatug.WorkItem
 	err := func() error {
 		if err := s.authorize(txCtx, tx, scope, true); err != nil {
 			return err
+		}
+		var workErr error
+		workItem, workErr = authorizeLegacyWorkMutation(txCtx, tx, s.project, scope.actor, scope.space, scope.project, "incident", mutation.Incident.IncidentID, mutation.Event.Type == incidents.EventIncidentResolved)
+		if workErr != nil {
+			return workErr
 		}
 		if mutation.Event.Type == incidents.EventNoteAdded && len(mutation.Event.Refs) > 0 && s.service != nil {
 			if err := s.service.authorizeIncidentRefs(txCtx, tx, scope.actor, scope.space, scope.project, scope.environment, mutation.Event.Refs); err != nil {
@@ -153,6 +173,9 @@ func (s *HostedIncidentStore) stageAppend(txCtx context.Context, tx dal.ReadTran
 	}()
 	if err != nil {
 		return nil, err
+	}
+	if workItem != nil {
+		result.Projection.WorkItemID = workItem.ID
 	}
 	stage.result = result
 	return stage, nil
