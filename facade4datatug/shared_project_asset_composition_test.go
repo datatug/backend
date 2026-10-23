@@ -115,6 +115,7 @@ func TestBuiltinDemoCompositionRefusesUnknownAliasesAndForeignSources(t *testing
 			switch mode {
 			case "shipping-sql":
 				q.Type = datatug.QueryTypeSQL
+				q.StructuredBody = false
 				q.Text = "SELECT * FROM requests"
 				q.Federation = nil
 				q.ConnectionID = "shipping-working-copy"

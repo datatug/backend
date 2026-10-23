@@ -472,7 +472,7 @@ func TestHostedGitHubCreateRoutePassesVerifiedActorAndSelectedHead(t *testing.T)
 		}
 		return &routeCreateRepo{}, nil
 	}
-	body := `{"title":"Owned","spaceID":"space","operationId":"create-1","billingIntent":"space_business","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	body := `{"title":"Owned","spaceID":"space","operationId":"create-1","billingIntent":"space_business","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	w := httptest.NewRecorder()
 	httpPostCreateGitHubProject(options)(w, httptest.NewRequest(http.MethodPost, "/v0/datatug/projects/create_project?store=github.com", strings.NewReader(body)))
 	if w.Code != http.StatusCreated || service.createCalls != 1 || service.createCommand.ActorID != "firebase-actor" || service.createCommand.BillingIntent != facade4datatug.BillingIntentSpaceBusiness || service.createCommand.Source.ExpectedHead != routeHead {
@@ -653,7 +653,7 @@ func TestHostedGitHubSaveRejectsUnknownFieldsAndLostAuthorityWithoutMutation(t *
 }
 
 func TestHostedGitHubCreateRejectsUnknownInputAndUnavailableApp(t *testing.T) {
-	valid := `{"title":"Owned","spaceID":"space","operationId":"create-1","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	valid := `{"title":"Owned","spaceID":"space","operationId":"create-1","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for _, body := range []string{
 		strings.Replace(valid, `"branch":"work"`, `"branch":"work","unhandledGrant":"x"`, 1),
 		strings.Replace(valid, `"title":"Owned"`, `"title":"Owned","unknown":"x"`, 1),
@@ -704,7 +704,7 @@ func TestHostedGitHubCreateMapsProviderAndAdmissionFailures(t *testing.T) {
 		}
 		return githubTestUserContext(r), nil
 	}
-	body := `{"title":"Owned","spaceID":"space","operationId":"create-1","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	body := `{"title":"Owned","spaceID":"space","operationId":"create-1","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for _, tc := range []struct {
 		name               string
 		authErr, createErr error
@@ -885,7 +885,7 @@ func TestGitHubProjectCreateRequestsWorkflowScopeOnlyWhenPlanNeedsMutation(t *te
 		}
 		return githubTestUserContext(r), nil
 	}
-	body := `{"title":"Owned","spaceID":"space","operationID":"create-new","ciEnabled":true,"github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	body := `{"title":"Owned","spaceID":"space","operationID":"create-new","ciEnabled":true,"github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for _, test := range []struct {
 		name       string
 		ciEnabled  bool

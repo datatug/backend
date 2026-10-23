@@ -137,7 +137,9 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 			continue
 		}
 		previousBodyCount++
-		if hadPrevious && previousType != "" && name == path.Join(queryDir, query.ID+".query."+strings.ToLower(string(previousType))) {
+		expectedBody := path.Join(queryDir, query.ID+".query."+strings.ToLower(string(previousType)))
+		matchesBody := name == expectedBody || previousType == datatug.QueryTypeTugQL && name == expectedBody+".yaml"
+		if hadPrevious && previousType != "" && matchesBody {
 			previousBody = content
 			previousBodyMatched = true
 		}

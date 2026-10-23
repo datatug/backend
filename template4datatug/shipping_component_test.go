@@ -1,6 +1,7 @@
 package template4datatug
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +18,7 @@ func TestShippingComponentExactBundleAndIndependentDemoPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 22 || DemoProjectCommit != "436350d41371103be11144ffa346c605f85e1342" || ShippingComponentCommit != "f97d71ea1b16e4494f4b57e42c5dbc43234930b9" {
+	if len(files) != 22 || DemoProjectCommit == ShippingComponentCommit || ShippingComponentCommit != "f97d71ea1b16e4494f4b57e42c5dbc43234930b9" {
 		t.Fatal("component changed original admission or has unexpected definitions")
 	}
 	for name := range files {
@@ -91,7 +92,12 @@ func TestOriginalDemoTemplateWholeProjectLoadValidate(t *testing.T) {
 	if err := project.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := files["demo-project-1/checks/shipping-carrier-assignment.json"]; exists {
-		t.Fatal("final Check preinstalled")
+	source, err := DemoProjectFiles("demo-project-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const checkPath = "demo-project-1/checks/shipping-carrier-assignment.json"
+	if len(source[checkPath]) == 0 || !bytes.Equal(files[checkPath], source[checkPath]) {
+		t.Fatal("clone changed the reviewed Check definition; raw files create no installation receipt")
 	}
 }

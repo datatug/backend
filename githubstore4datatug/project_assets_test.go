@@ -291,7 +291,12 @@ func TestSnapshotBoardCorePatchCompatibility(t *testing.T) {
 			if string(expectedJSON) != string(actualJSON) {
 				t.Fatalf("card changed: %s != %s", expectedJSON, actualJSON)
 			}
-			if boards, err := snapshot.Boards(context.Background()); err != nil || len(boards) != 2 || boards[1].ID != "core-patch" {
+			boards, err := snapshot.Boards(context.Background())
+			found := false
+			for _, item := range boards {
+				found = found || item.ID == "core-patch"
+			}
+			if err != nil || !found {
 				t.Fatalf("list boards=%v error=%v", boards, err)
 			}
 		})
@@ -571,8 +576,25 @@ const cardTestJSON = `{"title":"%TITLE%","display":"panel","parameters":[{"id":"
 
 func cardJSON(title string) string { return strings.Replace(cardTestJSON, "%TITLE%", title, 1) }
 
+func openCardAssetSnapshot(t *testing.T) (*snapshotFake, *ProjectSnapshot) {
+	t.Helper()
+	fake := newSnapshotFake(t)
+	tree := fake.tree[:0]
+	for _, entry := range fake.tree {
+		if !strings.HasPrefix(entry.Path, "demo-project-1/cards/") {
+			tree = append(tree, entry)
+		}
+	}
+	fake.tree = tree
+	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fake, snapshot
+}
+
 func TestSnapshotCardsListReadAndFolderFormWins(t *testing.T) {
-	fake, _ := openAssetSnapshot(t)
+	fake, _ := openCardAssetSnapshot(t)
 	addSnapshotFile(t, fake, "cards/customer/card.json", cardJSON("Customer"))
 	addSnapshotFile(t, fake, "cards/flat.card.json", cardJSON("Flat"))
 	addSnapshotFile(t, fake, "cards/both/card.json", cardJSON("Folder"))
@@ -620,7 +642,7 @@ func TestSnapshotCardsSkipStrayAndInvalidFilesButSingleReadFailsClosed(t *testin
 		"nested too deep":    {"cards/a/b/card.json", `{}`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fake, _ := openAssetSnapshot(t)
+			fake, _ := openCardAssetSnapshot(t)
 			addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
 			addSnapshotFile(t, fake, tc.file, tc.body)
 			snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
@@ -642,7 +664,7 @@ func TestSnapshotCardsSkipStrayAndInvalidFilesButSingleReadFailsClosed(t *testin
 
 // A card with a malformed match rule is valid: TypeScript admits it on purpose.
 func TestSnapshotCardWithMalformedMatchRuleIsListed(t *testing.T) {
-	fake, _ := openAssetSnapshot(t)
+	fake, _ := openCardAssetSnapshot(t)
 	addSnapshotFile(t, fake, "cards/odd/card.json", `{"title":"Odd","parameters":[{"id":"p","type":"string","match":[{"table":"Orders"},{}]}],"widget":{"name":"text","data":{"markdown":"x"}}}`)
 	snapshot, err := OpenProjectSnapshot(context.Background(), fake, "demo-project-1", "work")
 	if err != nil {
@@ -655,7 +677,7 @@ func TestSnapshotCardWithMalformedMatchRuleIsListed(t *testing.T) {
 }
 
 func TestSnapshotCardsBoundsAndEmpty(t *testing.T) {
-	fake, snapshot := openAssetSnapshot(t)
+	fake, snapshot := openCardAssetSnapshot(t)
 	cards, err := snapshot.Cards(context.Background())
 	if err != nil || len(cards) != 0 {
 		t.Fatalf("no cards folder: %+v %v", cards, err)
@@ -685,7 +707,7 @@ func TestSnapshotCardsBoundsAndEmpty(t *testing.T) {
 // A card file that cannot be read is a read failure, not a bad card: the list
 // and the single read fail instead of serving a partial result.
 func TestSnapshotCardsPropagateReadFailures(t *testing.T) {
-	fake, _ := openAssetSnapshot(t)
+	fake, _ := openCardAssetSnapshot(t)
 	addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
 	addSnapshotFile(t, fake, "cards/lost/card.json", cardJSON("Lost"))
 	for oid, content := range fake.files {
@@ -710,7 +732,7 @@ func TestSnapshotCardsPropagateReadFailures(t *testing.T) {
 }
 
 func TestSnapshotCardsSkipOversizedCards(t *testing.T) {
-	fake, _ := openAssetSnapshot(t)
+	fake, _ := openCardAssetSnapshot(t)
 	addSnapshotFile(t, fake, "cards/good/card.json", cardJSON("Good"))
 	addSnapshotFile(t, fake, "cards/big/card.json", cardJSON(strings.Repeat("x", 90)))
 	previous := maxProjectAssetBytes

@@ -32,12 +32,13 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 		return nil, err
 	}
 	var definition, body []byte
-	var definitionPath string
+	var definitionPath, bodyPath string
 	for name, content := range pair {
 		if strings.HasSuffix(name, ".json") {
 			definitionPath = name
 			definition = content
 		} else {
+			bodyPath = name
 			body = content
 		}
 	}
@@ -55,6 +56,11 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	fields["id"], _ = json.Marshal(id)
 	fields["type"], _ = json.Marshal(kind)
 	fields["text"], _ = json.Marshal(string(body))
+	_, persistedStructuredBody := fields["structuredBody"]
+	structuredBody := kind == "TugQL" && strings.HasSuffix(bodyPath, ".query.tugql.yaml")
+	if structuredBody || persistedStructuredBody {
+		fields["structuredBody"], _ = json.Marshal(structuredBody)
+	}
 	encoded, _ := json.Marshal(fields)
 	result := &QueryReadResult{Query: encoded, BranchHead: s.Head, SaveSupported: false, UnsupportedSaveReason: "This definition contains metadata outside the supported save contract."}
 	checksum := sha256.Sum256(append(append([]byte(nil), definition...), body...))
@@ -65,6 +71,12 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	for key := range fields {
 		switch key {
 		case "folderPath", "id", "title", "type", "text", "draft", "federation", "connectionId", "createdAt", "http":
+		case "structuredBody":
+			// Core records this flag only in the body's filename. A persisted
+			// sidecar field stays outside the supported metadata save contract.
+			if persistedStructuredBody {
+				return result, nil
+			}
 		default:
 			return result, nil
 		}

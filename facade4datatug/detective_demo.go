@@ -189,6 +189,17 @@ func loadAdmittedDemoQueries() ([]datatug.QueryDefWithFolderPath, error) {
 		}
 		ext := strings.ToLower(string(def.Type))
 		body := strings.TrimSuffix(name, ".json") + "." + ext
+		if def.Type == datatug.QueryTypeTugQL {
+			_, textExists := files[body]
+			_, structuredExists := files[body+".yaml"]
+			if textExists && structuredExists {
+				return nil, ErrDetectiveUnavailable
+			}
+			def.StructuredBody = structuredExists
+			if structuredExists {
+				body += ".yaml"
+			}
+		}
 		content := files[body]
 		if len(content) == 0 || len(content) > models4datatug.MaxSharedProjectQueryBytes {
 			return nil, ErrDetectiveUnavailable

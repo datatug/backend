@@ -22,10 +22,11 @@ import (
 	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
-// HostedOVDBExecutor executes admitted, saved TugQL against one operator-pinned
+// HostedOVDBExecutor executes admitted, saved structured TugQL against one operator-pinned
 // OVDB origin. AllowedSources is an operator-owned database/collection map;
 // query federation metadata cannot expand it. A production host must provide
 // the public origin and source list it has actually published.
+// Stored text-form TugQL is readable but unsupported by this structured-only adapter.
 type HostedOVDBExecutor struct {
 	Origin         string
 	AllowedSources map[string]map[string]bool
@@ -49,7 +50,7 @@ func (e *HostedOVDBExecutor) ExecuteSavedQuery(ctx context.Context, request Host
 		return zero, ErrDetectiveUnavailable
 	}
 	var saved datatug.QueryDefWithFolderPath
-	if json.Unmarshal(request.QueryJSON, &saved) != nil || saved.Validate() != nil || saved.Type != datatug.QueryTypeTugQL || saved.Federation == nil || saved.Federation.OVDBBaseURL != e.Origin || len(saved.Targets) != 0 || len(saved.Federation.Lookups) != 0 || len(saved.Federation.Tables) == 0 || len(saved.Recordsets) != 1 || len(saved.Recordsets[0].Columns) == 0 {
+	if json.Unmarshal(request.QueryJSON, &saved) != nil || saved.Validate() != nil || saved.Type != datatug.QueryTypeTugQL || !saved.StructuredBody || saved.Federation == nil || saved.Federation.OVDBBaseURL != e.Origin || len(saved.Targets) != 0 || len(saved.Federation.Lookups) != 0 || len(saved.Federation.Tables) == 0 || len(saved.Recordsets) != 1 || len(saved.Recordsets[0].Columns) == 0 {
 		return zero, ErrDetectiveInvalid
 	}
 	parsed, err := tugql.Deserialize([]byte(saved.Text))

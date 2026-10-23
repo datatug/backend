@@ -36,12 +36,16 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 		return nil, ErrInvalidProjectSnapshot
 	}
 	result := make(map[string][]byte)
+	maxBytes, verifiedTemplate := s.verifiedTemplateCloneLimit()
+	if !verifiedTemplate {
+		maxBytes = facade4datatug.MaxGitHubCloneBytes
+	}
 	total := 0
 	for name := range s.files {
 		if len(name) > 1024 || strings.Count(name, "/") > 32 {
 			return nil, ErrInvalidProjectSnapshot
 		}
-		allowed := name == "datatug-project.json" || name == "README.md" || name == cloneMeaningUsesFile
+		allowed := verifiedTemplate || name == "datatug-project.json" || name == "README.md" || name == cloneMeaningUsesFile
 		for _, root := range []string{"queries/", "environments/", "dbservers/", "boards/", "connections/", "data/", "dbmodels/", "entities/", "fixtures/", "policies/", "recordsets/", "datasources/", "checks/", "scenarios/"} {
 			allowed = allowed || strings.HasPrefix(name, root)
 		}
@@ -97,7 +101,7 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 			}
 		}
 		total += len(content) + len(name)
-		if total > facade4datatug.MaxGitHubCloneBytes {
+		if total > maxBytes {
 			return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 		}
 		result[name] = content
@@ -110,7 +114,7 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 	if err := s.rewriteCloneMeaningUses(result); err != nil {
 		return nil, err
 	}
-	if total-previousUsesSize+len(result[cloneMeaningUsesFile]) > facade4datatug.MaxGitHubCloneBytes {
+	if total-previousUsesSize+len(result[cloneMeaningUsesFile]) > maxBytes {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	return result, nil

@@ -1,0 +1,20 @@
+{
+  "id": "source-project",
+  "title": "Source project",
+  "access": "public",
+  "created": {"at": "2026-10-01T00:00:00Z", "by": "source-author"},
+  "dataModels": {
+    "version": 1,
+    "references": [
+      {
+        "id": "chinook-v1",
+        "address": "modelspec://github.com/demo-db/chinook/chinook",
+        "commit": "3e7bb316d8a438eb7e5930067997a4e4543a275c"
+      }
+    ],
+    "catalogBindings": [
+      {"environment": "local", "catalog": "chinook-local", "reference": "chinook-v1"}
+    ]
+  },
+  "opaque": {"largeInteger": 900719925474099312345678901234567890, "nested": [true, null, {"retained": "value"}]}
+}

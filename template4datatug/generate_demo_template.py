@@ -23,7 +23,7 @@ from pathlib import Path
 
 SOURCE = "datatug/datatug-demo-project"
 TEMPLATE_ID = "demo-project-1"
-SOURCE_COMMIT = "436350d41371103be11144ffa346c605f85e1342"
+SOURCE_COMMIT = "9277f638803d6b1fcf4b1380bd5b727747605288"
 MAX_TEMPLATE_FILE = 1 << 20
 
 

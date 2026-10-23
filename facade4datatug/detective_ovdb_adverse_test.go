@@ -27,7 +27,8 @@ func TestHostedOVDBExecutorDeclinesIncompleteOrMisroutedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition.FolderPath = "hosted"
-	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql"])
+	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql.yaml"])
+	definition.StructuredBody = true
 	encode := func() []byte {
 		b, err := json.Marshal(definition)
 		if err != nil {
@@ -64,7 +65,8 @@ func TestHostedOVDBExecutorDeclinesIncompleteOrMisroutedEvidence(t *testing.T) {
 	checkRejected("unadmitted table", func() { definition.Federation.Tables[0].Name = "Secret"; request.QueryJSON = encode() })
 	definition.Federation.Tables[0].Name = "Customer"
 	checkRejected("malformed query", func() { definition.Text = "not valid TugQL"; request.QueryJSON = encode() })
-	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql"])
+	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql.yaml"])
+	definition.StructuredBody = true
 	request.QueryJSON = encode()
 	checkRejected("invalid input shape", func() { request.Inputs = map[string]apicontract.TypedValueOrSet{"customer": {}} })
 	request.Inputs = nil
@@ -140,7 +142,8 @@ func TestHostedOVDBExecutor_EdgeCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		def.FolderPath = "hosted"
-		def.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql"])
+		def.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql.yaml"])
+		def.StructuredBody = true
 		def.Federation.OVDBBaseURL = baseURL
 		return def
 	}

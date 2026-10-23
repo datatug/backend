@@ -29,6 +29,7 @@ func embeddedDemoQueries() []datatug.QueryDefWithFolderPath {
 		query := datatug.QueryDefWithFolderPath{FolderPath: "detective"}
 		query.ID, query.Title = definition.id, definition.title
 		query.Type, query.Text = datatug.QueryTypeTugQL, definition.text
+		query.StructuredBody = true
 		query.Federation = &datatug.QueryFederation{OVDBBaseURL: HostedEmbeddedDemoOrigin, Tables: []datatug.QueryFederationTable{{Database: definition.database, Name: definition.collection}}}
 		result := &datatug.RecordsetDefinition{Type: "recordset"}
 		result.ID, result.Title = "result", "Result"

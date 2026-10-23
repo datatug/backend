@@ -71,11 +71,11 @@ func TestPinnedProjectSnapshotReadsRichDemoQueriesWithoutRefRefresh(t *testing.T
 		t.Fatal(err)
 	}
 	summary, err := snapshot.ProjectSummary(context.Background())
-	if err != nil || !strings.Contains(string(summary), "DataTug Demo: DemoDB datasets") {
+	if err != nil || !strings.Contains(string(summary), "datatug-demo-project") {
 		t.Fatalf("summary %s: %v", summary, err)
 	}
 	folder, err := snapshot.AllQueries(context.Background())
-	if err != nil || folder.ID != "~" || len(folder.Folders) != 9 {
+	if err != nil || folder.ID != "~" || len(folder.Folders) != 11 {
 		t.Fatalf("folders=%+v err=%v", folder, err)
 	}
 	for _, tc := range []struct{ folder, id, kind string }{

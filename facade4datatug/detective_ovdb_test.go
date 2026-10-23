@@ -29,7 +29,8 @@ func TestHostedOVDBExecutorUsesPinnedSourceAndConvertsRealWireRows(t *testing.T)
 		t.Fatal(err)
 	}
 	definition.FolderPath = "hosted"
-	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql"])
+	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql.yaml"])
+	definition.StructuredBody = true
 	encoded, err := json.Marshal(definition)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +104,8 @@ func TestHostedOVDBExecutorLivePublicChinook(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition.FolderPath = "hosted"
-	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql"])
+	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql.yaml"])
+	definition.StructuredBody = true
 	encoded, err := json.Marshal(definition)
 	if err != nil {
 		t.Fatal(err)

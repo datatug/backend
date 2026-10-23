@@ -100,7 +100,7 @@ func TestHostedCustomerPreviewSurvivesTemplateClone(t *testing.T) {
 	if table.Database != "chinook" || table.Name != "Customer" || !reflect.DeepEqual(table.Fields, []string{"CustomerId", "FirstName", "LastName", "Country"}) {
 		t.Fatalf("unexpected hosted source: %+v", table)
 	}
-	text := string(cloned[prefix+"tugql"])
+	text := string(cloned[prefix+"tugql.yaml"])
 	for _, want := range []string{"name: Customer", "field: CustomerId", "field: FirstName", "field: LastName", "field: Country", "limit: 20"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("hosted query text missing %q", want)

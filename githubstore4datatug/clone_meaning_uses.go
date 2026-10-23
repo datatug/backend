@@ -138,7 +138,17 @@ func cloneMeaningTarget(files map[string][]byte, binding cloneMeaningUse) bool {
 	if query.Type != "SQL" && query.Type != "TugQL" && query.Type != "HTTP" {
 		return false
 	}
-	if _, found = files[bodyPrefix+strings.ToLower(query.Type)]; !found {
+	bodyPath := bodyPrefix + strings.ToLower(query.Type)
+	_, found = files[bodyPath]
+	if query.Type == "TugQL" {
+		if _, structured := files[bodyPath+".yaml"]; structured {
+			if found {
+				return false
+			}
+			found = true
+		}
+	}
+	if !found {
 		return false
 	}
 	matches := 0
