@@ -235,6 +235,9 @@ func (s *HostedIncidentStore) Create(ctx context.Context, mutation incidents.Cre
 			result.Replayed = err == nil
 			return err
 		}
+		if _, err = workLegacyAuthority(txCtx, tx, scope.space, scope.project, "incident", "new-incident"); err != nil {
+			return err
+		}
 		counterRecord, counterDoc, err := readDetectiveDocument(txCtx, tx, scope.space, scope.project, models4datatug.DetectiveIncidentCountersCollection, "counter")
 		if err != nil {
 			return err

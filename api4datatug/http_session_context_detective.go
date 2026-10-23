@@ -58,6 +58,7 @@ func WithHostedSessionDetective(options SessionContextRouteOptions, mounted sess
 		}
 		return service, principal, caps, err
 	}
+	options.refreshWorkService()
 	return options, nil
 }
 

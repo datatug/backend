@@ -47,15 +47,19 @@ const (
 // Case and Run under a separate key avoids whole-State lost updates and permits
 // direct-ID reads and bounded catalog pages.
 type DetectiveDocument struct {
-	Version   int       `json:"v" firestore:"v"`
-	SpaceID   string    `json:"spaceID" firestore:"spaceID"`
-	ProjectID string    `json:"projectID" firestore:"projectID"`
-	Kind      string    `json:"kind" firestore:"kind"`
-	ID        string    `json:"id" firestore:"id"`
-	Revision  int64     `json:"revision" firestore:"revision"`
-	Payload   []byte    `json:"payload" firestore:"payload"`
-	UpdatedAt time.Time `json:"updatedAt" firestore:"updatedAt"`
-	ExpiresAt time.Time `json:"expiresAt,omitempty" firestore:"expiresAt,omitempty"`
+	// WorkItemID marks specialised records whose shared metadata is resolved
+	// from the canonical WorkItem. It is immutable after migration.
+	WorkSubjects []string  `json:"workSubjects,omitempty" firestore:"workSubjects,omitempty"`
+	WorkItemID   string    `json:"workItemId,omitempty" firestore:"workItemId,omitempty"`
+	Version      int       `json:"v" firestore:"v"`
+	SpaceID      string    `json:"spaceID" firestore:"spaceID"`
+	ProjectID    string    `json:"projectID" firestore:"projectID"`
+	Kind         string    `json:"kind" firestore:"kind"`
+	ID           string    `json:"id" firestore:"id"`
+	Revision     int64     `json:"revision" firestore:"revision"`
+	Payload      []byte    `json:"payload" firestore:"payload"`
+	UpdatedAt    time.Time `json:"updatedAt" firestore:"updatedAt"`
+	ExpiresAt    time.Time `json:"expiresAt,omitempty" firestore:"expiresAt,omitempty"`
 }
 
 func (d DetectiveDocument) Validate(spaceID, projectID, kind, id string) error {

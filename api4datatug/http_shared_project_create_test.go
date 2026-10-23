@@ -144,7 +144,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 			t.Errorf("missing qualified asset read route %s", path)
 		}
 	}
-	if len(routes) != 95 {
+	if len(routes) != 102 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status", "GET /v0/datatug/github/projects/pending-setups"} {
@@ -160,6 +160,17 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("unconfigured activity handler status=%d headers=%v", w.Code, w.Header())
 			}
+		}
+	}
+	for _, route := range []string{"GET /v0/datatug/work/items", "GET /v0/datatug/work/item", "GET /v0/datatug/work/context", "GET /v0/datatug/work/activity", "POST /v0/datatug/work/actions", "GET /v0/datatug/work/migration/plan", "POST /v0/datatug/work/migration"} {
+		handler := routes[route]
+		if handler == nil {
+			t.Fatalf("missing Work route %s", route)
+		}
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(strings.SplitN(route, " ", 2)[0], strings.SplitN(route, " ", 2)[1], nil))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unconfigured Work route status=%d", w.Code)
 		}
 	}
 	h := routes["POST /v0/datatug/projects/create_shared_project"]

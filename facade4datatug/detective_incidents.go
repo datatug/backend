@@ -207,7 +207,11 @@ func (s *DetectiveService) LinkedIncidents(ctx context.Context, actor, space, pr
 	if err != nil {
 		return result, err
 	}
-	if len(c.IncidentRefs) > 20 {
+	limit := 20
+	if c.WorkItemID != "" {
+		limit = 200
+	}
+	if len(c.IncidentRefs) > limit {
 		return result, ErrDetectiveCapacity
 	}
 	for _, value := range c.IncidentRefs {
@@ -353,6 +357,13 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 		if err != nil {
 			return err
 		}
+		canonical, gateErr := workLegacyAuthority(txCtx, tx, request.SpaceID, request.Project, "case", caseID)
+		if gateErr != nil {
+			return gateErr
+		}
+		if canonical != nil {
+			return ErrDetectiveConflict
+		} // relationships belong to Work
 		at := s.now().UTC()
 		var next detective.Case
 		var audit detective.AuditEvent
