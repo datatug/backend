@@ -230,7 +230,8 @@ func TestGitHubOAuthProjectRoutesMapProviderFailuresWithoutLeakingDetails(t *tes
 		{"start invalid scope", httpPostStartGitHubOAuth(options), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"operationID":"op","requiredScopes":["admin"]}`)), func() { service.beginErr = nil }, http.StatusBadRequest},
 		{"complete invalid state", httpPostCompleteGitHubOAuth(options), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"operationID":"op","code":"code","state":"state"}`)), func() { service.completeErr = githubauth4datatug.ErrOAuthStateInvalid }, http.StatusBadRequest},
 		{"resolve repository denied", httpPostResolveGitHubOAuthRepository(options), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"owner":"acme","repository":"repo"}`)), func() { service.resolveErr = githubauth4datatug.ErrGitHubRepositoryDenied }, http.StatusForbidden},
-		{"list reconnect required", httpGetGitHubOAuthRepositories(options), httptest.NewRequest(http.MethodGet, "/", nil), func() { service.listErr = githubauth4datatug.ErrCredentialMissing }, http.StatusConflict},
+		{"list not connected", httpGetGitHubOAuthRepositories(options), httptest.NewRequest(http.MethodGet, "/", nil), func() { service.listErr = githubauth4datatug.ErrCredentialMissing }, http.StatusConflict},
+		{"list reconnect required", httpGetGitHubOAuthRepositories(options), httptest.NewRequest(http.MethodGet, "/", nil), func() { service.listErr = githubauth4datatug.ErrReauthorizationRequired }, http.StatusConflict},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -271,7 +272,7 @@ func TestGitHubAuthorizationErrorsMapToStableHTTPStatus(t *testing.T) {
 		{name: "actor mismatch", err: githubauth4datatug.ErrGitHubActorMismatch, want: http.StatusForbidden, code: "actor_mismatch"},
 		{name: "repository denied", err: githubauth4datatug.ErrGitHubRepositoryDenied, want: http.StatusForbidden, code: "repository_denied"},
 		{name: "permission denied", err: githubauth4datatug.ErrGitHubPermissionDenied, want: http.StatusForbidden, code: "repository_denied"},
-		{name: "missing credential", err: githubauth4datatug.ErrCredentialMissing, want: http.StatusConflict, code: "reauthorization_required"},
+		{name: "missing credential", err: githubauth4datatug.ErrCredentialMissing, want: http.StatusConflict, code: "github_not_connected"},
 		{name: "expired credential", err: githubauth4datatug.ErrReauthorizationRequired, want: http.StatusConflict, code: "reauthorization_required"},
 		{name: "internal failure", err: errors.New("private provider error"), want: http.StatusServiceUnavailable, code: "unavailable"},
 	} {
