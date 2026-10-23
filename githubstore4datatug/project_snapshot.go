@@ -245,7 +245,7 @@ func (s *ProjectSnapshot) QueryFiles(ctx context.Context, folderPath, id string)
 			bodyPath = path.Join(dir, id+".sql")
 		} else {
 			switch header.Type {
-			case "SQL", "DTQL", "HTTP":
+			case "SQL", "TugQL", "HTTP":
 				bodyPath = path.Join(dir, id+".query."+strings.ToLower(header.Type))
 			default:
 				return nil, "", ErrInvalidProjectSnapshot

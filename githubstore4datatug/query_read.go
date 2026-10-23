@@ -59,7 +59,7 @@ func (s *ProjectSnapshot) ReadQueryRevision(ctx context.Context, folderPath, id 
 	result := &QueryReadResult{Query: encoded, BranchHead: s.Head, SaveSupported: false, UnsupportedSaveReason: "This definition contains metadata outside the supported save contract."}
 	checksum := sha256.Sum256(append(append([]byte(nil), definition...), body...))
 	result.Revision = "read-" + hex.EncodeToString(checksum[:])
-	if !identityMatches || !strings.HasSuffix(definitionPath, ".query.json") || (kind != "SQL" && kind != "DTQL" && kind != "HTTP") {
+	if !identityMatches || !strings.HasSuffix(definitionPath, ".query.json") || (kind != "SQL" && kind != "TugQL" && kind != "HTTP") {
 		return result, nil
 	}
 	for key := range fields {

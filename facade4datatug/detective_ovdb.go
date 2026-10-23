@@ -16,13 +16,13 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/dtql"
+	"github.com/dal-go/dalgo/tugql"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
-// HostedOVDBExecutor executes admitted, saved DTQL against one operator-pinned
+// HostedOVDBExecutor executes admitted, saved TugQL against one operator-pinned
 // OVDB origin. AllowedSources is an operator-owned database/collection map;
 // query federation metadata cannot expand it. A production host must provide
 // the public origin and source list it has actually published.
@@ -49,10 +49,10 @@ func (e *HostedOVDBExecutor) ExecuteSavedQuery(ctx context.Context, request Host
 		return zero, ErrDetectiveUnavailable
 	}
 	var saved datatug.QueryDefWithFolderPath
-	if json.Unmarshal(request.QueryJSON, &saved) != nil || saved.Validate() != nil || saved.Type != datatug.QueryTypeDTQL || saved.Federation == nil || saved.Federation.OVDBBaseURL != e.Origin || len(saved.Targets) != 0 || len(saved.Federation.Lookups) != 0 || len(saved.Federation.Tables) == 0 || len(saved.Recordsets) != 1 || len(saved.Recordsets[0].Columns) == 0 {
+	if json.Unmarshal(request.QueryJSON, &saved) != nil || saved.Validate() != nil || saved.Type != datatug.QueryTypeTugQL || saved.Federation == nil || saved.Federation.OVDBBaseURL != e.Origin || len(saved.Targets) != 0 || len(saved.Federation.Lookups) != 0 || len(saved.Federation.Tables) == 0 || len(saved.Recordsets) != 1 || len(saved.Recordsets[0].Columns) == 0 {
 		return zero, ErrDetectiveInvalid
 	}
-	parsed, err := dtql.Deserialize([]byte(saved.Text))
+	parsed, err := tugql.Deserialize([]byte(saved.Text))
 	if err != nil || parsed.Limit() < 1 || parsed.Limit() > maxHostedRows || dal.HasSubquery(parsed) {
 		return zero, ErrDetectiveInvalid
 	}
@@ -67,7 +67,7 @@ func (e *HostedOVDBExecutor) ExecuteSavedQuery(ctx context.Context, request Host
 	if err := admittedOVDBFrom(parsed.From(), declared, seen); err != nil || len(seen) != len(declared) {
 		return zero, ErrDetectiveInvalid
 	}
-	// The public DemoDB worker exposes only per-database DTQL. Cross-database
+	// The public DemoDB worker exposes only per-database TugQL. Cross-database
 	// queries require a separately admitted server route, never a guessed URL.
 	var database string
 	for source := range seen {
@@ -107,7 +107,7 @@ func (e *HostedOVDBExecutor) ExecuteSavedQuery(ctx context.Context, request Host
 	if err != nil || len(body) > maxHostedQueryBytes {
 		return zero, ErrDetectiveInvalid
 	}
-	endpoint := strings.TrimRight(e.Origin, "/") + "/v1/databases/" + url.PathEscape(database) + "/dtql"
+	endpoint := strings.TrimRight(e.Origin, "/") + "/v1/databases/" + url.PathEscape(database) + "/tugql"
 	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	httpRequest, _ := http.NewRequestWithContext(queryCtx, http.MethodPost, endpoint, bytes.NewReader(body))

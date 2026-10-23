@@ -9,7 +9,7 @@ import (
 )
 
 func TestGitHubSaveQueryStrictlyDecodesSupportedBodyAndFailsClosed(t *testing.T) {
-	valid := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"DTQL","text":"SELECT CustomerId FROM chinook.Customer","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","tables":[{"database":"chinook","name":"Customer","fields":["CustomerId"]}]}}}`
+	valid := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"TugQL","text":"SELECT CustomerId FROM chinook.Customer","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","tables":[{"database":"chinook","name":"Customer","fields":["CustomerId"]}]}}}`
 	var request SaveGitHubQueryRequest
 	if err := json.Unmarshal([]byte(valid), &request); err != nil || request.Validate() != nil || request.Query.Federation == nil {
 		t.Fatalf("valid body %+v err=%v", request, err)

@@ -135,7 +135,7 @@ func cloneMeaningTarget(files map[string][]byte, binding cloneMeaningUse) bool {
 	if query.Type == "" && bodyPrefix == prefix+"." {
 		query.Type = "SQL"
 	}
-	if query.Type != "SQL" && query.Type != "DTQL" && query.Type != "HTTP" {
+	if query.Type != "SQL" && query.Type != "TugQL" && query.Type != "HTTP" {
 		return false
 	}
 	if _, found = files[bodyPrefix+strings.ToLower(query.Type)]; !found {

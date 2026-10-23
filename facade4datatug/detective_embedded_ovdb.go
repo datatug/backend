@@ -28,7 +28,7 @@ var hostedDemoAssetHashes = map[string]string{
 	"invoices-db.sqlite": "5723af1dacdb00392e96d04945b99a96f9a9a764cf9410b5a42d2775c9bec320",
 }
 
-// HostedEmbeddedDemoExecutor runs admitted DTQL against two immutable, synthetic
+// HostedEmbeddedDemoExecutor runs admitted TugQL against two immutable, synthetic
 // SQLite snapshots through OpenVaultDB's actual mount and HTTP query handler.
 // Its transport never dials: requests are dispatched to a private in-process
 // read-only handler. The operator owns this instance and closes it at shutdown.

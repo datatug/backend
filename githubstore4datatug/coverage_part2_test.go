@@ -455,7 +455,7 @@ func TestQueryRepository_Remaining(t *testing.T) {
 
 	// validateBrowserSqliteConnection branches
 	snap := &ProjectSnapshot{client: fake, files: map[string]githubauth4datatug.GitHubTreeEntry{}}
-	if err := validateBrowserSqliteConnection(ctx, snap, datatug.QueryDef{Type: "DTQL", ConnectionID: "chinook-sqlite"}); !errors.Is(err, facade4datatug.ErrGitHubQueryInvalid) {
+	if err := validateBrowserSqliteConnection(ctx, snap, datatug.QueryDef{Type: "TugQL", ConnectionID: "chinook-sqlite"}); !errors.Is(err, facade4datatug.ErrGitHubQueryInvalid) {
 		t.Error("expected error for non-SQL query in validateBrowserSqliteConnection")
 	}
 	if err := validateBrowserSqliteConnection(ctx, snap, datatug.QueryDef{Type: "SQL", ConnectionID: "wrong-conn"}); !errors.Is(err, facade4datatug.ErrGitHubQueryInvalid) {

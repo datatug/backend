@@ -78,7 +78,7 @@ func (r *fakeGitHubQueryRepo) PrepareQuerySave(ctx context.Context, folder, proj
 	}
 	changes := []GitHubQueryFileChange{{Path: "datatug/queries/customers.query.json", Content: []byte(`{"id":"customers"}`)}}
 	if !r.metadataOnly {
-		changes = append(changes, GitHubQueryFileChange{Path: "datatug/queries/customers.query.dtql", Content: []byte(request.Query.Text)})
+		changes = append(changes, GitHubQueryFileChange{Path: "datatug/queries/customers.query.tugql", Content: []byte(request.Query.Text)})
 	}
 	revision := "query-revision"
 	if r.creationRevision {
@@ -170,7 +170,7 @@ func TestGitHubQuerySaveRefusesUnprovableOutcomeWithoutDuplicateCommit(t *testin
 }
 
 func querySaveRequest() dto.SaveQueryRequest {
-	return dto.SaveQueryRequest{ProjectRef: dto.ProjectRef{StoreID: models4datatug.GithubStoreID, ProjectID: "repo@owner@datatug"}, Branch: "feature/work", ExpectedBranchHead: createNewHead, OperationID: "save-1", IfNoneMatch: true, Query: datatug.QueryDefWithFolderPath{FolderPath: "~", QueryDef: datatug.QueryDef{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: "customers", Title: "Customers"}}, Type: "DTQL", Text: "SELECT CustomerId FROM chinook.Customer"}}}
+	return dto.SaveQueryRequest{ProjectRef: dto.ProjectRef{StoreID: models4datatug.GithubStoreID, ProjectID: "repo@owner@datatug"}, Branch: "feature/work", ExpectedBranchHead: createNewHead, OperationID: "save-1", IfNoneMatch: true, Query: datatug.QueryDefWithFolderPath{FolderPath: "~", QueryDef: datatug.QueryDef{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: "customers", Title: "Customers"}}, Type: "TugQL", Text: "SELECT CustomerId FROM chinook.Customer"}}}
 }
 
 func TestGitHubQueryEditCandidateSourceIsOffByDefault(t *testing.T) {

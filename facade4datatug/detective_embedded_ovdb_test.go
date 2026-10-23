@@ -94,7 +94,7 @@ func TestHostedEmbeddedDemoTransportCannotEscapeOrRunAfterClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = owner.Close() })
-	valid, err := http.NewRequest(http.MethodPost, HostedEmbeddedDemoOrigin+"/v1/databases/crm/dtql", nil)
+	valid, err := http.NewRequest(http.MethodPost, HostedEmbeddedDemoOrigin+"/v1/databases/crm/tugql", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

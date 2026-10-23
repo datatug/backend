@@ -29,7 +29,7 @@ func TestHostedOVDBExecutorUsesPinnedSourceAndConvertsRealWireRows(t *testing.T)
 		t.Fatal(err)
 	}
 	definition.FolderPath = "hosted"
-	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.dtql"])
+	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql"])
 	encoded, err := json.Marshal(definition)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestHostedOVDBExecutorUsesPinnedSourceAndConvertsRealWireRows(t *testing.T)
 		Now:            func() time.Time { return time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC) },
 		Client: &http.Client{Transport: detectiveRoundTrip(func(r *http.Request) (*http.Response, error) {
 			called++
-			if r.Method != http.MethodPost || r.URL.String() != "https://demodb.dev/ovdb/v1/databases/chinook/dtql" {
+			if r.Method != http.MethodPost || r.URL.String() != "https://demodb.dev/ovdb/v1/databases/chinook/tugql" {
 				t.Errorf("unexpected request %s %s", r.Method, r.URL)
 			}
 			var body struct {
@@ -103,7 +103,7 @@ func TestHostedOVDBExecutorLivePublicChinook(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition.FolderPath = "hosted"
-	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.dtql"])
+	definition.Text = string(files["datatug/queries/hosted/chinook-customer-preview.query.tugql"])
 	encoded, err := json.Marshal(definition)
 	if err != nil {
 		t.Fatal(err)

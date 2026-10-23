@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/dtql"
+	"github.com/dal-go/dalgo/tugql"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
@@ -329,10 +329,10 @@ func (p hostedAIPorts) aiQueryTemplateInTx(ctx context.Context, tx dal.ReadTrans
 // a different physical collection. The protected executor repeats these
 // checks and validates actual field names against the current source schema.
 func validateAIQuerySource(query datatug.QueryDefWithFolderPath) error {
-	if query.Type != datatug.QueryTypeDTQL || query.Federation == nil || len(query.Federation.Tables) != 1 || len(query.Federation.Lookups) != 0 || len(query.Targets) != 0 || len(query.Recordsets) != 1 || len(query.Recordsets[0].Columns) == 0 {
+	if query.Type != datatug.QueryTypeTugQL || query.Federation == nil || len(query.Federation.Tables) != 1 || len(query.Federation.Lookups) != 0 || len(query.Targets) != 0 || len(query.Recordsets) != 1 || len(query.Recordsets[0].Columns) == 0 {
 		return detectiveai.ErrInvalid
 	}
-	parsed, err := dtql.Deserialize([]byte(query.Text))
+	parsed, err := tugql.Deserialize([]byte(query.Text))
 	if err != nil || parsed.Limit() < 1 || parsed.Limit() > maxHostedRows || dal.HasSubquery(parsed) || dal.ValidateQueryScope(parsed) != nil {
 		return detectiveai.ErrInvalid
 	}

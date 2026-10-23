@@ -218,7 +218,7 @@ func TestShippingCentralAdmissionRejectsUnsafeSavedSQLAndUnprovenExecutor(t *tes
 	_, err = s.RunSavedQuery(ctx, "actor", request)
 	assetAssert.Error(t, err)
 	legacy := bad
-	legacy.Type = datatug.QueryTypeDTQL
+	legacy.Type = datatug.QueryTypeTugQL
 	legacy.ConnectionID = ""
 	body, e := json.Marshal(legacy)
 	assetAssert.NoError(t, e)

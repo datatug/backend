@@ -81,8 +81,8 @@ func TestPinnedProjectSnapshotReadsRichDemoQueriesWithoutRefRefresh(t *testing.T
 	for _, tc := range []struct{ folder, id, kind string }{
 		{"albums", "albums_by_title", "SQL"},
 		{"demodb", "chinook-top-customer-spend", "SQL"},
-		{"customers", "customer-invoices", "DTQL"},
-		{"hosted", "chinook-customer-preview", "DTQL"},
+		{"customers", "customer-invoices", "TugQL"},
+		{"hosted", "chinook-customer-preview", "TugQL"},
 		{"reference", "country-facts", "HTTP"},
 	} {
 		pair, kind, err := snapshot.QueryFiles(context.Background(), tc.folder, tc.id)
@@ -205,8 +205,8 @@ func TestPinnedProjectSnapshotMarksRichAndLegacyQueriesReadOnly(t *testing.T) {
 func TestPinnedProjectSnapshotReturnsCoreRevisionForNarrowSavedQuery(t *testing.T) {
 	fake := newSnapshotFake(t)
 	for name, content := range map[string][]byte{
-		"demo-project-1/queries/saved.query.json": []byte(`{"id":"saved","title":"Saved","type":"DTQL","createdAt":"2026-10-01T00:00:00Z"}`),
-		"demo-project-1/queries/saved.query.dtql": []byte("SELECT CustomerId FROM chinook.Customer"),
+		"demo-project-1/queries/saved.query.json":  []byte(`{"id":"saved","title":"Saved","type":"TugQL","createdAt":"2026-10-01T00:00:00Z"}`),
+		"demo-project-1/queries/saved.query.tugql": []byte("SELECT CustomerId FROM chinook.Customer"),
 	} {
 		oid := testGitBlobOID(content)
 		fake.files[oid] = content
@@ -264,17 +264,17 @@ func TestPinnedProjectSnapshotKeepsUnsupportedQueryMetadataReadOnly(t *testing.T
 	for _, tc := range []struct {
 		name, metadata string
 	}{
-		{"unknown top-level field", `{"id":"saved","title":"Saved","type":"DTQL","purpose":"legacy contract","createdAt":"2026-10-01T00:00:00Z"}`},
-		{"unknown field alongside connection", `{"id":"saved","title":"Saved","type":"DTQL","connectionId":"chinook-sqlite","purpose":"legacy contract","createdAt":"2026-10-01T00:00:00Z"}`},
-		{"invalid connection type", `{"id":"saved","title":"Saved","type":"DTQL","connectionId":123,"createdAt":"2026-10-01T00:00:00Z"}`},
-		{"unknown nested federation field", `{"id":"saved","title":"Saved","type":"DTQL","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","expectedServerIdentity":"legacy"},"createdAt":"2026-10-01T00:00:00Z"}`},
-		{"identity differs from path", `{"id":"other","title":"Saved","type":"DTQL","createdAt":"2026-10-01T00:00:00Z"}`},
+		{"unknown top-level field", `{"id":"saved","title":"Saved","type":"TugQL","purpose":"legacy contract","createdAt":"2026-10-01T00:00:00Z"}`},
+		{"unknown field alongside connection", `{"id":"saved","title":"Saved","type":"TugQL","connectionId":"chinook-sqlite","purpose":"legacy contract","createdAt":"2026-10-01T00:00:00Z"}`},
+		{"invalid connection type", `{"id":"saved","title":"Saved","type":"TugQL","connectionId":123,"createdAt":"2026-10-01T00:00:00Z"}`},
+		{"unknown nested federation field", `{"id":"saved","title":"Saved","type":"TugQL","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","expectedServerIdentity":"legacy"},"createdAt":"2026-10-01T00:00:00Z"}`},
+		{"identity differs from path", `{"id":"other","title":"Saved","type":"TugQL","createdAt":"2026-10-01T00:00:00Z"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := newSnapshotFake(t)
 			for name, content := range map[string][]byte{
-				"demo-project-1/queries/saved.query.json": []byte(tc.metadata),
-				"demo-project-1/queries/saved.query.dtql": []byte("SELECT CustomerId FROM chinook.Customer"),
+				"demo-project-1/queries/saved.query.json":  []byte(tc.metadata),
+				"demo-project-1/queries/saved.query.tugql": []byte("SELECT CustomerId FROM chinook.Customer"),
 			} {
 				oid := testGitBlobOID(content)
 				fake.files[oid] = content

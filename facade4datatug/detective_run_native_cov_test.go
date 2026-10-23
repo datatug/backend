@@ -332,7 +332,7 @@ func TestDetectiveRun_MoreEdgeBranches(t *testing.T) {
 	bigQueryDef := datatug.QueryDefWithFolderPath{
 		FolderPath: "detective",
 		QueryDef: datatug.QueryDef{
-			CreatedAt: "2026-10-01T00:00:00Z", ID: "big-query", Title: "Big Query", Type: datatug.QueryTypeDTQL,
+			CreatedAt: "2026-10-01T00:00:00Z", ID: "big-query", Title: "Big Query", Type: datatug.QueryTypeTugQL,
 			Text: strings.Repeat("x", maxHostedQueryBytes+10),
 		},
 	}
@@ -455,7 +455,7 @@ func TestDetectiveRun_MoreEdgeBranches(t *testing.T) {
 	paidQueryDef := datatug.QueryDefWithFolderPath{
 		FolderPath: "detective",
 		QueryDef: datatug.QueryDef{
-			ID: "unadmitted-query", Title: "Unadmitted Query", Type: datatug.QueryTypeDTQL,
+			ID: "unadmitted-query", Title: "Unadmitted Query", Type: datatug.QueryTypeTugQL,
 			Text: "from: {database: invoices-db, name: Invoice}\n",
 		},
 	}

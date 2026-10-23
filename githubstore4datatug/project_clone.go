@@ -46,7 +46,7 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 			allowed = allowed || strings.HasPrefix(name, root)
 		}
 		ext := path.Ext(name)
-		safeExtension := ext == ".json" || ext == ".sql" || ext == ".dtql" || ext == ".http" || ext == ".yaml" || ext == ".md" || ((ext == ".log" || ext == ".jsonl") && strings.HasPrefix(name, "fixtures/")) || (ext == ".sqlite" && strings.HasPrefix(name, "fixtures/")) || (path.Base(name) == ".vendored-from" && strings.HasPrefix(name, "data/"))
+		safeExtension := ext == ".json" || ext == ".sql" || ext == ".tugql" || ext == ".http" || ext == ".yaml" || ext == ".md" || ((ext == ".log" || ext == ".jsonl") && strings.HasPrefix(name, "fixtures/")) || (ext == ".sqlite" && strings.HasPrefix(name, "fixtures/")) || (path.Base(name) == ".vendored-from" && strings.HasPrefix(name, "data/"))
 		if !allowed || !safeExtension {
 			return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 		}
