@@ -933,6 +933,33 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newWatchNativeFixture(t, ctx, dir)
+	defer func() {
+		f.smtp.mu.Lock()
+		defer f.smtp.mu.Unlock()
+		type acceptedMessage struct {
+			ID       string `json:"messageId"`
+			Attempts int    `json:"attempts"`
+			WatchURL string `json:"watchURL"`
+		}
+		accepted := make([]acceptedMessage, 0, len(f.smtp.messages))
+		for id, body := range f.smtp.messages {
+			item := acceptedMessage{ID: id, Attempts: f.smtp.attempts[id]}
+			for _, line := range strings.Fields(body) {
+				if strings.HasPrefix(line, "https://datatug.app/") && strings.Contains(line, "/watch/") {
+					item.WatchURL = line
+				}
+			}
+			accepted = append(accepted, item)
+		}
+		encoded, encodeErr := json.MarshalIndent(map[string]any{"acceptedTransactions": f.smtp.accepted, "messages": accepted}, "", "  ")
+		if encodeErr != nil {
+			t.Error(encodeErr)
+			return
+		}
+		if writeErr := os.WriteFile(filepath.Join(dir, "smtp-accepted.json"), encoded, 0600); writeErr != nil {
+			t.Error(writeErr)
+		}
+	}()
 	defer f.stopRunners()
 	stopWorker := f.startWorker()
 	defer func() { stopWorker() }()
@@ -1142,7 +1169,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 		}
 	}
 
-	receipt := map[string]any{"host": f.server.URL, "runnerCount": 3, "owners": []string{"alice", "bob", "carol"}, "sharedSubscribers": []string{"bob", "carol"}, "smtpLogicalMessages": messages, "smtpAcceptedTransactions": acceptedSMTP, "privateInboxReadState": true, "personalRunnerOwnership": true, "fixtureCheckCreated": true, "checkID": "shipping-carrier-assignment", "queryID": "shipping/assignment", "shippingFixtureCommit": m.ShippingFixtureCommit, "sourceBuiltBinary": binary, "sourceGitSHA": sourceSHA, "binarySHA256": hex.EncodeToString(binaryHash.Sum(nil)), "condition": "existing carrier assignment for 11045", "continuousFailureRecovery": backlog.ID != "", "crashedRunnerLeaseReclaim": backlog.ID != "", "coordinatorRecreated": backlog.ID != "", "identityBoundary": "actual Firebase token verifier and current native owner port; production host adapter separately tested", "at": time.Now().UTC()}
+	receipt := map[string]any{"host": f.server.URL, "runnerCount": 3, "owners": []string{"alice", "bob", "carol"}, "sharedSubscribers": []string{"bob", "carol"}, "smtpLogicalMessages": messages, "smtpAcceptedTransactions": acceptedSMTP, "privateInboxReadState": true, "personalRunnerOwnership": true, "fixtureCheckCreated": true, "checkID": "shipping-carrier-assignment", "queryID": "shipping/assignment", "shippingFixtureCommit": m.ShippingFixtureCommit, "sourceBuiltBinary": binary, "sourceGitSHA": sourceSHA, "cliSourceGitSHA": sourceSHA, "backendSourceGitSHA": os.Getenv("DATATUG_WATCH_NATIVE_BACKEND_SHA"), "binarySHA256": hex.EncodeToString(binaryHash.Sum(nil)), "condition": "existing carrier assignment for 11045", "continuousFailureRecovery": backlog.ID != "", "crashedRunnerLeaseReclaim": backlog.ID != "", "coordinatorRecreated": backlog.ID != "", "identityBoundary": "actual Firebase token verifier and current native owner port; production host adapter separately tested", "at": time.Now().UTC()}
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -1152,7 +1179,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	}
 	if os.Getenv("DATATUG_WATCH_NATIVE_HOLD") == "1" {
 		f.seedPublicDiscovery()
-		ready := map[string]any{"apiBase": f.server.URL, "projectID": os.Getenv("GCLOUD_PROJECT"), "authEmulator": "127.0.0.1:18290", "firestoreEmulator": "127.0.0.1:18287", "spaceID": "space", "project": "project", "environment": "uat", "checkID": "shipping-carrier-assignment", "users": []string{"alice", "bob", "carol"}, "emailDomain": "watch.example.test", "stopFile": filepath.Join(dir, "stop"), "subscriptionTimeoutFile": filepath.Join(dir, "timeout-next-subscription"), "fixtureCheckCreated": true, "shippingFixtureCommit": m.ShippingFixtureCommit, "phase": "native-journey-passed", "sourceGitSHA": sourceSHA}
+		ready := map[string]any{"apiBase": f.server.URL, "projectID": os.Getenv("GCLOUD_PROJECT"), "authEmulator": os.Getenv("FIREBASE_AUTH_EMULATOR_HOST"), "firestoreEmulator": os.Getenv("FIRESTORE_EMULATOR_HOST"), "spaceID": "space", "project": "project", "environment": "uat", "checkID": "shipping-carrier-assignment", "users": []string{"alice", "bob", "carol"}, "emailDomain": "watch.example.test", "stopFile": filepath.Join(dir, "stop"), "subscriptionTimeoutFile": filepath.Join(dir, "timeout-next-subscription"), "fixtureCheckCreated": true, "shippingFixtureCommit": m.ShippingFixtureCommit, "phase": "native-journey-passed", "sourceGitSHA": sourceSHA, "cliSourceGitSHA": sourceSHA, "backendSourceGitSHA": os.Getenv("DATATUG_WATCH_NATIVE_BACKEND_SHA")}
 		readyJSON, e := json.MarshalIndent(ready, "", "  ")
 		if e != nil {
 			t.Fatal(e)

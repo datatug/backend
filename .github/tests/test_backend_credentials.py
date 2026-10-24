@@ -33,7 +33,7 @@ class CredentialScopeTests(unittest.TestCase):
                             ("sneat-co/paymentus", "synthetic-sneat"),
                             ("sneat-co/sneat-go-host", "synthetic-sneat"),
                             ("sneat-co/contactus", "synthetic-sneat"),
-                            ("datatug/datatug-core", "synthetic-datatug")]:
+                            ("datatug/datatug-core", "synthetic-datatug"), ("datatug/datatug-cli", "synthetic-datatug")]:
             for suffix in ("", ".git"):
                 with self.subTest(path=path + suffix):
                     result = self.invoke(path + suffix)
@@ -42,7 +42,7 @@ class CredentialScopeTests(unittest.TestCase):
 
     def test_foreign_and_prefix_aliases_never_receive_credentials(self):
         for path in ("datatug/backend", "datatug/go-models", "datatug/project-validator",
-                     "datatug/datatug-core-extra", "datatug/datatug-core/", "DataTug/datatug-core",
+                     "datatug/datatug-core-extra", "datatug/datatug-cli-extra", "datatug/datatug-cli/", "datatug/datatug-core/", "DataTug/datatug-core",
                      "sneat-co/paymentus/child", "sneat-co/sneat-go-host/child", "sneat-co/contactus-extra", "other/datatug-core", "", "../datatug/datatug-core"):
             with self.subTest(path=path):
                 result = self.invoke(path, tokens=False)
@@ -55,23 +55,27 @@ class CredentialScopeTests(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout), (0, ""))
 
     def test_missing_selected_token_fails_instead_of_using_other_installation(self):
-        for path in ("datatug/datatug-core", "sneat-co/paymentus"):
+        for path in ("datatug/datatug-core", "datatug/datatug-cli", "sneat-co/paymentus"):
             result = self.invoke(path, tokens=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
 
     def test_authentication_proof_is_mandatory_and_propagates_failures(self):
         workflow = WORKFLOW.read_text()
-        block = workflow.split("      - name: Prove Core installation and authenticated Git access\n", 1)[1]
+        block = workflow.split("      - name: Prove Core and CLI installation and authenticated Git access\n", 1)[1]
         script = textwrap.dedent(block.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
         self.assertNotIn("continue-on-error", block.split("      - name:", 1)[0])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # Synthetic CLI doubles validate proof ordering, exit propagation,
             # and header isolation. Real GitHub access is proved only by CI.
-            (root / "gh").write_text('#!/bin/bash\ncase "$FAKE_INSTALLATION" in\n  yes) echo datatug/datatug-core ;;\n  extra) printf \'datatug/datatug-core\\ndatatug/backend\\n\' ;;\n  duplicate) printf \'datatug/datatug-core\\ndatatug/datatug-core\\n\' ;;\n  *) exit 1 ;;\nesac\n')
+            (root / "gh").write_text('#!/bin/bash\ncase "$FAKE_INSTALLATION" in\n  yes) printf \'datatug/datatug-core\\ndatatug/datatug-cli\\n\' ;;\n  extra) printf \'datatug/datatug-core\\ndatatug/datatug-cli\\ndatatug/backend\\n\' ;;\n  duplicate) printf \'datatug/datatug-core\\ndatatug/datatug-core\\n\' ;;\n  *) exit 1 ;;\nesac\n')
             (root / "git").write_text('''#!/bin/bash
-[ "$FAKE_GIT" = yes ] || exit 42
+if [ "$FAKE_GIT" = core-only ]; then
+  for arg in "$@"; do [[ "$arg" != *datatug-cli.git ]] || exit 42; done
+else
+  [ "$FAKE_GIT" = yes ] || exit 42
+fi
 [ "$1" = -C ] && [ "$2" = "$RUNNER_TEMP" ] || exit 43
 [ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ "$GIT_CONFIG_NOSYSTEM" = 1 ] || exit 44
 [ "$GIT_CONFIG_COUNT" = 2 ] && [ "$GIT_CONFIG_KEY_0" = http.https://github.com/.extraheader ] || exit 45
@@ -80,7 +84,7 @@ class CredentialScopeTests(unittest.TestCase):
 ''')
             for name in ("gh", "git"):
                 (root / name).chmod(0o700)
-            for installation, git, succeeds in (("yes", "yes", True), ("no", "yes", False), ("extra", "yes", False), ("duplicate", "yes", False), ("yes", "no", False)):
+            for installation, git, succeeds in (("yes", "yes", True), ("no", "yes", False), ("extra", "yes", False), ("duplicate", "yes", False), ("yes", "no", False), ("yes", "core-only", False)):
                 env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], GH_TOKEN="synthetic",
                            RUNNER_TEMP=directory, FAKE_INSTALLATION=installation, FAKE_GIT=git)
                 result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
@@ -88,12 +92,24 @@ class CredentialScopeTests(unittest.TestCase):
                 expected_mask = "::add-mask::eC1hY2Nlc3MtdG9rZW46c3ludGhldGlj\n" if installation == "yes" else ""
                 self.assertEqual(result.stdout, expected_mask)
 
+    def test_each_module_download_uses_separate_valid_module_arguments(self):
+        for path in (WORKFLOW, SECURITY_WORKFLOW):
+            source = path.read_text()
+            downloads = [line.strip() for line in source.splitlines() if line.strip().startswith("go mod download ")]
+            self.assertTrue(downloads)
+            for command in downloads:
+                self.assertNotIn(",", command, command)
+            self.assertIn("go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli", source)
+        source = WORKFLOW.read_text()
+        self.assertEqual(source.count("for repository in datatug-core datatug-cli; do"), 2)
+        self.assertNotIn("ls-remote --exit-code https://github.com/datatug/datatug-core.git", source)
+
     def test_security_workflow_credential_helper_is_exact_repository_scoped(self):
         for path, token in [("sneat-co/sneat-core-modules", "synthetic-sneat"),
                             ("sneat-co/paymentus", "synthetic-sneat"),
                             ("sneat-co/sneat-go-host", "synthetic-sneat"),
                             ("sneat-co/contactus", "synthetic-sneat"),
-                            ("datatug/datatug-core", "synthetic-datatug")]:
+                            ("datatug/datatug-core", "synthetic-datatug"), ("datatug/datatug-cli", "synthetic-datatug")]:
             for suffix in ("", ".git"):
                 with self.subTest(path=path + suffix):
                     result = self.invoke(path + suffix, workflow_path=SECURITY_WORKFLOW)
