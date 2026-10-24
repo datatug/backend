@@ -24,17 +24,13 @@ go test -tags integration -race ./api4datatug \
   > "$DATATUG_WATCH_NATIVE_OUTPUT/test.log" 2>&1 || test_exit=$?
 cat "$DATATUG_WATCH_NATIVE_OUTPUT/test.log"
 if [[ "$test_exit" != 0 ]]; then exit "$test_exit"; fi
-if grep -Eq 'WATCH_NATIVE_TRANSACTION_ERROR[[:space:]]+grpc=DeadlineExceeded([[:space:]]|$)' "$DATATUG_WATCH_NATIVE_OUTPUT/test.log"; then
-  echo 'native Watch integration logged an unforced transaction deadline' >&2
-  exit 1
-fi
 if grep -q -- '--- SKIP' "$DATATUG_WATCH_NATIVE_OUTPUT/test.log"; then
   echo 'native Watch integration was skipped' >&2
   exit 1
 fi
 grep -q -- '--- PASS: TestWatchCloudNativeJourney ' "$DATATUG_WATCH_NATIVE_OUTPUT/test.log"
 python3 - "$DATATUG_WATCH_NATIVE_OUTPUT/receipt.json" <<'PY'
-import json, sys
+import collections, json, pathlib, re, sys
 with open(sys.argv[1], encoding='utf8') as f:
     r = json.load(f)
 assert r['runnerCount'] == 3 and r['owners'] == ['alice', 'bob', 'carol']
@@ -43,6 +39,32 @@ for field in ('personalRunnerOwnership', 'privateInboxReadState',
               'continuousFailureRecovery', 'crashedRunnerLeaseReclaim', 'coordinatorRecreated'):
     assert r[field] is True, field
 assert len(r['sourceGitSHA']) == 40 and len(r['binarySHA256']) == 64
+proofs = r['completionRecoveries']
+assert len({p['correlation'] for p in proofs}) == len(proofs), 'duplicate recovery correlation'
+by_correlation = {p['correlation']: p for p in proofs}
+faults = {p.get('fault'): p for p in proofs if p.get('fault')}
+assert set(faults) == {'abort_before_commit', 'commit_ack_lost'}, 'missing controlled completion fault'
+for p in proofs:
+    for field in ('correlation', 'requestHash', 'completionHash'):
+        assert re.fullmatch('[0-9a-f]{64}', p[field]), field
+    assert p['verified'] and p['exactReplay'] and p['observationMatches'], 'unverified completion recovery'
+    assert 2 <= p['attempts'] <= 3 and 0 <= p['recoveryMS'] <= 51000, 'recovery exceeded existing client budget'
+    assert p['auditCount'] == 1 and p['eventCount'] in (0, 1), 'duplicate durable completion effect'
+    assert p['outboxCount'] == p['inboxCount'] * 2 and p['smtpCount'] == p['inboxCount'], 'delivery identity mismatch'
+    if p.get('fault'):
+        assert p['eventCount'] == p['inboxCount'] == p['smtpCount'] == 1, 'controlled fault lacked per-run event/delivery proof'
+assert faults['abort_before_commit']['rollbackBeforeCommit'], 'before-commit abort had durable effects'
+assert faults['commit_ack_lost']['commitBeforeAckLoss'], 'ack loss did not follow actual commit'
+deadlines = collections.Counter()
+for line in pathlib.Path(sys.argv[1]).with_name('test.log').read_text().splitlines():
+    if 'WATCH_NATIVE_TRANSACTION_ERROR ' not in line or not ('grpc=DeadlineExceeded' in line or 'class=deadline' in line):
+        continue
+    match = re.search(r'completion=([0-9a-f]{64})\b', line)
+    assert match and 'finishRun=true' in line and '(*Store).FinishRun' in line, 'unclassified or non-completion deadline'
+    correlation = match.group(1)
+    assert correlation in by_correlation, 'deadline lacks exact causal recovery proof'
+    deadlines[correlation] += 1
+assert all(p['deadlines'] == deadlines[p['correlation']] for p in proofs), 'deadline/proof correlation mismatch'
 with open(sys.argv[1].replace('receipt.json', 'smtp-accepted.json'), encoding='utf8') as f:
     sink = json.load(f)
 assert sink['acceptedTransactions'] == len(sink['messages']) == 6
