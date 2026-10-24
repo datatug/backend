@@ -280,6 +280,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		} else if err := tx.Insert(txCtx, queryRecord); err != nil {
 			return err
 		}
+		if err := writeWatchChange(txCtx, tx, WatchCloudScope{SpaceID: spaceID, ProjectID: request.ProjectID}, "query", request.Query.FolderPath+"/"+request.Query.ID, revision, acceptedAt); err != nil {
+			return err
+		}
 		return tx.Insert(txCtx, receiptRecord)
 	})
 	if err != nil {
