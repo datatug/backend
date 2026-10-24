@@ -77,6 +77,7 @@ type watchNativeFixture struct {
 	tasks         chan string
 	processes     []*exec.Cmd
 	logs          []*os.File
+	exits         map[string]int
 	users         []string
 	mu            sync.Mutex
 	gate          *watchNativeBundleGate
@@ -422,6 +423,9 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 		mux.ServeHTTP(w, r)
 	}))
 	t.Cleanup(f.server.Close)
+	// Runs after the journey's deferred stopRunners and after t.Fatal, so the
+	// sanitized process trail is retained even when the scenario fails.
+	t.Cleanup(f.writeProcessEvents)
 	t.Logf("WATCH_NATIVE_HOST_READY endpoint=%s project=%s database=%s", f.server.URL, projectID, databaseID)
 	return f
 }
@@ -716,6 +720,7 @@ func (f *watchNativeFixture) stopRunners() {
 		if command != nil && command.Process != nil {
 			_ = command.Wait()
 		}
+		f.recordExit(command, f.logs[i])
 		_ = f.logs[i].Close()
 	}
 	f.processes = nil
@@ -738,6 +743,7 @@ func (f *watchNativeFixture) stopRunner(user string, crash bool) {
 		if crash && err == nil {
 			f.t.Fatal("crashed runner unexpectedly exited successfully")
 		}
+		f.recordExit(command, f.logs[i])
 		_ = f.logs[i].Close()
 		f.processes[i] = nil
 	}
@@ -1085,23 +1091,10 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	for _, user := range []string{"alice", "bob", "carol"} {
 		f.startRunner(binary, user, grants[user], sourceID)
 	}
-	f.wait("three independent real Check baselines", func() bool {
-		for _, item := range []struct{ user, id string }{{"alice", alice.ID}, {"bob", bob.ID}, {"carol", carol.ID}} {
-			runs := f.runs(item.user, item.id)
-			if len(runs) == 0 {
-				return false
-			}
-			known := false
-			for _, run := range runs {
-				if run.ExecutionStatus == "completed" && run.Outcome == "fail" {
-					known = true
-				}
-			}
-			if !known {
-				return false
-			}
-		}
-		return true
+	f.waitForBaselines([]watchNativeBaselineItem{
+		{"alice", alice.ID},
+		{"bob", bob.ID},
+		{"carol", carol.ID},
 	})
 	if backlog.ID != "" {
 		f.wait("initial healthy actionable backlog", func() bool { return f.completedAfter("bob", backlog.ID, time.Time{}, "pass") })
