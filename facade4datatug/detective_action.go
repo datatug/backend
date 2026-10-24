@@ -78,6 +78,9 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, audit); err != nil {
 			return err
 		}
+		if err := recordWatchCatalogChange(txCtx, tx, request, result, at); err != nil {
+			return err
+		}
 		result.Receipt = request.OperationID
 		encoded, _ := detectiveJSON(result)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}

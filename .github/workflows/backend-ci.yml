@@ -11,6 +11,7 @@ on:
       - '**/*.go'
       - go.mod
       - go.sum
+      - scripts/check-watch-cloud-native.sh
       - testdata/contract/**
       - spec/features/plans-and-ai-metering/**
       - .github/workflows/backend-ci.yml
@@ -22,6 +23,7 @@ on:
       - '**/*.go'
       - go.mod
       - go.sum
+      - scripts/check-watch-cloud-native.sh
       - testdata/contract/**
       - spec/features/plans-and-ai-metering/**
       - .github/workflows/backend-ci.yml
@@ -50,12 +52,12 @@ jobs:
       go_version: '1.27.3'
       # Existing Sneat Releaser App; private-module tokens request read-only
       # access to these exact repositories. Checkout/release still use GITHUB_TOKEN.
-      GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
+      GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
       goprivate_github_app_client_id: Iv23li26w131Kv6u3IdM
       goprivate_github_app_owner: sneat-co
       goprivate_github_app_repositories: sneat-core-modules,paymentus,sneat-go-host,contactus
       goprivate_github_app_secondary_owner: datatug
-      goprivate_github_app_secondary_repositories: datatug-core
+      goprivate_github_app_secondary_repositories: datatug-core,datatug-cli
 
   quicksearch_typesense_golden:
     name: Quick Search golden matching (real Typesense 30.2)
@@ -149,10 +151,10 @@ jobs:
           client-id: Iv23li26w131Kv6u3IdM
           private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
           owner: datatug
-          repositories: datatug-core
+          repositories: datatug-core,datatug-cli
           permission-contents: read
           skip-token-revoke: false
-      - name: Prove Core installation and authenticated Git access
+      - name: Prove Core and CLI installation and authenticated Git access
         shell: bash
         env:
           GH_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
@@ -160,16 +162,18 @@ jobs:
           set -euo pipefail
           test -n "${GH_TOKEN:?missing DataTug installation token}"
           gh api --paginate /installation/repositories --jq '.repositories[].full_name' | \
-            awk '{ count++; if ($0 != "datatug/datatug-core") invalid = 1 } END { exit (invalid || count != 1) }'
+            awk '{ count++; if (($0 != "datatug/datatug-core" && $0 != "datatug/datatug-cli") || seen[$0]++) invalid = 1 } END { exit (invalid || count != 2) }'
           # An explicit auth header makes an invalid token fail even while Core
           # is public. Run outside checkout to exclude local checkout headers.
           authorization="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
           printf '::add-mask::%s\n' "$authorization"
-          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-            GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
-            GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='' \
-            git -C "$RUNNER_TEMP" ls-remote --exit-code https://github.com/datatug/datatug-core.git HEAD >/dev/null
+          for repository in datatug-core datatug-cli; do
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+              GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
+              GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='' \
+              git -C "$RUNNER_TEMP" ls-remote --exit-code "https://github.com/datatug/${repository}.git" HEAD >/dev/null
+          done
       - name: Configure ephemeral exact-repository credential helper
         shell: bash
         run: |
@@ -195,7 +199,7 @@ jobs:
             sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git|sneat-co/sneat-go-host|sneat-co/sneat-go-host.git|sneat-co/contactus|sneat-co/contactus.git)
               printf 'username=x-access-token\npassword=%s\n' "${PRIVATE_MODULE_READ_TOKEN:?missing private module token}"
               ;;
-            datatug/datatug-core|datatug/datatug-core.git)
+            datatug/datatug-core|datatug/datatug-core.git|datatug/datatug-cli|datatug/datatug-cli.git)
               printf 'username=x-access-token\npassword=%s\n' "${DATATUG_MODULE_READ_TOKEN:?missing DataTug module token}"
               ;;
           esac
@@ -207,7 +211,7 @@ jobs:
           echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
       - name: Download exact reviewed private module dependencies
         env:
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
           PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
           DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
@@ -215,7 +219,22 @@ jobs:
           go mod download github.com/sneat-co/paymentus/backend
           go mod download github.com/sneat-co/sneat-go-host
           go mod download github.com/sneat-co/contactus/backend
-          go mod download github.com/datatug/datatug-core
+          go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli
+      - name: Build the exact pinned CLI for the native Watch process journey
+        env:
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
+          PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
+          DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          version="$(go list -m -f '{{.Version}}' github.com/datatug/datatug-cli)"
+          export GOBIN="${RUNNER_TEMP}/watch-native-bin"
+          go install "github.com/datatug/datatug-cli@${version}"
+          info="$(go mod download -json github.com/datatug/datatug-cli | python3 -c 'import json,sys; print(json.load(sys.stdin)["Info"])')"
+          source_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["Origin"]["Hash"])' "$info")"
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "DATATUG_WATCH_NATIVE_BINARY=${GOBIN}/datatug-cli" >> "$GITHUB_ENV"
+          echo "DATATUG_WATCH_NATIVE_SOURCE_SHA=${source_sha}" >> "$GITHUB_ENV"
       - name: Remove module credentials before running repository tests
         shell: bash
         run: |
@@ -225,12 +244,32 @@ jobs:
         env:
           GOWORK: 'off'
           GCLOUD_PROJECT: demo-datatug-paid-create
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
         run: |
           firebase emulators:exec --only auth,firestore --project demo-datatug-paid-create \
             --config facade4datatug/testdata/firestore-emulator.json \
-            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingNativeContextHTTPFirestoreAuthoringAndCapture|TestShippingComponentFirestoreAtomicInstallAndCurrentAdmission|TestNativeSemanticFirestoreMappingAtomicReloadAndFreshOrder|TestWorkFirestore.*|TestWorkMigrationFirestoreHTTPResumeAndPersistence|TestWorkBrowserServicesActualShippingRoutes)$' ./facade4datatug ./api4datatug"
+            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingNativeContextHTTPFirestoreAuthoringAndCapture|TestShippingComponentFirestoreAtomicInstallAndCurrentAdmission|TestNativeSemanticFirestoreMappingAtomicReloadAndFreshOrder|TestWatch.*Firestore.*|TestWatchQueue.*|TestWorkFirestore.*|TestWorkMigrationFirestoreHTTPResumeAndPersistence|TestWorkBrowserServicesActualShippingRoutes)$' ./facade4datatug ./api4datatug"
 
+      - name: Require the real three-runner Watch HTTP and SMTP journey
+        env:
+          GOWORK: 'off'
+          GCLOUD_PROJECT: demo-datatug-watch-native-ci
+          DATATUG_WATCH_NATIVE_OUTPUT: ${{ runner.temp }}/watch-native-evidence
+          DATATUG_WATCH_NATIVE_BACKEND_SHA: ${{ github.sha }}
+        run: |
+          firebase emulators:exec --only auth,firestore --project demo-datatug-watch-native-ci \
+            --config facade4datatug/testdata/firestore-emulator.json \
+            "bash scripts/check-watch-cloud-native.sh"
+      - name: Retain sanitized native Watch acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: watch-native-acceptance-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/watch-native-evidence/receipt.json
+            ${{ runner.temp }}/watch-native-evidence/smtp-accepted.json
+          retention-days: 7
+          if-no-files-found: warn
       - name: Require zero uncovered statements in Google Cloud Logging storage adapters
         env:
           GOWORK: 'off'
@@ -281,10 +320,10 @@ jobs:
           client-id: Iv23li26w131Kv6u3IdM
           private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
           owner: datatug
-          repositories: datatug-core
+          repositories: datatug-core,datatug-cli
           permission-contents: read
           skip-token-revoke: false
-      - name: Prove Core installation and authenticated Git access
+      - name: Prove Core and CLI installation and authenticated Git access
         shell: bash
         env:
           GH_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
@@ -292,16 +331,18 @@ jobs:
           set -euo pipefail
           test -n "${GH_TOKEN:?missing DataTug installation token}"
           gh api --paginate /installation/repositories --jq '.repositories[].full_name' | \
-            awk '{ count++; if ($0 != "datatug/datatug-core") invalid = 1 } END { exit (invalid || count != 1) }'
+            awk '{ count++; if (($0 != "datatug/datatug-core" && $0 != "datatug/datatug-cli") || seen[$0]++) invalid = 1 } END { exit (invalid || count != 2) }'
           # An explicit auth header makes an invalid token fail even while Core
           # is public. Run outside checkout to exclude local checkout headers.
           authorization="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
           printf '::add-mask::%s\n' "$authorization"
-          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-            GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
-            GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='' \
-            git -C "$RUNNER_TEMP" ls-remote --exit-code https://github.com/datatug/datatug-core.git HEAD >/dev/null
+          for repository in datatug-core datatug-cli; do
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+              GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
+              GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='' \
+              git -C "$RUNNER_TEMP" ls-remote --exit-code "https://github.com/datatug/${repository}.git" HEAD >/dev/null
+          done
       - name: Configure ephemeral exact-repository credential helper
         shell: bash
         run: |
@@ -327,7 +368,7 @@ jobs:
             sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git|sneat-co/sneat-go-host|sneat-co/sneat-go-host.git|sneat-co/contactus|sneat-co/contactus.git)
               printf 'username=x-access-token\npassword=%s\n' "${PRIVATE_MODULE_READ_TOKEN:?missing private module token}"
               ;;
-            datatug/datatug-core|datatug/datatug-core.git)
+            datatug/datatug-core|datatug/datatug-core.git|datatug/datatug-cli|datatug/datatug-cli.git)
               printf 'username=x-access-token\npassword=%s\n' "${DATATUG_MODULE_READ_TOKEN:?missing DataTug module token}"
               ;;
           esac
@@ -339,7 +380,7 @@ jobs:
           echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
       - name: Download exact reviewed private module dependencies
         env:
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
           PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
           DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
@@ -347,7 +388,7 @@ jobs:
           go mod download github.com/sneat-co/paymentus/backend
           go mod download github.com/sneat-co/sneat-go-host
           go mod download github.com/sneat-co/contactus/backend
-          go mod download github.com/datatug/datatug-core
+          go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli
       - name: Remove module credentials before running repository tests
         shell: bash
         run: |
