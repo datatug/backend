@@ -26,6 +26,7 @@ var ErrWorkNotFound = errors.New("work item unavailable")
 // WorkEnvironmentCatalog returns admitted source scopes, not source credentials.
 type WorkEnvironmentCatalog func(context.Context, string, string, string) ([]m.WorkEnvironment, error)
 type WorkService struct {
+	watch        *workWatchBridge
 	project      *SharedProjectService
 	mounted      sessioncontext.MountedDatabase
 	environments WorkEnvironmentCatalog
@@ -311,6 +312,10 @@ func (s *WorkService) Get(ctx context.Context, actor, space, project, id string)
 			return e
 		}
 		out.RelatedItems, e = workRelatedItems(ctx, tx, space, project, id, out.Links)
+		if e != nil {
+			return e
+		}
+		out.WatchEvidence, e = readWorkWatchEvidence(ctx, tx, space, project, id)
 		if len(out.Activity) > 100 {
 			out.Activity = out.Activity[len(out.Activity)-100:]
 			out.HasEarlierActivity = true
@@ -353,6 +358,8 @@ func (u *workUnit) put(ctx context.Context, collection, id string, version int64
 		if v.State == "proposed" {
 			d.WorkSubjects = []string{v.SourceID, v.TargetID}
 		}
+	case m.WorkWatchEvidence:
+		d.WorkSubjects = []string{v.ItemID}
 	}
 	u.writes = append(u.writes, workWrite{r})
 	return nil

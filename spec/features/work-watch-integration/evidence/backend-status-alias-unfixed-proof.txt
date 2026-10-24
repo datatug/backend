@@ -1,0 +1,9 @@
+wb run: admitted (queue empty)
+--- FAIL: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority (0.05s)
+    --- FAIL: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/case-status-alias (0.05s)
+        shipping_work_admission_edges_test.go:118: case-status-alias published rejected evidence: {Comparison:<nil> SourcePin:0x9b3fbb7c000 AttachedIncidentRef:firestore-22047177749a3a34/WI-d32b90b28763956334a27b6fa2a87fc7 AppliedManifestRef:applied-12fadaebe4778851dc76b205a4dff6a6baaafe8106b3b100e7deb84a8e5ada90 Result:{RowEvidence:0x9b3fc465790 Recordset:{Columns:[{Name:row_key Type:string} {Name:n Type:integer} {Name:source_generation Type:string} {Name:evidence_ref Type:string}] Rows:[[{Type:string Str:request-11045 Num:0 Bool:false} {Type:integer Str:11045 Num:0 Bool:false} {Type:string Str:g-6431ee2ebebe503da4b7dc30fc77d3d9 Num:0 Bool:false} {Type:null Str: Num:0 Bool:false}]]} Limitations:[] BindingsApplied:[] Provenance:{Source:datatug-shipping:///g-6431ee2ebebe503da4b7dc30fc77d3d9/1?sha256=335384133bfb950686c3fb9b7c2cdb7cd61967c7621e835bbc13a9e9b76e48b5 Collection: QueryID:shipping/receipt Mode:live SnapshotID: ObservedAt:2026-10-21T12:00:00Z ExecutionProfile:opaque-privileged} Truncated:false Execution:0x9b3fc3f8ba0} QueryRevision:q1-0312f90f62a09ec9cf04fdd940f9b77fd686748cf01e02a967d7e9dd27074e02 ResultFingerprint:a48afe81d89b29fdc0cc46e93cad4f560d63767488e4070d0c554b6f4ca4e43c Receipt:independent-canonical-run} <nil>
+FAIL
+FAIL	github.com/datatug/backend/facade4datatug	0.072s
+FAIL
+wb run: done in 14s (exit 1)
+error: go exited with status 1

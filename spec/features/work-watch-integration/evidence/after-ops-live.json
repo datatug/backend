@@ -1,0 +1,223 @@
+{
+  "format": "datatug-work-watch-live-evidence/v1",
+  "capturedAt": "2026-10-24T09:42:38.842646+00:00",
+  "registeredRunners": [
+    {
+      "id": "runner1",
+      "environment": "uat",
+      "lastSeen": "2026-10-24T09:42:38.458440405Z"
+    },
+    {
+      "id": "runner3",
+      "environment": "uat",
+      "lastSeen": "2026-10-24T09:42:38.394189797Z"
+    },
+    {
+      "id": "runner2",
+      "environment": "uat",
+      "lastSeen": "2026-10-24T09:42:38.373250046Z"
+    }
+  ],
+  "watches": [
+    {
+      "id": "order-11045-shared",
+      "lifecycle": "enabled",
+      "version": 2,
+      "mode": "continuous",
+      "events": [
+        {
+          "id": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "kind": "recovery",
+          "runId": "48e808952705cba19764f8d746048d05b13ab3918a9efcac5f7922f7a421ba8c",
+          "outcome": "pass",
+          "occurredAt": "2026-10-24T09:11:56.271257987Z",
+          "checkId": "shipping-carrier-assignment",
+          "checkRunRef": "run-485548c1a80973e21326703ea3de804b"
+        },
+        {
+          "id": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "kind": "trigger",
+          "runId": "b8f5ce2acdae4eb45c0dbf84ee418aaa638e2c17d88d5d1c22e44931e963fbf9",
+          "outcome": "fail",
+          "occurredAt": "2026-10-24T09:09:15.633672396Z",
+          "checkId": "shipping-carrier-assignment",
+          "checkRunRef": "run-0b801d97ccdd3140284efea81b56f22f"
+        }
+      ],
+      "runs": {
+        "returned": 200,
+        "uniqueIds": 200,
+        "completed": 200,
+        "runnerIds": [
+          "runner1",
+          "runner2",
+          "runner3"
+        ],
+        "outcomes": {
+          "pass": 184,
+          "fail": 16,
+          "unknown": 0
+        }
+      }
+    },
+    {
+      "id": "order-11045-one-shot",
+      "lifecycle": "completed",
+      "version": 2,
+      "mode": "one_shot",
+      "events": [
+        {
+          "id": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "kind": "recovery",
+          "runId": "e56101fd7de5f7018bd6f1eee0ae6f3b2a291037e84e0a2fb81923e5e460f4ed",
+          "outcome": "pass",
+          "occurredAt": "2026-10-24T09:11:56.274258396Z",
+          "checkId": "shipping-carrier-assignment",
+          "checkRunRef": "run-f57f577b9529dcc3856414ca0211db38"
+        }
+      ],
+      "runs": {
+        "returned": 17,
+        "uniqueIds": 17,
+        "completed": 17,
+        "runnerIds": [
+          "runner1",
+          "runner2",
+          "runner3"
+        ],
+        "outcomes": {
+          "pass": 1,
+          "fail": 16,
+          "unknown": 0
+        }
+      }
+    }
+  ],
+  "users": {
+    "alice": {
+      "visibleWatches": [
+        "order-11045-one-shot",
+        "order-11045-shared"
+      ],
+      "notifications": [
+        {
+          "id": "7342cc93d5bc5d934a553f27dea5814dc1d42655064f49333b0142fbb0093e64",
+          "eventId": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "watchId": "order-11045-one-shot",
+          "event": "change",
+          "readAt": "2026-10-24T09:35:13.693732542Z"
+        },
+        {
+          "id": "4e36e2fcef11e1995a3a8d4e38b3d821e4137785d02b04da794f0804d7b5cd56",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "watchId": "order-11045-shared",
+          "event": "recovery",
+          "readAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "id": "5be2a535cac28c65c92aa968d8469a96b05b9baf8b72fe53d840d1b35765cb36",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "watchId": "order-11045-shared",
+          "event": "failure",
+          "readAt": "0001-01-01T00:00:00Z"
+        }
+      ],
+      "sharedDeliveries": [
+        {
+          "id": "4c84d0c1f3dcf358e7b0cd684cbb3e38c2b08e588e33fcc9d49d8107bf3e0c13",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1,
+          "failureCode": null
+        },
+        {
+          "id": "4e36e2fcef11e1995a3a8d4e38b3d821e4137785d02b04da794f0804d7b5cd56",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0,
+          "failureCode": null
+        },
+        {
+          "id": "3b31afc3d548b1ad2f2bcad1f1eaa55216b1fe702444bc369db91fb1e7439107",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1,
+          "failureCode": null
+        },
+        {
+          "id": "5be2a535cac28c65c92aa968d8469a96b05b9baf8b72fe53d840d1b35765cb36",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0,
+          "failureCode": null
+        }
+      ]
+    },
+    "bob": {
+      "visibleWatches": [
+        "order-11045-shared"
+      ],
+      "notifications": [
+        {
+          "id": "fba03d39892fd4fa4c0da892bf524b9f80103a541083d343d952d4f03d50fce2",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "watchId": "order-11045-shared",
+          "event": "recovery",
+          "readAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "id": "1b6394e4a759ea60643f8fa9b3be2bf9bead9da27bce8c08ae665096942c2b10",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "watchId": "order-11045-shared",
+          "event": "failure",
+          "readAt": "0001-01-01T00:00:00Z"
+        }
+      ],
+      "sharedDeliveries": [
+        {
+          "id": "c5ab84420a6a11bbba8125c8e5892777be0412596d71e8477e8ee2608b301d6c",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1,
+          "failureCode": null
+        },
+        {
+          "id": "fba03d39892fd4fa4c0da892bf524b9f80103a541083d343d952d4f03d50fce2",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0,
+          "failureCode": null
+        },
+        {
+          "id": "98cb05f76ca73b503ca563266e05325d2f00636b4ac153b0cb7cc10ee05030e0",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1,
+          "failureCode": null
+        },
+        {
+          "id": "1b6394e4a759ea60643f8fa9b3be2bf9bead9da27bce8c08ae665096942c2b10",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0,
+          "failureCode": null
+        }
+      ]
+    }
+  },
+  "acceptedSource": {
+    "generation": "g-c4cd26920354406d875e4e859e1b851b",
+    "revision": 3,
+    "sha256": "cb5417ef0d9a2d192e84c8295d025315c999c368bbe53e73d195d4be46be316e"
+  },
+  "sourceBytesMatchReceipt": true,
+  "emailSinkFileCount": 5
+}
