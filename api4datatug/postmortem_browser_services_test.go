@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	firebase "firebase.google.com/go/v4"
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/dalgo2firestore"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -47,8 +48,24 @@ func registerPostmortemBrowserServices(t *testing.T, f *workFirestoreFixture, mu
 		mux.HandleFunc(method+" "+strings.Join(segments, "/"), h)
 	}, CloudWatchRouteOptions{Service: cloudWatch})
 	service := &facade4datatug.PostmortemService{Work: f.service, Email: mailbox, PublicBaseURL: "https://datatug.app", Promote: facade4datatug.NewNativePostmortemPromoter(detectiveService, cloudWatch)}
+	// A separate clock exercises expiry without mutating shared clock state.
+	// Admission setup preserves existing records, including revoked access.
+	futureWork, err := facade4datatug.NewWorkService(workAdmissionService(t, dalgo2firestore.NewDatabase("(default)", f.client), f.now.Add(8*24*time.Hour)), f.mounted, func(_ context.Context, _, space, project string) ([]m.WorkEnvironment, error) {
+		if space != "space" || project != "project" {
+			return nil, facade4datatug.ErrSharedProjectUnauthorized
+		}
+		return f.environments, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	futureShared := postmortemHandler(PostmortemRouteOptions{Service: &facade4datatug.PostmortemService{Work: futureWork}}, "shared")
 	registerPostmortemRoutes(func(method, path string, h http.HandlerFunc) {
 		mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
+			if method == http.MethodGet && path == "/v0/datatug/postmortems/shared" && r.Header.Get("X-Postmortem-Test-Future-Clock") == "1" {
+				futureShared(w, r)
+				return
+			}
 			if r.Header.Get("X-Postmortem-Test-Email-Failure") == "1" {
 				r = r.WithContext(context.WithValue(r.Context(), postmortemBrowserEmailFailureKey{}, true))
 			}
