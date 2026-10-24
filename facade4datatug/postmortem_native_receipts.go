@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+// postmortemQueryRequestDigest is the digest seam used when validating a
+// replay receipt. It is a variable so the defensive marshal-failure path can be
+// exercised without a payload that the JSON decoder could never produce.
+var postmortemQueryRequestDigest = m.SharedProjectQueryRequestDigest
+
 type postmortemPromotionLookup interface {
 	Lookup(context.Context, string, m.WorkItem, m.PostmortemRecommendation, string) (m.WorkTarget, string, bool, error)
 }
@@ -41,7 +46,7 @@ func (p *NativePostmortemPromoter) Lookup(ctx context.Context, actor string, ite
 			}
 			q.CreatedAt = ""
 			request := dto.SaveQueryRequest{ProjectRef: dto.ProjectRef{StoreID: "firestore", ProjectID: item.ProjectID}, OperationID: operation, IfNoneMatch: true, Query: q}
-			digest, err := m.SharedProjectQueryRequestDigest(item.SpaceID, request)
+			digest, err := postmortemQueryRequestDigest(item.SpaceID, request)
 			if err != nil {
 				return err
 			}

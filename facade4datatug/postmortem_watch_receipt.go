@@ -9,10 +9,6 @@ import (
 	"strconv"
 )
 
-type postmortemWatchOperationReader interface {
-	ReadPutDefinitionOperationInTransaction(context.Context, dal.ReadTransaction, watch.Actor, watch.Definition, string, int64) (watch.Definition, bool, error)
-}
-
 func (p *NativePostmortemPromoter) lookupWatch(ctx context.Context, actor string, item m.WorkItem, proposal m.PostmortemRecommendation, operation string) (m.WorkTarget, string, bool, error) {
 	target := m.WorkTarget{Kind: "watch", StoreID: "firestore", ProjectID: item.ProjectID}
 	if p.Watch == nil {
@@ -42,16 +38,12 @@ func (p *NativePostmortemPromoter) lookupWatch(ctx context.Context, actor string
 		if err != nil {
 			return err
 		}
-		reader, ok := any(store).(postmortemWatchOperationReader)
-		if !ok {
-			return ErrDetectiveUnavailable
-		}
 		tier := "free"
 		if identity.Paid {
 			tier = "paid"
 		}
 		a := watch.Actor{ID: actor, Email: identity.Email, Phone: identity.Phone, AccountID: identity.AccountID, Tier: tier, Scope: scope.Scope(), SharedEditor: access.CanSave}
-		saved, exists, err := reader.ReadPutDefinitionOperationInTransaction(ctx, tx, a, definition, operation, 0)
+		saved, exists, err := store.ReadPutDefinitionOperationInTransaction(ctx, tx, a, definition, operation, 0)
 		if err != nil || !exists {
 			return err
 		}
