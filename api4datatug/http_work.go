@@ -9,6 +9,8 @@ import (
 
 	"github.com/datatug/backend/facade4datatug"
 	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-cli/pkg/watch"
+	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/extension"
@@ -83,6 +85,21 @@ func workHandler(service WorkRouteService, mode string) http.HandlerFunc {
 			case "item":
 				result, e = service.Get(ctx, actor, q.Get("spaceID"), q.Get("projectID"), q.Get("id"))
 			case "artifact-links":
+				if q.Get("kind") == "watch" {
+					watches, ok := service.(interface {
+						WatchArtifactLinks(context.Context, string, string, string, string, string) (m.WorkArtifactLinks, error)
+					})
+					if !ok {
+						e = facade4datatug.ErrDetectiveUnavailable
+					} else {
+						result, e = watches.WatchArtifactLinks(ctx, actor, q.Get("spaceID"), q.Get("projectID"), q.Get("environment"), q.Get("id"))
+					}
+					break
+				}
+				if q.Get("environment") != "" {
+					e = facade4datatug.ErrDetectiveInvalid
+					break
+				}
 				artifacts, ok := service.(interface {
 					ArtifactLinks(context.Context, string, string, string, string, string, string) (m.WorkArtifactLinks, error)
 				})
@@ -126,7 +143,7 @@ func workQuery(q url.Values, mode string) bool {
 			if mode == "items" {
 				return false
 			}
-		case "kind", "folder":
+		case "kind", "folder", "environment":
 			if mode != "artifact-links" {
 				return false
 			}
@@ -147,17 +164,19 @@ func workQuery(q url.Values, mode string) bool {
 func workError(w http.ResponseWriter, err error) {
 	status, code := http.StatusServiceUnavailable, "work_unavailable"
 	switch {
-	case errors.Is(err, m.ErrInvalidWork), errors.Is(err, facade4datatug.ErrDetectiveInvalid), errors.Is(err, sessioncontext.ErrInvalid):
+	case errors.Is(err, m.ErrInvalidWork), errors.Is(err, facade4datatug.ErrDetectiveInvalid), errors.Is(err, sessioncontext.ErrInvalid), errors.Is(err, watch.ErrInvalid), errors.Is(err, detective.ErrInvalid):
 		status, code = http.StatusBadRequest, "invalid_request"
+	case errors.Is(err, facade4datatug.ErrPostmortemUnconfirmed):
+		status, code = http.StatusConflict, "promotion_unconfirmed"
 	case errors.Is(err, facade4datatug.ErrWorkMigrationRequired):
 		status, code = http.StatusConflict, "work_migration_required"
-	case errors.Is(err, m.ErrWorkTransition), errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, sessioncontext.ErrConflict), errors.Is(err, sessioncontext.ErrReadOnly):
+	case errors.Is(err, m.ErrWorkTransition), errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, sessioncontext.ErrConflict), errors.Is(err, sessioncontext.ErrReadOnly), errors.Is(err, watch.ErrConflict), errors.Is(err, watch.ErrStaleLease), errors.Is(err, detective.ErrConflict):
 		status, code = http.StatusConflict, "work_conflict"
-	case errors.Is(err, facade4datatug.ErrBusinessServiceEnded), errors.Is(err, facade4datatug.ErrBusinessServiceUnproved), errors.Is(err, facade4datatug.ErrPlanEffectUnproved), errors.Is(err, facade4datatug.ErrDetectiveUnauthorized), errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized), errors.Is(err, sessioncontext.ErrForbidden):
+	case errors.Is(err, facade4datatug.ErrBusinessServiceEnded), errors.Is(err, facade4datatug.ErrBusinessServiceUnproved), errors.Is(err, facade4datatug.ErrPlanEffectUnproved), errors.Is(err, facade4datatug.ErrDetectiveUnauthorized), errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized), errors.Is(err, sessioncontext.ErrForbidden), errors.Is(err, watch.ErrForbidden):
 		status, code = http.StatusForbidden, "access_denied"
-	case errors.Is(err, facade4datatug.ErrWorkNotFound), errors.Is(err, sessioncontext.ErrNotFound):
+	case errors.Is(err, facade4datatug.ErrWorkNotFound), errors.Is(err, sessioncontext.ErrNotFound), errors.Is(err, watch.ErrNotFound), errors.Is(err, detective.ErrNotFound):
 		status, code = http.StatusNotFound, "work_not_found"
-	case errors.Is(err, facade4datatug.ErrDetectiveCapacity):
+	case errors.Is(err, facade4datatug.ErrDetectiveCapacity), errors.Is(err, watch.ErrCapacity), errors.Is(err, detective.ErrCapacity):
 		status, code = http.StatusRequestEntityTooLarge, "work_capacity"
 	}
 	sharedProjectError(w, status, code)

@@ -61,6 +61,11 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 			}
 			return nil
 		}
+		if request.Type == "save-check" {
+			if err := guardNativePostmortemWrite(txCtx, tx, actor, request.SpaceID, request.Project, "check", request.OperationID); err != nil {
+				return err
+			}
+		}
 		at := s.now().UTC()
 		if at.IsZero() {
 			return ErrDetectiveUnavailable

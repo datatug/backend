@@ -12,7 +12,9 @@ import (
 // An artifact's definition identity is independent of an execution environment.
 // Each returned edge retains its optional environment for the UI to label.
 func workArtifactSubject(target m.WorkTarget) string {
-	target.Environment = ""
+	if target.Kind != "watch" {
+		target.Environment = ""
+	}
 	return "artifact-" + workHash(target)
 }
 func (s *WorkService) ArtifactLinks(ctx context.Context, actor, space, project, kind, id, folder string) (m.WorkArtifactLinks, error) {

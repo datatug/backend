@@ -26,9 +26,10 @@ var ErrWorkNotFound = errors.New("work item unavailable")
 // WorkEnvironmentCatalog returns admitted source scopes, not source credentials.
 type WorkEnvironmentCatalog func(context.Context, string, string, string) ([]m.WorkEnvironment, error)
 type WorkService struct {
-	project      *SharedProjectService
-	mounted      sessioncontext.MountedDatabase
-	environments WorkEnvironmentCatalog
+	watchArtifact workWatchArtifactAdmission
+	project       *SharedProjectService
+	mounted       sessioncontext.MountedDatabase
+	environments  WorkEnvironmentCatalog
 }
 
 func NewWorkService(project *SharedProjectService, mounted sessioncontext.MountedDatabase, environments WorkEnvironmentCatalog) (*WorkService, error) {
@@ -52,6 +53,9 @@ func (s *WorkService) access(ctx context.Context, tx dal.ReadTransaction, actor,
 	}
 	a, err := s.project.readSharedProjectQueryAccess(ctx, tx, actor, space, project, false)
 	if err != nil {
+		if record.IsNotFound(err) {
+			return result, ErrDetectiveUnauthorized
+		}
 		return result, err
 	}
 	result.access = a
@@ -116,7 +120,7 @@ func (a workAccess) capabilities(actor string, item *m.WorkItem) m.WorkCapabilit
 	if item != nil {
 		c.CanEdit = a.access.CanSave && (a.access.CanManageAssignments || item.Participant(actor))
 		c.CanContext = c.CanEdit && item.Lifecycle != "archived"
-		if c.CanEdit && (item.Type != "incident" || item.OwnerID == actor || a.access.CanManageAssignments) {
+		if c.CanEdit && item.Type != "postmortem" && (item.Type != "incident" || item.OwnerID == actor || a.access.CanManageAssignments) {
 			c.Transitions = m.WorkTransitions(item.Type, item.Status)
 		}
 	}
@@ -143,12 +147,12 @@ func (s *WorkService) List(ctx context.Context, actor, space, project string, f 
 	if s == nil || detectiveScope(actor, space, project) != nil || len(f.Search) > 256 || f.Limit < 0 || f.Limit > 100 || f.Due != "" && f.Due != "overdue" && f.Due != "scheduled" && f.Due != "none" {
 		return out, ErrDetectiveInvalid
 	}
-	if f.Type != "" && !slices.Contains([]string{"incident", "case", "task"}, f.Type) || f.Priority != "" && !slices.Contains([]string{"low", "normal", "high", "urgent"}, f.Priority) {
+	if f.Type != "" && !slices.Contains([]string{"incident", "case", "task", "postmortem"}, f.Type) || f.Priority != "" && !slices.Contains([]string{"low", "normal", "high", "urgent"}, f.Priority) {
 		return out, ErrDetectiveInvalid
 	}
 	if f.Status != "" {
 		valid := false
-		for _, kind := range []string{"incident", "case", "task"} {
+		for _, kind := range []string{"incident", "case", "task", "postmortem"} {
 			if (f.Type == "" || f.Type == kind) && m.WorkLifecycle(kind, f.Status) != "" {
 				valid = true
 			}
@@ -373,6 +377,9 @@ type workReceipt struct {
 }
 
 func validateWorkAction(r m.WorkAction) error {
+	if r.EarlyDraft && (r.Action != "create" || r.Draft == nil || r.Draft.Type != "postmortem") {
+		return ErrDetectiveInvalid
+	}
 	if !detectiveID(r.OperationID) || r.ExpectedVersion < 0 {
 		return ErrDetectiveInvalid
 	}
@@ -471,6 +478,13 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 				return e
 			}
 			item.Status = "open"
+			if item.Type == "postmortem" {
+				item.Status = "draft"
+				item.Postmortem = &m.WorkPostmortem{}
+				if r.ParentID == "" {
+					return ErrDetectiveInvalid
+				}
+			}
 			if item.Type == "case" {
 				item.Status = "active"
 			}
@@ -482,6 +496,9 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 				}
 				if parent.Version != r.ParentVersion {
 					return ErrDetectiveConflict
+				}
+				if item.Type == "postmortem" && (parent.Type != "incident" && parent.Type != "case" || parent.Lifecycle != "done" && !r.EarlyDraft) {
+					return ErrDetectiveInvalid
 				}
 				if parent.Lifecycle == "archived" {
 					return ErrDetectiveConflict
@@ -530,6 +547,9 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 			}
 			fields = []string{"title", "description", "ownerId", "assigneeIds", "primaryAssigneeId", "priority", "dueAt", "criteria"}
 		case "transition":
+			if item.Type == "postmortem" {
+				return ErrDetectiveInvalid
+			}
 			if item.Type == "incident" && item.OwnerID != actor && !a.access.CanManageAssignments {
 				return ErrDetectiveUnauthorized
 			}

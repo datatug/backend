@@ -26,30 +26,31 @@ var ErrWorkTransition = errors.New("invalid work transition")
 // WorkItem is the sole current authority for operational work metadata.
 // Source artefacts and immutable specialised evidence are referenced, not owned.
 type WorkItem struct {
-	ID                string        `json:"id"`
-	SpaceID           string        `json:"spaceID"`
-	ProjectID         string        `json:"projectID"`
-	Type              string        `json:"type"`
-	Title             string        `json:"title"`
-	Description       string        `json:"description,omitempty"`
-	OwnerID           string        `json:"ownerId"`
-	AssigneeIDs       []string      `json:"assigneeIds"`
-	PrimaryAssigneeID string        `json:"primaryAssigneeId,omitempty"`
-	Status            string        `json:"status"`
-	Lifecycle         string        `json:"lifecycle"`
-	Priority          string        `json:"priority"`
-	DueAt             *time.Time    `json:"dueAt,omitempty"`
-	Criteria          string        `json:"criteria,omitempty"`
-	Closure           *WorkClosure  `json:"closure,omitempty"`
-	ContextSessionID  string        `json:"contextSessionId"`
-	ParentID          string        `json:"parentId,omitempty"`
-	Inheritance       string        `json:"inheritance,omitempty"`
-	Version           int64         `json:"version"`
-	CreatedBy         string        `json:"createdBy"`
-	CreatedAt         time.Time     `json:"createdAt"`
-	UpdatedAt         time.Time     `json:"updatedAt"`
-	Incident          *WorkIncident `json:"incident,omitempty"`
-	Case              *WorkCase     `json:"case,omitempty"`
+	ID                string          `json:"id"`
+	SpaceID           string          `json:"spaceID"`
+	ProjectID         string          `json:"projectID"`
+	Type              string          `json:"type"`
+	Title             string          `json:"title"`
+	Description       string          `json:"description,omitempty"`
+	OwnerID           string          `json:"ownerId"`
+	AssigneeIDs       []string        `json:"assigneeIds"`
+	PrimaryAssigneeID string          `json:"primaryAssigneeId,omitempty"`
+	Status            string          `json:"status"`
+	Lifecycle         string          `json:"lifecycle"`
+	Priority          string          `json:"priority"`
+	DueAt             *time.Time      `json:"dueAt,omitempty"`
+	Criteria          string          `json:"criteria,omitempty"`
+	Closure           *WorkClosure    `json:"closure,omitempty"`
+	ContextSessionID  string          `json:"contextSessionId"`
+	ParentID          string          `json:"parentId,omitempty"`
+	Inheritance       string          `json:"inheritance,omitempty"`
+	Version           int64           `json:"version"`
+	CreatedBy         string          `json:"createdBy"`
+	CreatedAt         time.Time       `json:"createdAt"`
+	UpdatedAt         time.Time       `json:"updatedAt"`
+	Incident          *WorkIncident   `json:"incident,omitempty"`
+	Case              *WorkCase       `json:"case,omitempty"`
+	Postmortem        *WorkPostmortem `json:"postmortem,omitempty"`
 }
 
 type WorkClosure struct {
@@ -129,6 +130,7 @@ type WorkChange struct {
 // All commands are scoped and idempotent; the HTTP boundary rejects fields not
 // applicable to the chosen action. Principal identity is never a JSON field.
 type WorkAction struct {
+	EarlyDraft           bool                      `json:"earlyDraft,omitempty"`
 	SpaceID              string                    `json:"spaceID"`
 	ProjectID            string                    `json:"projectID"`
 	OperationID          string                    `json:"operationId"`
@@ -235,8 +237,9 @@ var workTransitions = map[string]map[string][]string{
 		"watching":      {"investigating", "closed"},
 		"closed":        {"investigating"},
 	},
-	"case": {"active": {"closed", "archived"}, "closed": {"active", "archived"}, "archived": {"active"}},
-	"task": {"open": {"in-progress", "cancelled"}, "in-progress": {"blocked", "done", "cancelled"}, "blocked": {"in-progress", "cancelled"}, "done": {"open"}, "cancelled": {"open"}},
+	"case":       {"active": {"closed", "archived"}, "closed": {"active", "archived"}, "archived": {"active"}},
+	"postmortem": {"draft": {"in-review"}, "in-review": {"draft", "approved"}, "approved": {"draft", "closed"}, "closed": {"draft"}},
+	"task":       {"open": {"in-progress", "cancelled"}, "in-progress": {"blocked", "done", "cancelled"}, "blocked": {"in-progress", "cancelled"}, "done": {"open"}, "cancelled": {"open"}},
 }
 
 func WorkTransitions(kind, status string) []string {
@@ -247,7 +250,7 @@ func WorkLifecycle(kind, status string) string {
 		return ""
 	}
 	switch status {
-	case "open":
+	case "open", "draft":
 		return "open"
 	case "closed", "resolved", "done", "cancelled":
 		return "done"

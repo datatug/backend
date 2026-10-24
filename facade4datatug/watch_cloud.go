@@ -119,6 +119,10 @@ func (s *CloudWatchService) currentUser(ctx context.Context, tx dal.ReadTransact
 	return authority, access, nil
 }
 func (s *CloudWatchService) store(scope WatchCloudScope, authorize func(context.Context, dal.ReadTransaction) error) (*watch.Store, error) {
+	return s.storeBeforeDefinition(scope, authorize, nil)
+}
+
+func (s *CloudWatchService) storeBeforeDefinition(scope WatchCloudScope, authorize func(context.Context, dal.ReadTransaction) error, beforeDefinition func(context.Context, dal.ReadTransaction) error) (*watch.Store, error) {
 	if s == nil || scope.Validate() != nil || authorize == nil {
 		return nil, watch.ErrInvalid
 	}
@@ -126,7 +130,16 @@ func (s *CloudWatchService) store(scope WatchCloudScope, authorize func(context.
 	return watch.NewFirestoreStore(s.db, watch.FirestoreOptions{ProjectKey: project.Key(), StorageRoot: watchStorageRoot(scope), AccountRoot: watchAccountRoot(scope.SpaceID), AccountNamespace: "datatug-cloud", ProjectID: scope.ProjectID,
 		Config: watch.Config{Namespace: scope.SpaceID, Now: s.now, HistoryLimit: 100, EmailDailyLimit: s.limits.EmailPerDay, EmailMinuteLimit: s.limits.EmailPerMinute, SMSDailyLimit: s.limits.SMSPerDay, SMSMinuteLimit: s.limits.SMSPerMinute, TelegramDailyLimit: s.limits.TelegramPerDay, TelegramMinuteLimit: s.limits.TelegramPerMinute, MaxWatchesPerUser: s.limits.WatchesPerUser, MinIntervalSeconds: s.limits.MinIntervalSeconds}, Authorize: authorize,
 		AdmitDefinition: func(ctx context.Context, tx dal.ReadTransaction, d watch.Definition, operation string) (string, error) {
-			return s.admitWatchDefinition(ctx, tx, scope, d, operation)
+			source, err := s.admitWatchDefinition(ctx, tx, scope, d, operation)
+			if err != nil {
+				return "", err
+			}
+			if beforeDefinition != nil {
+				if err = beforeDefinition(ctx, tx); err != nil {
+					return "", err
+				}
+			}
+			return source, nil
 		}, AdmitRunner: s.admittedRunner, DefinitionChanged: func(ctx context.Context, tx dal.ReadwriteTransaction, d watch.Definition) error {
 			return writeWatchChange(ctx, tx, WatchCloudScope{SpaceID: d.Namespace, ProjectID: d.Project, Environment: d.Environment}, "watch", d.ID, strconv.FormatInt(d.Version, 10), s.now().UTC())
 		}, WorkReady: func(ctx context.Context, tx dal.ReadwriteTransaction, event watch.WorkEvent) error {
