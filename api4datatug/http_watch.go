@@ -22,7 +22,7 @@ type CloudWatchRouteOptions struct {
 const cloudWatchPrefix = "/v0/datatug/watch/:spaceID/:project/:environment/v1/watch/"
 
 func registerCloudWatchRoutes(handle extension.HTTPHandleFunc, options CloudWatchRouteOptions) {
-	paths := []string{"identity", "definitions", "definition", "delete", "subscription", "lifecycle", "reset", "subscriptions", "runs", "status", "inbox", "read", "deliveries", "retry", "telegram/status", "telegram/connect", "telegram/disconnect", "enrollments", "enrollments/revoke", "enrollments/rotate", "sources", "runner/register", "runner/claim", "runner/heartbeat", "runner/complete", "runner/bundle", "runner/telegram/poll", "runner/telegram/renew", "runner/telegram/defer", "runner/telegram/advance", "runner/telegram/link", "runner/telegram/claim", "runner/telegram/complete"}
+	paths := []string{"identity", "definitions", "definition", "delete", "subscription", "lifecycle", "reset", "subscriptions", "runs", "event", "events", "status", "inbox", "read", "deliveries", "retry", "telegram/status", "telegram/connect", "telegram/disconnect", "enrollments", "enrollments/revoke", "enrollments/rotate", "sources", "runner/register", "runner/claim", "runner/heartbeat", "runner/complete", "runner/bundle", "runner/telegram/poll", "runner/telegram/renew", "runner/telegram/defer", "runner/telegram/advance", "runner/telegram/link", "runner/telegram/claim", "runner/telegram/complete"}
 	for _, path := range paths {
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodOptions} {
 			handle(method, cloudWatchPrefix+path, httpCloudWatch(options))

@@ -1161,6 +1161,26 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 		}
 	}
 
+	// The cloud facade exposes the same durable-event protocol as the daemon.
+	// All three actors have current project access: privacy is the Watch ACL,
+	// rather than a conveniently unauthorized outsider rejection.
+	var personalEvents, sharedEvents struct {
+		Events []watch.Event `json:"events"`
+	}
+	f.request("alice", "GET", "events?watchId="+alice.ID, nil, 200, &personalEvents)
+	if len(personalEvents.Events) == 0 {
+		t.Fatal("personal event history missing")
+	}
+	f.request("bob", "GET", "events?watchId="+alice.ID, nil, 404, nil)
+	f.request("bob", "GET", "event?id="+personalEvents.Events[0].ID, nil, 404, nil)
+	f.request("alice", "GET", "event?id="+personalEvents.Events[0].ID, nil, 200, nil)
+	f.request("carol", "GET", "events?watchId="+bob.ID, nil, 200, &sharedEvents)
+	if len(sharedEvents.Events) == 0 {
+		t.Fatal("shared event history missing")
+	}
+	f.request("carol", "GET", "event?id="+sharedEvents.Events[0].ID, nil, 200, nil)
+	f.tokenRequest(f.tokens["alice"], "wrong-environment", "GET", "event?id="+personalEvents.Events[0].ID, nil, 403, nil)
+
 	if backlog.ID != "" {
 		f.exerciseFailures(binary, sourceID, grants, backlog.ID, &stopWorker)
 		f.request("alice", "GET", "inbox", nil, 200, &readInbox)
@@ -1169,7 +1189,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 		}
 	}
 
-	receipt := map[string]any{"host": f.server.URL, "runnerCount": 3, "owners": []string{"alice", "bob", "carol"}, "sharedSubscribers": []string{"bob", "carol"}, "smtpLogicalMessages": messages, "smtpAcceptedTransactions": acceptedSMTP, "privateInboxReadState": true, "personalRunnerOwnership": true, "fixtureCheckCreated": true, "checkID": "shipping-carrier-assignment", "queryID": "shipping/assignment", "shippingFixtureCommit": m.ShippingFixtureCommit, "sourceBuiltBinary": binary, "sourceGitSHA": sourceSHA, "cliSourceGitSHA": sourceSHA, "backendSourceGitSHA": os.Getenv("DATATUG_WATCH_NATIVE_BACKEND_SHA"), "binarySHA256": hex.EncodeToString(binaryHash.Sum(nil)), "condition": "existing carrier assignment for 11045", "continuousFailureRecovery": backlog.ID != "", "crashedRunnerLeaseReclaim": backlog.ID != "", "coordinatorRecreated": backlog.ID != "", "identityBoundary": "actual Firebase token verifier and current native owner port; production host adapter separately tested", "at": time.Now().UTC()}
+	receipt := map[string]any{"host": f.server.URL, "runnerCount": 3, "owners": []string{"alice", "bob", "carol"}, "sharedSubscribers": []string{"bob", "carol"}, "smtpLogicalMessages": messages, "smtpAcceptedTransactions": acceptedSMTP, "privateInboxReadState": true, "personalSharedEventPrivacy": true, "personalRunnerOwnership": true, "fixtureCheckCreated": true, "checkID": "shipping-carrier-assignment", "queryID": "shipping/assignment", "shippingFixtureCommit": m.ShippingFixtureCommit, "sourceBuiltBinary": binary, "sourceGitSHA": sourceSHA, "cliSourceGitSHA": sourceSHA, "backendSourceGitSHA": os.Getenv("DATATUG_WATCH_NATIVE_BACKEND_SHA"), "binarySHA256": hex.EncodeToString(binaryHash.Sum(nil)), "condition": "existing carrier assignment for 11045", "continuousFailureRecovery": backlog.ID != "", "crashedRunnerLeaseReclaim": backlog.ID != "", "coordinatorRecreated": backlog.ID != "", "identityBoundary": "actual Firebase token verifier and current native owner port; production host adapter separately tested", "at": time.Now().UTC()}
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
 		t.Fatal(err)

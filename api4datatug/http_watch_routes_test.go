@@ -15,7 +15,7 @@ func TestCloudWatchRealHostRegistersCompleteDaemonContract(t *testing.T) {
 	// Every user and runner operation must reach the configured facade. A nil
 	// service is deliberately503;404 would hide a missing bridge registration.
 	matrix := map[string][]string{
-		"GET":  {"identity", "definitions", "definition", "subscriptions", "runs", "status", "inbox", "deliveries", "telegram/status", "sources", "enrollments"},
+		"GET":  {"identity", "definitions", "definition", "subscriptions", "runs", "event", "events", "status", "inbox", "deliveries", "telegram/status", "sources", "enrollments"},
 		"POST": {"definition", "delete", "lifecycle", "reset", "subscription", "retry", "read", "telegram/connect", "telegram/disconnect", "enrollments", "enrollments/revoke", "enrollments/rotate", "runner/register", "runner/claim", "runner/heartbeat", "runner/complete", "runner/bundle", "runner/telegram/poll", "runner/telegram/renew", "runner/telegram/defer", "runner/telegram/advance", "runner/telegram/link", "runner/telegram/claim", "runner/telegram/complete"},
 	}
 	for method, paths := range matrix {
