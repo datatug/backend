@@ -3,7 +3,6 @@ package facade4datatug
 import (
 	"context"
 	"errors"
-	"fmt"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	m "github.com/datatug/backend/models4datatug"
@@ -122,7 +121,7 @@ func TestWorkCommentRecoversEveryStorageInterruption(t *testing.T) {
 		}
 		result := f.action(request)
 		if result.Item.Version != 2 || len(result.Activity) != 2 || result.Activity[1].Comment != "Receipt-bound note" {
-			t.Fatal(fmt.Sprintf("boundary%d lost/duplicated audit", boundary))
+			t.Fatalf("boundary%d lost/duplicated audit", boundary)
 		}
 	}
 }

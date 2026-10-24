@@ -30,7 +30,7 @@ func (s *WorkService) workLink(ctx context.Context, u *workUnit, actor string, i
 		if !lr.Exists() || json.Unmarshal(ld.Payload, &link) != nil || link.Deleted {
 			return ErrWorkNotFound
 		}
-		if link.SourceID != item.ID && !(link.Target.Kind == "work" && link.Target.ID == item.ID) {
+		if link.SourceID != item.ID && (link.Target.Kind != "work" || link.Target.ID != item.ID) {
 			return ErrDetectiveUnauthorized
 		}
 		if link.Relation == "parent" {

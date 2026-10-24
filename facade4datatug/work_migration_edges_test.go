@@ -174,13 +174,15 @@ func TestWorkMigrationLegacyConversionBoundaries(t *testing.T) {
 }
 
 func TestWorkMigrationRejectsAmbiguousOrInvalidInventory(t *testing.T) {
-	for _, mode := range []string{"bad-case", "too-many-links", "ambiguous-incident", "mapping-conflict", "original-corrupt", "work-collision", "mapping-collision", "original-collision", "missing-env", "missing-event", "wrong-event"} {
+	for _, mode := range []string{"bad-case", "overflow-sequence", "too-many-links", "ambiguous-incident", "mapping-conflict", "original-corrupt", "work-collision", "mapping-collision", "original-collision", "missing-env", "missing-event", "wrong-event"} {
 		t.Run(mode, func(t *testing.T) {
 			f, plan := migrationEdgesFixture(t)
 			want := ErrDetectiveUnavailable
 			switch mode {
 			case "bad-case":
 				workBoundsPut(t, f, m.DetectiveCasesCollection, "case-one", detective.Case{ID: "other", Title: "bad", Version: 1, Status: "active"})
+			case "overflow-sequence":
+				workBoundsPut(t, f, m.DetectiveIncidentRecordsCollection, "INC-1", incidents.Incident{Ref: incidents.IncidentRef{StoreID: "retained", IncidentID: "INC-1"}, LastSeq: ^uint64(0), Status: incidents.StatusOpen})
 			case "too-many-links":
 				c := detective.Case{ID: "case-one", Title: "case", Version: 1, Status: "active", IncidentRefs: make([]string, 21)}
 				workBoundsPut(t, f, m.DetectiveCasesCollection, c.ID, c)

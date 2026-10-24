@@ -130,14 +130,15 @@ func TestWorkSpecializedTransitionRejectsMissingOrInvalidRetainedEvidence(t *tes
 		t.Run(mode, func(t *testing.T) {
 			f := newWorkTestFixture(t)
 			item := f.create("incident").Item
-			if mode == "missing-ref" {
+			switch mode {
+			case "missing-ref":
 				item.Incident.LegacyRef = nil
-			} else if mode == "missing-event" || mode == "invalid-event" {
+			case "missing-event", "invalid-event":
 				workBoundsPut(t, f, m.DetectiveIncidentRecordsCollection, item.Incident.LegacyRef.IncidentID, incidents.Incident{LastSeq: 2})
 				if mode == "invalid-event" {
 					workBoundsPut(t, f, m.DetectiveIncidentEventsCollection, hostedIncidentEventID(item.Incident.LegacyRef.IncidentID, 2), incidents.Event{ID: "invalid", Seq: 2})
 				}
-			} else {
+			default:
 				var raw any = map[string]any{"lastSeq": 0}
 				if mode == "bad-json" {
 					raw = []string{"wrong-shape"}

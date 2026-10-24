@@ -311,10 +311,11 @@ func (w *WorkItem) Transition(status, summary, outcome, actor string, criteriaAc
 		w.Closure = nil
 	}
 	if w.Incident != nil {
-		if status == "resolved" {
+		switch status {
+		case "resolved":
 			at := now.UTC()
 			w.Incident.ResolvedAt = &at
-		} else if status == "investigating" {
+		case "investigating":
 			w.Incident.ResolvedAt = nil
 		}
 	}

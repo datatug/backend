@@ -207,7 +207,9 @@ func (s *WorkService) transitionWorkIncident(ctx context.Context, u *workUnit, a
 	if e != nil {
 		return e
 	}
-	return u.putExtension(ctx, m.DetectiveIncidentRecordsCollection, ref.IncidentID, item.ID, int64(projection.LastSeq), projection)
+	// Fold verified the contiguous event sequence; its revision equals this
+	// bounded event count, avoiding an unchecked unsigned-to-signed conversion.
+	return u.putExtension(ctx, m.DetectiveIncidentRecordsCollection, ref.IncidentID, item.ID, int64(len(events)), projection)
 }
 
 // authorizeLegacyWorkMutation joins legacy admission to the canonical authority.

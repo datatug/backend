@@ -301,11 +301,12 @@ func TestWorkIndexReaderFailuresAndCorruptHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 				d := r.Data().(*m.DetectiveDocument)
-				if mode == "payload" {
+				switch mode {
+				case "payload":
 					d.Payload = json.RawMessage(`"invalid-event"`)
-				} else if mode == "foreign-item" {
+				case "foreign-item":
 					d.Payload = []byte(`{"itemId":"foreign"}`)
-				} else {
+				default:
 					d.ProjectID = "foreign"
 				}
 				if err := workBoundsSet(f, r); err != nil {

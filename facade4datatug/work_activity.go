@@ -46,7 +46,7 @@ func (s *WorkService) Activity(ctx context.Context, actor, space, project, id, c
 		if e != nil {
 			return e
 		}
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 		last := ""
 		for {
 			r, e := reader.Next()

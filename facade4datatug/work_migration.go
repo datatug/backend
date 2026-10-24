@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -135,7 +136,7 @@ func workMigrationInventory(ctx context.Context, tx dal.ReadTransaction, space, 
 				report.Cases++
 			} else {
 				var incident incidents.Incident
-				if json.Unmarshal(raw, &incident) != nil || incident.Ref.IncidentID != id || incident.Ref.Validate() != nil || int64(incident.LastSeq) != doc.Revision || m.WorkLifecycle("incident", string(incident.Status)) == "" {
+				if json.Unmarshal(raw, &incident) != nil || incident.Ref.IncidentID != id || incident.Ref.Validate() != nil || incident.LastSeq > math.MaxInt64 || int64(incident.LastSeq) != doc.Revision || m.WorkLifecycle("incident", string(incident.Status)) == "" {
 					return ErrDetectiveUnavailable
 				}
 				// Multi-project ownership must be resolved explicitly, never duplicated.
@@ -523,7 +524,8 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 func workItemFromLegacy(source workMigrationSource, actor, space, project string, at time.Time) (m.WorkItem, error) {
 	e := source.entry
 	item := m.WorkItem{ID: e.WorkID, SpaceID: space, ProjectID: project, Type: e.Kind, OwnerID: actor, AssigneeIDs: []string{}, Priority: "normal", ContextSessionID: "ws_" + workHash(e.WorkID), Version: 1, CreatedBy: actor, CreatedAt: source.updatedAt, UpdatedAt: source.updatedAt}
-	if e.Kind == "case" {
+	switch e.Kind {
+	case "case":
 		var c detective.Case
 		if json.Unmarshal(source.payload, &c) != nil {
 			return item, ErrDetectiveUnavailable
@@ -536,7 +538,7 @@ func workItemFromLegacy(source workMigrationSource, actor, space, project string
 		if c.Status == "closed" || c.Status == "archived" {
 			item.Closure = &m.WorkClosure{Summary: c.ClosureReason, ActorID: actor, At: c.UpdatedAt}
 		}
-	} else if e.Kind == "incident" {
+	case "incident":
 		var incident incidents.Incident
 		if json.Unmarshal(source.payload, &incident) != nil {
 			return item, ErrDetectiveUnavailable
@@ -553,7 +555,7 @@ func workItemFromLegacy(source workMigrationSource, actor, space, project string
 		if incident.Status == incidents.StatusResolved || incident.Status == incidents.StatusClosed || incident.Status == incidents.StatusWatching {
 			item.Closure = &m.WorkClosure{Summary: "Imported legacy lifecycle; original evidence retained", ActorID: actor, At: source.updatedAt, Outcome: string(incident.Outcome)}
 		}
-	} else {
+	default:
 		return item, ErrDetectiveInvalid
 	}
 	item.Lifecycle = m.WorkLifecycle(item.Type, item.Status)

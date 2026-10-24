@@ -59,7 +59,7 @@ func listWorkRelated(ctx context.Context, tx dal.ReadTransaction, space, project
 	if e != nil {
 		return e
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	for {
 		r, e := reader.Next()
 		if errors.Is(e, dal.ErrNoMoreRecords) || errors.Is(e, io.EOF) {

@@ -61,7 +61,7 @@ Versioned comments and append-only activity record server actor/time, action, ch
 
 Work associates native Session Context Bags; no parallel value schema/store. Existing private sessions remain private. A deliberately introduced Work-owned session policy must bind a session to exactly one WorkItem and require current project access on every read/write. Assignment is not this policy. The actual actor remains Principal.Actor for attribution; never impersonate the session creator to bypass `Service.session`. Native execution still checks environment/source permissions and existing immutable input pins.
 
-Native session sharing and lifecycle need a reviewed Core extension before Work can attach collaborative bags. Work-created sessions must not appear as the creator's private sessions or silently become accessible merely because the same project is selected. Personal session promotion into Work is explicit and checked; no bulk visibility expansion of old sessions.
+Native session sharing and lifecycle need a reviewed Core extension before Work can attach collaborative bags. Work-created sessions must not appear as the creator's private sessions or silently become accessible merely because the same project is selected. Existing personal sessions are not promoted into Work in this slice. Work-owned sessions are created through authorized Work commands; selected Work values can be copied explicitly into an actor-owned private execution session, where they remain unapplied until reviewed and applied. Old private sessions gain no visibility.
 
 ### REQ: inheritance-and-propagation
 
