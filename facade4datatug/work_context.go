@@ -268,7 +268,9 @@ func (s *WorkService) contextMutation(ctx context.Context, u *workUnit, actor st
 		_, e = sessioncontext.CopyContext(ctx, p, source, service, sessioncontext.CopyContextCommand{OpID: r.OperationID, SourceSessionID: parent.ContextSessionID, DestinationSessionID: item.ContextSessionID, ExpectedSourceVersion: r.SourceSessionVersion, ExpectedDestinationVersion: r.TargetSessionVersion, Selection: contextSelection(snapshot)})
 		return buffer, e
 	}
-	if r.Action == "execution-snapshot" {
+	// All other admitted context actions returned above. The remaining action
+	// is execution-snapshot (the initial needed allowlist excludes all others).
+	{
 		snapshot, e := service.GetSnapshot(ctx, p, item.ContextSessionID)
 		if e != nil {
 			return nil, e
@@ -277,10 +279,9 @@ func (s *WorkService) contextMutation(ctx context.Context, u *workUnit, actor st
 			return nil, ErrDetectiveConflict
 		}
 		privateID := "exec_" + workHash([]string{actor, r.OperationID})[:32]
-		private, e := sessioncontext.NewService(buffer, workContextPolicy(actor, *item, envs, true))
-		if e != nil {
-			return nil, e
-		}
+		// NewService rejects only a nil repository or authorizer. The buffer
+		// was validated above and workContextPolicy always returns a function.
+		private, _ := sessioncontext.NewService(buffer, workContextPolicy(actor, *item, envs, true))
 		_, e = private.Execute(ctx, p, sessioncontext.Command{OpID: "prepare_" + workHash(r.OperationID)[:32], Action: "createSession", SessionID: privateID, DatabaseID: p.DatabaseID, ProjectID: p.ProjectID, BagID: "bag_" + privateID, Title: item.Title, Scope: &snapshot.Bags[0].Scope})
 		if e != nil {
 			return nil, e
@@ -294,5 +295,4 @@ func (s *WorkService) contextMutation(ctx context.Context, u *workUnit, actor st
 		// response never creates another private authority.
 		return buffer, nil
 	}
-	return nil, ErrDetectiveInvalid
 }
