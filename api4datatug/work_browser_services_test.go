@@ -271,6 +271,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 			mux.HandleFunc(method+" "+strings.Join(segments, "/"), h)
 		}
 	}, fakeIDs{next: "unused"}, routeOptions)
+	registerPostmortemBrowserServices(t, f, mux, detective)
 	t.Logf("WORK_BROWSER_SOURCE_READY environment=%s identity=%s subject=%+v query=shipping/order-receipt", sourceScope.EnvironmentID, sourceScope.IdentityDomain, subject)
 }
 
