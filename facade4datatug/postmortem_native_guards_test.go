@@ -7,6 +7,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-cli/pkg/watch"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/incidents"
 )
@@ -191,5 +192,85 @@ func TestPostmortemNativeWatchSaveRechecksActorAndPinnedCheck(t *testing.T) {
 	proposal.DTO = raw
 	if _, _, err := native.Save(f.ctx, "actor", d.Work.Item, proposal, "missing-check-watch"); err == nil {
 		t.Fatal("Watch saved without current native Check")
+	}
+}
+
+func TestPostmortemReuseRequiresCurrentNativeVersionAndService(t *testing.T) {
+	f, s, d := nativePromotedPostmortem(t)
+	for i, p := range d.Report.Draft.Recommendations {
+		err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return s.reuseInTx(ctx, &workUnit{tx: tx}, d.Work.Item, "actor", m.PostmortemAction{ProposalID: p.ID, Target: p.Target, TargetVersion: "stale-version"}, &d.Report)
+		})
+		if err != ErrDetectiveConflict {
+			t.Fatalf("stale target%d: %v", i, err)
+		}
+	}
+	p := d.Report.Draft.Recommendations[0]
+	disconnected := *s
+	disconnected.Promote = nil
+	disconnected.Detective = nil
+	err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return disconnected.reuseInTx(ctx, &workUnit{tx: tx}, d.Work.Item, "actor", m.PostmortemAction{ProposalID: p.ID, Target: p.Target, TargetVersion: p.TargetVersion}, &d.Report)
+	})
+	if err != ErrDetectiveUnavailable {
+		t.Fatalf("native authority disconnected: %v", err)
+	}
+	d.Report.Draft.Recommendations = []m.PostmortemRecommendation{{ID: "unsupported", Kind: "unknown", State: "approved"}}
+	err = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return s.reuseInTx(ctx, &workUnit{tx: tx}, d.Work.Item, "actor", m.PostmortemAction{ProposalID: "unsupported", Target: &m.WorkTarget{Kind: "unknown", StoreID: "firestore", ProjectID: f.project, ID: "target"}, TargetVersion: "1"}, &d.Report)
+	})
+	if err != ErrDetectiveInvalid {
+		t.Fatalf("unsupported native target: %v", err)
+	}
+}
+
+func TestPostmortemOverlayEnforcesUniqueNativeIDsAndWatchGraphPins(t *testing.T) {
+	f, s, d, base := nativePostmortemFixture(t)
+	for i := range base {
+		base[i].Revision = 1
+		base[i].State = "proposed"
+	}
+	var definition watch.Definition
+	if err := json.Unmarshal(base[2].DTO, &definition); err != nil {
+		t.Fatal(err)
+	}
+	makeWatch := func(change func(*watch.Definition)) m.PostmortemRecommendation {
+		v := definition
+		change(&v)
+		p := base[2]
+		p.Dependencies = nil
+		p.DTO, _ = json.Marshal(v)
+		return p
+	}
+	cases := []struct {
+		name      string
+		proposals []m.PostmortemRecommendation
+	}{
+		{"duplicate-query", []m.PostmortemRecommendation{base[0], base[0]}},
+		{"duplicate-check", []m.PostmortemRecommendation{base[1], base[1]}},
+		{"foreign-watch-scope", []m.PostmortemRecommendation{makeWatch(func(v *watch.Definition) { v.Namespace = "foreign-space" })}},
+		{"missing-watch-check", []m.PostmortemRecommendation{makeWatch(func(v *watch.Definition) { v.CheckID = "missing-check" })}},
+		{"stale-watch-pin", []m.PostmortemRecommendation{makeWatch(func(v *watch.Definition) { v.CheckID = "watch-authority"; v.CheckVersion = "999" })}},
+		{"invalid-watch-inputs", []m.PostmortemRecommendation{makeWatch(func(v *watch.Definition) { v.CheckID = "watch-authority"; v.Inputs = nil })}},
+		{"invalid-native-query", []m.PostmortemRecommendation{{ID: "bad", Kind: "query", DTO: json.RawMessage(`{`), Revision: 1, State: "proposed"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+				return s.validateOverlay(ctx, tx, "actor", d.Work.Item, m.PostmortemDraft{Recommendations: tc.proposals})
+			})
+			if err == nil {
+				t.Fatal("invalid overlay admitted")
+			}
+		})
+	}
+	rejected := base[0]
+	rejected.State = "rejected"
+	rejected.DTO = json.RawMessage(`{`)
+	err := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return s.validateOverlay(ctx, tx, "actor", d.Work.Item, m.PostmortemDraft{Recommendations: []m.PostmortemRecommendation{rejected}})
+	})
+	if err != nil {
+		t.Fatalf("rejected proposal blocked unrelated graph: %v", err)
 	}
 }
