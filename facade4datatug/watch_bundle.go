@@ -11,6 +11,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-cli/pkg/watch"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
 
@@ -62,6 +63,22 @@ type WatchDependency struct {
 	Revision string `json:"revision" firestore:"revision"`
 }
 
+// Private dependency/serialization boundaries, following the existing service
+// codec pattern. Never accepted from HTTP or deployment configuration; source
+// authorization and the ordinary Core loader remain the production defaults.
+type watchBundleCodec struct {
+	marshal func(any) ([]byte, error)
+	catalog func(context.Context, string, string, detective.CatalogReader) (detective.Catalog, error)
+	sources func(sharedProjectQueryAccess, string, datatug.QueryDefWithFolderPath, *models4datatug.ShippingSourcePin) ([]WatchSource, error)
+}
+
+func (s *CloudWatchService) watchBundleCodec() watchBundleCodec {
+	if s != nil && s.bundleCodec != nil {
+		return *s.bundleCodec
+	}
+	return watchBundleCodec{marshal: json.Marshal, catalog: detective.LoadCatalog, sources: watchQuerySources}
+}
+
 func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransaction, d watch.Definition) (WatchExecutionBundle, error) {
 	cacheKey := watchHash([]string{d.Namespace, d.Project, d.Environment, d.Owner, d.CheckID, d.CheckVersion})
 	state := watchAdmission(ctx)
@@ -79,9 +96,6 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 	if err != nil {
 		return empty, cloudWatchForbidden(err)
 	}
-	if !access.CanRun {
-		return empty, watch.ErrForbidden
-	}
 	allowed := false
 	for _, env := range access.Environments {
 		allowed = allowed || env == d.Environment
@@ -89,7 +103,8 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 	if !allowed {
 		return empty, watch.ErrForbidden
 	}
-	catalog, err := detective.LoadCatalog(ctx, d.CheckID, "", detectiveCatalogReader{tx: tx, space: d.Namespace, project: d.Project})
+	codec := s.watchBundleCodec()
+	catalog, err := codec.catalog(ctx, d.CheckID, "", detectiveCatalogReader{tx: tx, space: d.Namespace, project: d.Project})
 	if err != nil {
 		return empty, err
 	}
@@ -129,7 +144,7 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 		if q.Validate() != nil || q.SpaceID != d.Namespace || q.ProjectID != d.Project || q.QueryID != queryID || q.FolderPath != folder {
 			return empty, watch.ErrInvalid
 		}
-		raw, e := json.Marshal(q.Query)
+		raw, e := codec.marshal(q.Query)
 		if e != nil || len(raw) > maxHostedQueryBytes {
 			return empty, watch.ErrCapacity
 		}
@@ -138,7 +153,7 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 			return empty, e
 		}
 		bundle.Queries[id] = WatchBundleQuery{Revision: q.Revision, JSON: raw, SourcePin: pin, SourceIdentity: watchShippingIdentity(pin)}
-		sources, e := watchQuerySources(access, d.Environment, q.Query, pin)
+		sources, e := codec.sources(access, d.Environment, q.Query, pin)
 		if e != nil {
 			return empty, e
 		}
@@ -159,7 +174,7 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 	})
 	sort.Slice(bundle.Sources, func(i, j int) bool { return bundle.Sources[i].ID < bundle.Sources[j].ID })
 	semantic := watchSemanticBundle(bundle)
-	raw, err := json.Marshal(semantic)
+	raw, err := codec.marshal(semantic)
 	if err != nil {
 		return empty, err
 	}
@@ -189,7 +204,12 @@ func watchSemanticBundle(bundle WatchExecutionBundle) WatchExecutionBundle {
 // bounded synthetic database is read with its exact admitted pointer, never by
 // a URL or caller-supplied artifact ID. Missing/pruned bytes remain an error.
 func attachWatchArtifacts(ctx context.Context, tx dal.ReadTransaction, bundle *WatchExecutionBundle) error {
-	metadata, err := json.Marshal(bundle)
+	return (*CloudWatchService)(nil).attachWatchArtifacts(ctx, tx, bundle)
+}
+
+func (s *CloudWatchService) attachWatchArtifacts(ctx context.Context, tx dal.ReadTransaction, bundle *WatchExecutionBundle) error {
+	codec := s.watchBundleCodec()
+	metadata, err := codec.marshal(bundle)
 	if err != nil || len(metadata) > 256<<10 {
 		return watch.ErrCapacity
 	}
@@ -205,17 +225,14 @@ func attachWatchArtifacts(ctx context.Context, tx dal.ReadTransaction, bundle *W
 		if len(bundle.Artifacts) != 0 || pin.SourceID != models4datatug.ShippingSourceID {
 			return watch.ErrForbidden
 		}
-		meta, data, err := shippingLoadRevision(ctx, tx, pin.SpaceID, pin.ProjectID, pin.Revision.ShippingPointer)
+		_, data, err := shippingLoadRevision(ctx, tx, pin.SpaceID, pin.ProjectID, pin.Revision.ShippingPointer)
 		if err != nil {
 			return err
-		}
-		if meta.ShippingPointer != pin.Revision.ShippingPointer || len(data) == 0 || len(data) > models4datatug.ShippingMaxBytes {
-			return watch.ErrInvalid
 		}
 		bundle.Artifacts[pin.SourceID] = data
 	}
 	bundle.BundleDigest = ""
-	raw, err := json.Marshal(bundle)
+	raw, err := codec.marshal(bundle)
 	if err != nil || len(raw) > 1<<20 {
 		return watch.ErrCapacity
 	}

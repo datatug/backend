@@ -333,7 +333,7 @@ func (s *CloudWatchService) watchBundleForClaim(ctx context.Context, tx dal.Read
 	if bundle.SourceRevision != claim.Definition.SourceRevision {
 		return WatchExecutionBundle{}, watch.ErrConflict
 	}
-	if err = attachWatchArtifacts(ctx, tx, &bundle); err != nil {
+	if err = s.attachWatchArtifacts(ctx, tx, &bundle); err != nil {
 		return WatchExecutionBundle{}, err
 	}
 	return bundle, nil

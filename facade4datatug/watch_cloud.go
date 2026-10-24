@@ -57,6 +57,7 @@ type CloudWatchService struct {
 	email         watchdaemon.EmailSender
 	sms           watchdaemon.SMSSender
 	enqueue       func(context.Context, string, time.Duration) error
+	bundleCodec   *watchBundleCodec
 }
 
 func NewCloudWatchService(o CloudWatchOptions) (*CloudWatchService, error) {

@@ -13,7 +13,7 @@ import (
 func TestWatchBundleBusinessReplayChangesArtifactWithoutChangingSemanticSource(t *testing.T) {
 	ctx := context.Background()
 	service, action, _ := shippingPublishedFixture(t)
-	query := shippingSQLDefinition("SELECT assignment_id AS n FROM assignments WHERE order_id=@order_id")
+	query := shippingSQLDefinition("SELECT a.assignment_id AS n FROM requests r JOIN attempts t ON t.request_id=r.request_id JOIN assignments a ON a.attempt_id=t.attempt_id WHERE r.order_id=@order_id")
 	shippingSaveTestQuery(t, service, action, query)
 	check := shippingSaveTestCheck(t, service, action, "watch-assignment", "shipping/receipt")
 	cloud := &CloudWatchService{detective: service}
