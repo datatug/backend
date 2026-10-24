@@ -1,0 +1,71 @@
+--- a/firebase/tests/firestore-rules.test.mjs
++++ b/firebase/tests/firestore-rules.test.mjs
+@@ -48,7 +48,7 @@
+ 
+ // Matches .firebaserc's default project and the --project passed by npm test.
+ // A `demo-` prefix keeps the emulator from ever contacting a real project.
+-const PROJECT_ID = 'demo-sneat-app';
++const PROJECT_ID = 'demo-datatug-work-rules';
+ 
+ // npm test reads this host/port from firebase-tests.json and exports
+ // FIRESTORE_EMULATOR_HOST, which the SDK picks up on its own. The explicit
+@@ -1598,3 +1598,37 @@
+ 		}
+ 	});
+ });
++
++// Task-specific audit: actual Work collections below the canonical server-only
++// roots. Even deliberately injected membership-shaped fields grant no access.
++describe('DataTug Work exact operational paths reject direct SDK access', () => {
++ const bob='bob-work', outsider='outside-work';
++ const project='P-work';
++ const namespace=createHash('sha256').update(JSON.stringify(['detective-project-scope/1','firestore',project,''])).digest('hex');
++ const sessionNamespace=createHash('sha256').update('firestore\0'+project).digest('hex');
++ const root=`spaces/WORK/ext/datatug/detectiveProjects/${namespace}`;
++ const sessionRoot=`spaces/WORK/ext/datatug/sessionProjects/${sessionNamespace}`;
++ const paths=[`${root}/workItems/work-1`, `${root}/workLegacyOriginals/original-1`, `${root}/workProposals/proposal-1`, `${root}/workLinks/link-1`, `${root}/workItems/work-1/workActivity/09223372036854775806`, `${sessionRoot}/sessionContextSessions/ws-work`, `${sessionRoot}/sessionContextBags/wb-work`, `${sessionRoot}/sessionContextEntryRevisions/revision-1`];
++ before(async()=>{
++  await testEnv.withSecurityRulesDisabled(async(ctx)=>{
++   const db=ctx.firestore();
++   await setDoc(doc(db,'spaces/WORK'),{userIDs:[bob,'lead-work']});
++   await setDoc(doc(db,`spaces/WORK/ext/datatug/projects/${project}`),{title:'Work project'});
++   for(const path of paths) await setDoc(doc(db,path),{userIDs:[bob,outsider],spaceIDs:['WORK'],payload:'private-context-value',owner:bob});
++  });
++ });
++ it('authenticated project member can still read ordinary project metadata',async()=>{
++  await assertSucceeds(getDoc(doc(as(bob),`spaces/WORK/ext/datatug/projects/${project}`)));
++ });
++ for(const actor of [bob,outsider]) it(`${actor}: Work/original/context present+missing reads, lists and all writes denied`,async()=>{
++  const db=as(actor);
++  for(const path of paths){
++   await assertFails(getDoc(doc(db,path)));
++   await assertFails(getDoc(doc(db,path+'-missing')));
++   await assertFails(getDocs(collection(db,path.slice(0,path.lastIndexOf('/')))));
++   await assertFails(setDoc(doc(db,path+'-new'),{owner:actor,userIDs:[actor]}));
++   await assertFails(updateDoc(doc(db,path),{payload:'changed'}));
++   await assertFails(deleteDoc(doc(db,path)));
++  }
++ });
++});
+--- a/firebase/run-firestore-rules-tests.mjs
++++ b/firebase/run-firestore-rules-tests.mjs
+@@ -24,7 +24,7 @@
+ 	? path.resolve(process.env.FIREBASE_EMULATORS_PATH)
+ 	: path.join(os.homedir(), '.cache', 'firebase', 'emulators');
+ const jarPath = path.join(cacheDir, `cloud-firestore-emulator-v${EMULATOR_VERSION}.jar`);
+-const projectId = 'demo-sneat-app';
++const projectId = 'demo-datatug-work-rules';
+ const testConfig = JSON.parse(await readFile(path.join(packageRoot, 'firebase-tests.json'), 'utf8'));
+ const firebaseConfig = JSON.parse(await readFile(path.join(packageRoot, 'firebase.json'), 'utf8'));
+ const emulatorHost = testConfig.emulators.firestore.host;
+--- a/firebase/firebase-tests.json
++++ b/firebase/firebase-tests.json
+@@ -6,7 +6,7 @@
+   "emulators": {
+     "firestore": {
+       "host": "127.0.0.1",
+-      "port": 8098
++      "port": 8198
+     },
+     "ui": {
+       "enabled": false
