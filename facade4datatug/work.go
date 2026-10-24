@@ -307,6 +307,10 @@ func (s *WorkService) Get(ctx context.Context, actor, space, project, id string)
 		s.applyWriteCapability(ctx, tx, &a)
 		out.Capabilities = a.capabilities(actor, &w)
 		out.Links, out.Activity, out.Proposals, e = workRelated(ctx, tx, space, project, id)
+		if e != nil {
+			return e
+		}
+		out.RelatedItems, e = workRelatedItems(ctx, tx, space, project, id, out.Links)
 		if len(out.Activity) > 100 {
 			out.Activity = out.Activity[len(out.Activity)-100:]
 			out.HasEarlierActivity = true

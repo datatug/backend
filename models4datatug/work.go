@@ -199,6 +199,7 @@ type WorkDetail struct {
 	HasEarlierActivity bool                     `json:"hasEarlierActivity,omitempty"`
 	Item               WorkItem                 `json:"item"`
 	Links              []WorkLink               `json:"links"`
+	RelatedItems       []WorkRelatedItem        `json:"relatedItems"`
 	Activity           []WorkActivity           `json:"activity"`
 	Members            []WorkMember             `json:"members"`
 	Capabilities       WorkCapabilities         `json:"capabilities"`
@@ -206,6 +207,14 @@ type WorkDetail struct {
 	Environments       []WorkEnvironment        `json:"environments"`
 	Proposals          []WorkProposal           `json:"proposals"`
 	ExecutionSessionID string                   `json:"executionSessionId,omitempty"`
+}
+
+// WorkRelatedItem is a read projection of current canonical metadata, never a
+// second persisted copy of a related item's title or lifecycle.
+type WorkRelatedItem struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Title string `json:"title"`
 }
 type WorkPage struct {
 	Items        []WorkItem        `json:"items"`
