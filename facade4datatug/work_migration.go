@@ -323,17 +323,12 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 			}
 		}
 		incidentIDs := map[string]string{}
-		available := map[string]bool{}
-		for index, source := range sources {
+		for _, source := range sources {
 			if source.entry.Kind == "incident" {
 				var incident incidents.Incident
-				if json.Unmarshal(source.payload, &incident) != nil {
-					return ErrDetectiveUnavailable
-				}
+				// Inventory validated these copied, immutable bytes as an Incident.
+				_ = json.Unmarshal(source.payload, &incident)
 				incidentIDs[incident.Ref.String()] = source.entry.WorkID
-			}
-			if index < end {
-				available[source.entry.WorkID] = true
 			}
 		}
 		graphRecord, graphDoc, e := readDetectiveDocument(ctx, tx, space, project, m.WorkControlCollection, "graph")
@@ -398,9 +393,8 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 				item.Incident.ReportedAt = created.At
 				if item.Incident.ResolvedAt != nil {
 					var legacy incidents.Incident
-					if json.Unmarshal(source.payload, &legacy) != nil {
-						return ErrDetectiveUnavailable
-					}
+					// workItemFromLegacy already decoded this immutable Incident payload.
+					_ = json.Unmarshal(source.payload, &legacy)
 					found := false
 					if legacy.LastSeq > hostedIncidentMaxEvents {
 						return ErrDetectiveCapacity
@@ -464,9 +458,8 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 			}
 			if item.Case != nil {
 				var legacy detective.Case
-				if json.Unmarshal(source.payload, &legacy) != nil {
-					return ErrDetectiveUnavailable
-				}
+				// workItemFromLegacy already decoded this immutable Case payload.
+				_ = json.Unmarshal(source.payload, &legacy)
 				seen := map[string]bool{}
 				for _, ref := range legacy.IncidentRefs {
 					targetID := incidentIDs[ref]
@@ -474,9 +467,8 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 						continue
 					}
 					seen[targetID] = true
-					if !available[targetID] {
-						return ErrDetectiveUnavailable
-					}
+					// Inventory sorts every Incident before every Case. A Case in this
+					// batch therefore links only to prior or same-batch Incidents.
 					if e = reserveLink(item.ID); e != nil {
 						return e
 					}

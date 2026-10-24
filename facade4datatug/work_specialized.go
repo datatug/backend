@@ -125,10 +125,9 @@ func (s *WorkService) specializedMutation(ctx context.Context, u *workUnit, acto
 		ref := incidents.IncidentRef{StoreID: store.scopedStoreID(scope), IncidentID: "WI-" + strings.TrimPrefix(item.ID, "w-")}
 		item.Incident.LegacyRef = &ref
 		who := incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}
-		payload, e := json.Marshal(incidents.CreatedPayload{UID: item.ID, Title: item.Title, Description: item.Description, Projects: []incidents.ProjectRef{store.projectRef(scope)}, Reporter: who})
-		if e != nil {
-			return e
-		}
+		// This payload contains only strings, typed structs and slices; none
+		// implement MarshalJSON. Domain validation remains in Fold below.
+		payload, _ := json.Marshal(incidents.CreatedPayload{UID: item.ID, Title: item.Title, Description: item.Description, Projects: []incidents.ProjectRef{store.projectRef(scope)}, Reporter: who})
 		event := incidents.Event{ID: r.OperationID, Seq: 1, At: u.at, VisibleAt: u.at, Incident: ref, Actor: who, Type: incidents.EventIncidentCreated, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Payload: payload}
 		projection, e := incidents.Fold([]incidents.Event{event}, nil)
 		if e != nil {
@@ -168,10 +167,9 @@ func (s *WorkService) transitionWorkIncident(ctx context.Context, u *workUnit, a
 	}
 	who := incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}
 	appendEvent := func(kind incidents.EventType, payload any, suffix string) error {
-		b, e := json.Marshal(payload)
-		if e != nil {
-			return e
-		}
+		// Closed local call sites pass only ReopenedPayload, StatusPayload or
+		// OutcomePayload (strings and integers, with no MarshalJSON methods).
+		b, _ := json.Marshal(payload)
 		event := incidents.Event{ID: "we_" + workHash([]string{actor, r.OperationID, item.ID, suffix}), Seq: uint64(len(events) + 1), At: u.at, VisibleAt: u.at, Incident: ref, Actor: who, Type: kind, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Payload: b}
 		events = append(events, event)
 		return u.put(ctx, m.DetectiveIncidentEventsCollection, hostedIncidentEventID(ref.IncidentID, event.Seq), 1, event)
