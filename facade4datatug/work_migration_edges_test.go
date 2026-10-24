@@ -234,6 +234,9 @@ func TestWorkMigrationRejectsAmbiguousOrInvalidInventory(t *testing.T) {
 
 func TestWorkMigrationPreservesCanonicalRecordsAndRejectsCorruptOriginals(t *testing.T) {
 	f, plan := migrationEdgesFixture(t)
+	if _, err := f.s.MigrateLegacy(f.ctx, "actor", f.space, f.project, plan.Digest); err != nil {
+		t.Fatal(err)
+	}
 	f.create("case")
 	f.create("incident")
 	current, err := f.s.PlanMigration(f.ctx, "actor", f.space, f.project)

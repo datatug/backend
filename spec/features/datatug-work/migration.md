@@ -33,7 +33,11 @@ Existing Case→Incident refs become deduplicated `related` links where both sou
 
 ## Recovery and deployment boundary
 
-All legacy mutation transactions must read the migration gate before deployment enables these endpoints. An unmarked project keeps existing legacy behavior before migration. While migration is in progress, legacy mutations return 409. After migration, unmarked legacy creation/mutation returns 409 and users create work through the canonical APIs. Specialized writes on marked records retain the native evidence version and canonical metadata authority.
+All legacy mutation transactions read the migration gate. Before the first canonical Work create, the same transaction checks this gate and inventories legacy Incident/Case records. If any legacy records need adoption, creation returns HTTP 409 with `work_migration_required`; an assignment manager must run the reviewed migration first. The rejected create commits neither a WorkItem nor a gate. If the inventory is empty, creation stages an empty `ready` gate atomically with the item, Context Bag and activity. Previously created marked canonical extensions are excluded from this inventory.
+
+The inventory query and gate write serialize with every native legacy writer's gate read and record creation. A racing legacy create can win, requiring migration before Work creation; or the canonical create can win, after which the legacy writer retries and returns 409. Both authorities cannot commit independently. Failure in later draft, context or persistence validation rolls back the initial gate with the rest of the Work create.
+
+While migration is in progress, legacy mutations return 409 and canonical creates continue to respect capacity reserved for the complete import. Existing `migrating` and `ready` controls are not replaced by create admission. After cutover, unmarked legacy creation/mutation returns 409 and users create work through canonical APIs. Specialized writes on marked records retain the native evidence version and canonical metadata authority.
 
 A source edit between planning and the first POST causes 409 without writes: obtain and review a fresh plan. A failed later batch does not advance its cursor. Correct a missing environment grant, retry an authorized manager session, or recover the operational service, then repeat the same digest. Newly created canonical records are excluded from the legacy inventory. Existing migrated originals and mappings keep the digest stable across retries.
 
@@ -42,3 +46,5 @@ There is no destructive reset endpoint. Do not clear migration controls, origina
 ## Verification
 
 `TestWorkMigrationBatchesResumeAndRetainOriginalEvidence` covers a 21-Case/1-Incident fixture, source revision drift, owner authorization, gate fencing, valid/missing links, retained originals and idempotent resume. `TestWorkMigrationHTTPStrictContractAndVerifiedActor` covers duplicate/unknown fields, exact scope, forged actor input and conflict status. `TestWorkMigrationFirestoreHTTPResumeAndPersistence` runs against an owned loopback Firestore emulator, recreates the client/service between batches and verifies real persistence and native bags.
+
+`TestWorkFirstCreateGateEveryStorageInterruptionRollsBack` checks every inventory/read/write boundary of initial gate establishment. `TestWorkFirstCreateGateRollsBackWithDownstreamValidation` proves rejected assignment does not disable legacy creation. `TestWorkMigrationFirestoreFirstCreateSerializesWithLegacyWriter` executes the actual Work and Detective HTTP handlers against Firestore in canonical-first, legacy-first, and forced overlapping transaction schedules; it validates single authority, 409 responses, retained records, and recovery through explicit migration.

@@ -168,6 +168,7 @@ func TestWorkHTTPAdmissionAndSafeErrors(t *testing.T) {
 		code   string
 	}{
 		{m.ErrInvalidWork, 400, "invalid_request"}, {facade4datatug.ErrDetectiveInvalid, 400, "invalid_request"}, {sessioncontext.ErrInvalid, 400, "invalid_request"},
+		{facade4datatug.ErrWorkMigrationRequired, 409, "work_migration_required"},
 		{m.ErrWorkTransition, 409, "work_conflict"}, {facade4datatug.ErrDetectiveConflict, 409, "work_conflict"}, {sessioncontext.ErrConflict, 409, "work_conflict"}, {sessioncontext.ErrReadOnly, 409, "work_conflict"},
 		{facade4datatug.ErrBusinessServiceEnded, 403, "access_denied"}, {facade4datatug.ErrBusinessServiceUnproved, 403, "access_denied"}, {facade4datatug.ErrPlanEffectUnproved, 403, "access_denied"}, {facade4datatug.ErrDetectiveUnauthorized, 403, "access_denied"}, {facade4datatug.ErrSharedProjectUnauthorized, 403, "access_denied"}, {sessioncontext.ErrForbidden, 403, "access_denied"},
 		{facade4datatug.ErrWorkNotFound, 404, "work_not_found"}, {sessioncontext.ErrNotFound, 404, "work_not_found"}, {facade4datatug.ErrDetectiveCapacity, 413, "work_capacity"}, {errors.New("database-secret"), 503, "work_unavailable"},

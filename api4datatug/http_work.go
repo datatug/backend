@@ -149,6 +149,8 @@ func workError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, m.ErrInvalidWork), errors.Is(err, facade4datatug.ErrDetectiveInvalid), errors.Is(err, sessioncontext.ErrInvalid):
 		status, code = http.StatusBadRequest, "invalid_request"
+	case errors.Is(err, facade4datatug.ErrWorkMigrationRequired):
+		status, code = http.StatusConflict, "work_migration_required"
 	case errors.Is(err, m.ErrWorkTransition), errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, sessioncontext.ErrConflict), errors.Is(err, sessioncontext.ErrReadOnly):
 		status, code = http.StatusConflict, "work_conflict"
 	case errors.Is(err, facade4datatug.ErrBusinessServiceEnded), errors.Is(err, facade4datatug.ErrBusinessServiceUnproved), errors.Is(err, facade4datatug.ErrPlanEffectUnproved), errors.Is(err, facade4datatug.ErrDetectiveUnauthorized), errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized), errors.Is(err, sessioncontext.ErrForbidden):

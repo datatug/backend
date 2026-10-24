@@ -456,6 +456,9 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 			if !a.access.CanSave {
 				return ErrDetectiveUnauthorized
 			}
+			if e = u.admitCanonicalCreate(ctx, actor); e != nil {
+				return e
+			}
 			if e = u.reserveItems(ctx, 1); e != nil {
 				return e
 			}

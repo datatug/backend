@@ -83,6 +83,29 @@ func readWorkMigrationControl(ctx context.Context, tx dal.ReadTransaction, space
 	return c, d.Revision, nil
 }
 
+// admitCanonicalCreate establishes one authority before the first Work item is
+// committed. Legacy writers read this same gate, so their concurrent creation
+// must serialize with the inventory query and gate write in the enclosing tx.
+// Existing migrating gates retain their already-reserved capacity semantics.
+func (u *workUnit) admitCanonicalCreate(ctx context.Context, actor string) error {
+	_, version, err := readWorkMigrationControl(ctx, u.tx, u.space, u.project)
+	if err != nil {
+		return err
+	}
+	if version > 0 {
+		return nil
+	}
+	sources, inventory, err := workMigrationInventory(ctx, u.tx, u.space, u.project)
+	if err != nil {
+		return err
+	}
+	if len(sources) != 0 {
+		return ErrWorkMigrationRequired
+	}
+	control := workMigrationControl{SchemaVersion: 1, State: "ready", Digest: inventory.Digest, Actor: actor}
+	return u.put(ctx, m.WorkControlCollection, workMigrationControlID, 1, control)
+}
+
 func workMigrationInventory(ctx context.Context, tx dal.ReadTransaction, space, project string) ([]workMigrationSource, WorkMigrationReport, error) {
 	sources := []workMigrationSource{}
 	report := WorkMigrationReport{SchemaVersion: 1, State: "planned", Entries: []WorkMigrationEntry{}}
