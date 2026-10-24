@@ -27,14 +27,31 @@ from its display label, alias or parameter name.
 
 The existing project manifest contains only `coordination: {endpoint, namespace}`.
 Hosted shared-project summaries now preserve and return that canonical field.
-The trusted administrator initialization method
-`WorkService.PublishWatchCoordination(ctx, actor, space, project)` publishes the
-configured descriptor through a DALGO field patch, after checking the current
-project assignment-manager/write rights. It publishes no secret and does not
-replace unrelated metadata. Both remote-read admission and new handoff
-transactions require the stored descriptor to match the configured bridge.
-The integration browser host invokes this same method for its synthetic owner.
-Existing native Git projects continue to use their existing project manifest.
+After installing the private server configuration, a current project assignment
+manager activates its configured descriptor through the authenticated API:
+
+```http
+POST /v0/datatug/work/watch-coordination
+Authorization: Bearer <current Firebase ID token>
+Content-Type: application/json
+
+{"spaceID":"the-space","projectID":"the-project"}
+```
+
+The body accepts only those two canonical scope fields; it rejects endpoints,
+tokens, actor IDs and query parameters. A successful request returns
+`{"configured":true}`. This bootstrap does not require an existing descriptor or
+an online coordinator. The API invokes
+`WorkService.PublishWatchCoordination(ctx, actor, space, project)`, which checks
+current project assignment-manager/write rights in its DALGO transaction and
+patches only the server-configured `coordination` field. Repeating activation is
+safe. Viewers, ordinary contributors and outsiders cannot activate it. No secret
+is returned or written to project metadata; unrelated fields remain intact.
+Read the shared-project summary to verify the public endpoint/namespace. Both
+remote-read admission and new handoff transactions then require that stored
+descriptor to match the configured bridge. The integration browser host invokes
+the same authority method for its synthetic owner. Existing native Git projects
+continue to use their existing project manifest.
 
 Deploy the additive CLI Event APIs first. Deploy the App's optional retained
 `workContext` audit decoder before, or together with, the Backend capture change;
