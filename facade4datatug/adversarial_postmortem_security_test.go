@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-cli/pkg/watch"
 	"github.com/datatug/datatug-cli/pkg/watchdaemon"
@@ -486,4 +487,374 @@ func TestSecurityPostmortemGenerationAcceptanceStorageFaultsPreserveDraft(t *tes
 			securityAssertUnchanged(t, f, s, d)
 		})
 	}
+}
+
+func TestSecurityPostmortemReportMutationsRecoverEveryPersistenceBoundary(t *testing.T) {
+	for _, action := range []string{"publish", "create-link", "revoke-link"} {
+		t.Run(action, func(t *testing.T) {
+			observed := 0
+			for boundary := 0; boundary <= observed; boundary++ {
+				f, s, d := postmortemFixture(t)
+				if action != "save" {
+					d = postmortemCommand(t, f, s, d, "setup-save", m.PostmortemAction{Action: "save", Draft: &m.PostmortemDraft{Sections: []m.PostmortemSection{{Name: "root-cause", Text: "Unknown", Classification: "unknown"}}}})
+				}
+				if action == "approve" || action == "publish" || action == "create-link" || action == "revoke-link" {
+					d = postmortemCommand(t, f, s, d, "setup-submit", m.PostmortemAction{Action: "submit"})
+				}
+				if action == "publish" || action == "create-link" || action == "revoke-link" {
+					d = postmortemCommand(t, f, s, d, "setup-approve", m.PostmortemAction{Action: "approve"})
+				}
+				projection := &m.PostmortemPublicationDraft{Sections: []m.PostmortemSection{{Name: "root-cause", Text: "Unknown", Classification: "unknown"}}}
+				if action == "create-link" || action == "revoke-link" {
+					d = postmortemCommand(t, f, s, d, "setup-publish", m.PostmortemAction{Action: "publish", Publication: projection, PreviewAcknowledged: true, ApprovedDigest: d.Work.Item.Postmortem.ApprovedDigest})
+				}
+				if action == "revoke-link" {
+					d = postmortemCommand(t, f, s, d, "setup-link", m.PostmortemAction{Action: "create-link", PublicationID: d.Publications[0].ID})
+				}
+				r := securityPostmortemRequest(f, d, "fault-mutation", action)
+				switch action {
+				case "save":
+					r.Draft = &m.PostmortemDraft{Sections: []m.PostmortemSection{{Name: "root-cause", Text: "Unknown", Classification: "unknown"}}}
+				case "publish":
+					r.Publication = projection
+					r.PreviewAcknowledged = true
+					r.ApprovedDigest = d.Work.Item.Postmortem.ApprovedDigest
+				case "create-link":
+					r.PublicationID = d.Publications[0].ID
+				case "revoke-link":
+					r.LinkID = d.Links[0].ID
+				}
+				fault := &workIOFault{target: boundary}
+				f.inject(fault)
+				_, firstErr := s.Action(f.ctx, "actor", r)
+				f.s.project.db = f.db
+				if boundary == 0 {
+					if firstErr != nil {
+						t.Fatal(firstErr)
+					}
+					observed = fault.count
+				} else if !fault.triggered {
+					t.Fatalf("%s boundary%d not exercised", action, boundary)
+				}
+				recovered, e := s.Action(f.ctx, "actor", r)
+				if e != nil {
+					t.Fatalf("%s boundary%d recovery: %v original%v", action, boundary, e, firstErr)
+				}
+				replay, e := s.Action(f.ctx, "actor", r)
+				if e != nil || replay.Work.Item.Version != recovered.Work.Item.Version || recovered.Work.Item.Version != d.Work.Item.Version+1 {
+					t.Fatalf("%s boundary%d duplicated mutation: %v", action, boundary, e)
+				}
+			}
+		})
+	}
+}
+func TestSecurityPostmortemOwnerActionsRejectProjectContributors(t *testing.T) {
+	f, s, d := publishedPostmortem(t)
+	contributor := contactFixtureRef(f.space, "contributor")
+	seedProjectContact(t, f.db, contributor, "contributor", true)
+	linkActivityContact(t, f.db, projectFixtureRef(f.space, f.project), contributor, string(m.ProjectRoleContributor))
+	viewer := contactFixtureRef(f.space, "viewer")
+	seedProjectContact(t, f.db, viewer, "viewer", true)
+	linkActivityContact(t, f.db, projectFixtureRef(f.space, f.project), viewer, string(m.ProjectRoleViewer))
+	for _, who := range []string{"viewer", "contributor"} {
+		for _, action := range []string{"approve", "publish", "create-link", "revoke-link"} {
+			r := securityPostmortemRequest(f, d, "role-"+who+"-"+action, action)
+			switch action {
+			case "publish":
+				r.Publication = &m.PostmortemPublicationDraft{}
+				r.PreviewAcknowledged = true
+				r.ApprovedDigest = d.Work.Item.Postmortem.ApprovedDigest
+			case "create-link":
+				r.PublicationID = d.Publications[0].ID
+			case "revoke-link":
+				r.LinkID = "unavailable"
+			}
+			if _, e := s.Action(f.ctx, who, r); !errors.Is(e, ErrDetectiveUnauthorized) {
+				t.Fatalf("%s %s admitted: %v", who, action, e)
+			}
+			securityAssertUnchanged(t, f, s, d)
+		}
+	}
+	mailer := &postmortemTestMail{}
+	s.Email = mailer
+	r := securityPostmortemRequest(f, d, "contributor-email", "send-email")
+	r.Recipients = []string{"a@example.test"}
+	r.PublicationID = d.Publications[0].ID
+	r.Token = "not-a-grant"
+	if _, e := s.Action(f.ctx, "contributor", r); !errors.Is(e, ErrDetectiveUnauthorized) || mailer.calls != 0 {
+		t.Fatalf("contributor dispatched mail %v calls%d", e, mailer.calls)
+	}
+}
+func TestSecurityPostmortemEmailConfigurationAndCorruptionFailClosed(t *testing.T) {
+	for _, mode := range []string{"no-mailer", "bad-base", "corrupt-publication", "corrupt-budget"} {
+		t.Run(mode, func(t *testing.T) {
+			f, s, d := publishedPostmortem(t)
+			d = postmortemCommand(t, f, s, d, "guard-link", m.PostmortemAction{Action: "create-link", PublicationID: d.Publications[0].ID})
+			mailer := &postmortemTestMail{}
+			s.Email = mailer
+			r := securityPostmortemRequest(f, d, "guard-email", "send-email")
+			r.Token = d.Token
+			r.PublicationID = d.Publications[0].ID
+			r.Recipients = []string{"a@example.test"}
+			switch mode {
+			case "no-mailer":
+				s.Email = nil
+			case "bad-base":
+				s.PublicBaseURL = "http://untrusted.test"
+			case "corrupt-publication":
+				p := d.Publications[0]
+				p.Content.Sections[0].Text = "Unapproved tampering"
+				workBoundsPut(t, f, m.PostmortemPublicationsCollection, p.ID, p)
+			case "corrupt-budget":
+				day := f.s.project.now().UTC().Format("2006-01-02")
+				workBoundsPut(t, f, "postmortemEmailBudgets", workHash([]string{d.Work.Item.ID, day}), postmortemEmailBudget{WorkItemID: "different", Day: day, Count: -1})
+			}
+			if _, e := s.Action(f.ctx, "actor", r); e == nil {
+				t.Fatal("unsafe email admitted")
+			}
+			if mailer.calls != 0 {
+				t.Fatal("unsafe email reached provider")
+			}
+		})
+	}
+}
+
+func TestSecurityPostmortemGenerationCandidateCannotForgeAuthority(t *testing.T) {
+	for _, mode := range []string{"viewer", "forged-candidate", "corrupt-candidate", "provider-approval", "provider-target-version"} {
+		t.Run(mode, func(t *testing.T) {
+			f, s, d := postmortemFixture(t)
+			r := securityPostmortemRequest(f, d, "guard-generation", "generate")
+			p := &securityPostmortemProvider{output: `{"sections":[],"recommendations":[]}`}
+			actor := "actor"
+			switch mode {
+			case "viewer":
+				ref := contactFixtureRef(f.space, "generation-viewer")
+				seedProjectContact(t, f.db, ref, "viewer", true)
+				linkActivityContact(t, f.db, projectFixtureRef(f.space, f.project), ref, string(m.ProjectRoleViewer))
+				actor = "viewer"
+			case "forged-candidate":
+				workBoundsPut(t, f, m.PostmortemCandidatesCollection, "candidate_"+workHash([]string{"actor", r.OperationID})[:32], m.PostmortemCandidate{WorkItemID: "another-report"})
+			case "corrupt-candidate":
+				workBoundsPut(t, f, m.PostmortemCandidatesCollection, "candidate_"+workHash([]string{"actor", r.OperationID})[:32], map[string]any{"expectedVersion": "not-an-integer"})
+			case "provider-approval", "provider-target-version":
+				var proposals []m.PostmortemRecommendation
+				f, s, d, proposals = nativePostmortemFixture(t)
+				r = securityPostmortemRequest(f, d, "guard-generation", "generate")
+				valid := m.PostmortemDraft{Recommendations: proposals[:1]}
+				raw, _ := json.Marshal(valid)
+				if _, e := s.Generate(f.ctx, "actor", securityPostmortemRequest(f, d, "valid-baseline", "generate"), &securityPostmortemProvider{output: string(raw)}); e != nil {
+					t.Fatalf("valid native control rejected: %v", e)
+				}
+				if mode == "provider-approval" {
+					valid.Recommendations[0].State = "approved"
+				} else {
+					valid.Recommendations[0].TargetVersion = "spoof"
+				}
+				raw, _ = json.Marshal(valid)
+				p.output = string(raw)
+			}
+			if _, e := s.Generate(f.ctx, actor, r, p); e == nil {
+				t.Fatal("untrusted generation accepted")
+			}
+			if (mode == "viewer" || mode == "forged-candidate" || mode == "corrupt-candidate") && p.calls != 0 {
+				t.Fatal("rejected authority/candidate transmitted evidence")
+			}
+			if strings.HasPrefix(mode, "provider-") {
+				if e := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+					_, e := postmortemRead[m.PostmortemCandidate](ctx, tx, f.space, f.project, m.PostmortemCandidatesCollection, "candidate_"+workHash([]string{"actor", r.OperationID})[:32])
+					if !errors.Is(e, ErrWorkNotFound) {
+						t.Fatalf("rejected authority persisted candidate: %v", e)
+					}
+					return nil
+				}); e != nil {
+					t.Fatal(e)
+				}
+				native := s.Promote.(*NativePostmortemPromoter)
+				queries, e := native.Detective.project.ListSharedProjectQueries(f.ctx, "actor", f.space, f.project)
+				if e != nil {
+					t.Fatal(e)
+				}
+				for _, q := range queries {
+					if q.ID == "pm-query" {
+						t.Fatal("provider authority created catalog query")
+					}
+				}
+			}
+			securityAssertUnchanged(t, f, s, d)
+		})
+	}
+}
+
+func TestSecurityPostmortemGenerationRejectsChangedParentAndReconcilesSameOperation(t *testing.T) {
+	t.Run("source-changed", func(t *testing.T) {
+		f, s, d := postmortemFixture(t)
+		r := securityPostmortemRequest(f, d, "source-change", "generate")
+		p := &securityPostmortemProvider{output: `{"sections":[],"recommendations":[]}`, before: func() {
+			parent := f.get(d.Work.Item.ParentID)
+			parent.Item.Version++
+			parent.Item.UpdatedAt = parent.Item.UpdatedAt.Add(time.Second)
+			if err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				u := &workUnit{tx: tx, space: f.space, project: f.project, at: parent.Item.UpdatedAt}
+				if e := u.put(ctx, m.WorkItemsCollection, parent.Item.ID, parent.Item.Version, parent.Item); e != nil {
+					return e
+				}
+				return u.flush(ctx)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		if _, e := s.Generate(f.ctx, "actor", r, p); !errors.Is(e, ErrDetectiveConflict) {
+			t.Fatalf("changed source accepted: %v", e)
+		}
+		securityAssertUnchanged(t, f, s, d)
+	})
+	t.Run("same-operation", func(t *testing.T) {
+		f, s, d := postmortemFixture(t)
+		r := securityPostmortemRequest(f, d, "same-provider-operation", "generate")
+		winner := &securityPostmortemProvider{output: `{"sections":[{"name":"root-cause","text":"Winning candidate","classification":"unknown","evidenceIds":[]}],"recommendations":[]}`}
+		loser := &securityPostmortemProvider{output: `{"sections":[{"name":"root-cause","text":"Later candidate","classification":"unknown","evidenceIds":[]}],"recommendations":[]}`, before: func() {
+			if _, e := s.Generate(f.ctx, "actor", r, winner); e != nil {
+				t.Fatal(e)
+			}
+		}}
+		candidate, e := s.Generate(f.ctx, "actor", r, loser)
+		if e != nil || candidate.Draft.Sections[0].Text != "Winning candidate" {
+			t.Fatalf("concurrent operation replaced winner: %v", e)
+		}
+		securityAssertUnchanged(t, f, s, d)
+	})
+}
+func TestSecurityPostmortemEmailSummaryIsBoundedApprovedText(t *testing.T) {
+	f, s, d := publishedPostmortem(t)
+	projection := m.PostmortemPublicationDraft{Sections: []m.PostmortemSection{{Name: "executive-summary", Text: strings.Repeat("界", 1200), Classification: "unknown"}, {Name: "root-cause", Text: "Must not append after executive summary", Classification: "unknown"}}}
+	d = postmortemCommand(t, f, s, d, "summary-publish", m.PostmortemAction{Action: "publish", Publication: &projection, PreviewAcknowledged: true, ApprovedDigest: d.Work.Item.Postmortem.ApprovedDigest})
+	publication := d.Publications[len(d.Publications)-1]
+	d = postmortemCommand(t, f, s, d, "summary-link", m.PostmortemAction{Action: "create-link", PublicationID: publication.ID})
+	mailer := &postmortemTestMail{}
+	s.Email = mailer
+	r := securityPostmortemRequest(f, d, "summary-email", "send-email")
+	r.Token = d.Token
+	r.PublicationID = publication.ID
+	r.Recipients = []string{"a@example.test"}
+	if _, e := s.Action(f.ctx, "actor", r); e != nil {
+		t.Fatal(e)
+	}
+	if len(mailer.messages) != 1 || !strings.Contains(mailer.messages[0].Body, strings.Repeat("界", 1000)+"…") || strings.Contains(mailer.messages[0].Body, "Must not append") {
+		t.Fatal("email exceeded approved bounded summary")
+	}
+}
+
+func TestSecurityPostmortemGenerationCandidateEnvelopeBudget(t *testing.T) {
+	f, s, d := postmortemFixture(t)
+	ev, e := s.Evidence(f.ctx, "actor", f.space, f.project, d.Work.Item.ID)
+	if e != nil || len(ev) == 0 {
+		t.Fatal(e)
+	}
+	draft := m.PostmortemDraft{Sections: []m.PostmortemSection{{Name: "root-cause", Text: strings.Repeat("x", 48<<10), Classification: "unknown"}}}
+	var raw []byte
+	for {
+		next, _ := json.Marshal(draft)
+		if len(next) > (64<<10)-300 {
+			break
+		}
+		raw = next
+		draft.Sections[0].EvidenceIDs = append(draft.Sections[0].EvidenceIDs, ev[0].ID)
+	}
+	p := &securityPostmortemProvider{output: string(raw)}
+	if _, e = s.Generate(f.ctx, "actor", securityPostmortemRequest(f, d, "candidate-envelope", "generate"), p); !errors.Is(e, ErrDetectiveCapacity) {
+		t.Fatalf("oversized persisted candidate accepted: %v", e)
+	}
+	securityAssertUnchanged(t, f, s, d)
+}
+
+func TestSecurityPostmortemEvidenceInputBudgetPreventsProviderTransmission(t *testing.T) {
+	f, s, d := postmortemFixture(t)
+	if e := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		u := &workUnit{tx: tx, space: f.space, project: f.project, at: f.s.project.now()}
+		for i := 0; i < 95; i++ {
+			id := strings.Repeat("history", 17) + fmt.Sprintf("-%03d", i)
+			event := m.WorkActivity{ID: id, ItemID: d.Work.Item.ParentID, Version: int64(i + 100), ActorID: "actor", Action: "transition", Outcome: "recorded", At: u.at}
+			if e := u.put(ctx, m.WorkActivityCollection, id, 1, event); e != nil {
+				return e
+			}
+		}
+		return u.flush(ctx)
+	}); e != nil {
+		t.Fatal(e)
+	}
+	ev, e := s.Evidence(f.ctx, "actor", f.space, f.project, d.Work.Item.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	input, _ := json.Marshal(ev)
+	if len(input) <= 32<<10 {
+		t.Fatalf("fixture not over input budget: %d", len(input))
+	}
+	p := &securityPostmortemProvider{output: `{"sections":[],"recommendations":[]}`}
+	if _, e = s.Generate(f.ctx, "actor", securityPostmortemRequest(f, d, "input-budget", "generate"), p); !errors.Is(e, ErrDetectiveCapacity) || p.calls != 0 {
+		t.Fatalf("large evidence transmitted: calls=%d err=%v", p.calls, e)
+	}
+	securityAssertUnchanged(t, f, s, d)
+}
+
+func TestSecurityPostmortemGenerationRechecksAssignmentAndCandidateReceipt(t *testing.T) {
+	t.Run("assignment-revoked", func(t *testing.T) {
+		f, s, d := postmortemFixture(t)
+		ref := contactFixtureRef(f.space, "generation-assignee")
+		seedProjectContact(t, f.db, ref, "contributor", true)
+		linkActivityContact(t, f.db, projectFixtureRef(f.space, f.project), ref, string(m.ProjectRoleContributor))
+		assigned := f.action(m.WorkAction{Action: "edit", ItemID: d.Work.Item.ID, ExpectedVersion: d.Work.Item.Version, Draft: &m.WorkDraft{Type: "postmortem", Title: d.Work.Item.Title, Priority: "normal", OwnerID: "actor", AssigneeIDs: []string{"contributor"}, PrimaryAssigneeID: "contributor"}})
+		d.Work = assigned
+		var latest m.WorkDetail
+		p := &securityPostmortemProvider{output: `{"sections":[],"recommendations":[]}`, before: func() {
+			latest = f.action(m.WorkAction{Action: "edit", ItemID: d.Work.Item.ID, ExpectedVersion: d.Work.Item.Version, Draft: &m.WorkDraft{Type: "postmortem", Title: d.Work.Item.Title, Priority: "normal", OwnerID: "actor", AssigneeIDs: []string{"actor"}, PrimaryAssigneeID: "actor"}})
+		}}
+		if _, e := s.Generate(f.ctx, "contributor", securityPostmortemRequest(f, d, "revoked-generation", "generate"), p); !errors.Is(e, ErrDetectiveUnauthorized) {
+			t.Fatalf("revoked assignee accepted candidate: %v", e)
+		}
+		d.Work = latest
+		securityAssertUnchanged(t, f, s, d)
+	})
+	t.Run("conflicting-receipt-during-provider", func(t *testing.T) {
+		f, s, d := postmortemFixture(t)
+		r := securityPostmortemRequest(f, d, "receipt-race", "generate")
+		p := &securityPostmortemProvider{output: `{"sections":[],"recommendations":[]}`, before: func() {
+			workBoundsPut(t, f, m.PostmortemCandidatesCollection, "candidate_"+workHash([]string{"actor", r.OperationID})[:32], m.PostmortemCandidate{WorkItemID: d.Work.Item.ID, ExpectedVersion: d.Work.Item.Version, ActorID: "actor", RequestDigest: "conflicting"})
+		}}
+		if _, e := s.Generate(f.ctx, "actor", r, p); !errors.Is(e, ErrDetectiveConflict) {
+			t.Fatalf("conflicting candidate receipt overwritten: %v", e)
+		}
+		securityAssertUnchanged(t, f, s, d)
+	})
+}
+func TestSecurityPostmortemGeneratedNativeProposalsRemainUnpromoted(t *testing.T) {
+	f, s, d, proposals := nativePostmortemFixture(t)
+	raw, e := json.Marshal(m.PostmortemDraft{Recommendations: proposals})
+	if e != nil {
+		t.Fatal(e)
+	}
+	provider := &securityPostmortemProvider{output: string(raw)}
+	candidate, e := s.Generate(f.ctx, "actor", securityPostmortemRequest(f, d, "native-candidate", "generate"), provider)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(candidate.Draft.Recommendations) != 3 {
+		t.Fatal("native proposals lost")
+	}
+	for _, p := range candidate.Draft.Recommendations {
+		if p.State != "proposed" || p.Revision != 1 || p.Target != nil {
+			t.Fatal("provider acquired catalog authority")
+		}
+	}
+	native := s.Promote.(*NativePostmortemPromoter)
+	state, e := native.Detective.State(f.ctx, "actor", f.space, f.project, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, c := range state.Checks {
+		if c.ID == "pm-check" {
+			t.Fatal("generation created catalog Check")
+		}
+	}
+	securityAssertUnchanged(t, f, s, d)
 }
