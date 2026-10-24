@@ -1,0 +1,384 @@
+{
+  "format": "datatug-work-watch-runtime-recovery/v1",
+  "startedAt": "2026-10-24T09:39:09.511109+00:00",
+  "completedAt": "2026-10-24T09:40:44.093550+00:00",
+  "pass": true,
+  "stages": [
+    {
+      "stage": "runner2-process-offline",
+      "at": "2026-10-24T09:39:10.163598+00:00",
+      "oldPID": 994462,
+      "note": "Coordinator liveness expires after the existing 90-second Runner TTL"
+    },
+    {
+      "stage": "runner2-offline-monitoring-continued",
+      "at": "2026-10-24T09:40:37.668802+00:00",
+      "registeredRunners": [
+        "runner1",
+        "runner3"
+      ],
+      "eventsAndDeliveryStable": true
+    },
+    {
+      "stage": "runner2-reconnected",
+      "at": "2026-10-24T09:40:37.971059+00:00",
+      "newPID": 1019914
+    },
+    {
+      "stage": "coordinator-restart-state-preserved",
+      "at": "2026-10-24T09:40:44.093244+00:00",
+      "oldPID": 994461,
+      "newPID": 1019926,
+      "threeFreshRegistrations": true,
+      "freshRecurringRun": true,
+      "completedOneShotDidNotRun": true
+    }
+  ],
+  "before": {
+    "definitions": [
+      {
+        "id": "order-11045-one-shot",
+        "lifecycle": "completed",
+        "version": 2,
+        "mode": "one_shot"
+      },
+      {
+        "id": "order-11045-shared",
+        "lifecycle": "enabled",
+        "version": 2,
+        "mode": "continuous"
+      }
+    ],
+    "events": {
+      "order-11045-shared": [
+        {
+          "id": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "kind": "trigger",
+          "outcome": "fail",
+          "runId": "b8f5ce2acdae4eb45c0dbf84ee418aaa638e2c17d88d5d1c22e44931e963fbf9"
+        },
+        {
+          "id": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "kind": "recovery",
+          "outcome": "pass",
+          "runId": "48e808952705cba19764f8d746048d05b13ab3918a9efcac5f7922f7a421ba8c"
+        }
+      ],
+      "order-11045-one-shot": [
+        {
+          "id": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "kind": "recovery",
+          "outcome": "pass",
+          "runId": "e56101fd7de5f7018bd6f1eee0ae6f3b2a291037e84e0a2fb81923e5e460f4ed"
+        }
+      ]
+    },
+    "notifications": {
+      "alice": [
+        {
+          "id": "4e36e2fcef11e1995a3a8d4e38b3d821e4137785d02b04da794f0804d7b5cd56",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "watchId": "order-11045-shared",
+          "event": "recovery",
+          "readAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "id": "5be2a535cac28c65c92aa968d8469a96b05b9baf8b72fe53d840d1b35765cb36",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "watchId": "order-11045-shared",
+          "event": "failure",
+          "readAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "id": "7342cc93d5bc5d934a553f27dea5814dc1d42655064f49333b0142fbb0093e64",
+          "eventId": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "watchId": "order-11045-one-shot",
+          "event": "change",
+          "readAt": "2026-10-24T09:35:13.693732542Z"
+        }
+      ],
+      "bob": [
+        {
+          "id": "1b6394e4a759ea60643f8fa9b3be2bf9bead9da27bce8c08ae665096942c2b10",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "watchId": "order-11045-shared",
+          "event": "failure",
+          "readAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "id": "fba03d39892fd4fa4c0da892bf524b9f80103a541083d343d952d4f03d50fce2",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "watchId": "order-11045-shared",
+          "event": "recovery",
+          "readAt": "0001-01-01T00:00:00Z"
+        }
+      ]
+    },
+    "deliveries": {
+      "alice": [
+        {
+          "id": "3b31afc3d548b1ad2f2bcad1f1eaa55216b1fe702444bc369db91fb1e7439107",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        },
+        {
+          "id": "4c84d0c1f3dcf358e7b0cd684cbb3e38c2b08e588e33fcc9d49d8107bf3e0c13",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        },
+        {
+          "id": "4e36e2fcef11e1995a3a8d4e38b3d821e4137785d02b04da794f0804d7b5cd56",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        },
+        {
+          "id": "5be2a535cac28c65c92aa968d8469a96b05b9baf8b72fe53d840d1b35765cb36",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        },
+        {
+          "id": "7342cc93d5bc5d934a553f27dea5814dc1d42655064f49333b0142fbb0093e64",
+          "eventId": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        },
+        {
+          "id": "7944634d8e059790564e39b397648b1d6b93cb5a4d33cc845d538b5f1c8f047d",
+          "eventId": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        }
+      ],
+      "bob": [
+        {
+          "id": "1b6394e4a759ea60643f8fa9b3be2bf9bead9da27bce8c08ae665096942c2b10",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        },
+        {
+          "id": "98cb05f76ca73b503ca563266e05325d2f00636b4ac153b0cb7cc10ee05030e0",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        },
+        {
+          "id": "c5ab84420a6a11bbba8125c8e5892777be0412596d71e8477e8ee2608b301d6c",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        },
+        {
+          "id": "fba03d39892fd4fa4c0da892bf524b9f80103a541083d343d952d4f03d50fce2",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        }
+      ]
+    },
+    "mailHashes": {
+      "2225ecd0ef9978ca479148c446653d58aa5b712b4609ba45da54d44add7f9b69.json": "660ef9c108fb1dc5cf3c80fa722e418f2e390f3bd518d4d396871c253999d7d3",
+      "444269fa645ce5a76712ccf4e6934677d1a7419bb211872b22dfca8c49dd0f26.json": "a2fab9ab914b0cfa699ad0b473f6e2dd299735f517000ef8075d176583828cbb",
+      "6c5c0f50b05b296351702dbbcee41ec0ec7d410cd7874abd63a1322a4001f9b4.json": "30d0ffb18e563c06699ac6efb069dc3206a0a23b9376ba23c4eeadd6707c27b0",
+      "834ecc758dc94671a2b41209903ef8667ca9ffa2d4f7a34d442db26ad1d9d61d.json": "155ae92eed84f50fd3ddbe678b7fd614ec69709e88b9621ad2b0b31ba190d87d",
+      "cf45ae02db877da983f49433701eadeefb32a7ee26ea3fb256d1fae3d19dd88a.json": "a23d35e12527a953c36c39d0c388dcd07c48b42b3c3f0e13469a66c9b80df71f"
+    },
+    "workItemsHash": "c785ac870543df6816ecb6a50a07c9eeeffabf18f186715ea8310c6f291ec811",
+    "workItemCount": 8,
+    "closedIncidentPresent": true,
+    "source": {
+      "generation": "g-c4cd26920354406d875e4e859e1b851b",
+      "revision": 3,
+      "sha256": "cb5417ef0d9a2d192e84c8295d025315c999c368bbe53e73d195d4be46be316e"
+    }
+  },
+  "after": {
+    "definitions": [
+      {
+        "id": "order-11045-one-shot",
+        "lifecycle": "completed",
+        "version": 2,
+        "mode": "one_shot"
+      },
+      {
+        "id": "order-11045-shared",
+        "lifecycle": "enabled",
+        "version": 2,
+        "mode": "continuous"
+      }
+    ],
+    "events": {
+      "order-11045-shared": [
+        {
+          "id": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "kind": "trigger",
+          "outcome": "fail",
+          "runId": "b8f5ce2acdae4eb45c0dbf84ee418aaa638e2c17d88d5d1c22e44931e963fbf9"
+        },
+        {
+          "id": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "kind": "recovery",
+          "outcome": "pass",
+          "runId": "48e808952705cba19764f8d746048d05b13ab3918a9efcac5f7922f7a421ba8c"
+        }
+      ],
+      "order-11045-one-shot": [
+        {
+          "id": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "kind": "recovery",
+          "outcome": "pass",
+          "runId": "e56101fd7de5f7018bd6f1eee0ae6f3b2a291037e84e0a2fb81923e5e460f4ed"
+        }
+      ]
+    },
+    "notifications": {
+      "alice": [
+        {
+          "id": "4e36e2fcef11e1995a3a8d4e38b3d821e4137785d02b04da794f0804d7b5cd56",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "watchId": "order-11045-shared",
+          "event": "recovery",
+          "readAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "id": "5be2a535cac28c65c92aa968d8469a96b05b9baf8b72fe53d840d1b35765cb36",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "watchId": "order-11045-shared",
+          "event": "failure",
+          "readAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "id": "7342cc93d5bc5d934a553f27dea5814dc1d42655064f49333b0142fbb0093e64",
+          "eventId": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "watchId": "order-11045-one-shot",
+          "event": "change",
+          "readAt": "2026-10-24T09:35:13.693732542Z"
+        }
+      ],
+      "bob": [
+        {
+          "id": "1b6394e4a759ea60643f8fa9b3be2bf9bead9da27bce8c08ae665096942c2b10",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "watchId": "order-11045-shared",
+          "event": "failure",
+          "readAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "id": "fba03d39892fd4fa4c0da892bf524b9f80103a541083d343d952d4f03d50fce2",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "watchId": "order-11045-shared",
+          "event": "recovery",
+          "readAt": "0001-01-01T00:00:00Z"
+        }
+      ]
+    },
+    "deliveries": {
+      "alice": [
+        {
+          "id": "3b31afc3d548b1ad2f2bcad1f1eaa55216b1fe702444bc369db91fb1e7439107",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        },
+        {
+          "id": "4c84d0c1f3dcf358e7b0cd684cbb3e38c2b08e588e33fcc9d49d8107bf3e0c13",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        },
+        {
+          "id": "4e36e2fcef11e1995a3a8d4e38b3d821e4137785d02b04da794f0804d7b5cd56",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        },
+        {
+          "id": "5be2a535cac28c65c92aa968d8469a96b05b9baf8b72fe53d840d1b35765cb36",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        },
+        {
+          "id": "7342cc93d5bc5d934a553f27dea5814dc1d42655064f49333b0142fbb0093e64",
+          "eventId": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        },
+        {
+          "id": "7944634d8e059790564e39b397648b1d6b93cb5a4d33cc845d538b5f1c8f047d",
+          "eventId": "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        }
+      ],
+      "bob": [
+        {
+          "id": "1b6394e4a759ea60643f8fa9b3be2bf9bead9da27bce8c08ae665096942c2b10",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        },
+        {
+          "id": "98cb05f76ca73b503ca563266e05325d2f00636b4ac153b0cb7cc10ee05030e0",
+          "eventId": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        },
+        {
+          "id": "c5ab84420a6a11bbba8125c8e5892777be0412596d71e8477e8ee2608b301d6c",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "email",
+          "state": "delivered",
+          "attempts": 1
+        },
+        {
+          "id": "fba03d39892fd4fa4c0da892bf524b9f80103a541083d343d952d4f03d50fce2",
+          "eventId": "a0aed7d3fb90efd9bf6e6402d476f1595a15914e1c66b99b4b6dfb4098c90779",
+          "channel": "in_app",
+          "state": "delivered",
+          "attempts": 0
+        }
+      ]
+    },
+    "mailHashes": {
+      "2225ecd0ef9978ca479148c446653d58aa5b712b4609ba45da54d44add7f9b69.json": "660ef9c108fb1dc5cf3c80fa722e418f2e390f3bd518d4d396871c253999d7d3",
+      "444269fa645ce5a76712ccf4e6934677d1a7419bb211872b22dfca8c49dd0f26.json": "a2fab9ab914b0cfa699ad0b473f6e2dd299735f517000ef8075d176583828cbb",
+      "6c5c0f50b05b296351702dbbcee41ec0ec7d410cd7874abd63a1322a4001f9b4.json": "30d0ffb18e563c06699ac6efb069dc3206a0a23b9376ba23c4eeadd6707c27b0",
+      "834ecc758dc94671a2b41209903ef8667ca9ffa2d4f7a34d442db26ad1d9d61d.json": "155ae92eed84f50fd3ddbe678b7fd614ec69709e88b9621ad2b0b31ba190d87d",
+      "cf45ae02db877da983f49433701eadeefb32a7ee26ea3fb256d1fae3d19dd88a.json": "a23d35e12527a953c36c39d0c388dcd07c48b42b3c3f0e13469a66c9b80df71f"
+    },
+    "workItemsHash": "c785ac870543df6816ecb6a50a07c9eeeffabf18f186715ea8310c6f291ec811",
+    "workItemCount": 8,
+    "closedIncidentPresent": true,
+    "source": {
+      "generation": "g-c4cd26920354406d875e4e859e1b851b",
+      "revision": 3,
+      "sha256": "cb5417ef0d9a2d192e84c8295d025315c999c368bbe53e73d195d4be46be316e"
+    }
+  },
+  "noWorkOrSourceMutations": true,
+  "unchangedLogicalEvents": true,
+  "noDuplicateEmailSinkFiles": true
+}

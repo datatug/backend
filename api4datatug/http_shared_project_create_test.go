@@ -145,7 +145,8 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 		}
 	}
 	// Watch adds 35 protocol resources, each with GET, POST and OPTIONS.
-	if len(routes) != 103+35*3 {
+	if len(routes) != 106+35*3 {
+
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status", "GET /v0/datatug/github/projects/pending-setups"} {
@@ -163,7 +164,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 			}
 		}
 	}
-	for _, route := range []string{"GET /v0/datatug/work/items", "GET /v0/datatug/work/item", "GET /v0/datatug/work/context", "GET /v0/datatug/work/activity", "GET /v0/datatug/work/artifact-links", "POST /v0/datatug/work/actions", "GET /v0/datatug/work/migration/plan", "POST /v0/datatug/work/migration"} {
+	for _, route := range []string{"GET /v0/datatug/work/items", "GET /v0/datatug/work/item", "GET /v0/datatug/work/context", "GET /v0/datatug/work/activity", "GET /v0/datatug/work/artifact-links", "POST /v0/datatug/work/actions", "GET /v0/datatug/work/migration/plan", "POST /v0/datatug/work/migration", "GET /v0/datatug/work/watch-events", "POST /v0/datatug/work/watch-actions", "POST /v0/datatug/work/watch-coordination"} {
 		handler := routes[route]
 		if handler == nil {
 			t.Fatalf("missing Work route %s", route)

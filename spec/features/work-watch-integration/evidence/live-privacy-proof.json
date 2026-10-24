@@ -1,0 +1,32 @@
+{
+  "format": "datatug-work-watch-live-privacy/v1",
+  "readOnly": true,
+  "checks": [
+    {
+      "check": "other user cannot list personal events",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "other user cannot guess personal event",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "runner token cannot read user event stream",
+      "status": 401,
+      "pass": true
+    },
+    {
+      "check": "scope substitution denied",
+      "status": 403,
+      "pass": true
+    },
+    {
+      "check": "hosted nonmember cannot read known project Watch",
+      "status": 403,
+      "pass": true
+    }
+  ],
+  "allPassed": true
+}

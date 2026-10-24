@@ -1,0 +1,33 @@
+{
+  "stages": [
+    {
+      "stage": "runner2-process-offline",
+      "at": "2026-10-24T09:39:10.163598+00:00",
+      "oldPID": 994462,
+      "note": "Coordinator liveness expires after the existing 90-second Runner TTL"
+    },
+    {
+      "stage": "runner2-offline-monitoring-continued",
+      "at": "2026-10-24T09:40:37.668802+00:00",
+      "registeredRunners": [
+        "runner1",
+        "runner3"
+      ],
+      "eventsAndDeliveryStable": true
+    },
+    {
+      "stage": "runner2-reconnected",
+      "at": "2026-10-24T09:40:37.971059+00:00",
+      "newPID": 1019914
+    },
+    {
+      "stage": "coordinator-restart-state-preserved",
+      "at": "2026-10-24T09:40:44.093244+00:00",
+      "oldPID": 994461,
+      "newPID": 1019926,
+      "threeFreshRegistrations": true,
+      "freshRecurringRun": true,
+      "completedOneShotDidNotRun": true
+    }
+  ]
+}

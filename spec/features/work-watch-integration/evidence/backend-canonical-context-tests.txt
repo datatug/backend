@@ -1,0 +1,22 @@
+wb run: admitted (queue empty)
+=== RUN   TestShippingWorkCanonicalShippingUsesPrivateAppliedCopy
+--- PASS: TestShippingWorkCanonicalShippingUsesPrivateAppliedCopy (0.05s)
+=== RUN   TestShippingWorkCanonicalChildSameValueRevisionRejectsOldPrivateCopy
+--- PASS: TestShippingWorkCanonicalChildSameValueRevisionRejectsOldPrivateCopy (0.04s)
+=== RUN   TestShippingWorkCanonicalUnrelatedEnrichmentKeepsSelectedAuthority
+--- PASS: TestShippingWorkCanonicalUnrelatedEnrichmentKeepsSelectedAuthority (0.06s)
+=== RUN   TestShippingWorkCanonicalActualCheckRetainsCurrentSourceCoordinates
+--- PASS: TestShippingWorkCanonicalActualCheckRetainsCurrentSourceCoordinates (0.05s)
+=== RUN   TestShippingWorkCanonicalMissingScopeAndUnauthorizedSelectionsFailClosed
+=== RUN   TestShippingWorkCanonicalMissingScopeAndUnauthorizedSelectionsFailClosed/missing-current-entry
+=== RUN   TestShippingWorkCanonicalMissingScopeAndUnauthorizedSelectionsFailClosed/wrong-scope
+=== RUN   TestShippingWorkCanonicalMissingScopeAndUnauthorizedSelectionsFailClosed/unauthorized-investigator
+--- PASS: TestShippingWorkCanonicalMissingScopeAndUnauthorizedSelectionsFailClosed (0.10s)
+    --- PASS: TestShippingWorkCanonicalMissingScopeAndUnauthorizedSelectionsFailClosed/missing-current-entry (0.03s)
+    --- PASS: TestShippingWorkCanonicalMissingScopeAndUnauthorizedSelectionsFailClosed/wrong-scope (0.03s)
+    --- PASS: TestShippingWorkCanonicalMissingScopeAndUnauthorizedSelectionsFailClosed/unauthorized-investigator (0.03s)
+=== RUN   TestWorkWatchCompletedOneShotRecoveryCreatesConfirmedCaseOrTask
+--- PASS: TestWorkWatchCompletedOneShotRecoveryCreatesConfirmedCaseOrTask (0.01s)
+PASS
+ok  	github.com/datatug/backend/facade4datatug	0.331s
+wb run: done in 14s (exit 0)

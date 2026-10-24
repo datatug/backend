@@ -10,8 +10,10 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
+	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
 
 func seedWorkCaseForNativeTest(t *testing.T, db dal.DB, space, project string) m.WorkItem {
@@ -106,6 +108,39 @@ func bindResolveWork(t *testing.T, s *DetectiveService, request HostedIncidentAc
 		}
 		return u.flush(ctx)
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A genuine Work-bound Incident has canonical context. Keep this native
+	// resolution fixture aligned with production authority rather than relying
+	// on the older Incident fact map after setting WorkItemID.
+	scope, subject, err := s.ShippingContextScope(context.Background(), "actor", w.SpaceID, w.ProjectID, request.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs := []m.WorkEnvironment{{EnvironmentID: scope.EnvironmentID, IdentityDomain: scope.IdentityDomain}}
+	work, err := NewWorkService(s.project, s.shippingSessions.options.Mounted, func(context.Context, string, string, string) ([]m.WorkEnvironment, error) { return envs, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := work.contextRepository(w.SpaceID, w.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, principal, err := work.workContext(repo, "actor", w, envs, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = core.Execute(context.Background(), principal, sessioncontext.Command{Action: "createSession", OpID: "resolve-work-context", SessionID: w.ContextSessionID, BagID: "resolve-work-bag", DatabaseID: principal.DatabaseID, ProjectID: principal.ProjectID, Scope: &scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := core.GetSnapshot(context.Background(), principal, w.ContextSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := apicontract.NewIntegerValue("11045")
+	_, err = core.Execute(context.Background(), principal, sessioncontext.Command{Action: "putEntry", OpID: "resolve-work-order", SessionID: w.ContextSessionID, ExpectedVersion: created.Session.Version, BagID: created.Bags[0].ID, ExpectedBagVersion: created.Bags[0].Version, EntryID: "resolve-work-order", RevisionID: "resolve-work-order-v1", Alias: "order_id", Subject: &subject, Value: &sessioncontext.ValueEnvelope{SchemaVersion: 1, Kind: "scalar", Scalar: &value}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,15 @@
+wb run: queued golangci-lint run (position 1 of 1, waiting on: 1150377 go test)
+wb run: still queued 10s (position 1 of 1; running: 1150377 go test 11s)
+wb run: still queued 20s (position 1 of 1; running: 1150377 go test 21s)
+wb run: still queued 30s (position 1 of 1; running: 1150377 go test 31s)
+wb run: still queued 40s (position 1 of 1; running: 1150377 go test 41s)
+wb run: still queued 50s (position 1 of 1; running: 1150377 go test 51s)
+wb run: still queued 1m0s (position 1 of 1; running: 1150377 go test 1m1s)
+wb run: still queued 1m10s (position 1 of 1; running: 1150377 go test 1m11s)
+wb run: still queued 1m20s (position 1 of 1; running: 1150377 go test 1m21s)
+wb run: still queued 1m30s (position 1 of 1; running: 1150377 go test 1m31s)
+wb run: still queued 1m40s (position 1 of 1; running: 1150377 go test 1m41s)
+wb run: still queued 1m50s (position 1 of 1; running: 1150377 go test 1m51s)
+wb run: admitted after 1m50s
+0 issues.
+wb run: done in 2m11s (exit 0)

@@ -1,0 +1,124 @@
+{
+  "formatVersion": 1,
+  "status": "PASS",
+  "sourceBaseCommit": "3200f47",
+  "coveragePolicy": {
+    "workflow": ".github/workflows/backend-ci.yml",
+    "reusableWorkflow": "strongo/cicd/.github/workflows/workflow.yml@686765a7cb84ca84c3cef799f960c730663c182b",
+    "configuredCoverpkg": "./...",
+    "minimumPercent": 100
+  },
+  "verificationScope": "Full tests for facade4datatug, api4datatug and models4datatug. This is not repository-wide CI or production deployment evidence.",
+  "command": "env GOWORK=off CGO_ENABLED=1 CC='/tmp/datatug-work-watch-runtime-zvar2yo2/compiler/ziglang/zig cc' GOMAXPROCS=2 wb run -- go test ./facade4datatug ./api4datatug ./models4datatug -count=1 -coverpkg=./facade4datatug,./api4datatug,./models4datatug -coverprofile=/tmp/datatug-work-watch-backend-complete.cover",
+  "outcomes": {
+    "facadeSeconds": 81.062,
+    "apiSeconds": 2.154,
+    "modelsSeconds": 0.062,
+    "wbElapsed": "1m38s",
+    "exitCode": 0,
+    "uncoveredStatements": 0,
+    "totalStatements": 20507,
+    "positiveBlocks": 14622
+  },
+  "aggregation": "Collapse identical file/range blocks across the Go profile and sum hits before counting positive-statement blocks. Individual package-test percentages use the cross-package denominator and overlap; they are not added.",
+  "packages": {
+    "api4datatug": {
+      "statements": 3794,
+      "positiveBlocks": 2383,
+      "uncoveredStatements": 0
+    },
+    "facade4datatug": {
+      "statements": 16211,
+      "positiveBlocks": 11882,
+      "uncoveredStatements": 0
+    },
+    "models4datatug": {
+      "statements": 502,
+      "positiveBlocks": 357,
+      "uncoveredStatements": 0
+    }
+  },
+  "selectedFiles": {
+    "facade4datatug/work_watch.go": {
+      "statements": 452,
+      "positiveBlocks": 333,
+      "uncoveredStatements": 0,
+      "sha256": "a891003a25f0698cbfd1738eb509d2c3f1d4176c4b5a3617125fbe55f15e94b9"
+    },
+    "facade4datatug/work_watch_provider.go": {
+      "statements": 166,
+      "positiveBlocks": 130,
+      "uncoveredStatements": 0,
+      "sha256": "c53b992a85f437f8dadf61247f083fcf02dd1d5ccec69cdf06127598933e8578"
+    },
+    "facade4datatug/shipping_work_context.go": {
+      "statements": 101,
+      "positiveBlocks": 75,
+      "uncoveredStatements": 0,
+      "sha256": "3ce365fa33759ee4e70e86930942ecdb280da5855814cfbce8aae264f1108faf"
+    },
+    "facade4datatug/shipping_context.go": {
+      "statements": 208,
+      "positiveBlocks": 141,
+      "uncoveredStatements": 0,
+      "sha256": "bed432489f6e95f898e972f8a32420c0f1a3135abe104c2d992aa3cacb1b26ce"
+    },
+    "api4datatug/http_work.go": {
+      "statements": 169,
+      "positiveBlocks": 112,
+      "uncoveredStatements": 0,
+      "sha256": "4bdab76f5c0398cb966428fd76e1634496f6f15ab0d5408d105ef0557e1a5f0b"
+    },
+    "facade4datatug/shared_project_query.go": {
+      "statements": 243,
+      "positiveBlocks": 183,
+      "uncoveredStatements": 0,
+      "sha256": "75e73f7dd4f1c3d312fde58a9209ab020a0cfbc77ba45777db4ec9ae0cf60000"
+    },
+    "facade4datatug/detective_query_run.go": {
+      "statements": 283,
+      "positiveBlocks": 200,
+      "uncoveredStatements": 0,
+      "sha256": "208ba8f4c20cce96d7c96f60065e132a78cfe1aaef9f4d2626414b377daa6979"
+    }
+  },
+  "profileSha256": "f306f0bc38dbcd76560b8c8d9f9d13f984c091372a37ea67d420ab29471fbc3b",
+  "regressionsFixed": [
+    "Four native resolution fixtures had Work pointers but no canonical Context Bag. The fixture now creates the bound session and scoped order 11045 entry through existing Core APIs.",
+    "The additive HTTP route-count assertion now includes all three Watch bridge routes and verifies their unconfigured 503 behavior."
+  ],
+  "securityFinding": {
+    "severity": "high",
+    "status": "fixed and independently reviewed",
+    "trigger": "A stored legacy Case payload with Unicode long-s status alias could override the decoded active/closed field and admit actual SQL evidence for a closed canonical Work Case.",
+    "fix": "The existing reciprocal Case guard additionally requires canonical caseWork.Status to be active. All original association, source, participant and error checks remain. The common capture path protects Query and Check execution.",
+    "proof": "backend-status-alias-unfixed-proof.txt records the actual accepted SQL/attachment before the fix; backend-status-alias-fixed-tests.txt records six passing SQL failure cases. The final complete run also compares both canonical Work document digests, current source revision and source bytes before/after all six rejected operations.",
+    "reviewCorrection": "An earlier proposed removal of the reciprocal Case guard relied on same-snapshot hydration invariants. Actual stored workitemid and Unicode status alias tests disproved that reasoning. The temporary working-tree removal was restored before this commit; no release or accepted runtime used it. The final source retains every original reciprocal condition and adds canonical status.",
+    "cases": [
+      "Incident full reference mismatch",
+      "Cleared canonical Incident context",
+      "Mismatched canonical Case reciprocal ID",
+      "Conflicting workitemid alias",
+      "Closed canonical Case with Unicode status alias",
+      "Actual SQL followed by attachment-stream read failure"
+    ]
+  },
+  "otherMeaningfulTests": [
+    "Every read and link-write interruption recovers without duplicated evidence or overwriting existing context.",
+    "Concurrent identical operation and conflicting-payload handoffs retain one canonical outcome.",
+    "Strict private runtime configuration, remote identity/scope/status errors and invalid pagination fail closed.",
+    "Current project/source/participant authority, malformed retained links, stale canonical revision and unrelated enrichment are exercised.",
+    "A valid first imported entry followed by an invalid second entry rolls back the entire buffered mutation.",
+    "A valid near-4MiB Context Bag crosses capacity only after provenance stamping; a readable stamped pending revision proves the final snapshot guard rejected it and persisted state remains unchanged."
+  ],
+  "review": {
+    "productionErrorChains": "Orchestrator and independent watch_scout reviewed the grouping: every error value, authorization check and dependency order remains; subsequent stages run only after success.",
+    "constructor": "The exact pinned Core v0.79.1-0.20261024001142-c14594e4f0b4 NewService constructor rejects only nil repository/authorizer. This call supplies a concrete nonnil repository and function literal; UI and CLI reviewers verified the narrow cleanup.",
+    "canonicalStatus": "Orchestrator and independent watch_scout reviewed the one-condition permission fix and actual failing/passing fixture evidence; no remaining high/critical finding in this scope."
+  },
+  "limits": [
+    "Accepted positive browser workflow remains pinned to Backend 165ea87. These later adversarial tests and canonical-status fix were executed against native SQL and unit/API fixtures, not by replacing that browser runtime.",
+    "No production dataset, deployment, publish or release is claimed.",
+    "The coverage profile is retained privately in /tmp; repository evidence stores exact counts, digest and command instead of a multi-megabyte profile."
+  ]
+}
