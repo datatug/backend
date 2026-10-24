@@ -49,6 +49,9 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 		if err := tx.Get(txCtx, projectRecord); err != nil {
 			return err
 		}
+		if project.Coordination.Validate() != nil {
+			return ErrSharedProjectQueryUnavailable
+		}
 		metadataRecord, metadata := models4datatug.NewSharedEnvironmentMetadataRecord(spaceID, projectID)
 		if err = tx.Get(txCtx, metadataRecord); err != nil {
 			return err
@@ -59,6 +62,7 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 			return err
 		}
 		result, err = json.Marshal(struct {
+			Coordination              *datatug.WatchCoordination                  `json:"coordination,omitempty"`
 			CoordinationByEnvironment map[string]models4datatug.WatchCoordination `json:"coordinationByEnvironment,omitempty"`
 			Environments              []dto.EnvironmentBrief                      `json:"environments,omitempty"`
 			EnvironmentOrder          []string                                    `json:"environmentOrder,omitempty"`
@@ -67,7 +71,7 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 			Title                     string                                      `json:"title"`
 			Access                    string                                      `json:"access"`
 			Storage                   string                                      `json:"storage"`
-		}{CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
+		}{Coordination: project.Coordination, CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
 		return err
 	})
 	return result, err

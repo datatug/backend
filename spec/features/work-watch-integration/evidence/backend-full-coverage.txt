@@ -1,0 +1,5 @@
+wb run: admitted (queue empty)
+ok  	github.com/datatug/backend/facade4datatug	81.062s	coverage: 81.1% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+ok  	github.com/datatug/backend/api4datatug	2.154s	coverage: 48.4% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+ok  	github.com/datatug/backend/models4datatug	0.062s	coverage: 2.4% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+wb run: done in 1m38s (exit 0)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dal-go/record"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 )
 
@@ -59,6 +60,7 @@ type WatchCoordination struct {
 }
 
 type Project struct {
+	Coordination              *datatug.WatchCoordination   `json:"coordination,omitempty" firestore:"coordination,omitempty"`
 	CoordinationByEnvironment map[string]WatchCoordination `json:"coordinationByEnvironment,omitempty" firestore:"coordinationByEnvironment,omitempty"`
 
 	// Preserve canonical environment metadata through lifecycle serializers that

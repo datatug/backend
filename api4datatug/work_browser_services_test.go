@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -204,6 +205,15 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 	if !ok {
 		t.Fatal("source-aware Work service unavailable")
 	}
+	if path := os.Getenv("DATATUG_WORK_WATCH_CONFIG"); path != "" {
+		if err = f.service.ConfigureWatchFile(path); err != nil {
+			t.Fatal("Work Watch bridge configuration invalid")
+		}
+		if err = f.service.PublishWatchCoordination(actorContext, "alice", "space", "project"); err != nil {
+			t.Fatal(err)
+		}
+		t.Log("WORK_WATCH_BRIDGE_READY private runtime mappings validated; credential-free coordinator descriptor published")
+	}
 	f.environments = []m.WorkEnvironment{{EnvironmentID: sourceScope.EnvironmentID, IdentityDomain: sourceScope.IdentityDomain, Title: "UAT shipping", Subjects: []m.WorkSubject{{ID: "shipping-order-id", Label: "Order ID", Subject: subject, Type: "integer", Shape: "scalar"}}}}
 	query := datatug.QueryDefWithFolderPath{FolderPath: "shipping"}
 	query.ID, query.Title, query.CreatedAt = "order-receipt", "Order receipt evidence", f.now.Format(time.RFC3339)
@@ -254,7 +264,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 			t.Fatal(err)
 		}
 	}
-	routeOptions := RouteOptions{SessionContext: options, Detective: DetectiveRouteOptions{Service: detective}, Shipping: ShippingRouteOptions{Service: detective}, SharedProjectQueries: SharedProjectQueryRouteOptions{Service: shared}, Environments: EnvironmentRouteOptions{Service: shared}}
+	routeOptions := RouteOptions{SessionContext: options, Detective: DetectiveRouteOptions{Service: detective}, Shipping: ShippingRouteOptions{Service: workWatchBrowserSource(t, actorContext, detective)}, SharedProjectQueries: SharedProjectQueryRouteOptions{Service: shared}, Environments: EnvironmentRouteOptions{Service: shared}}
 	RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) {
 		if strings.HasPrefix(path, "/v0/datatug/work/") {
 			return
@@ -277,6 +287,10 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 
 func TestWorkBrowserServicesActualShippingRoutes(t *testing.T) {
 	workRequireEmulator(t, "FIREBASE_AUTH_EMULATOR_HOST")
+	// Exercise the exact optional adapter used by the Watch runtime, rather
+	// than testing only the unwrapped underlying production service.
+	t.Setenv("DATATUG_WORK_WATCH_NATIVE_SQLITE", filepath.Join(t.TempDir(), "shipping.sqlite"))
+	t.Setenv("DATATUG_WORK_WATCH_CONFIG", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	f := newWorkFirestoreFixture(t, ctx, false)
@@ -290,6 +304,7 @@ func TestWorkBrowserServicesActualShippingRoutes(t *testing.T) {
 	f.actor = "bob"
 	for _, path := range []string{
 		"/v0/datatug/shipping/revision?storage=firestore&spaceID=space&project=project&sourceId=shipping-working-copy",
+		"/v0/datatug/shipping/context-scope?storage=firestore&spaceID=space&project=project&environment=uat",
 		"/v0/datatug/detective/state?storage=firestore&spaceID=space&project=project",
 		"/v0/datatug/queries/all_queries?storage=firestore&spaceID=space&project=project",
 		"/v0/datatug/environments/state?storage=firestore&spaceID=space&project=project",
@@ -301,6 +316,11 @@ func TestWorkBrowserServicesActualShippingRoutes(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", path, response.Code, response.Body.String())
 		}
+	}
+	retained := httptest.NewRecorder()
+	mux.ServeHTTP(retained, httptest.NewRequest(http.MethodGet, "/v0/datatug/shipping/check-run?storage=firestore&spaceID=space&project=project&environment=uat&checkId=shipping-request-received&checkVersion=1&runId=missing-run", nil))
+	if retained.Code != http.StatusConflict || !strings.Contains(retained.Body.String(), "execution_unavailable") {
+		t.Fatalf("retained Shipping reader port hidden or invalid: %d %s", retained.Code, retained.Body.String())
 	}
 	// Business usage attribution is optional and this personal paid fixture has
 	// no business ledger runtime. Keep the real unavailable contract visible;
@@ -329,6 +349,8 @@ func TestWorkBrowserServicesActualShippingRoutes(t *testing.T) {
 		t.Fatal("source catalog is not derived from real publication")
 	}
 	command := workCreateCommand("native-source-incident", "incident")
+	command.Draft.AssigneeIDs = []string{"alice", "bob"}
+	command.Draft.PrimaryAssigneeID = "alice"
 	command.ContextScope = &sessioncontext.Scope{EnvironmentID: f.environments[0].EnvironmentID, IdentityDomain: f.environments[0].IdentityDomain}
 	f.actor = "alice"
 	item := f.action(command, http.StatusOK)
@@ -363,6 +385,36 @@ func TestWorkBrowserServicesActualShippingRoutes(t *testing.T) {
 	if denied.Code != http.StatusForbidden {
 		t.Fatalf("private snapshot leaked: %d %s", denied.Code, denied.Body.String())
 	}
+	// The evidence picker discovers copied execution contexts through LIST,
+	// not direct GET. Exercise Bob's actual private index and exclude Work
+	// sessions and Alice's private session from that ordinary-session catalog.
+	current := f.detail(item.Item.ID)
+	shared := f.context(item.Item.ID)
+	bobExecution := f.action(m.WorkAction{Action: "execution-snapshot", OperationID: "bob-native-execution", ItemID: current.Item.ID, ExpectedVersion: current.Item.Version, SourceSessionVersion: shared.Session.Version, Selection: contextSelectionForBrowser(shared)}, http.StatusOK)
+	listed := httptest.NewRecorder()
+	mux.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v0/datatug/session-context/sessions?"+scope+"&databaseId="+caps.DatabaseID+"&projectId="+caps.ProjectID+"&limit=50", nil))
+	var sessions sessioncontext.Page[sessioncontext.Session]
+	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &sessions) != nil {
+		t.Fatalf("native private Session discovery failed: %d %s", listed.Code, listed.Body.String())
+	}
+	found := false
+	for _, session := range sessions.Items {
+		if session.Owner != "bob" || session.WorkItemID != "" || session.ID == executed.ExecutionSessionID || session.ID == item.Item.ContextSessionID {
+			t.Fatal("ordinary Session list leaked another authority")
+		}
+		found = found || session.ID == bobExecution.ExecutionSessionID
+	}
+	if !found {
+		t.Fatal("Bob's private execution copy is not discoverable by evidence picker")
+	}
+}
+
+func contextSelectionForBrowser(snapshot sessioncontext.Snapshot) []sessioncontext.EntryRef {
+	refs := make([]sessioncontext.EntryRef, 0, len(snapshot.Entries))
+	for _, entry := range snapshot.Entries {
+		refs = append(refs, sessioncontext.EntryRef{EntryID: entry.ID, RevisionID: entry.CurrentRevisionID})
+	}
+	return refs
 }
 
 // Thin adapters use the released native ownership verifiers and Paymentus store.

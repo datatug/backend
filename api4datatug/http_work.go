@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 
 	"github.com/datatug/backend/facade4datatug"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-cli/pkg/watch"
+	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
@@ -29,6 +31,65 @@ func registerWorkRoutes(handle extension.HTTPHandleFunc, service WorkRouteServic
 		handle(http.MethodGet, "/v0/datatug/work/"+path, workHandler(service, path))
 	}
 	handle(http.MethodPost, "/v0/datatug/work/actions", workHandler(service, "actions"))
+	handle(http.MethodGet, "/v0/datatug/work/watch-events", workWatchHandler(service, false))
+	handle(http.MethodPost, "/v0/datatug/work/watch-actions", workWatchHandler(service, true))
+	handle(http.MethodPost, "/v0/datatug/work/watch-coordination", workWatchCoordinationHandler(service))
+}
+
+type workWatchCoordinationRequest struct {
+	SpaceID   string `json:"spaceID"`
+	ProjectID string `json:"projectID"`
+}
+
+func (v *workWatchCoordinationRequest) UnmarshalJSON(body []byte) error {
+	members, e := shippingCanonicalMembers(body, "spaceID", "projectID")
+	if e != nil || members == nil {
+		return facade4datatug.ErrDetectiveInvalid
+	}
+	type wire workWatchCoordinationRequest
+	var value wire
+	if apicontract.DecodeStrict(body, &value) != nil {
+		return facade4datatug.ErrDetectiveInvalid
+	}
+	*v = workWatchCoordinationRequest(value)
+	return nil
+}
+
+// Activation publishes only the server-configured descriptor. A caller can
+// select a project, never a coordinator endpoint, credential or runtime file.
+func workWatchCoordinationHandler(service WorkRouteService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		publisher, ok := service.(interface {
+			PublishWatchCoordination(context.Context, string, string, string) error
+		})
+		if !ok {
+			workError(w, facade4datatug.ErrDetectiveUnavailable)
+			return
+		}
+		var request workWatchCoordinationRequest
+		ctx, valid := detectivePostBody(w, r, &request)
+		if !valid {
+			return
+		}
+		if r.URL.RawQuery != "" || m.ValidateSharedProjectIdentifier(request.SpaceID) != nil || m.ValidateSharedProjectIdentifier(request.ProjectID) != nil {
+			workError(w, facade4datatug.ErrDetectiveInvalid)
+			return
+		}
+		actor, e := verifiedFirebaseUID(ctx)
+		if e != nil {
+			workError(w, facade4datatug.ErrDetectiveUnauthorized)
+			return
+		}
+		// PublishWatchCoordination rechecks current manager, project and write
+		// eligibility in the DALGO mutation transaction. No manifest precondition
+		// is imposed here: this route establishes the first descriptor.
+		if e = publisher.PublishWatchCoordination(ctx, actor, request.SpaceID, request.ProjectID); e != nil {
+			workError(w, e)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, map[string]bool{"configured": true})
+	}
 }
 
 func workHandler(service WorkRouteService, mode string) http.HandlerFunc {
@@ -201,5 +262,70 @@ func newSessionWorkService(mounted sessioncontext.MountedDatabase, shared *facad
 	if e != nil {
 		return nil
 	}
+	if path := os.Getenv("DATATUG_WORK_WATCH_CONFIG"); path != "" {
+		// A bad optional bridge configuration must not disable ordinary Work.
+		// ConfigureWatchFile leaves the bridge absent on validation failure.
+		_ = service.ConfigureWatchFile(path)
+	}
 	return service
+}
+
+func workWatchHandler(service WorkRouteService, mutation bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		bridge, ok := service.(interface {
+			WatchEvents(context.Context, string, string, string, string) (m.WorkWatchView, error)
+			WatchAction(context.Context, string, m.WorkWatchAction) (m.WorkDetail, error)
+		})
+		if !ok {
+			workError(w, facade4datatug.ErrDetectiveUnavailable)
+			return
+		}
+		var ctx facade.ContextWithUser
+		var request m.WorkWatchAction
+		if mutation {
+			var valid bool
+			ctx, valid = detectivePostBody(w, r, &request)
+			if !valid {
+				return
+			}
+			if r.URL.RawQuery != "" {
+				workError(w, facade4datatug.ErrDetectiveInvalid)
+				return
+			}
+		} else {
+			var e error
+			ctx, e = verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+			if e != nil {
+				return
+			}
+		}
+		actor, e := verifiedFirebaseUID(ctx)
+		if e != nil {
+			workError(w, facade4datatug.ErrDetectiveUnauthorized)
+			return
+		}
+		var result any
+		if mutation {
+			result, e = bridge.WatchAction(ctx, actor, request)
+		} else {
+			q, err := url.ParseQuery(r.URL.RawQuery)
+			if err != nil || q.Get("spaceID") == "" || q.Get("projectID") == "" {
+				workError(w, facade4datatug.ErrDetectiveInvalid)
+				return
+			}
+			for key, values := range q {
+				if len(values) != 1 || key != "spaceID" && key != "projectID" && key != "watchId" {
+					workError(w, facade4datatug.ErrDetectiveInvalid)
+					return
+				}
+			}
+			result, e = bridge.WatchEvents(ctx, actor, q.Get("spaceID"), q.Get("projectID"), q.Get("watchId"))
+		}
+		if e != nil {
+			workError(w, e)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, result)
+	}
 }

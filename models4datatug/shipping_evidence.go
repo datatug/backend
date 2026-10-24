@@ -64,6 +64,7 @@ type ShippingSelectedContextAudit struct {
 	Slots     []ShippingSelectedSlotAudit `json:"slots"`
 }
 type ShippingAppliedManifest struct {
+	WorkContext []ShippingWorkContextSelection         `json:"workContext,omitempty"`
 	AuditSHA256 string                                 `json:"auditSHA256"`
 	Version     int                                    `json:"version"`
 	Ref         string                                 `json:"ref"`
@@ -77,6 +78,19 @@ type ShippingAppliedManifest struct {
 	Bag         ShippingSelectedBagAudit               `json:"bag"`
 	Entries     []sessioncontext.EntryRef              `json:"entries"`
 	Inputs      map[string]apicontract.TypedValueOrSet `json:"inputs"`
+}
+
+// Canonical Work selections are audit references, never another value store.
+// The private applied session remains the execution input authority.
+type ShippingWorkContextSelection struct {
+	WorkItemID     string `json:"workItemId"`
+	WorkVersion    int64  `json:"workVersion"`
+	SessionID      string `json:"sessionId"`
+	SessionVersion int64  `json:"sessionVersion"`
+	BagID          string `json:"bagId"`
+	BagVersion     int64  `json:"bagVersion"`
+	EntryID        string `json:"entryId"`
+	RevisionID     string `json:"revisionId"`
 }
 
 // ShippingRetainedExecution is stored in the existing snapshot owner, with no

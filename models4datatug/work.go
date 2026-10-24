@@ -198,6 +198,7 @@ type WorkCapabilities struct {
 	Transitions []string `json:"transitions"`
 }
 type WorkDetail struct {
+	WatchEvidence      []WorkWatchEvidence      `json:"watchEvidence"`
 	HasEarlierActivity bool                     `json:"hasEarlierActivity,omitempty"`
 	Item               WorkItem                 `json:"item"`
 	Links              []WorkLink               `json:"links"`
