@@ -93,9 +93,6 @@ func (s *CloudWatchService) currentUser(ctx context.Context, tx dal.ReadTransact
 	if err != nil {
 		return authority, zero, cloudWatchForbidden(err)
 	}
-	if !access.CanRun || write && !access.CanSave {
-		return authority, zero, watch.ErrForbidden
-	}
 	allowed := false
 	for _, env := range access.Environments {
 		allowed = allowed || env == scope.Environment
@@ -120,32 +117,41 @@ func (s *CloudWatchService) store(scope WatchCloudScope, authorize func(context.
 	return watch.NewFirestoreStore(s.db, watch.FirestoreOptions{ProjectKey: project.Key(), StorageRoot: watchStorageRoot(scope), AccountRoot: watchAccountRoot(scope.SpaceID), AccountNamespace: "datatug-cloud", ProjectID: scope.ProjectID,
 		Config: watch.Config{Namespace: scope.SpaceID, Now: s.now, HistoryLimit: 100, EmailDailyLimit: s.limits.EmailPerDay, EmailMinuteLimit: s.limits.EmailPerMinute, SMSDailyLimit: s.limits.SMSPerDay, SMSMinuteLimit: s.limits.SMSPerMinute, TelegramDailyLimit: s.limits.TelegramPerDay, TelegramMinuteLimit: s.limits.TelegramPerMinute, MaxWatchesPerUser: s.limits.WatchesPerUser, MinIntervalSeconds: s.limits.MinIntervalSeconds}, Authorize: authorize,
 		AdmitDefinition: func(ctx context.Context, tx dal.ReadTransaction, d watch.Definition, operation string) (string, error) {
-			if d.Namespace != scope.SpaceID || d.Project != scope.ProjectID {
-				return "", watch.ErrForbidden
-			}
-			_, access, err := s.currentUser(ctx, tx, d.Owner, WatchCloudScope{SpaceID: d.Namespace, ProjectID: d.Project, Environment: d.Environment}, false)
-			if err != nil {
-				return "", err
-			}
-			if (operation == "save" || operation == "reset") && d.Visibility == "shared" && !access.CanSave {
-				return "", watch.ErrForbidden
-			}
-			bundle, err := s.bundleInTx(ctx, tx, d)
-			if errors.Is(err, errWatchSourceBudget) && operation != "save" && operation != "reset" {
-				return "", watch.ErrForbidden
-			}
-			return bundle.SourceRevision, cloudWatchSourceError(err)
+			return s.admitWatchDefinition(ctx, tx, scope, d, operation)
 		}, AdmitRunner: s.admittedRunner, DefinitionChanged: func(ctx context.Context, tx dal.ReadwriteTransaction, d watch.Definition) error {
 			return writeWatchChange(ctx, tx, WatchCloudScope{SpaceID: d.Namespace, ProjectID: d.Project, Environment: d.Environment}, "watch", d.ID, strconv.FormatInt(d.Version, 10), s.now().UTC())
 		}, WorkReady: func(ctx context.Context, tx dal.ReadwriteTransaction, event watch.WorkEvent) error {
 			return writeWatchChange(ctx, tx, WatchCloudScope{SpaceID: event.Namespace, ProjectID: event.Project, Environment: event.Environment}, event.Kind, event.ID, "1", s.now().UTC())
 		}, AdmitRecipient: func(ctx context.Context, tx dal.ReadTransaction, d watch.Definition, user string) (watch.RecipientAuthority, error) {
-			if d.Namespace != scope.SpaceID || d.Project != scope.ProjectID || d.Visibility != "shared" && d.Owner != user {
-				return watch.RecipientAuthority{}, watch.ErrForbidden
-			}
-			authority, _, err := s.currentUser(ctx, tx, user, WatchCloudScope{SpaceID: d.Namespace, ProjectID: d.Project, Environment: d.Environment}, false)
-			return authority, err
+			return s.admitWatchRecipient(ctx, tx, scope, d, user)
 		}})
+}
+
+// Admission hooks are independently callable within an already established
+// storage transaction; they confer no transport authority by themselves.
+func (s *CloudWatchService) admitWatchDefinition(ctx context.Context, tx dal.ReadTransaction, scope WatchCloudScope, d watch.Definition, operation string) (string, error) {
+	if d.Namespace != scope.SpaceID || d.Project != scope.ProjectID {
+		return "", watch.ErrForbidden
+	}
+	_, access, err := s.currentUser(ctx, tx, d.Owner, WatchCloudScope{SpaceID: d.Namespace, ProjectID: d.Project, Environment: d.Environment}, false)
+	if err != nil {
+		return "", err
+	}
+	if (operation == "save" || operation == "reset") && d.Visibility == "shared" && !access.CanSave {
+		return "", watch.ErrForbidden
+	}
+	bundle, err := s.bundleInTx(ctx, tx, d)
+	if errors.Is(err, errWatchSourceBudget) && operation != "save" && operation != "reset" {
+		return "", watch.ErrForbidden
+	}
+	return bundle.SourceRevision, cloudWatchSourceError(err)
+}
+func (s *CloudWatchService) admitWatchRecipient(ctx context.Context, tx dal.ReadTransaction, scope WatchCloudScope, d watch.Definition, user string) (watch.RecipientAuthority, error) {
+	if d.Namespace != scope.SpaceID || d.Project != scope.ProjectID || d.Visibility != "shared" && d.Owner != user {
+		return watch.RecipientAuthority{}, watch.ErrForbidden
+	}
+	authority, _, err := s.currentUser(ctx, tx, user, WatchCloudScope{SpaceID: d.Namespace, ProjectID: d.Project, Environment: d.Environment}, false)
+	return authority, err
 }
 
 // ForUser constructs a request-owned transport/store view. It does not mutate a

@@ -293,22 +293,29 @@ func (s *CloudWatchService) RunnerBundle(ctx context.Context, scope WatchCloudSc
 	// inject a different server/store into this method.
 	store := server.Store.(*watch.Store)
 	err = store.WithClaim(ctx, runner, request.ClaimID, request.Fence, func(ctx context.Context, tx dal.ReadTransaction, claim watch.Claim) error {
-		bundle = WatchExecutionBundle{}
 		var err error
-		bundle, err = s.bundleInTx(ctx, tx, claim.Definition)
-		if err != nil {
-			return err
-		}
-		if bundle.SourceRevision != claim.Definition.SourceRevision {
-			return watch.ErrConflict
-		}
-		return attachWatchArtifacts(ctx, tx, &bundle)
+		bundle, err = s.watchBundleForClaim(ctx, tx, claim)
+		return err
 	})
 	if err != nil {
 		return WatchExecutionBundle{}, err
 	}
 
 	return bundle, err
+}
+
+func (s *CloudWatchService) watchBundleForClaim(ctx context.Context, tx dal.ReadTransaction, claim watch.Claim) (WatchExecutionBundle, error) {
+	bundle, err := s.bundleInTx(ctx, tx, claim.Definition)
+	if err != nil {
+		return WatchExecutionBundle{}, err
+	}
+	if bundle.SourceRevision != claim.Definition.SourceRevision {
+		return WatchExecutionBundle{}, watch.ErrConflict
+	}
+	if err = attachWatchArtifacts(ctx, tx, &bundle); err != nil {
+		return WatchExecutionBundle{}, err
+	}
+	return bundle, nil
 }
 
 // Active runner capacity is independent of retained revoked/expired history.
