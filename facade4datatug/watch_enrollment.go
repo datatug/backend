@@ -129,10 +129,17 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 			if stored.ID != id || stored.Environment != scope.Environment || stored.Scope != scope.Scope() || stored.OwnerID != user || stored.RequestHash != digest || stored.Revision < 1 {
 				return watch.ErrConflict
 			}
+			if _, err = s.telegramIssuer(ctx, tx, scope, stored.TelegramBotID, user, false); err != nil {
+				return err
+			}
 			result.Enrollment = stored
 			return nil
 		}
 		if !record.IsNotFound(err) {
+			return err
+		}
+		issuer, err := s.telegramIssuer(ctx, tx, scope, request.TelegramBotID, user, true)
+		if err != nil {
 			return err
 		}
 		capacity, err := s.runnerCapacity(ctx, tx, scope, true)
@@ -141,6 +148,11 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 		}
 		at := s.now().UTC()
 		stored = WatchRunnerEnrollment{ID: id, Scope: scope.Scope(), Environment: scope.Environment, OwnerID: user, Capabilities: append([]string{}, request.Capabilities...), SourceIDs: append([]string{}, request.SourceIDs...), TelegramBotID: request.TelegramBotID, TokenHash: hash, RequestHash: digest, Revision: 1, CreatedAt: at, UpdatedAt: at, ExpiresAt: at.Add(30 * 24 * time.Hour)}
+		if issuer != nil {
+			if err = tx.Insert(ctx, issuer); err != nil {
+				return err
+			}
+		}
 		if err = tx.Set(ctx, capacity); err != nil {
 			return err
 		}
@@ -185,6 +197,9 @@ func (s *CloudWatchService) ChangeEnrollment(ctx context.Context, user string, s
 				return watch.ErrForbidden
 			}
 			if err := s.authorizeEnrollmentSources(ctx, tx, user, scope, stored.SourceIDs); err != nil {
+				return err
+			}
+			if _, err := s.telegramIssuer(ctx, tx, scope, stored.TelegramBotID, user, false); err != nil {
 				return err
 			}
 		}
@@ -242,6 +257,9 @@ func (s *CloudWatchService) runnerInTx(ctx context.Context, tx dal.ReadTransacti
 		return WatchRunnerEnrollment{}, watch.ErrForbidden
 	}
 	if err = s.enrollmentManager(ctx, tx, grant.OwnerID, scope); err != nil {
+		return WatchRunnerEnrollment{}, err
+	}
+	if _, err = s.telegramIssuer(ctx, tx, scope, grant.TelegramBotID, grant.OwnerID, false); err != nil {
 		return WatchRunnerEnrollment{}, err
 	}
 	return grant, nil
