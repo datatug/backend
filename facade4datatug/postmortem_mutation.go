@@ -190,7 +190,7 @@ func preservePostmortemDecisions(before, after m.PostmortemDraft) error {
 		p := &after.Recommendations[i]
 		prior, ok := old[p.ID]
 		if !ok {
-			if p.State != "" && p.State != "proposed" || len(p.Decisions) > 0 || p.Target != nil || p.SaveState != "" {
+			if p.State != "" && p.State != "proposed" || len(p.Decisions) > 0 || p.Target != nil || p.SaveState != "" || p.TargetVersion != "" {
 				return ErrDetectiveInvalid
 			}
 			p.State = "proposed"
@@ -208,6 +208,7 @@ func preservePostmortemDecisions(before, after m.PostmortemDraft) error {
 			p.State = prior.State
 			p.Target = prior.Target
 			p.SaveState = prior.SaveState
+			p.TargetVersion = prior.TargetVersion
 		}
 		p.Decisions = prior.Decisions
 	}

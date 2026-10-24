@@ -49,3 +49,19 @@ func TestPostmortemBindingsRequireExplicitPinnedDependencies(t *testing.T) {
 		t.Fatal("implicit query dependency admitted")
 	}
 }
+func TestPostmortemOrdinarySaveCannotForgeCatalogVersionPins(t *testing.T) {
+	before := m.PostmortemRecommendation{ID: "p", Kind: "query", Revision: 3, State: "approved", DTO: []byte(`{}`), Target: &m.WorkTarget{Kind: "query", ID: "saved"}, TargetVersion: "server-version", SaveState: "saved"}
+	after := before
+	after.TargetVersion = "forged-version"
+	draft := m.PostmortemDraft{Recommendations: []m.PostmortemRecommendation{after}}
+	if e := preservePostmortemDecisions(m.PostmortemDraft{Recommendations: []m.PostmortemRecommendation{before}}, draft); e != nil {
+		t.Fatal(e)
+	}
+	if draft.Recommendations[0].TargetVersion != "server-version" {
+		t.Fatal("client replaced server catalog version")
+	}
+	newDraft := m.PostmortemDraft{Recommendations: []m.PostmortemRecommendation{{ID: "new", Kind: "query", DTO: []byte(`{}`), TargetVersion: "forged-version"}}}
+	if preservePostmortemDecisions(m.PostmortemDraft{}, newDraft) == nil {
+		t.Fatal("new proposal forged saved version")
+	}
+}

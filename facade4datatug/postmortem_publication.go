@@ -60,7 +60,7 @@ func (s *PostmortemService) createLinkInTx(ctx context.Context, u *workUnit, w *
 	if e != nil {
 		return e
 	}
-	if p.WorkItemID != w.ID {
+	if p.WorkItemID != w.ID || p.Digest != workHash(p.Content) {
 		return ErrDetectiveUnauthorized
 	}
 	expires := u.at.Add(7 * 24 * time.Hour)
@@ -123,8 +123,16 @@ func (s *PostmortemService) Shared(ctx context.Context, token string) (m.Postmor
 		if e != nil || l.Hash != workHash(token) || l.Link.Revoked || !l.Link.ExpiresAt.After(s.Work.project.now().UTC()) {
 			return ErrWorkNotFound
 		}
+		projectRecord, _ := m.NewSharedProjectRecord(string(space), string(project))
+		if tx.Get(ctx, projectRecord) != nil {
+			return ErrWorkNotFound
+		}
+		item, e := readWork(ctx, tx, string(space), string(project), l.Link.WorkItemID)
+		if e != nil || item.Type != "postmortem" {
+			return ErrWorkNotFound
+		}
 		out, e = postmortemRead[m.PostmortemPublication](ctx, tx, string(space), string(project), m.PostmortemPublicationsCollection, l.Link.PublicationID)
-		if e != nil {
+		if e != nil || out.WorkItemID != l.Link.WorkItemID || out.Digest != workHash(out.Content) {
 			return ErrWorkNotFound
 		}
 		out.ApprovedBy = ""

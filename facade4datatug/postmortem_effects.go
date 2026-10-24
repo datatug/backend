@@ -82,7 +82,7 @@ func (s *PostmortemService) sendEmail(ctx context.Context, actor string, r m.Pos
 		if e != nil {
 			return e
 		}
-		if publication.WorkItemID != w.ID {
+		if publication.WorkItemID != w.ID || publication.Digest != workHash(publication.Content) {
 			return ErrDetectiveUnauthorized
 		}
 		day := s.Work.project.now().UTC().Format("2006-01-02")
@@ -222,7 +222,7 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 	}
 	target, version, e := s.Promote.Save(ctx, actor, detail.Work.Item, mapped, operation)
 	if e != nil {
-		_ = s.promotionFailure(ctx, r)
+		_ = s.promotionFailure(ctx, actor, r, operation)
 		return out, e
 	}
 	e = s.Work.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -237,9 +237,28 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 		if !a.capabilities(actor, &w).CanEdit {
 			return ErrDetectiveUnauthorized
 		}
+		prior, receiptErr := postmortemRead[postmortemReceipt](ctx, tx, r.SpaceID, r.ProjectID, m.WorkReceiptsCollection, receiptID)
+		if receiptErr == nil {
+			if prior.Actor != actor || prior.Digest != workHash(r) {
+				return ErrDetectiveConflict
+			}
+			return nil
+		}
+		if receiptErr != ErrWorkNotFound {
+			return receiptErr
+		}
 		report, e := currentPostmortem(ctx, tx, w)
 		if e != nil {
 			return e
+		}
+		for _, p := range report.Draft.Recommendations {
+			if p.ID == chosen.ID && p.Revision == chosen.Revision && p.Target != nil && workHash(*p.Target) == workHash(target) && p.TargetVersion == version {
+				u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+				if e = u.put(ctx, m.WorkReceiptsCollection, receiptID, 1, postmortemReceipt{Actor: actor, Digest: workHash(r), ItemID: w.ID, Version: w.Version}); e != nil {
+					return e
+				}
+				return u.flush(ctx)
+			}
 		}
 		found := false
 		for i := range report.Draft.Recommendations {
@@ -255,11 +274,22 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 		if e != nil {
 			return e
 		}
-		intent.Target = &target
-		intent.TargetVersion = version
-		intent.State = "saved"
+		ownsLock := intent.Operation == operation && intent.Actor == actor
+		found = found && ownsLock
+		outcome, e := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor))
+		if e != nil {
+			return e
+		}
+		outcome.Target = &target
+		outcome.TargetVersion = version
+		outcome.State = "saved"
 		if !found {
-			intent.State = "reconcile"
+			outcome.State = "reconcile"
+		}
+		if ownsLock {
+			intent = outcome
+		}
+		if !found {
 			u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
 			link := m.WorkLink{SourceID: w.ID, Relation: "reference", Target: target, CreatedBy: actor, CreatedAt: report.At}
 			link.ID = m.WorkLinkID(link.SourceID, link.Relation, link.Target)
@@ -269,8 +299,13 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 			if e = u.put(ctx, m.WorkReceiptsCollection, receiptID, 1, postmortemReceipt{Actor: actor, Digest: workHash(r), ItemID: w.ID, Version: w.Version}); e != nil {
 				return e
 			}
-			if e = u.put(ctx, "postmortemPromotions", w.ID, 2, intent); e != nil {
+			if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor), 2, outcome); e != nil {
 				return e
+			}
+			if ownsLock {
+				if e = u.put(ctx, "postmortemPromotions", w.ID, 2, intent); e != nil {
+					return e
+				}
 			}
 			return u.flush(ctx)
 		}
@@ -296,6 +331,9 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 			return e
 		}
 		if e = u.put(ctx, m.WorkReceiptsCollection, receiptID, 1, postmortemReceipt{Actor: actor, Digest: workHash(r), ItemID: w.ID, Version: w.Version}); e != nil {
+			return e
+		}
+		if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor), 2, outcome); e != nil {
 			return e
 		}
 		if e = u.put(ctx, "postmortemPromotions", w.ID, 2, intent); e != nil {

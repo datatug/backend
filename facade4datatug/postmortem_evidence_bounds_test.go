@@ -7,6 +7,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +48,38 @@ func TestPostmortemFourRunRichSourcesCannotCommitUnreadableRevision(t *testing.T
 	current, e := s.Get(f.ctx, "actor", f.space, f.project, d.Work.Item.ID)
 	if e != nil || current.Report.Revision != 0 || current.Work.Item.Version != d.Work.Item.Version {
 		t.Fatalf("capacity failure corrupted report %+v %v", current.Report, e)
+	}
+}
+func TestPostmortemEvidenceExplainsProjectedAndTruncatedHistories(t *testing.T) {
+	f, s, d, _ := nativePostmortemFixture(t)
+	source := f.get(d.Work.Item.ParentID).Item
+	var c detective.Case
+	e := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return readDetectiveTyped(ctx, tx, f.space, f.project, m.DetectiveCasesCollection, source.Case.LegacyCaseID, &c)
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	for n := range 31 {
+		c.RunRefs = append(c.RunRefs, fmt.Sprintf("missing-limited-run-%d", n))
+	}
+	workBoundsPut(t, f, m.DetectiveCasesCollection, c.ID, c)
+	evidence, e := s.Evidence(f.ctx, "actor", f.space, f.project, d.Work.Item.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	general, truncated := false, false
+	for _, ev := range evidence {
+		if ev.Kind == "limitation" && ev.Availability == "partial" {
+			if strings.Contains(ev.Summary, "not complete histories") {
+				general = true
+			}
+			if strings.Contains(ev.Summary, "Only 30") {
+				truncated = true
+			}
+		}
+	}
+	if !general || !truncated || len(evidence) > 100 {
+		t.Fatalf("missing visible limitations general=%v truncated=%v count=%d", general, truncated, len(evidence))
 	}
 }

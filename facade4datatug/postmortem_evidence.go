@@ -62,10 +62,11 @@ func (s *PostmortemService) evidenceInTx(ctx context.Context, tx dal.ReadTransac
 		if e != nil {
 			return nil, e
 		}
-		if len(out)+len(extra)+1 > 100 {
+		if len(out)+len(extra)+2 > 100 {
 			return nil, ErrDetectiveCapacity
 		}
 		out = append(out, extra...)
+		out = append(out, m.PostmortemEvidence{ID: "history-limit-" + id, Kind: "limitation", SourceID: id, SourceVersion: source.Version, Digest: workHash([]string{id, "bounded-history"}), CapturedAt: source.UpdatedAt, Summary: "Evidence uses bounded Work activity and current investigation projections, not complete histories. Missing evidence does not establish that an event never occurred.", Availability: "partial"})
 		summary := "Recorded " + source.Type + " Work item; status=" + source.Status
 		if source.Closure != nil {
 			summary += "; closure recorded at=" + source.Closure.At.UTC().Format("2006-01-02T15:04:05Z")

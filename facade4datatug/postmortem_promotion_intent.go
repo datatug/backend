@@ -44,7 +44,14 @@ func (s *PostmortemService) beginPromotion(ctx context.Context, actor string, r 
 		if e != nil && e != ErrWorkNotFound {
 			return e
 		}
-		if e == nil && lock.State == "pending" && lock.Operation != op {
+		if e == nil && lock.State == "pending" && (lock.Operation != op || lock.Actor != actor) {
+			return ErrDetectiveConflict
+		}
+		prior, priorErr := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotionOutcomes", promotionOutcomeID(op, actor))
+		if priorErr != nil && priorErr != ErrWorkNotFound {
+			return priorErr
+		}
+		if priorErr == nil && prior.Digest != workHash(chosen) {
 			return ErrDetectiveConflict
 		}
 		if lock.Operation == op && lock.Digest != workHash(chosen) {
@@ -67,6 +74,9 @@ func (s *PostmortemService) beginPromotion(ctx context.Context, actor string, r 
 		}
 		intent := postmortemPromotionIntent{WorkItemID: w.ID, Actor: actor, Digest: workHash(chosen), Operation: op, State: "pending", ProposalID: chosen.ID, ProposalRevision: chosen.Revision, WorkVersion: w.Version}
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(op, actor), 1, intent); e != nil {
+			return e
+		}
 		if e = u.put(ctx, "postmortemPromotions", w.ID, 1, intent); e != nil {
 			return e
 		}
@@ -89,17 +99,28 @@ func (s *PostmortemService) checkPromotionLock(ctx context.Context, tx dal.ReadT
 	}
 	return nil
 }
-func (s *PostmortemService) promotionFailure(ctx context.Context, r m.PostmortemAction) error {
+func (s *PostmortemService) promotionFailure(ctx context.Context, actor string, r m.PostmortemAction, operation string) error {
 	return s.Work.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		intent, e := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotions", r.ItemID)
+		intent, e := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor))
+		if e != nil {
+			return e
+		}
+		lock, e := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotions", r.ItemID)
 		if e != nil {
 			return e
 		}
 		intent.State = "unknown"
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
-		if e = u.put(ctx, "postmortemPromotions", r.ItemID, 2, intent); e != nil {
+		if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor), 2, intent); e != nil {
 			return e
+		}
+		if lock.Operation == operation && lock.Actor == actor {
+			if e = u.put(ctx, "postmortemPromotions", r.ItemID, 2, intent); e != nil {
+				return e
+			}
 		}
 		return u.flush(ctx)
 	})
 }
+
+func promotionOutcomeID(operation, actor string) string { return workHash([]string{operation, actor}) }

@@ -133,3 +133,31 @@ func TestPostmortemEmailAmbiguityIsNotRetried(t *testing.T) {
 		t.Fatalf("ambiguous delivery resent %d", mailer.calls)
 	}
 }
+func TestPostmortemDeletedReportAndCorruptPublicationAreNotPublic(t *testing.T) {
+	for _, mode := range []string{"deleted-report", "corrupt-publication", "deleted-project"} {
+		t.Run(mode, func(t *testing.T) {
+			f, s, d := publishedPostmortem(t)
+			d = postmortemCommand(t, f, s, d, "integrity-link", m.PostmortemAction{Action: "create-link", PublicationID: d.Publications[0].ID})
+			token := d.Token
+			if mode == "corrupt-publication" {
+				p := d.Publications[0]
+				p.Content.Sections[0].Text = "Unreviewed replacement"
+				workBoundsPut(t, f, m.PostmortemPublicationsCollection, p.ID, p)
+			} else {
+				e := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					if mode == "deleted-report" {
+						return tx.Delete(ctx, m.NewDetectiveDocumentKey(f.space, f.project, m.WorkItemsCollection, d.Work.Item.ID))
+					}
+					r, _ := m.NewSharedProjectRecord(f.space, f.project)
+					return tx.Delete(ctx, r.Key())
+				})
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			if _, e := s.Shared(f.ctx, token); !errors.Is(e, ErrWorkNotFound) {
+				t.Fatalf("%s left accessible link %v", mode, e)
+			}
+		})
+	}
+}
