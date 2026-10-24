@@ -1,4 +1,4 @@
-# DataTug Work decisions — version 1
+# DataTug Work decisions — version 2
 
 ## D1: operational persistence
 
@@ -27,3 +27,11 @@ Snapshot inheritance is the initial default because applied inputs are already i
 Watch owns daemon Coordinator/Runner, scheduling, definitions, leases, DALGO coordinator persistence, execution and delivery. Work owns its canonical domain, migration, APIs, context integration and UI. Avoid Core `pkg/datatug/project*.go`, `pkg/storage/*/project*`, Watch packages and CLI command composition until coordinated. Narrow shared API route/menu additions are identified individually, not broad file rewrites. Remote Watch PR #409 is evidence of activity, not approval to consume unreviewed code.
 
 Work persists metadata-only activity with item reference, version, actor, changed field names and timestamp. A future notification adapter can translate those committed records into `work.item.changed` / `work.deadline.changed`; no external event delivery is implemented in this slice. Due reminder dispatch remains a seam; no polling loop, lease or notification delivery is introduced. Future Postmortem adds a type handler and evidence relationships, not a new assignment/context subsystem.
+
+## D6: first-create cutover is transactional
+
+Independent implementation review rejected allowing canonical and unmarked legacy creation indefinitely in the same project. Requiring an operator migration for every empty project would burden ordinary creation. Instead, the first canonical create inventories legacy data inside its transaction: an empty inventory establishes a ready gate atomically; an existing inventory returns actionable `work_migration_required`. Native writers read the same gate. Real Firestore tests prove canonical-first, legacy-first and overlapping schedules cannot leave competing authorities. Existing bounded migrations retain their reserved capacity and resumable cursor.
+
+## D7: readable relationships are derived metadata
+
+Relationships persist stable identities, not copies of titles or status. `WorkDetail.relatedItems` derives same-project ID/type/title from current canonical records in the already-authorized read transaction. This gives the UI useful link labels without stale titles or client request loops. Reads are deduplicated and bounded by the existing 200-edge limit. Missing restored targets retain an ID fallback; malformed/foreign endpoints and other read errors fail closed. High-degree reads can later use a batched DALGO adapter without changing this contract. Directed parent edges are parent source → child target; display labels describe the opposite endpoint, so the parent shows Child and the child shows Parent.

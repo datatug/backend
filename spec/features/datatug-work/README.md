@@ -5,7 +5,7 @@ status: Draft
 
 # Feature: DataTug Work
 
-Version 2, 2026-10-23. Implementation specification; acceptance is not yet claimed. The independently approved [version 2 decisions](review.md) are authoritative where they refine the initial inventory/design below.
+Version 2, 2026-10-23. Implementation specification and delivered architecture; executed acceptance, exact source revisions and boundaries are recorded in [delivery.md](delivery.md). The independently approved [version 2 decisions](review.md) are authoritative where they refine the initial inventory/design below.
 
 ## Summary
 

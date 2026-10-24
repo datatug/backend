@@ -1,4 +1,4 @@
-# Implementation review — version 1
+# Implementation review — version 2
 
 Date: 2026-10-23–24. Reviewers: independent architecture/security agent; orchestrator reviewing that agent's native changes; independent frontend inspection and browser evidence review. This log records findings and fixes; final acceptance evidence belongs in `delivery.md`.
 
@@ -30,10 +30,11 @@ Date: 2026-10-23–24. Reviewers: independent architecture/security agent; orche
 | Active Incident transitions could carry a misleading resolved outcome in audit | Model rejects outcomes on active transitions; UI sends outcomes only for resolution/watching/closure. `TestWorkActiveIncidentTransitionCannotClaimResolutionOutcome`; final UI regression required. |
 | Failed modal mutations hid retry/conflict controls behind a disabled overlay | Frontend closes failed overlay to focused recovery while preserving immutable pending command/drafts; final component/browser regression required. |
 | Private execution opened an empty default set instead of the copied investigation context | Initial selection chooses the populated copied set only when the default is empty and there is no explicit device choice. Values remain unapplied. Independent screenshot review verified order 11045, unchecked selection, disabled Apply and the explanatory copy; the browser subsequently applied the selected value explicitly. |
-| Reverse relationship display labelled a delegated child as its parent's parent | Frontend derives Parent/Child and Blocks/Blocked by from the current edge endpoint; component regression added. |
+| Reverse relationship display labelled a delegated child as its parent's parent | Final screenshot review caught an initially inverted fix. The actual `work.go` contract stores parent source → child target. The frontend and intercepted checkout fixture now follow that direction; component and real-browser assertions check Child on the Incident and Parent on the Case. Blocks/Blocked by follows its own direction. |
 | First canonical create could coexist with unfenced legacy creation | Same transaction inventories an absent migration gate, rejects existing legacy records, or establishes an empty ready gate before committing the first canonical item. Existing migrating capacity reservations remain valid. Independent source/tests review approved. Actual Firestore HTTP tests passed canonical-first, legacy-first and forced overlapping schedules; exactly one authority commits and the other returns 409. |
 | Migration prerequisite was presented as a stale write | HTTP 409 now carries `work_migration_required`; UI explains the project-owner migration action and retains the editable draft. It clears only this definitively rejected command, preserving ambiguous-retry handling for other failures. |
 | Related Work cards displayed long opaque IDs instead of meaningful titles | `WorkDetail.relatedItems` projects current same-project canonical ID/type/title inside the authorized read transaction. No second persisted title, Context values or client fetch loop. Duplicate endpoints are read once; missing restored targets retain an ID fallback; malformed/foreign endpoints and other read failures fail closed. The existing 200-link bound limits read cost; a future batch-read adapter can optimize high-degree items. Independent source review approved. |
+| Specialized Incident cold reads rejected new canonical association and reopen fields | The updated checkout journey exposed strict decoder drift. Public Work association, reopen event/epoch/time and versioned resolution fields are explicitly validated, preserving legacy v0 records. Proof remains bound to the current epoch and post-reopen evaluation time, and remains readable in resolved/watching/closed states. New positive/negative contract tests and real native Incident cold-read after closure verify the bridge. |
 
 ## Independent checkpoint
 
@@ -46,3 +47,7 @@ Core PR [409](https://github.com/datatug/datatug-core/pull/409) merged. WB updat
 ## Retained implementation boundaries
 
 Hosted Firestore operational storage is supported. Local/unregistered Git Work remains unavailable. Current list profile bounds a project to5000 Work items and200 live relationships per item, with100 pending context proposals per item and paged immutable activity. Checks and Queries can be references; unsupported Watch/dashboard target resolution fails closed until the owning integration exposes a verified lookup. No scheduler, notification delivery, Postmortem routes or AI workflow was added.
+
+## Final source and UX disposition
+
+Independent review passed backend production `a531495` and app runtime `4e468225`: no remaining blocking architecture, authorization, concurrency, Context Bag isolation or UX finding. Corrected captures show the Incident’s Child Detective Case, readable current titles, mobile closure criteria/actions, and the true specialized Incident page with closed state, UAT environment, conversation and retained Case. Native links preserve the Incident environment explicitly. The final complete browser and full service-restart receipts remain the acceptance authority in `delivery.md`, separate from this source-review disposition.
