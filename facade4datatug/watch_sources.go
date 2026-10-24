@@ -138,6 +138,11 @@ func (s *CloudWatchService) admittedRunner(ctx context.Context, tx dal.ReadTrans
 	if grant.Environment != d.Environment || grant.Scope != d.Scope || grant.ID != runner.ID || grant.Revoked || !s.now().Before(grant.ExpiresAt) {
 		return false, nil
 	}
+	// A personal Watch's inputs and executable graph are private to its owner.
+	// Project/source management alone never grants a runner that private data.
+	if d.Visibility != "shared" && grant.OwnerID != d.Owner {
+		return false, nil
+	}
 	if err := s.enrollmentManager(ctx, tx, grant.OwnerID, scope); err != nil {
 		if errors.Is(err, watch.ErrForbidden) {
 			return false, nil
