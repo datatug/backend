@@ -206,3 +206,60 @@ func TestWatchQueueDeletedProjectStopsTicksAndRetainsTerminalHistory(t *testing.
 	}
 
 }
+
+func TestWatchQueueStaleMutationCannotReplaceNewerDueTick(t *testing.T) {
+	s, ctx, _, at, _, scope := watchQueueFixture(t)
+	initial := queueChange(t, s, ctx, scope, "initial-schedule")
+	if _, err := s.finishWatchChange(ctx, initial, scope, 0, at.Add(24*time.Hour), true, false); err != nil {
+		t.Fatal(err)
+	}
+	stale := queueChange(t, s, ctx, scope, "old-mutation")
+	urgent := queueChange(t, s, ctx, scope, "urgent-mutation")
+	if _, err := s.finishWatchChange(ctx, urgent, scope, 1, at.Add(time.Second), true, false); err != nil {
+		t.Fatal(err)
+	}
+	var before watchActiveScope
+	if err := s.db.Get(ctx, watchScopeRecord(scope, &before)); err != nil {
+		t.Fatal(err)
+	}
+	*at = at.Add(2 * time.Second)
+	if _, err := s.finishWatchChange(ctx, stale, scope, 1, at.Add(48*time.Hour), true, false); err != nil {
+		t.Fatal(err)
+	}
+	var after watchActiveScope
+	if err := s.db.Get(ctx, watchScopeRecord(scope, &after)); err != nil {
+		t.Fatal(err)
+	}
+	if after.Generation != before.Generation || after.TickID != before.TickID || !after.NextTick.Equal(before.NextTick) {
+		t.Fatalf("stale mutation superseded newer due wakeup: before%+v after%+v", before, after)
+	}
+}
+
+func TestWatchQueueConcurrentUrgentMutationCanShortenNewerFutureTick(t *testing.T) {
+	s, ctx, _, at, _, scope := watchQueueFixture(t)
+	initial := queueChange(t, s, ctx, scope, "initial-schedule")
+	if _, err := s.finishWatchChange(ctx, initial, scope, 0, at.Add(time.Hour), true, false); err != nil {
+		t.Fatal(err)
+	}
+	old := queueChange(t, s, ctx, scope, "slow-completion")
+	urgent := queueChange(t, s, ctx, scope, "urgent-completion")
+	*at = at.Add(2 * time.Hour)
+	if _, err := s.finishWatchChange(ctx, old, scope, 1, at.Add(48*time.Hour), true, false); err != nil {
+		t.Fatal(err)
+	}
+	var before watchActiveScope
+	if err := s.db.Get(ctx, watchScopeRecord(scope, &before)); err != nil {
+		t.Fatal(err)
+	}
+	next := at.Add(time.Second)
+	if _, err := s.finishWatchChange(ctx, urgent, scope, 1, next, true, false); err != nil {
+		t.Fatal(err)
+	}
+	var after watchActiveScope
+	if err := s.db.Get(ctx, watchScopeRecord(scope, &after)); err != nil {
+		t.Fatal(err)
+	}
+	if after.Generation <= before.Generation || !after.NextTick.Equal(next) {
+		t.Fatalf("new urgent work did not shorten newer far-future tick: before%+v after%+v", before, after)
+	}
+}

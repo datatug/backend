@@ -272,9 +272,10 @@ func (s *CloudWatchService) finishWatchChange(ctx context.Context, change WatchC
 					next = at.Add(time.Second)
 				}
 				next = next.Add(time.Second - time.Nanosecond).Truncate(time.Second)
-				// A still-future authoritative tick already wakes no later. Mutation
-				// events never create a separate recurring chain.
-				keep := active.Enabled && active.TickID != current.ID && active.NextTick.After(at) && !active.NextTick.After(next)
+				// A newer generation owns its wakeup even after it becomes due: an
+				// older mutation may have calculated next before urgent work arrived.
+				// Otherwise retain an existing future tick that already wakes no later.
+				keep := active.Enabled && active.TickID != current.ID && !active.NextTick.After(next) && (active.Generation != observedGeneration || active.NextTick.After(at))
 				if !keep {
 					if active.Generation == int64(^uint64(0)>>1) {
 						return watch.ErrCapacity
