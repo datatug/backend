@@ -285,8 +285,11 @@ func TestSecurityPostmortemForeignPublicationAndLinkCannotBeAttached(t *testing.
 	}
 	for _, action := range []string{"create-link", "revoke-link"} {
 		r := securityPostmortemRequest(f, other, "foreign-"+action, action)
-		r.PublicationID = d.Publications[0].ID
-		r.LinkID = d.Links[0].ID
+		if action == "create-link" {
+			r.PublicationID = d.Publications[0].ID
+		} else {
+			r.LinkID = d.Links[0].ID
+		}
 		if _, e = s.Action(f.ctx, "actor", r); !errors.Is(e, ErrDetectiveUnauthorized) {
 			t.Fatalf("foreign %s: %v", action, e)
 		}
