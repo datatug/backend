@@ -259,7 +259,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 		if strings.HasPrefix(path, "/v0/datatug/work/") {
 			return
 		}
-		if strings.HasPrefix(path, "/v0/datatug/session-") || strings.HasPrefix(path, "/v0/datatug/detective/") || strings.HasPrefix(path, "/v0/datatug/shipping/") || strings.HasPrefix(path, "/v0/datatug/queries/") || strings.HasPrefix(path, "/v0/datatug/environments/") || strings.HasPrefix(path, "/v0/datatug/environment/") || path == "/v0/datatug/projects/capabilities" || path == "/v0/datatug/projects/project_summary" {
+		if strings.HasPrefix(path, "/v0/datatug/session-") || strings.HasPrefix(path, "/v0/datatug/detective/") || strings.HasPrefix(path, "/v0/datatug/shipping/") || strings.HasPrefix(path, "/v0/datatug/queries/") || strings.HasPrefix(path, "/v0/datatug/environments/") || strings.HasPrefix(path, "/v0/datatug/environment/") || path == "/v0/datatug/projects/query_activity_context" || path == "/v0/datatug/projects/capabilities" || path == "/v0/datatug/projects/project_summary" {
 			// The production router uses :parameter segments; Go ServeMux uses
 			// {parameter}. Preserve the actual request path for native handlers.
 			segments := strings.Split(path, "/")
@@ -300,6 +300,14 @@ func TestWorkBrowserServicesActualShippingRoutes(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", path, response.Code, response.Body.String())
 		}
+	}
+	// Business usage attribution is optional and this personal paid fixture has
+	// no business ledger runtime. Keep the real unavailable contract visible;
+	// do not substitute attribution or silently omit the production route.
+	activity := httptest.NewRecorder()
+	mux.ServeHTTP(activity, httptest.NewRequest(http.MethodGet, "/v0/datatug/projects/query_activity_context?storage=firestore&spaceID=space&project=project", nil))
+	if activity.Code != http.StatusServiceUnavailable || !strings.Contains(activity.Body.String(), "activity_unavailable") || activity.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("optional native query activity contract: %d %s", activity.Code, activity.Body.String())
 	}
 	runBody, e := json.Marshal(facade4datatug.HostedQueryRunRequest{Storage: "firestore", SpaceID: "space", Project: "project", OperationID: "browser-actual-query", QueryID: "shipping/order-receipt", Environment: "uat", Inputs: map[string]apicontract.TypedValueOrSet{"order_id": apicontract.ScalarValue(apicontract.NewIntegerValue("11045"))}})
 	if e != nil {

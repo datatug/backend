@@ -1,0 +1,9 @@
+{
+  "scope": "Browser fixture composition only; production Work implementation remains a531495",
+  "endpoint": "GET /v0/datatug/projects/query_activity_context",
+  "expectedStatus": 503,
+  "expectedCode": "activity_unavailable",
+  "reason": "Optional business-usage attribution runtime is not configured for the personal paid browser fixture. The real production HTTP handler is mounted and returns its explicit unavailable contract. Query execution and retained Check evidence use actual Shipping services independently. No mocked attribution or business payment records are introduced.",
+  "command": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8180 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 GCLOUD_PROJECT=demo-datatug-work GOWORK=off GOPRIVATE=github.com/datatug/datatug-core wb run -- go test -tags=integration ./api4datatug -run '^TestWorkBrowserServicesActualShippingRoutes$' -count=1",
+  "output": "wb run: admitted (queue empty)\nok  \tgithub.com/datatug/backend/api4datatug\t0.771s\nwb run: done in 16s (exit 0)\n"
+}
