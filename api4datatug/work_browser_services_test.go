@@ -3,12 +3,14 @@
 package api4datatug
 
 import (
+	"cloud.google.com/go/firestore"
 	"context"
 	"encoding/json"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +61,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 	workRequireEmulator(t, "FIREBASE_AUTH_EMULATOR_HOST")
 	db := f.mounted.DB()
 	shared := workPaidAdmissionService(t, db, f.now)
+	repairWorkBrowserDiscovery(t, f, shared)
 	detective, err := facade4datatug.NewDetectiveService(shared, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -458,4 +461,49 @@ func workPaidAdmissionService(t *testing.T, db dal.DB, now time.Time) *facade4da
 		t.Fatal(err)
 	}
 	return service
+}
+
+// Repair only discovery metadata for existing admitted emulator accounts. This
+// does not grant project access: the production membership reader must admit each
+// actor first. Native account ownership/status and all other user fields survive.
+func repairWorkBrowserDiscovery(t *testing.T, f *workFirestoreFixture, shared *facade4datatug.SharedProjectService) {
+	t.Helper()
+	for _, id := range []string{"alice", "bob", "viewer"} {
+		if _, err := shared.ReadSharedProjectSummary(f.ctx, id, "space", "project"); err != nil {
+			t.Fatal(err)
+		}
+		ref := f.client.Doc("users/" + id)
+		snap, err := ref.Get(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := dbo4userus.NewUserEntry(id)
+		if err = snap.DataTo(user.Data); err != nil {
+			t.Fatal(err)
+		}
+		if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" {
+			t.Fatal("discovery repair refuses inactive native account")
+		}
+		if user.Data.Spaces["space"] != nil {
+			continue
+		}
+		role := "member"
+		if id == "alice" {
+			role = const4contactus.SpaceMemberRoleOwner
+		}
+		brief := dbo4spaceus.SpaceBrief{}
+		brief.Type, brief.Title = coretypes.SpaceTypeTeam, "Work team"
+		_, err = ref.Update(f.ctx, []firestore.Update{{Path: "spaces.space", Value: &dbo4userus.UserSpaceBrief{SpaceBrief: brief, UserContactID: id + "-contact", Roles: []string{role}}}, {Path: "spaceIDs", Value: firestore.ArrayUnion("space")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWorkBrowserPersistentDiscoveryRepair(t *testing.T) {
+	if os.Getenv("DATATUG_WORK_BROWSER_REPAIR_DISCOVERY") != "1" {
+		t.Skip("explicit existing owned emulator fixture repair")
+	}
+	f := newWorkFirestoreFixture(t, context.Background(), true)
+	repairWorkBrowserDiscovery(t, f, workPaidAdmissionService(t, f.mounted.DB(), f.now))
 }
