@@ -1,0 +1,9 @@
+{
+  "backendProductionCommit": "58dfef84bf391c348627bf51b5646d13a9135b59",
+  "coreModule": "v0.79.1-0.20261024001142-c14594e4f0b4",
+  "command": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8180 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 GCLOUD_PROJECT=demo-datatug-work GOWORK=off GOPRIVATE=github.com/datatug/datatug-core wb run -- go test -tags=integration ./api4datatug -run ^TestWork -count=1",
+  "result": "PASS",
+  "packageElapsedSeconds": 7.547,
+  "output": "wb run: admitted (queue empty)\nok  \tgithub.com/datatug/backend/api4datatug\t7.547s\nwb run: done in 10s (exit 0)\n",
+  "fixtures": "Real owned loopback Firestore and Firebase Auth emulators; actual Shipping SQLite source, production HTTP handlers, native private snapshot access200/other project member403; unique demo project per test; live browserhostdata untouched."
+}

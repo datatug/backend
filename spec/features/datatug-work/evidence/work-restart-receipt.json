@@ -1,9 +1,9 @@
 {
-  "backendProductionCommit": "0f4f78e",
+  "backendProductionCommit": "58dfef84bf391c348627bf51b5646d13a9135b59",
   "coreModule": "v0.79.1-0.20261024001142-c14594e4f0b4",
-  "oldPID": 764599,
-  "newPID": 774639,
-  "sessionID": 86038,
+  "oldPID": 774639,
+  "newPID": 781181,
+  "sessionID": 91331,
   "URL": "http://127.0.0.1:8090",
   "project": "demo-local-sneat-app",
   "allDocumentCountsAndFieldHashesIdentical": true,
@@ -304,6 +304,6 @@
       ]
     }
   },
-  "binarySHA256": "3880b2351d9f82c068e2f2e2f8bfc633ca9cb2273894fc7d8fa8c58c61c9e0be",
-  "sourceNote": "Production and browser fixture committed at0f4f78e; root additional test-only edits do not enter this executable. Native dynamic router parameter fixdc21eb7 included."
+  "binarySHA256": "6da379779420c6307472bbc494fac184baf4a4065906d818482dcaed152a664d",
+  "sourceNote": "Final strict-outcome production model and native dynamic HTTP fixture routes included; compiled GOWORK=off against published Corec14594e."
 }
