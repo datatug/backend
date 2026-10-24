@@ -240,10 +240,10 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 		return s.Get(ctx, actor, r.SpaceID, r.ProjectID, id)
 	}
 	remote, e := s.watchRemote(ctx, actor, r.SpaceID, r.ProjectID, r.WatchID, r.EventID)
-	if e != nil {
-		return out, e
+	var definition m.WorkWatchDefinition
+	if e == nil {
+		definition, e = watchDefinition(remote, r.WatchID)
 	}
-	definition, e := watchDefinition(remote, r.WatchID)
 	if e != nil {
 		return out, e
 	}
@@ -430,10 +430,9 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 		if r.Action != "sync" && len(remote.events) == 1 {
 			if buffer == nil {
 				repo, e := s.contextRepository(item.SpaceID, item.ProjectID)
-				if e != nil {
-					return e
+				if e == nil {
+					buffer, e = repo.BufferInTransaction(tx)
 				}
-				buffer, e = repo.BufferInTransaction(tx)
 				if e != nil {
 					return e
 				}
@@ -639,10 +638,9 @@ func (s *WorkService) importWatchContext(ctx context.Context, buffer *sessioncon
 	if !create {
 		bagID := "wwb_" + workHash([]string{item.ID, event.ID})[:32]
 		_, e = service.Execute(ctx, p, sessioncontext.Command{Action: "createBag", OpID: "wb_" + workHash(op)[:32], SessionID: item.ContextSessionID, ExpectedVersion: snapshot.Session.Version, BagID: bagID, Title: "Watch event context", Scope: &preview.Scope})
-		if e != nil {
-			return nil, e
+		if e == nil {
+			snapshot, e = service.GetSnapshot(ctx, p, item.ContextSessionID)
 		}
-		snapshot, e = service.GetSnapshot(ctx, p, item.ContextSessionID)
 		if e != nil {
 			return nil, e
 		}
@@ -656,30 +654,28 @@ func (s *WorkService) importWatchContext(ctx context.Context, buffer *sessioncon
 		id := "we_" + workHash([]string{item.ID, event.ID, entry.Name})[:32]
 		revisionID := "wr_" + workHash([]string{id, event.ID})[:32]
 		_, e = service.Execute(ctx, p, sessioncontext.Command{Action: "putEntry", OpID: fmt.Sprintf("wi_%s_%d", workHash(op)[:24], i), SessionID: item.ContextSessionID, ExpectedVersion: snapshot.Session.Version, BagID: bag.ID, ExpectedBagVersion: bag.Version, EntryID: id, RevisionID: revisionID, Alias: entry.Name, Subject: &entry.Subject, Value: &entry.Value})
-		if e != nil {
-			return nil, e
-		}
 		// Stamp provenance while the new immutable revision is still uncommitted.
 		// No observer can see an intermediate revision without its source metadata.
-		e = buffer.Transact(ctx, func(tx sessioncontext.Transaction) error {
-			var rev sessioncontext.EntryRevision
-			version, e := tx.Load(ctx, sessioncontext.Revisions, revisionID, &rev)
-			if e != nil {
+		if e == nil {
+			e = buffer.Transact(ctx, func(tx sessioncontext.Transaction) error {
+				var rev sessioncontext.EntryRevision
+				version, e := tx.Load(ctx, sessioncontext.Revisions, revisionID, &rev)
+				if e == nil {
+					rev.Provenance = "watch-event"
+					rev.LegacySourceID = event.Namespace + "/" + event.Project + "/" + event.Environment + "/" + event.WatchID + "/" + event.ID
+					rev.SourceDigest = workHash(event.WorkWatchEvent)
+					e = tx.Save(ctx, sessioncontext.Revisions, revisionID, rev, version, item.CreatedBy, item.ContextSessionID)
+				}
 				return e
-			}
-			rev.Provenance = "watch-event"
-			rev.LegacySourceID = event.Namespace + "/" + event.Project + "/" + event.Environment + "/" + event.WatchID + "/" + event.ID
-			rev.SourceDigest = workHash(event.WorkWatchEvent)
-			return tx.Save(ctx, sessioncontext.Revisions, revisionID, rev, version, item.CreatedBy, item.ContextSessionID)
-		})
+			})
+		}
+		if e == nil {
+			snapshot, e = service.GetSnapshot(ctx, p, item.ContextSessionID)
+		}
 		if e != nil {
 			return nil, e
 		}
 		ids = append(ids, id)
-		snapshot, e = service.GetSnapshot(ctx, p, item.ContextSessionID)
-		if e != nil {
-			return nil, e
-		}
 		for _, candidate := range snapshot.Bags {
 			if candidate.ID == bag.ID {
 				bag = candidate

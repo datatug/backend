@@ -218,7 +218,7 @@ func (s *DetectiveService) captureShippingManifest(ctx context.Context, tx dal.R
 			return nil, e
 		}
 		if caseWork != nil {
-			if caseWork.Type != "case" || caseWork.Case == nil || caseWork.Case.LegacyCaseID != c.ID || c.WorkItemID != caseWork.ID {
+			if caseWork.Type != "case" || caseWork.Status != "active" || caseWork.Case == nil || caseWork.Case.LegacyCaseID != c.ID || c.WorkItemID != caseWork.ID {
 				return nil, ErrDetectiveUnauthorized
 			}
 			selected, e := s.shippingWorkContextSelection(ctx, tx, actor, authority, reader, *caseWork, scope, subject, revision, true)

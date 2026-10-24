@@ -1,0 +1,19 @@
+wb run: admitted (queue empty)
+=== RUN   TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority
+=== RUN   TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/incident-reference-scope
+=== RUN   TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/incident-context-cleared
+=== RUN   TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/case-reciprocal-id
+=== RUN   TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/case-work-id-alias
+=== RUN   TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/case-status-alias
+=== RUN   TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/attachment-stream-read
+--- PASS: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority (0.26s)
+    --- PASS: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/incident-reference-scope (0.04s)
+    --- PASS: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/incident-context-cleared (0.04s)
+    --- PASS: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/case-reciprocal-id (0.04s)
+    --- PASS: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/case-work-id-alias (0.05s)
+    --- PASS: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/case-status-alias (0.04s)
+    --- PASS: TestShippingWorkExecutionAdmissionRejectsChangedNativeAuthority/attachment-stream-read (0.05s)
+PASS
+coverage: 14.2% of statements
+ok  	github.com/datatug/backend/facade4datatug	0.310s	coverage: 14.2% of statements
+wb run: done in 14s (exit 0)

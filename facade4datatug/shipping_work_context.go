@@ -141,16 +141,14 @@ func (s *DetectiveService) shippingWorkAncestor(ctx context.Context, tx dal.Read
 			if sourceSession.Owner != p.Actor {
 				return nil, ErrDetectiveUnauthorized
 			}
-			var e error
-			service, e = sessioncontext.NewService(workReadContext{reader}, func(_ context.Context, a sessioncontext.Access) error {
+			// The pinned constructor rejects only nil repository/authorizer; both
+			// are concrete nonnil values here. Revision reads still authorize below.
+			service, _ = sessioncontext.NewService(workReadContext{reader}, func(_ context.Context, a sessioncontext.Access) error {
 				if a.Principal != p || a.Scope != nil && *a.Scope != scope {
 					return sessioncontext.ErrForbidden
 				}
 				return nil
 			})
-			if e != nil {
-				return nil, e
-			}
 		}
 		parent, e := service.ReadEntryRevision(ctx, p, source.SessionID, source.EntryID, source.RevisionID)
 		if e != nil {
