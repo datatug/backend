@@ -339,3 +339,29 @@ func TestWorkPrivateDemoDoesNotOfferOtherContactsAsAssignees(t *testing.T) {
 		t.Fatal("private demo exposes assignment", page.Members, e)
 	}
 }
+
+func TestWorkAuditIdentifiesDelegationAndExactChangedRelationship(t *testing.T) {
+	f := newWorkTestFixture(t)
+	parent := f.create("incident")
+	child := f.action(m.WorkAction{Action: "create", ParentID: parent.Item.ID, ParentVersion: parent.Item.Version, Inheritance: "snapshot", Draft: &m.WorkDraft{Type: "case", Title: "Investigate", Priority: "normal"}})
+	changes := map[string]m.WorkChange{}
+	for _, change := range child.Activity[0].Changes {
+		changes[change.Field] = change
+	}
+	if changes["parentId"].After != parent.Item.ID || changes["inheritance"].After != "snapshot" || changes["linkId"].After != child.Links[0].ID {
+		t.Fatal("delegation identity absent from audit", child.Activity)
+	}
+	task := f.create("task")
+	child = f.action(m.WorkAction{Action: "link", ItemID: child.Item.ID, ExpectedVersion: child.Item.Version, Relation: "blocks", Target: &m.WorkTarget{Kind: "work", ID: task.Item.ID}})
+	event := child.Activity[len(child.Activity)-1]
+	link := event.Changes[len(event.Changes)-1]
+	if link.Field != "linkId" || link.After != m.WorkLinkID(child.Item.ID, "blocks", m.WorkTarget{Kind: "work", ID: task.Item.ID}) {
+		t.Fatal("added relation not identifiable", event)
+	}
+	child = f.action(m.WorkAction{Action: "unlink", ItemID: child.Item.ID, ExpectedVersion: child.Item.Version, LinkID: link.After})
+	event = child.Activity[len(child.Activity)-1]
+	removed := event.Changes[len(event.Changes)-1]
+	if removed.Field != "linkId" || removed.Before != link.After || removed.After != "" {
+		t.Fatal("removed relation not identifiable", event)
+	}
+}

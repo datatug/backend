@@ -511,6 +511,9 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 		switch r.Action {
 		case "create":
 			fields = []string{"type", "title", "ownerId", "assigneeIds", "dueAt", "contextSessionId"}
+			if item.ParentID != "" {
+				fields = append(fields, "parentId", "inheritance", "links")
+			}
 		case "edit":
 			if r.Draft == nil {
 				return ErrDetectiveInvalid
@@ -575,6 +578,16 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 		}
 		event := m.WorkActivity{ID: receiptID, ItemID: id, Version: item.Version, ActorID: actor, Action: r.Action, Fields: fields, At: at}
 		event.Changes = workChanges(previous, item)
+		switch r.Action {
+		case "create":
+			if item.ParentID != "" {
+				event.Changes = append(event.Changes, m.WorkChange{Field: "linkId", After: m.WorkLinkID(item.ParentID, "parent", m.WorkTarget{Kind: "work", ID: item.ID})})
+			}
+		case "link":
+			event.Changes = append(event.Changes, m.WorkChange{Field: "linkId", After: m.WorkLinkID(item.ID, r.Relation, *r.Target)})
+		case "unlink":
+			event.Changes = append(event.Changes, m.WorkChange{Field: "linkId", Before: r.LinkID})
+		}
 		if r.Action == "transition" {
 			event.Summary, event.Outcome = r.Summary, r.Outcome
 		}
@@ -679,7 +692,7 @@ func workChanges(before, after m.WorkItem) []m.WorkChange {
 		return at.UTC().Format(time.RFC3339)
 	}
 	changes := []m.WorkChange{}
-	for _, v := range []m.WorkChange{{Field: "ownerId", Before: before.OwnerID, After: after.OwnerID}, {Field: "assigneeIds", Before: strings.Join(before.AssigneeIDs, ","), After: strings.Join(after.AssigneeIDs, ",")}, {Field: "primaryAssigneeId", Before: before.PrimaryAssigneeID, After: after.PrimaryAssigneeID}, {Field: "status", Before: before.Status, After: after.Status}, {Field: "dueAt", Before: date(before.DueAt), After: date(after.DueAt)}, {Field: "priority", Before: before.Priority, After: after.Priority}} {
+	for _, v := range []m.WorkChange{{Field: "parentId", Before: before.ParentID, After: after.ParentID}, {Field: "inheritance", Before: before.Inheritance, After: after.Inheritance}, {Field: "ownerId", Before: before.OwnerID, After: after.OwnerID}, {Field: "assigneeIds", Before: strings.Join(before.AssigneeIDs, ","), After: strings.Join(after.AssigneeIDs, ",")}, {Field: "primaryAssigneeId", Before: before.PrimaryAssigneeID, After: after.PrimaryAssigneeID}, {Field: "status", Before: before.Status, After: after.Status}, {Field: "dueAt", Before: date(before.DueAt), After: date(after.DueAt)}, {Field: "priority", Before: before.Priority, After: after.Priority}} {
 		if v.Before != v.After {
 			changes = append(changes, v)
 		}
