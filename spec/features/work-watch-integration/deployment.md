@@ -36,8 +36,11 @@ transactions require the stored descriptor to match the configured bridge.
 The integration browser host invokes this same method for its synthetic owner.
 Existing native Git projects continue to use their existing project manifest.
 
-Deploy the additive CLI Event APIs before enabling the Backend bridge, then
-deploy the App. Back up coordinator SQLite and hosted operational storage.
+Deploy the additive CLI Event APIs first. Deploy the App's optional retained
+`workContext` audit decoder before, or together with, the Backend capture change;
+the previous strict App decoder rejects that new optional field. Enable the
+Backend bridge only with the corresponding App. Back up coordinator SQLite and
+hosted operational storage.
 Coordinator events and Work receipts/evidence are durable; no historic event is
 fabricated from older notifications. Existing Work IDs, Context sessions,
 specialized Incident/Case records, schedules and assignments are preserved.
@@ -59,7 +62,8 @@ requires `eventId` and a Work `draft`; `link` requires `eventId`, `itemId` and
 `expectedVersion`; `sync` requires `itemId` and `expectedVersion`, and rejects an
 `eventId`. Clients cannot supply evidence, mapped subjects, credentials or source
 URLs. Every command returns canonical `WorkDetail`, including `watchEvidence`.
-New creation is trigger-only. Existing-item linking adds a separate unapplied
+Incident creation is trigger-only; completed recovery events can create an
+explicitly confirmed Case or Task. Existing-item linking adds a separate unapplied
 bag; reconciliation adds evidence metadata without changing context or status.
 
 Creation correlation is independent of actor/operation: trusted binding, exact
@@ -83,3 +87,12 @@ The bridge neither subscribes all project members nor adds Work reminder email.
 An assignee who needs Watch email must subscribe with their own authorized
 coordinator identity. Delivery status means queued/delivered to the configured
 transport; the local test sink does not prove external mailbox delivery.
+
+Retained Shipping execution consumes the investigator's exact currently applied
+private entry. For Work-bound Incident/Case records, the capture transaction also
+validates current canonical Work context, reciprocal native associations and
+Case participation, recording immutable `workContext` IDs/versions in the audit.
+Copied-source ancestry rejects an old private copy after its shared source head
+changes. Legacy records retain their existing context validation. This additive
+audit field needs no stored-data migration; its absence on older manifests is
+preserved, including their original hashes.

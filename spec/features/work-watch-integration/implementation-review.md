@@ -5,6 +5,28 @@ Date: 2026-10-24. Scope: Backend task-worktree `work_watch` models, facade,
 trusted HTTP provider, routes, related project coordination projection, tests.
 The reviewer did not modify Backend implementation files.
 
+## Canonical context capture follow-up review
+
+The browser acceptance audit identified the legacy Shipping context gate as a
+remaining integration gap. The independent Watch reviewer and UI reviewer
+reviewed `shipping_work_context.go`, the capture wiring and the optional
+`workContext` audit codec. Initial source-ancestry authorization and fallback
+selection findings were fixed before acceptance: ancestry reads now authorize
+each current source session through a reciprocal Work binding or real private
+owner, and unrelated nonmatching subject values are skipped when finding the
+unique exact current canonical selection. Legacy parsing is only used for
+unbound legacy records. No remaining critical/high finding was reported.
+
+The Watch reviewer independently executed actual SQL against canonical Incident
+and inherited Case bags through a copied private applied session, rejected a
+rewritten same-value source head and a cleared current bag, and proved unrelated
+enrichment preserves the stable private applied-manifest reference. Those tests
+were retained in the owned suite. The implementer additionally executed an actual
+Check, opened its retained run and verified two canonical source references;
+missing current context, mismatched scope and unauthorized investigator cases
+were rejected. See `evidence/backend-canonical-context-tests.txt`. This does not
+claim browser acceptance; the orchestrator records that separately.
+
 ## Findings and fixes verified
 
 | Finding | Severity | Resolution |

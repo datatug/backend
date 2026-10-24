@@ -180,3 +180,34 @@ func TestWorkWatchPendingEvidenceAndReferencePairCapacity(t *testing.T) {
 		t.Fatal("reference pair exceeded aggregate cap", e)
 	}
 }
+
+func TestWorkWatchCompletedOneShotRecoveryCreatesConfirmedCaseOrTask(t *testing.T) {
+	f, h := newWorkWatchFixture(t)
+	h.mu.Lock()
+	h.definition.Mode = "one_shot"
+	h.definition.Lifecycle = "completed"
+	h.definition.Visibility = "personal"
+	h.events[0].Kind = "recovery"
+	h.events[0].Outcome = "pass"
+	h.events[0].Previous = "false"
+	h.events[0].Visibility = "personal"
+	h.mu.Unlock()
+	request := watchCreate(f, "task", "completed-task")
+	if _, e := f.s.WatchAction(f.ctx, "actor", request); !errors.Is(e, ErrDetectiveUnauthorized) {
+		t.Fatal("personal completed event bypassed consent", e)
+	}
+	request.SharePersonal = true
+	if item, e := f.s.WatchAction(f.ctx, "actor", request); e != nil || item.Item.Type != "task" {
+		t.Fatal("completed one-shot task unavailable", e)
+	}
+	request = watchCreate(f, "case", "completed-case")
+	request.SharePersonal = true
+	if item, e := f.s.WatchAction(f.ctx, "actor", request); e != nil || item.Item.Type != "case" {
+		t.Fatal("completed one-shot case unavailable", e)
+	}
+	request = watchCreate(f, "incident", "completed-incident")
+	request.SharePersonal = true
+	if _, e := f.s.WatchAction(f.ctx, "actor", request); !errors.Is(e, ErrDetectiveInvalid) {
+		t.Fatal("recovery-only incident accepted", e)
+	}
+}

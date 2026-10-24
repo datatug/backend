@@ -100,7 +100,7 @@ def main() -> int:
     credentials += [{'kind':'runner','id':'runner'+str(i),'namespace':'work-watch','project':'project','environment':'uat','tokenEnv':'WATCH_TEST_RUNNER'+str(i)} for i in range(1,4)]
     base = {'namespace':'work-watch','listen':endpoint.removeprefix('http://'),'storage':{'dalgoConnectionEnv':'WATCH_TEST_DB'},'credentials':credentials,'projectUIURLs':{'project':'http://127.0.0.1:4201/space/space/store/firestore/project/project'},'allowedOrigins':['http://127.0.0.1:4201','http://datatug.localhost:18843'],'notifications':{'emailSink':str(native/'mail')}}
     for i, project in enumerate(projects, 1):
-        config = copy.deepcopy(base)
+        config = copy.deepcopy(base) if i == 1 else {'namespace':'work-watch'}
         config['runner'] = {'tokenEnv':f'WATCH_TEST_RUNNER{i}','coordinatorEndpoint':endpoint,'projectDir':str(project),'environment':'uat','principal':'local-watch-owner','evidenceDir':str(native/f'evidence-{i}'),'allowOpaqueSQL':True}
         private_json(native/f'daemon-{i}.json', config)
     native_env = dict(os.environ, **private_env)
@@ -165,7 +165,10 @@ def main() -> int:
         command=[str(binary),'daemon','--run','--watch-config',str(native/f'daemon-{i}.json')]
         if i==1:
             command.insert(2,'--coordinate')
-        return start('runner'+str(i), command, native_env)
+        # Remote runners receive only their own protocol credential; they have
+        # no user credentials, coordinator storage connection or delivery config.
+        env = native_env if i == 1 else {**{key:value for key,value in os.environ.items() if not key.startswith('WATCH_TEST_')}, f'WATCH_TEST_RUNNER{i}':private_env[f'WATCH_TEST_RUNNER{i}']}
+        return start('runner'+str(i), command, env)
 
     def capture():
         meta=json.loads(Path(str(database)+'.receipt.json').read_text())

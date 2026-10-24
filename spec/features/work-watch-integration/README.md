@@ -259,3 +259,17 @@ against each 200-record bound. Linking an existing Incident requires its exact
 environment to match. Linking adds mapped values in a separate, unapplied bag;
 it never overwrites existing local context. Reconciliation imports safe event
 metadata only, leaving all context and lifecycle choices with the user.
+
+The browser acceptance review found a further existing integration gap: retained
+Shipping Check execution validated legacy Incident/Case input maps even when
+canonical Work owned their context. Work-bound captures now validate the current
+canonical Work session, bag, entry and exact revision through Core WorkBinding
+authorization in the same capture transaction. The actor's private applied
+selection remains the execution authority. Immutable copy ancestry detects stale
+copied heads, and unrelated enrichment does not invalidate an unchanged selected
+entry. Optional `workContext` source coordinates augment the retained audit;
+no legacy value map is hydrated and no shared bag is implicitly applied.
+
+Completed one-shot recovery events allow user-confirmed Case/Task creation and
+existing links. Incident creation remains trigger-only. This preserves the
+canonical transition contract without losing the one-shot handoff entry point.

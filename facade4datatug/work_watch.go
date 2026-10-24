@@ -272,7 +272,7 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 		}
 		previews[event.ID], mappings[event.ID] = preview, mapping
 	}
-	if r.Action == "create" && (len(remote.events) != 1 || remote.events[0].Kind != "trigger") {
+	if r.Action == "create" && (len(remote.events) != 1 || remote.events[0].Kind != "trigger" && r.Draft.Type == "incident") {
 		return out, ErrDetectiveInvalid
 	}
 	digest := workHash(r)

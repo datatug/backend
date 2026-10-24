@@ -180,12 +180,28 @@ func (s *DetectiveService) captureShippingManifest(ctx context.Context, tx dal.R
 	if err != nil {
 		return nil, err
 	}
-	incidentInputs, err := incidentCaseContext(incident, hostedIncidentProject(space, project, environment))
+	var workSelections []models4datatug.ShippingWorkContextSelection
+	incidentWork, err := workLegacyAuthority(ctx, tx, space, project, "incident", incidentRef.IncidentID)
 	if err != nil {
 		return nil, err
 	}
-	if value, ok := incidentInputs["order_id"]; !ok || value.Scalar == nil || !reflect.DeepEqual(value.Scalar, revision.Value.Scalar) {
-		return nil, ErrDetectiveInvalid
+	if incidentWork != nil {
+		if incidentWork.Type != "incident" || incidentWork.Incident == nil || incidentWork.Incident.LegacyRef == nil || *incidentWork.Incident.LegacyRef != incidentRef || incident.WorkItemID != incidentWork.ID {
+			return nil, ErrDetectiveUnauthorized
+		}
+		selected, e := s.shippingWorkContextSelection(ctx, tx, actor, authority, reader, *incidentWork, scope, subject, revision, false)
+		if e != nil {
+			return nil, e
+		}
+		workSelections = append(workSelections, selected)
+	} else {
+		incidentInputs, e := incidentCaseContext(incident, hostedIncidentProject(space, project, environment))
+		if e != nil {
+			return nil, e
+		}
+		if value, ok := incidentInputs["order_id"]; !ok || value.Scalar == nil || !reflect.DeepEqual(value.Scalar, revision.Value.Scalar) {
+			return nil, ErrDetectiveInvalid
+		}
 	}
 	if evidence.CaseID != "" {
 		linked := false
@@ -197,7 +213,20 @@ func (s *DetectiveService) captureShippingManifest(ctx context.Context, tx dal.R
 		if !linked || c.ID != evidence.CaseID || c.Status != "active" {
 			return nil, ErrDetectiveUnauthorized
 		}
-		if value, ok := c.Context["order_id"]; !ok || value.Scalar == nil || !reflect.DeepEqual(value.Scalar, revision.Value.Scalar) {
+		caseWork, e := workLegacyAuthority(ctx, tx, space, project, "case", c.ID)
+		if e != nil {
+			return nil, e
+		}
+		if caseWork != nil {
+			if caseWork.Type != "case" || caseWork.Case == nil || caseWork.Case.LegacyCaseID != c.ID || c.WorkItemID != caseWork.ID {
+				return nil, ErrDetectiveUnauthorized
+			}
+			selected, e := s.shippingWorkContextSelection(ctx, tx, actor, authority, reader, *caseWork, scope, subject, revision, true)
+			if e != nil {
+				return nil, e
+			}
+			workSelections = append(workSelections, selected)
+		} else if value, ok := c.Context["order_id"]; !ok || value.Scalar == nil || !reflect.DeepEqual(value.Scalar, revision.Value.Scalar) {
 			return nil, ErrDetectiveInvalid
 		}
 	}
@@ -211,7 +240,7 @@ func (s *DetectiveService) captureShippingManifest(ctx context.Context, tx dal.R
 			selectedSet.Slots = append(selectedSet.Slots, models4datatug.ShippingSelectedSlotAudit{Scope: slot.Scope, BagID: slot.BagID, BagVersion: slot.BagVersion, Version: slot.Version, Entries: []sessioncontext.EntryRef{ref}})
 		}
 	}
-	manifest := &models4datatug.ShippingAppliedManifest{Version: 1, ActorID: actor, IncidentRef: evidence.IncidentRef, CaseID: c.ID, CaseVersion: c.Version, Session: selectedSession, ContextSet: selectedSet, Scope: scope, Bag: selectedBag, Entries: []sessioncontext.EntryRef{ref}, Inputs: values}
+	manifest := &models4datatug.ShippingAppliedManifest{WorkContext: workSelections, Version: 1, ActorID: actor, IncidentRef: evidence.IncidentRef, CaseID: c.ID, CaseVersion: c.Version, Session: selectedSession, ContextSet: selectedSet, Scope: scope, Bag: selectedBag, Entries: []sessioncontext.EntryRef{ref}, Inputs: values}
 	return sealShippingManifest(manifest)
 }
 
