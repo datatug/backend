@@ -6,6 +6,8 @@ status: Implementing
 # Work + Watch integration specification v1
 
 > [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration?op=request-change) |
+**Status:** Implementing
+
 Review checkpoint: reviewed v1, independent findings addressed below, 2026-10-24.
 Owner: integration orchestrator. Scope: existing canonical Work and native Watch,
 including the Northwind Shipping SQLite order 11045 journey. No postmortems,
