@@ -163,6 +163,36 @@ func TestLegacy795WatchReferenceNeedsProvenEvidence(t *testing.T) {
 	}
 }
 
+// TestLegacyCompatibilityRejectsAnotherEnvironmentsNativeLink pins the legacy
+// lookup to the environment-free subject index: a current-format link for the
+// same Watch and item in a different native environment is indexed under that
+// environment and must not authorize sync here, even with current evidence.
+func TestLegacyCompatibilityRejectsAnotherEnvironmentsNativeLink(t *testing.T) {
+	f, item := legacyWatchFixture(t)
+	binding := f.s.watch.bindings[0]
+	other := m.WorkTarget{Kind: "watch", ID: "watch", StoreID: m.FirestoreStoreID, ProjectID: f.project, Environment: "other"}
+	legacy := m.WorkTarget{Kind: "watch", ID: "watch", StoreID: m.FirestoreStoreID, ProjectID: f.project, Environment: "local-work-demo"}
+	// Firestore transactions read before writing, so add the other-environment
+	// link first and remove the legacy one in a second transaction.
+	if e := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		u := &workUnit{tx: tx, space: f.space, project: f.project, at: sharedTestTime}
+		if e := u.addWatchReference(ctx, "actor", item, other); e != nil {
+			return e
+		}
+		return u.flush(ctx)
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(ctx, m.NewDetectiveDocumentKey(f.space, f.project, m.WorkLinksCollection, m.WorkLinkID(item.ID, "reference", legacy)))
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if legacyWatchLinked(t, f, item, binding) {
+		t.Fatal("another environment's native link authorized legacy sync")
+	}
+}
+
 // TestLegacy795WatchReferenceRequiresEvidence covers the missing-proof case: an
 // environment-free link with no retained evidence is invisible to discovery and
 // never authorizes a sync.
