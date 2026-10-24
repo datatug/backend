@@ -24,6 +24,10 @@ go test -tags integration -race ./api4datatug \
   > "$DATATUG_WATCH_NATIVE_OUTPUT/test.log" 2>&1 || test_exit=$?
 cat "$DATATUG_WATCH_NATIVE_OUTPUT/test.log"
 if [[ "$test_exit" != 0 ]]; then exit "$test_exit"; fi
+if grep -Eq 'WATCH_NATIVE_TRANSACTION_ERROR[[:space:]]+grpc=DeadlineExceeded([[:space:]]|$)' "$DATATUG_WATCH_NATIVE_OUTPUT/test.log"; then
+  echo 'native Watch integration logged an unforced transaction deadline' >&2
+  exit 1
+fi
 if grep -q -- '--- SKIP' "$DATATUG_WATCH_NATIVE_OUTPUT/test.log"; then
   echo 'native Watch integration was skipped' >&2
   exit 1

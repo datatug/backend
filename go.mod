@@ -12,7 +12,7 @@ require (
 	github.com/dal-go/dalgo2firestore v0.10.40
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-cli v0.118.1-0.20261024115510-a805784a0b00
+	github.com/datatug/datatug-cli v0.118.1-0.20261024121102-59a857bae2c9
 	github.com/datatug/datatug-core v0.79.1-0.20261024001142-c14594e4f0b4
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/julienschmidt/httprouter v1.3.0
