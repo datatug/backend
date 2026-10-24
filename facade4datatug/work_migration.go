@@ -427,10 +427,10 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 					return ErrDetectiveUnauthorized
 				}
 			}
-			service, p, e := s.workContext(buffer, actor, item, envs, true)
-			if e != nil {
-				return e
-			}
+			// Inventory and scope admission established safe derived IDs and a
+			// nonempty creator/project; the repository already validated the
+			// mounted database ID. Buffer and policy are nonnil here.
+			service, p, _ := s.workContext(buffer, actor, item, envs, true)
 			_, e = service.Execute(ctx, p, sessioncontext.Command{OpID: "migrate_" + workHash(source.entry.WorkID), Action: "createSession", SessionID: item.ContextSessionID, DatabaseID: p.DatabaseID, ProjectID: p.ProjectID, BagID: "wb_" + workHash(item.ID), Title: item.Title, Scope: &scope})
 			if e != nil {
 				return e

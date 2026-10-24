@@ -2,6 +2,7 @@ package facade4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -156,7 +157,7 @@ func TestWorkSpecializedTransitionRejectsMissingOrInvalidRetainedEvidence(t *tes
 			}
 			err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 				u := &workUnit{tx: tx, space: f.space, project: f.project, at: sharedTestTime}
-				return f.s.transitionWorkIncident(ctx, u, "actor", &item, m.WorkAction{OperationID: "unsafe", Action: "transition", Status: "investigating"})
+				return f.s.transitionWorkIncident(ctx, u, "actor", &item, m.WorkAction{OperationID: "unsafe", Action: "transition", Status: "investigating", Summary: "Investigate"})
 			})
 			if err == nil {
 				t.Fatal("invalid retained evidence accepted")
@@ -195,5 +196,131 @@ func TestWorkSpecializedCaseClosureAndLegacyMalformedReferences(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkSpecializedAuthorizationAndResolutionStagingFailClosed(t *testing.T) {
+	f := newWorkTestFixture(t)
+	item := f.create("case").Item
+	err := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		_, e := authorizeLegacyWorkMutation(ctx, tx, f.s.project, "outsider", f.space, f.project, "case", item.Case.LegacyCaseID, false)
+		if e == nil {
+			t.Fatal("outsider native edit admitted")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := f.action(m.WorkAction{Action: "transition", ItemID: item.ID, ExpectedVersion: item.Version, Status: "closed", Summary: "Complete"})
+	archived := f.action(m.WorkAction{Action: "transition", ItemID: item.ID, ExpectedVersion: closed.Item.Version, Status: "archived", Summary: "Archive retained evidence"})
+	err = f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		_, e := authorizeLegacyWorkMutation(ctx, tx, f.s.project, "actor", f.space, f.project, "case", archived.Item.Case.LegacyCaseID, false)
+		if !errors.Is(e, ErrDetectiveConflict) {
+			t.Fatal(e)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	incident := f.create("incident")
+	incident = f.action(m.WorkAction{Action: "transition", ItemID: incident.Item.ID, ExpectedVersion: incident.Item.Version, Status: "investigating", Summary: "Investigate"})
+	incident = f.action(m.WorkAction{Action: "transition", ItemID: incident.Item.ID, ExpectedVersion: incident.Item.Version, Status: "recovering", Summary: "Recover"})
+	for _, boundary := range []int{1, 2} {
+		err = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			fault := &workIOFault{target: boundary}
+			_, e := prepareWorkResolve(ctx, workFaultWrite{tx, fault}, hostedIncidentScope{actor: "actor", space: f.space, project: f.project, environment: "demo"}, incident.Item, HostedIncidentAction{OperationID: "native-stage", HumanNote: "Verified"}, sharedTestTime)
+			if e == nil || !fault.triggered {
+				t.Fatal("resolution staging ignored storage failure")
+			}
+			return e
+		})
+		if err == nil {
+			t.Fatal("failed staging committed")
+		}
+	}
+	if f.get(incident.Item.ID).Item.Version != incident.Item.Version {
+		t.Fatal("failed resolution changed metadata")
+	}
+}
+
+func TestWorkSpecializedConstructorsAndResolutionGuards(t *testing.T) {
+	f := newWorkTestFixture(t)
+	err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		u := &workUnit{tx: tx, space: f.space, project: f.project, at: sharedTestTime}
+		badCase := m.WorkItem{ID: "bad/id", Type: "case", Title: "Case", Case: &m.WorkCase{}}
+		if e := f.s.specializedMutation(ctx, u, "actor", &badCase, m.WorkAction{Action: "create"}); e == nil {
+			t.Fatal("bad case ID accepted")
+		}
+		badIncident := m.WorkItem{ID: "valid", Type: "incident", Incident: &m.WorkIncident{Environment: "demo"}}
+		absent := &WorkService{}
+		if e := absent.specializedMutation(ctx, u, "actor", &badIncident, m.WorkAction{Action: "create"}); e == nil {
+			t.Fatal("missing incident store accepted")
+		}
+		if e := f.s.specializedMutation(ctx, u, "actor", &badIncident, m.WorkAction{Action: "create", OperationID: "bad-title"}); e == nil {
+			t.Fatal("invalid incident domain metadata accepted")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, withCriterion := range []bool{false, true} {
+		item := f.create("incident").Item
+		if withCriterion {
+			err = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				r, d := m.NewDetectiveDocumentRecord(f.space, f.project, m.DetectiveIncidentRecordsCollection, item.Incident.LegacyRef.IncidentID)
+				if e := tx.Get(ctx, r); e != nil {
+					return e
+				}
+				var fields map[string]any
+				if e := json.Unmarshal(d.Payload, &fields); e != nil {
+					return e
+				}
+				fields["resolutionCriterion"] = map[string]any{}
+				d.Payload, _ = json.Marshal(fields)
+				return tx.Set(ctx, r)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		err = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			u := &workUnit{tx: tx, space: f.space, project: f.project, at: sharedTestTime}
+			status := "closed"
+			if withCriterion {
+				status = "resolved"
+			}
+			e := f.s.transitionWorkIncident(ctx, u, "actor", &item, m.WorkAction{Action: "transition", OperationID: "unsafe-close", Status: status, Outcome: "resolved", Summary: "Unsafe"})
+			if !errors.Is(e, m.ErrWorkTransition) {
+				t.Fatalf("invalid resolution admitted: %v", e)
+			}
+			return e
+		})
+		if !errors.Is(err, m.ErrWorkTransition) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWorkLegacyAuthorityRechecksEveryStorageBoundary(t *testing.T) {
+	f := newWorkTestFixture(t)
+	item := f.create("case").Item
+	count := 0
+	for boundary := 0; boundary <= count; boundary++ {
+		fault := &workIOFault{target: boundary}
+		err := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+			_, e := workLegacyAuthority(ctx, workFaultRead{tx, fault}, f.space, f.project, "case", item.Case.LegacyCaseID)
+			return e
+		})
+		if boundary == 0 {
+			if err != nil {
+				t.Fatal(err)
+			}
+			count = fault.count
+		} else if err == nil || !fault.triggered {
+			t.Fatal("legacy authority ignored interrupted read")
+		}
 	}
 }
