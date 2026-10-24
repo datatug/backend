@@ -3,6 +3,7 @@
 package api4datatug
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,6 +14,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -41,6 +44,8 @@ type watchNativeCompletionAttempt struct {
 	run                                            watch.Run
 	snapshot                                       *watchNativeCompletionSnapshot
 	rollback, ackCommitted                         bool
+	responseEnded                                  time.Time
+	forwarded                                      bool
 }
 type watchNativeCompletions struct {
 	mu       sync.Mutex
@@ -67,6 +72,9 @@ type watchNativeRecoveryProof struct {
 	Attempts             int    `json:"attempts"`
 	Deadlines            int    `json:"deadlines"`
 	RecoveryMS           int64  `json:"recoveryMS"`
+	ResponseEndMS        int64  `json:"responseEndMS"`
+	RunnerAcknowledged   bool   `json:"runnerAcknowledged"`
+	RunnerAckAt          string `json:"runnerAckAt"`
 	AuditCount           int    `json:"auditCount"`
 	EventCount           int    `json:"eventCount"`
 	OutboxCount          int    `json:"outboxCount"`
@@ -234,25 +242,64 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 		}
 		code = 503
 	}
+	forwarded := false
+	if code != response.Code {
+		http.Error(w, "native fixture withheld committed acknowledgement", code)
+	} else {
+		for k, values := range response.Header() {
+			for _, value := range values {
+				w.Header().Add(k, value)
+			}
+		}
+		w.WriteHeader(code)
+		_, writeErr := w.Write(response.Body.Bytes())
+		forwarded = code == 200 && writeErr == nil && r.Context().Err() == nil
+	}
 	s.mu.Lock()
 	a.status, a.run, a.snapshot, a.rollback, a.ackCommitted = code, accepted.Run, snapshot, rollback, committed
+	a.responseEnded, a.forwarded = time.Now(), forwarded
 	attempts := len(s.attempts[a.correlation])
 	s.mu.Unlock()
 	if needed {
 		f.t.Logf("WATCH_NATIVE_COMPLETION correlation=%s runner=%s run=%s fence=%d digest=%s attempt=%d status=%d fault=%s", a.correlation, a.runner, c.RunID, c.Fence, watchNativeCompletionDigest(c), attempts, code, a.fault)
 	}
-	if code != response.Code {
-		http.Error(w, "native fixture withheld committed acknowledgement", code)
-		return true
-	}
-	for k, values := range response.Header() {
-		for _, value := range values {
-			w.Header().Add(k, value)
+	return true
+}
+
+// Logs are created uniquely for every OS process and retained across restarts.
+// Only the client's completed message for this exact issuer/run/fence qualifies.
+func (f *watchNativeFixture) runnerAcknowledgement(owner, run string, fence int64, after time.Time) (time.Time, bool) {
+	paths, _ := filepath.Glob(filepath.Join(f.dir, owner, "runner-*.log"))
+	var acknowledged time.Time
+	count := 0
+	for _, path := range paths {
+		file, err := os.Open(path)
+		if err != nil {
+			return time.Time{}, false
+		}
+		scanner := bufio.NewScanner(io.LimitReader(file, 1<<20))
+		for scanner.Scan() {
+			var entry struct {
+				Time    string `json:"time"`
+				Message string `json:"msg"`
+				Run     string `json:"run"`
+				Fence   int64  `json:"fence"`
+			}
+			if json.Unmarshal(scanner.Bytes(), &entry) != nil || entry.Message != "watch_job_completed" || entry.Run != run || entry.Fence != fence {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339Nano, entry.Time)
+			if err == nil && !at.Before(after) {
+				acknowledged = at
+				count++
+			}
+		}
+		_ = file.Close()
+		if scanner.Err() != nil {
+			return time.Time{}, false
 		}
 	}
-	w.WriteHeader(code)
-	_, _ = w.Write(response.Body.Bytes())
-	return true
+	return acknowledged, count == 1
 }
 
 func nativePayload[T any](snapshots []*firestore.DocumentSnapshot) ([]T, error) {
@@ -377,7 +424,10 @@ func (f *watchNativeFixture) verifyCompletionRecoveries() []watchNativeRecoveryP
 			needed, accepted := false, false
 			for _, a := range group {
 				needed = needed || a.fault != "" || a.deadline.Load() != 0
-				accepted = accepted || a.status == 200 && a.snapshot != nil
+				if a.status == 200 && a.snapshot != nil && a.forwarded {
+					_, ok := f.runnerAcknowledgement(a.owner, a.request.RunID, a.request.Fence, group[0].started)
+					accepted = accepted || ok
+				}
 			}
 			if needed && !accepted {
 				return false
@@ -415,7 +465,7 @@ func (f *watchNativeFixture) verifyCompletionRecoveries() []watchNativeRecoveryP
 			if a.ackCommitted {
 				committed = a.snapshot
 			}
-			if a.status == 200 && a.snapshot != nil {
+			if a.status == 200 && a.snapshot != nil && a.forwarded {
 				accepted = a
 			}
 			if a.runner != first.runner || a.requestHash != first.requestHash || !reflect.DeepEqual(a.request, first.request) {
@@ -425,7 +475,14 @@ func (f *watchNativeFixture) verifyCompletionRecoveries() []watchNativeRecoveryP
 		if accepted == nil || len(group) < 2 || len(group) > 3 {
 			f.t.Fatal("completion recovery exceeded existing exact retry budget")
 		}
-		p.RecoveryMS = accepted.started.Sub(first.started).Milliseconds()
+		ack, acknowledged := f.runnerAcknowledgement(accepted.owner, accepted.request.RunID, accepted.request.Fence, first.started)
+		p.RunnerAcknowledged = acknowledged
+		p.RunnerAckAt = ack.UTC().Format(time.RFC3339Nano)
+		p.RecoveryMS = ack.Sub(first.started).Milliseconds()
+		p.ResponseEndMS = accepted.responseEnded.Sub(first.started).Milliseconds()
+		if !p.RunnerAcknowledged || p.RecoveryMS < 0 || p.ResponseEndMS < 0 || p.ResponseEndMS > (3*15*time.Second+6*time.Second).Milliseconds() {
+			f.t.Fatal("completion response was not acknowledged by its actual OS runner within the existing bound")
+		}
 		if p.RecoveryMS > (3*15*time.Second + 6*time.Second).Milliseconds() {
 			f.t.Fatal("completion recovery exceeded existing transport/retry bound")
 		}
@@ -543,5 +600,39 @@ func TestWatchNativeCompletionCorrelationKeepsBytesAndSemanticsIndependent(t *te
 	}
 	if correlation, finish := watchNativeCompletionError(context.Background(), context.DeadlineExceeded, []string{"github.com/datatug/datatug-cli/pkg/watch.(*Store).FinishRun"}); correlation != "none" || finish {
 		t.Fatal("uncorrelated deadline acquired recovery classification")
+	}
+}
+
+func TestWatchNativeRunnerAcknowledgementUsesExactProcessRunFenceAndEnd(t *testing.T) {
+	f := &watchNativeFixture{dir: t.TempDir()}
+	dir := filepath.Join(f.dir, "alice")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC()
+	at := start.Add(3 * time.Second)
+	line := func(fence int64) []byte {
+		data, _ := json.Marshal(map[string]any{"time": at.Format(time.RFC3339Nano), "msg": "watch_job_completed", "run": "opaque-run", "fence": fence})
+		return append(data, '\n')
+	}
+	path := filepath.Join(dir, "runner-first.log")
+	if err := os.WriteFile(path, line(1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.runnerAcknowledgement("alice", "opaque-run", 2, start); ok {
+		t.Fatal("wrong fence acknowledged completion")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "runner-restart.log"), line(2), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := f.runnerAcknowledgement("alice", "opaque-run", 2, start)
+	if !ok || !got.Equal(at) {
+		t.Fatal("actual acknowledgement end was not selected")
+	}
+	if _, ok = f.runnerAcknowledgement("bob", "opaque-run", 2, start); ok {
+		t.Fatal("another issuer's process log acknowledged completion")
+	}
+	if _, ok = f.runnerAcknowledgement("alice", "opaque-run", 2, at.Add(time.Second)); ok {
+		t.Fatal("stale acknowledgement satisfied a later request")
 	}
 }

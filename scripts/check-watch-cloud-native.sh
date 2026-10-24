@@ -47,24 +47,37 @@ assert set(faults) == {'abort_before_commit', 'commit_ack_lost'}, 'missing contr
 for p in proofs:
     for field in ('correlation', 'requestHash', 'completionHash'):
         assert re.fullmatch('[0-9a-f]{64}', p[field]), field
-    assert p['verified'] and p['exactReplay'] and p['observationMatches'], 'unverified completion recovery'
+    assert p['verified'] and p['exactReplay'] and p['observationMatches'] and p['runnerAcknowledged'], 'unverified completion recovery or runner acknowledgement'
     assert 2 <= p['attempts'] <= 3 and 0 <= p['recoveryMS'] <= 51000, 'recovery exceeded existing client budget'
+    assert p['runnerAckAt'] and 0 <= p['responseEndMS'] <= 51000, 'response/acknowledgement end exceeded existing client budget'
     assert p['auditCount'] == 1 and p['eventCount'] in (0, 1), 'duplicate durable completion effect'
     assert p['outboxCount'] == p['inboxCount'] * 2 and p['smtpCount'] == p['inboxCount'], 'delivery identity mismatch'
     if p.get('fault'):
         assert p['eventCount'] == p['inboxCount'] == p['smtpCount'] == 1, 'controlled fault lacked per-run event/delivery proof'
 assert faults['abort_before_commit']['rollbackBeforeCommit'], 'before-commit abort had durable effects'
 assert faults['commit_ack_lost']['commitBeforeAckLoss'], 'ack loss did not follow actual commit'
-deadlines = collections.Counter()
+publication_proofs = r['publicationRecoveries']
+by_event = {p['eventID']: p for p in publication_proofs}
+assert len(by_event) == len(publication_proofs), 'duplicate publication proof'
+for p in publication_proofs:
+    assert re.fullmatch('[0-9a-f]{64}', p['eventID']), 'invalid publication correlation'
+    assert p['verified'] and p['state'] == 'done' and p['enqueues'] > 0 and p['processed'] > 0, 'publication did not recover through the exact queue event'
+    assert p['boundMS'] == 120000 and 0 <= p['recoveryMS'] <= p['boundMS'], 'publication recovery exceeded existing queue lease'
+deadlines, publications = collections.Counter(), collections.Counter()
 for line in pathlib.Path(sys.argv[1]).with_name('test.log').read_text().splitlines():
     if 'WATCH_NATIVE_TRANSACTION_ERROR ' not in line or not ('grpc=DeadlineExceeded' in line or 'class=deadline' in line):
         continue
-    match = re.search(r'completion=([0-9a-f]{64})\b', line)
-    assert match and 'finishRun=true' in line and '(*Store).FinishRun' in line, 'unclassified or non-completion deadline'
-    correlation = match.group(1)
-    assert correlation in by_correlation, 'deadline lacks exact causal recovery proof'
-    deadlines[correlation] += 1
+    if 'finishRun=true' in line and '(*Store).FinishRun' in line:
+        match = re.search(r'completion=([0-9a-f]{64})\b', line)
+        assert match and match.group(1) in by_correlation, 'deadline lacks exact causal completion recovery proof'
+        deadlines[match.group(1)] += 1
+    else:
+        match = re.search(r'publication=([0-9a-f]{64})\b', line)
+        assert match and 'bestEffortPublisher=true' in line and '(*CloudWatchService).PublishChanges' in line and 'httpCloudWatch' in line, 'unclassified deadline'
+        assert match.group(1) in by_event, 'publisher deadline lacks exact event recovery proof'
+        publications[match.group(1)] += 1
 assert all(p['deadlines'] == deadlines[p['correlation']] for p in proofs), 'deadline/proof correlation mismatch'
+assert all(p['deadlines'] == publications[p['eventID']] for p in publication_proofs), 'publisher deadline/event proof mismatch'
 with open(sys.argv[1].replace('receipt.json', 'smtp-accepted.json'), encoding='utf8') as f:
     sink = json.load(f)
 assert sink['acceptedTransactions'] == len(sink['messages']) == 6

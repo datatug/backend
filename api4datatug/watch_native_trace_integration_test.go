@@ -19,6 +19,7 @@ import (
 // contexts, options, ordering, results or transaction attempts. Keys, values,
 // predicates, provider messages and record counts never enter the trace.
 type watchNativeTxMetrics struct {
+	publications *watchNativePublications
 	transactions atomic.Int64
 	attempts     atomic.Int64
 	stages       atomic.Int64
@@ -31,12 +32,13 @@ func (m *watchNativeTxMetrics) report(t *testing.T) {
 }
 
 type watchNativeTxTrace struct {
-	db      watchNativeObservedDB
-	mode    string
-	started time.Time
-	attempt int
-	phase   string
-	stages  []string
+	publication *watchNativePublicationAttempt
+	db          watchNativeObservedDB
+	mode        string
+	started     time.Time
+	attempt     int
+	phase       string
+	stages      []string
 }
 
 func newWatchNativeTxTrace(db watchNativeObservedDB, mode string) *watchNativeTxTrace {
@@ -110,14 +112,21 @@ type watchNativeTraceRead struct {
 }
 
 func (tx watchNativeTraceRead) Get(ctx context.Context, row record.Record) error {
+	tx.trace.publication.readKey(row.Key())
 	return tx.trace.step("get", row.Key().Collection(), func() error { return tx.ReadTransaction.Get(ctx, row) })
 }
 
 func (tx watchNativeTraceRead) GetMulti(ctx context.Context, rows []record.Record) error {
+	if tx.trace.publication != nil {
+		tx.trace.publication.invalid = true
+	}
 	return tx.trace.step("get_multi", "multiple", func() error { return tx.ReadTransaction.GetMulti(ctx, rows) })
 }
 
 func (tx watchNativeTraceRead) Exists(ctx context.Context, key *record.Key) (exists bool, err error) {
+	if tx.trace.publication != nil {
+		tx.trace.publication.invalid = true
+	}
 	err = tx.trace.step("exists", key.Collection(), func() error {
 		var callErr error
 		exists, callErr = tx.ReadTransaction.Exists(ctx, key)
@@ -127,6 +136,9 @@ func (tx watchNativeTraceRead) Exists(ctx context.Context, key *record.Key) (exi
 }
 
 func (tx watchNativeTraceRead) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (reader dal.RecordsReader, err error) {
+	if tx.trace.publication != nil {
+		tx.trace.publication.invalid = true
+	}
 	table := "other"
 	if q, ok := query.(dal.StructuredQuery); ok {
 		table = q.From().Base().Name()
