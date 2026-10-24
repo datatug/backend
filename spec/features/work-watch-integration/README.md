@@ -5,10 +5,20 @@ status: Implementing
 
 # Work + Watch integration specification v1
 
-Status: reviewed v1, independent findings addressed below, 2026-10-24.
+> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration?op=request-change) |
+**Status:** Implementing
+
+Review checkpoint: reviewed v1, independent findings addressed below, 2026-10-24.
 Owner: integration orchestrator. Scope: existing canonical Work and native Watch,
 including the Northwind Shipping SQLite order 11045 journey. No postmortems,
 replacement scheduler, event bus, or automatic incident policy.
+
+## Index
+
+| Feature | Description |
+|---|---|
+| [Evidence](evidence/README.md) | Captured acceptance evidence and its stated limits. |
+| [Scripts](scripts/README.md) | Resettable acceptance launcher for the order 11045 journey. |
 
 ## Reconnaissance and gap matrix
 
@@ -273,3 +283,7 @@ no legacy value map is hydrated and no shared bag is implicitly applied.
 Completed one-shot recovery events allow user-confirmed Case/Task creation and
 existing links. Incident creation remains trigger-only. This preserves the
 canonical transition contract without losing the one-shot handoff entry point.
+
+## Open Questions
+
+None at this time.
