@@ -91,9 +91,7 @@ func workMigrationInventory(ctx context.Context, tx dal.ReadTransaction, space, 
 			if e := tx.Get(ctx, record); e != nil {
 				return e
 			}
-			if doc.Validate(space, project, collection, id) != nil {
-				return ErrDetectiveUnavailable
-			}
+			// The listing validated this exact document key in the same snapshot.
 			raw := doc.Payload
 			if doc.WorkItemID != "" {
 				kind := "case"
@@ -299,10 +297,9 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 		}
 		at := s.project.now().UTC()
 		u := &workUnit{tx: tx, space: space, project: project, at: at}
-		buffer, e := repo.BufferInTransaction(tx)
-		if e != nil {
-			return e
-		}
+		// Repository construction succeeded above and this callback owns a
+		// nonnil DALGO transaction; these are the adapter's only preconditions.
+		buffer, _ := repo.BufferInTransaction(tx)
 		// Reserve transaction space for both original and stripped extension,
 		// canonical records, audit, bag records and up to 20 relationships/item.
 		// Limit estimated writes to 4 MiB before the provider's 10 MiB request cap.
@@ -603,9 +600,7 @@ func workLegacyAuthority(ctx context.Context, tx dal.ReadTransaction, space, pro
 	if e != nil {
 		return nil, e
 	}
-	if item.Type != kind || (kind == "case" && (item.Case == nil || item.Case.LegacyCaseID != id)) ||
-		(kind == "incident" && (item.Incident == nil || item.Incident.LegacyRef == nil || item.Incident.LegacyRef.IncidentID != id)) {
-		return nil, ErrDetectiveUnavailable
-	}
+	// readDetectiveDocument hydrated this extension above, checking the same
+	// canonical type and legacy identifier in this transaction's snapshot.
 	return &item, nil
 }

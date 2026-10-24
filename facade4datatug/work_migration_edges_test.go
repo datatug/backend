@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -224,6 +225,202 @@ func TestWorkMigrationRejectsAmbiguousOrInvalidInventory(t *testing.T) {
 			}
 			if !errors.Is(e, want) {
 				t.Fatalf("%s: %v want %v", mode, e, want)
+			}
+		})
+	}
+}
+
+func TestWorkMigrationPreservesCanonicalRecordsAndRejectsCorruptOriginals(t *testing.T) {
+	f, plan := migrationEdgesFixture(t)
+	f.create("case")
+	f.create("incident")
+	current, err := f.s.PlanMigration(f.ctx, "actor", f.space, f.project)
+	if err != nil || current.Digest != plan.Digest || len(current.Entries) != 3 {
+		t.Fatal("canonical records reimported", current, err)
+	}
+	for _, kind := range []string{"case", "incident"} {
+		t.Run(kind, func(t *testing.T) {
+			f, plan := migrationEdgesFixture(t)
+			if _, err := f.s.MigrateLegacy(f.ctx, "actor", f.space, f.project, plan.Digest); err != nil {
+				t.Fatal(err)
+			}
+			id := "case-one"
+			if kind == "incident" {
+				id = "INC-1"
+			}
+			mapID := workMigrationMappingID(kind, id)
+			var entry WorkMigrationEntry
+			for _, e := range plan.Entries {
+				if e.Kind == kind && e.SourceID == id {
+					entry = e
+				}
+			}
+			raw := json.RawMessage(`[1]`)
+			entry.SourceSHA256 = workHash(raw)
+			workBoundsPut(t, f, workLegacyOriginals, mapID, raw)
+			workBoundsPut(t, f, workLegacyMappings, mapID, entry)
+			if _, err := f.s.PlanMigration(f.ctx, "actor", f.space, f.project); !errors.Is(err, ErrDetectiveUnavailable) {
+				t.Fatal("corrupt original accepted", err)
+			}
+		})
+	}
+}
+
+func TestWorkMigrationRequiresManagerAndConfiguredStorage(t *testing.T) {
+	f, plan := migrationEdgesFixture(t)
+	ref := contactFixtureRef(f.space, "developer")
+	seedProjectContact(t, f.db, ref, "developer", true)
+	linkActivityContact(t, f.db, projectFixtureRef(f.space, f.project), ref, string(m.ProjectRoleContributor))
+	if _, err := f.s.PlanMigration(f.ctx, "developer", f.space, f.project); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatal(err)
+	}
+	if _, err := f.s.MigrateLegacy(f.ctx, "developer", f.space, f.project, plan.Digest); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatal(err)
+	}
+	f.s.mounted = nil
+	if _, err := f.s.MigrateLegacy(f.ctx, "actor", f.space, f.project, plan.Digest); err == nil {
+		t.Fatal("missing operational storage accepted")
+	}
+}
+
+func TestWorkMigrationBoundsLargeBatchesAndCaseInventory(t *testing.T) {
+	for _, large := range []bool{false, true} {
+		t.Run(fmt.Sprint(large), func(t *testing.T) {
+			f := newWorkTestFixture(t)
+			count := 201
+			if large {
+				count = 12
+			}
+			err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				u := &workUnit{tx: tx, space: f.space, project: f.project, at: sharedTestTime}
+				for n := 0; n < count; n++ {
+					id := fmt.Sprintf("legacy-%03d", n)
+					value := map[string]any{"id": id, "title": "Retained case", "status": "active", "version": 1}
+					if large {
+						value["retainedHistory"] = strings.Repeat("e", 200000)
+					}
+					if e := u.put(ctx, m.DetectiveCasesCollection, id, 1, value); e != nil {
+						return e
+					}
+				}
+				return u.flush(ctx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := f.s.PlanMigration(f.ctx, "actor", f.space, f.project)
+			if !large {
+				if !errors.Is(err, ErrDetectiveCapacity) {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, err := f.s.MigrateLegacy(f.ctx, "actor", f.space, f.project, plan.Digest)
+			if err != nil || first.State != "migrating" || first.Imported < 1 || first.Imported >= count {
+				t.Fatal("transaction byte budget not respected", first, err)
+			}
+			second, err := f.s.MigrateLegacy(f.ctx, "actor", f.space, f.project, plan.Digest)
+			if err != nil || second.State != "ready" || second.Imported != count {
+				t.Fatal(second, err)
+			}
+		})
+	}
+}
+
+func TestWorkMigrationRejectsRelationCollisionAndCapacity(t *testing.T) {
+	for _, capacity := range []bool{false, true} {
+		t.Run(fmt.Sprint(capacity), func(t *testing.T) {
+			f, plan := migrationEdgesFixture(t)
+			incident := WorkLegacyID("incident", "retained/INC-1")
+			count := 1
+			if capacity {
+				count = 200
+			}
+			err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				u := &workUnit{tx: tx, space: f.space, project: f.project, at: sharedTestTime}
+				for n := 0; n < count; n++ {
+					id := WorkLegacyID("case", "case-one")
+					if capacity {
+						id = fmt.Sprintf("retained-%d", n)
+					}
+					link := m.WorkLink{SourceID: id, Relation: "related", Target: m.WorkTarget{Kind: "work", ID: incident}, CreatedBy: "actor", CreatedAt: sharedTestTime}
+					link.ID = m.WorkLinkID(link.SourceID, link.Relation, link.Target)
+					if e := u.put(ctx, m.WorkLinksCollection, link.ID, 1, link); e != nil {
+						return e
+					}
+				}
+				return u.flush(ctx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.s.MigrateLegacy(f.ctx, "actor", f.space, f.project, plan.Digest)
+			want := ErrDetectiveConflict
+			if capacity {
+				want = ErrDetectiveCapacity
+			}
+			if !errors.Is(err, want) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestWorkMigrationRejectsInvalidLegacyMetadataAndResolutionHistory(t *testing.T) {
+	for _, mode := range []string{"blank-title", "invalid-incident", "missing-proof-event", "mismatched-proof-event", "excessive-events"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _ := migrationEdgesFixture(t)
+			if mode == "blank-title" {
+				workBoundsPut(t, f, m.DetectiveCasesCollection, "case-one", detective.Case{ID: "case-one", Version: 1, Status: "active"})
+			} else {
+				err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					r, d := m.NewDetectiveDocumentRecord(f.space, f.project, m.DetectiveIncidentRecordsCollection, "INC-1")
+					if e := tx.Get(ctx, r); e != nil {
+						return e
+					}
+					var incident incidents.Incident
+					if e := json.Unmarshal(d.Payload, &incident); e != nil {
+						return e
+					}
+					incident.LastSeq = 2
+					incident.Status = incidents.StatusResolved
+					incident.Resolution = &incidents.ResolvedPayload{}
+					incident.ResolutionEventID = "missing-resolution"
+					if mode == "invalid-incident" {
+						incident.Ref.IncidentID = "wrong-id"
+					}
+					if mode == "excessive-events" {
+						incident.LastSeq = hostedIncidentMaxEvents + 1
+					}
+					d.Revision = int64(incident.LastSeq)
+					d.Payload, _ = json.Marshal(incident)
+					if e := tx.Set(ctx, r); e != nil {
+						return e
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode == "mismatched-proof-event" {
+					workBoundsPut(t, f, m.DetectiveIncidentEventsCollection, hostedIncidentEventID("INC-1", 2), incidents.Event{ID: "not-resolution", Type: incidents.EventIncidentStatus})
+				}
+			}
+			plan, err := f.s.PlanMigration(f.ctx, "actor", f.space, f.project)
+			if mode == "invalid-incident" {
+				if !errors.Is(err, ErrDetectiveUnavailable) {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.s.MigrateLegacy(f.ctx, "actor", f.space, f.project, plan.Digest); err == nil {
+				t.Fatal("invalid retained metadata/history imported")
 			}
 		})
 	}
