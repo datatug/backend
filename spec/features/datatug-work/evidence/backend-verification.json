@@ -1,0 +1,29 @@
+{
+  "backendProductionCommit": "a53149534bb6775e0952fc4d2fa7d335a87bced0",
+  "coreModule": "v0.79.1-0.20261024001142-c14594e4f0b4",
+  "tests": {
+    "command": "GOWORK=off GOMAXPROCS=2 wb run -- go test ./... -coverpkg=./... -coverprofile=/tmp/datatug-work-final-full.cover -count=1",
+    "result": "PASS",
+    "wallTime": "1m44s"
+  },
+  "coverage": {
+    "statements": 26924,
+    "covered": 26924,
+    "missing": 0,
+    "percent": 100.0,
+    "profileSHA256": "6f70f955f9ad2f7c31b3ad16be8755ede1481f2fbea466aae31ad31b2238b8ed",
+    "method": "Combine counts for identical coverage blocks across all tested packages; no exclusions."
+  },
+  "vet": {
+    "command": "GOWORK=off GOMAXPROCS=2 wb run -- go vet ./...",
+    "result": "PASS",
+    "wallTime": "1m53s including 1m44s CPU admission queue"
+  },
+  "lint": {
+    "command": "GOWORK=off GOMAXPROCS=2 wb run -- /tmp/datatug-work-lint-tool/golangci-lint-2.14.0-linux-amd64/golangci-lint run --timeout=3m",
+    "version": "2.14.0 (matches CI)",
+    "result": "PASS",
+    "issues": 0,
+    "wallTime": "13s"
+  }
+}

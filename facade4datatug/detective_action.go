@@ -38,6 +38,19 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 		if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
 			return err
 		}
+		switch request.Type {
+		case "create-case", "update-case", "append-event", "apply-scenario", "record-scenario-step":
+			caseID := request.CaseID
+			if request.Case != nil {
+				caseID = request.Case.ID
+			}
+			if !detectiveID(caseID) {
+				return ErrDetectiveInvalid
+			}
+			if _, err := authorizeLegacyWorkMutation(txCtx, tx, s.project, actor, request.SpaceID, request.Project, "case", caseID, false); err != nil {
+				return err
+			}
+		}
 		rr, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.Project, actor, request.OperationID)
 		if err := tx.Get(txCtx, rr); err != nil && !record.IsNotFound(err) {
 			return err
@@ -253,9 +266,16 @@ func (s *DetectiveService) caseActionInTransaction(ctx context.Context, tx dal.R
 	if err != nil {
 		return result, audit, err
 	}
+	if _, err = authorizeLegacyWorkMutation(ctx, tx, s.project, actor, space, project, "case", id, false); err != nil {
+		return result, audit, err
+	}
 	var old detective.Case
 	if r.Exists() && json.Unmarshal(doc.Payload, &old) != nil {
 		return result, audit, ErrDetectiveUnavailable
+	}
+	if doc.WorkItemID != "" && request.Type == "update-case" && request.Case != nil && (request.Case.Title != old.Title || request.Case.Status != old.Status || request.Case.ClosureReason != old.ClosureReason) {
+		// Shared metadata is edited through the Work API with its own version.
+		return result, audit, ErrDetectiveConflict
 	}
 	var next detective.Case
 	switch request.Type {

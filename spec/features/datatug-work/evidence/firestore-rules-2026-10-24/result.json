@@ -1,0 +1,22 @@
+{
+  "dateUTC": "2026-10-24",
+  "sourceRepository": "sneat-co/sneat-firebase",
+  "sourceCommit": "72eeac3c7139e6f413b36bce1adb9cdc98785fc5",
+  "rulesSHA256": "9038e32d45753b5ebe62ac078743da5b0cd7eadb40b9dfedae723c8bf245d8d2",
+  "project": "demo-datatug-work-rules",
+  "host": "127.0.0.1:8198",
+  "node": "24.12.0",
+  "firestoreEmulator": "1.22.0",
+  "tests": 266,
+  "suites": 21,
+  "passed": 266,
+  "failed": 0,
+  "skipped": 0,
+  "durationMilliseconds": 27928.069727,
+  "workDenialAssertions": 96,
+  "workPositiveControls": 1,
+  "exitCode": 0,
+  "emulatorStopped": true,
+  "productionRulesChanged": false,
+  "deployedCloudRulesRevisionVerified": false
+}

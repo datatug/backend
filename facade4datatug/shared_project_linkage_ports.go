@@ -16,6 +16,7 @@ type ProjectContactState struct {
 	Ref            contract4linkage.RelationshipEntityRef
 	Exists, Active bool
 	UserID         string
+	Title          string // Current project contact display name; never authorization evidence.
 }
 type CurrentProjectContactPort interface {
 	ReadCurrentProjectContact(context.Context, dal.ReadTransaction, contract4linkage.RelationshipEntityRef) (ProjectContactState, error)

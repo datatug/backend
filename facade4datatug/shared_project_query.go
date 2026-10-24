@@ -82,6 +82,7 @@ type sharedProjectQueryAccess struct {
 	NativeSources        map[string][]string
 	CanRun               bool
 	CanSave              bool
+	CanManageAssignments bool
 }
 
 // ReadSharedProjectQuery authorizes the current assigned project contact in
@@ -372,6 +373,7 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 			}
 			current.CanRun = current.CanRun || permission.CanRunQueries
 			current.CanSave = current.CanSave || permission.CanSaveShared
+			current.CanManageAssignments = current.CanManageAssignments || permission.CanManageAssignments
 		}
 		if access != nil {
 			return zero, ErrSharedProjectUnauthorized

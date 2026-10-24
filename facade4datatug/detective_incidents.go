@@ -19,27 +19,29 @@ import (
 )
 
 type HostedIncidentAction struct {
-	Run              *incidents.CheckRunRef                  `json:"run,omitempty"`
-	Recovery         *incidents.SourceOperationRef           `json:"recovery,omitempty"`
-	HumanNote        string                                  `json:"humanNote,omitempty"`
-	Criterion        *HostedCriterionDraft                   `json:"criterion,omitempty"`
-	CriterionVersion uint64                                  `json:"criterionVersion,omitempty"`
-	Evidence         *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
-	Storage          string                                  `json:"storage"`
-	SpaceID          string                                  `json:"spaceID"`
-	Project          string                                  `json:"project"`
-	OperationID      string                                  `json:"operationId"`
-	IfMatch          int64                                   `json:"ifMatch,omitempty"`
-	ExpectedSeq      *uint64                                 `json:"expectedSeq,omitempty"`
-	Message          *HostedIncidentMessage                  `json:"message,omitempty"`
-	Type             string                                  `json:"type"` // create | link | start-case | append-message
-	CaseID           string                                  `json:"caseId,omitempty"`
-	IncidentRef      string                                  `json:"incidentRef,omitempty"`
-	Environment      string                                  `json:"environment"`
-	Title            string                                  `json:"title,omitempty"`
-	Description      string                                  `json:"description,omitempty"`
-	Context          map[string]detective.InputValue         `json:"context,omitempty"`
-	Case             *detective.Case                         `json:"case,omitempty"`
+	ExpectedWorkVersion int64                                   `json:"expectedWorkVersion,omitempty"`
+	CriteriaAccepted    bool                                    `json:"criteriaAccepted,omitempty"`
+	Run                 *incidents.CheckRunRef                  `json:"run,omitempty"`
+	Recovery            *incidents.SourceOperationRef           `json:"recovery,omitempty"`
+	HumanNote           string                                  `json:"humanNote,omitempty"`
+	Criterion           *HostedCriterionDraft                   `json:"criterion,omitempty"`
+	CriterionVersion    uint64                                  `json:"criterionVersion,omitempty"`
+	Evidence            *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
+	Storage             string                                  `json:"storage"`
+	SpaceID             string                                  `json:"spaceID"`
+	Project             string                                  `json:"project"`
+	OperationID         string                                  `json:"operationId"`
+	IfMatch             int64                                   `json:"ifMatch,omitempty"`
+	ExpectedSeq         *uint64                                 `json:"expectedSeq,omitempty"`
+	Message             *HostedIncidentMessage                  `json:"message,omitempty"`
+	Type                string                                  `json:"type"` // create | link | start-case | append-message
+	CaseID              string                                  `json:"caseId,omitempty"`
+	IncidentRef         string                                  `json:"incidentRef,omitempty"`
+	Environment         string                                  `json:"environment"`
+	Title               string                                  `json:"title,omitempty"`
+	Description         string                                  `json:"description,omitempty"`
+	Context             map[string]detective.InputValue         `json:"context,omitempty"`
+	Case                *detective.Case                         `json:"case,omitempty"`
 }
 
 type HostedIncidentMessage struct {
@@ -207,7 +209,11 @@ func (s *DetectiveService) LinkedIncidents(ctx context.Context, actor, space, pr
 	if err != nil {
 		return result, err
 	}
-	if len(c.IncidentRefs) > 20 {
+	limit := 20
+	if c.WorkItemID != "" {
+		limit = 200
+	}
+	if len(c.IncidentRefs) > limit {
 		return result, ErrDetectiveCapacity
 	}
 	for _, value := range c.IncidentRefs {
@@ -353,6 +359,13 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 		if err != nil {
 			return err
 		}
+		canonical, gateErr := workLegacyAuthority(txCtx, tx, request.SpaceID, request.Project, "case", caseID)
+		if gateErr != nil {
+			return gateErr
+		}
+		if canonical != nil {
+			return ErrDetectiveConflict
+		} // relationships belong to Work
 		at := s.now().UTC()
 		var next detective.Case
 		var audit detective.AuditEvent
@@ -496,7 +509,7 @@ func incidentActionShape(r HostedIncidentAction) bool {
 	if r.Type == "resolve" {
 		return resolveActionShape(r)
 	}
-	if r.Run != nil || r.Recovery != nil || r.HumanNote != "" {
+	if r.Run != nil || r.Recovery != nil || r.HumanNote != "" || r.CriteriaAccepted || r.ExpectedWorkVersion != 0 {
 		return false
 	}
 	if r.Type == "criterion-draft" || r.Type == "criterion-finalize" {

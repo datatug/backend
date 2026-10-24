@@ -221,15 +221,15 @@ jobs:
         run: |
           rm -f -- "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
             "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
-      - name: Verify project quota and private session recovery against owned Firestore emulator
+      - name: Verify project, session and Work transactions against owned emulators
         env:
           GOWORK: 'off'
           GCLOUD_PROJECT: demo-datatug-paid-create
           GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core
         run: |
-          firebase emulators:exec --only firestore --project demo-datatug-paid-create \
+          firebase emulators:exec --only auth,firestore --project demo-datatug-paid-create \
             --config facade4datatug/testdata/firestore-emulator.json \
-            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingNativeContextHTTPFirestoreAuthoringAndCapture|TestShippingComponentFirestoreAtomicInstallAndCurrentAdmission|TestNativeSemanticFirestoreMappingAtomicReloadAndFreshOrder)$' ./facade4datatug ./api4datatug"
+            "go test -tags=integration -race -count=1 -run '^(TestPaidSharedProjectFirestoreRoundtrip|TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery|TestDetectiveAIFirestoreRoundtrip|TestDetectiveAIFirestorePersistsTwoProposalsAtomically|TestDetectiveIncidentFirestoreListCrossesFirstPage|TestDetectiveQueryFirestoreSnapshotDeletionKeepsOperationIdentity|TestBusinessUsageLifecycleFirestoreCollectionGroupCursorUsesFullPath|TestBusinessUsageLifecycleFirestorePendingGroupFiltersAndResumesDuplicateLeafIDs|TestHostedSessionContextOVDBFirestoreAdmissionRecovery|TestHostedSessionDetectiveFirestoreConformance|TestSharedAssetsFirestoreConcurrentCapacityAndReadOrdering|TestShippingFirestoreDurabilityAndConcurrentActions|TestShippingSQLFirestorePinnedEvidenceAndConcurrentAttachment|TestShippingNativeContextHTTPFirestoreAuthoringAndCapture|TestShippingComponentFirestoreAtomicInstallAndCurrentAdmission|TestNativeSemanticFirestoreMappingAtomicReloadAndFreshOrder|TestWorkFirestore.*|TestWorkMigrationFirestoreHTTPResumeAndPersistence|TestWorkBrowserServicesActualShippingRoutes)$' ./facade4datatug ./api4datatug"
 
       - name: Require zero uncovered statements in Google Cloud Logging storage adapters
         env:

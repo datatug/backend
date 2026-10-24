@@ -227,6 +227,13 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			if err := readDetectiveTyped(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveCasesCollection, request.CaseID, &current); err != nil {
 				return err
 			}
+			canonical, gateErr := workLegacyAuthority(txCtx, tx, request.SpaceID, request.Project, "case", request.CaseID)
+			if gateErr != nil {
+				return gateErr
+			}
+			if canonical != nil && !access.CanManageAssignments && !canonical.Participant(actor) {
+				return ErrDetectiveUnauthorized
+			}
 			if current.Status == "archived" {
 				return ErrDetectiveInvalid
 			}

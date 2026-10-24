@@ -56,6 +56,8 @@ type RouteOptions struct {
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
 	registerNativeSemanticRoutes(handle, options.NativeSemantic)
 	registerSessionContextRoutes(handle, options.SessionContext)
+	registerWorkRoutes(handle, options.SessionContext.Work)
+	registerWorkMigrationRoutes(handle, options.SessionContext.Work)
 	RegisterQuickSearchRoutes(handle, options.QuickSearch)
 	handle(http.MethodGet, "/v0/datatug/environments/state", httpGetEnvironmentState(options.Environments))
 	handle(http.MethodPost, "/v0/datatug/environments/save_order", httpPostEnvironmentOrder(options.Environments))
