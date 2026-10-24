@@ -33,6 +33,7 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
+	Postmortems           PostmortemRouteOptions
 	Watch                 CloudWatchRouteOptions
 	NativeSemantic        NativeSemanticRouteOptions
 	Environments          EnvironmentRouteOptions
@@ -55,6 +56,7 @@ type RouteOptions struct {
 // routes. An unbound shared service returns 503 without authentication/storage
 // effects. Binding this route requires independently reviewed host composition.
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
+	registerPostmortemRoutes(handle, options.Postmortems)
 	registerCloudWatchRoutes(handle, options.Watch)
 	registerNativeSemanticRoutes(handle, options.NativeSemantic)
 	registerSessionContextRoutes(handle, options.SessionContext)
