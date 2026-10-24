@@ -141,7 +141,7 @@ func TestSecurityPostmortemPublicationAcknowledgementExpiryAndCrossReportScope(t
 	if _, e := s.Action(f.ctx, "actor", r); e == nil {
 		t.Fatal("expired link accepted")
 	}
-	for _, token := range []string{"", "a.b.c", strings.Repeat("x", 1025), "!!!!.!!!!." + strings.Repeat("x", 43)} {
+	for _, token := range []string{"", "a.b.c", strings.Repeat("x", 1025), "!!!!.!!!!." + strings.Repeat("x", 43), "c3BhY2U.!!!!." + strings.Repeat("x", 43)} {
 		if _, e := s.Shared(f.ctx, token); !errors.Is(e, ErrWorkNotFound) {
 			t.Fatalf("invalid share token yielded %v", e)
 		}
@@ -508,7 +508,7 @@ func TestSecurityPostmortemReportMutationsRecoverEveryPersistenceBoundary(t *tes
 				if action == "create-link" || action == "revoke-link" {
 					d = postmortemCommand(t, f, s, d, "setup-publish", m.PostmortemAction{Action: "publish", Publication: projection, PreviewAcknowledged: true, ApprovedDigest: d.Work.Item.Postmortem.ApprovedDigest})
 				}
-				if action == "revoke-link" {
+				if action == "create-link" || action == "revoke-link" {
 					d = postmortemCommand(t, f, s, d, "setup-link", m.PostmortemAction{Action: "create-link", PublicationID: d.Publications[0].ID})
 				}
 				r := securityPostmortemRequest(f, d, "fault-mutation", action)
@@ -855,6 +855,81 @@ func TestSecurityPostmortemGeneratedNativeProposalsRemainUnpromoted(t *testing.T
 		if c.ID == "pm-check" {
 			t.Fatal("generation created catalog Check")
 		}
+	}
+	securityAssertUnchanged(t, f, s, d)
+}
+
+func TestSecurityPostmortemGenerationFullStorageSweepAndColdConfiguration(t *testing.T) {
+	observed := 0
+	for boundary := 0; boundary <= observed; boundary++ {
+		f, s, d := postmortemFixture(t)
+		r := securityPostmortemRequest(f, d, "full-generation-fault", "generate")
+		p := &securityPostmortemProvider{output: `{"sections":[],"recommendations":[]}`}
+		fault := &workIOFault{target: boundary}
+		f.inject(fault)
+		_, firstErr := s.Generate(f.ctx, "actor", r, p)
+		f.s.project.db = f.db
+		if boundary == 0 {
+			if firstErr != nil {
+				t.Fatal(firstErr)
+			}
+			observed = fault.count
+		} else if !fault.triggered {
+			t.Fatalf("boundary%d never exercised", boundary)
+		}
+		if _, e := s.Generate(f.ctx, "actor", r, p); e != nil {
+			t.Fatalf("generation recovery boundary%d: %v", boundary, e)
+		}
+		securityAssertUnchanged(t, f, s, d)
+	}
+	f, s, d := postmortemFixture(t)
+	p := &securityPostmortemProvider{output: `{"sections":[],"recommendations":[]}`}
+	r := securityPostmortemRequest(f, d, "cold-config", "generate")
+	if _, e := (*PostmortemService)(nil).Generate(f.ctx, "actor", r, p); !errors.Is(e, ErrDetectiveUnavailable) {
+		t.Fatalf("nil host admitted: %v", e)
+	}
+	if _, e := s.Generate(f.ctx, "actor", r, nil); !errors.Is(e, ErrDetectiveUnavailable) {
+		t.Fatalf("missing provider admitted: %v", e)
+	}
+	r.OperationID = "invalid/operation"
+	if _, e := s.Generate(f.ctx, "actor", r, p); !errors.Is(e, ErrDetectiveInvalid) {
+		t.Fatalf("invalid identity admitted: %v", e)
+	}
+	r = securityPostmortemRequest(f, d, "invalid-action", "unknown")
+	if _, e := s.Generate(f.ctx, "actor", r, p); e == nil {
+		t.Fatal("unknown generation action admitted")
+	}
+	if p.calls != 0 {
+		t.Fatal("cold invalid request transmitted evidence")
+	}
+}
+func TestSecurityPostmortemPublicationCapacityPreservesApprovedHistory(t *testing.T) {
+	f, s, d := publishedPostmortem(t)
+	projection := &m.PostmortemPublicationDraft{Sections: []m.PostmortemSection{{Name: "root-cause", Text: "Reviewed public text", Classification: "unknown"}}}
+	for i := 1; i < 20; i++ {
+		d = postmortemCommand(t, f, s, d, fmt.Sprintf("publication-%d", i), m.PostmortemAction{Action: "publish", Publication: projection, PreviewAcknowledged: true, ApprovedDigest: d.Work.Item.Postmortem.ApprovedDigest})
+	}
+	r := securityPostmortemRequest(f, d, "publication-overflow", "publish")
+	r.Publication = projection
+	r.PreviewAcknowledged = true
+	r.ApprovedDigest = d.Work.Item.Postmortem.ApprovedDigest
+	if _, e := s.Action(f.ctx, "actor", r); !errors.Is(e, ErrDetectiveCapacity) {
+		t.Fatalf("publication capacity bypassed: %v", e)
+	}
+	securityAssertUnchanged(t, f, s, d)
+}
+
+func TestSecurityPostmortemGenerationRevalidatesNativeSourceAfterProvider(t *testing.T) {
+	f, s, d, proposals := nativePostmortemFixture(t)
+	raw, _ := json.Marshal(m.PostmortemDraft{Recommendations: proposals[:1]})
+	native := s.nativeDetective()
+	p := &securityPostmortemProvider{output: string(raw), before: func() {
+		if _, e := native.PublishShippingSource(f.ctx, "actor", m.ShippingPublicationRequest{SpaceID: f.space, ProjectID: f.project, SourceID: m.ShippingSourceID, Environment: "demo", OperationID: "revoke-during-provider", ExpectedRevision: 1, Enabled: false}); e != nil {
+			t.Fatal(e)
+		}
+	}}
+	if _, e := s.Generate(f.ctx, "actor", securityPostmortemRequest(f, d, "revoked-proposal-source", "generate"), p); e == nil {
+		t.Fatal("candidate retained authority from revoked source")
 	}
 	securityAssertUnchanged(t, f, s, d)
 }

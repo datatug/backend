@@ -123,4 +123,38 @@ func TestSecurityPostmortemProductionHTTPRoutesWithRealWorkAuthority(t *testing.
 	if e != nil || current.Report.Draft.Sections[0].Text != "Manual draft" {
 		t.Fatalf("preview changed report: %v", e)
 	}
+	for _, action := range []string{"submit", "approve", "publish", "create-link"} {
+		next := m.PostmortemAction{SpaceID: r.SpaceID, ProjectID: r.ProjectID, ItemID: r.ItemID, ExpectedVersion: current.Work.Item.Version, OperationID: "http-" + action, Action: action}
+		if action == "publish" {
+			next.Publication = &m.PostmortemPublicationDraft{Sections: []m.PostmortemSection{{Name: "root-cause", Text: "Reviewed safe text", Classification: "unknown"}}}
+			next.PreviewAcknowledged = true
+			next.ApprovedDigest = current.Work.Item.Postmortem.ApprovedDigest
+		}
+		if action == "create-link" {
+			next.PublicationID = current.Publications[0].ID
+		}
+		raw, _ = json.Marshal(next)
+		w = call("actions", http.MethodPost, string(raw))
+		if w.Code != 200 {
+			t.Fatalf("%s status%d body%s", action, w.Code, w.Body.String())
+		}
+		if e = json.Unmarshal(w.Body.Bytes(), &current); e != nil {
+			t.Fatal(e)
+		}
+	}
+	apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
+		t.Fatal("public share attempted Firebase authentication")
+		return nil, nil
+	}
+	shareRequest := httptest.NewRequest(http.MethodGet, "/v0/datatug/postmortems/shared", nil).WithContext(ctx)
+	shareRequest.Header.Set("Authorization", "Bearer "+current.Token)
+	shareResponse := httptest.NewRecorder()
+	handlers["GET /v0/datatug/postmortems/shared"](shareResponse, shareRequest)
+	if shareResponse.Code != 200 || !strings.Contains(shareResponse.Body.String(), "Reviewed safe text") || strings.Contains(shareResponse.Body.String(), testsupport4datatug.OwnerUID) {
+		t.Fatalf("public projection status%d body%s", shareResponse.Code, shareResponse.Body.String())
+	}
+	if shareResponse.Header().Get("Cache-Control") != "no-store, private" {
+		t.Fatal("public response can be cached")
+	}
+
 }
