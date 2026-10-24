@@ -40,7 +40,7 @@ func TestWorkDraftAssignmentsAndTypeBoundaries(t *testing.T) {
 		{"description too large", func(d *WorkDraft) { d.Description = strings.Repeat("a", 16<<10+1) }},
 		{"unknown priority", func(d *WorkDraft) { d.Priority = "P0" }},
 		{"artefact is not work", func(d *WorkDraft) { d.Type = "watch" }},
-		{"postmortem is not enabled", func(d *WorkDraft) { d.Type = "postmortem" }},
+		{"unknown work type", func(d *WorkDraft) { d.Type = "unknown" }},
 		{"incident extension on task", func(d *WorkDraft) { d.Severity = "major" }},
 		{"incident impact on task", func(d *WorkDraft) { d.Impact = "All orders" }},
 	}

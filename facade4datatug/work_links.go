@@ -55,6 +55,16 @@ func (s *WorkService) workLink(ctx context.Context, u *workUnit, actor string, i
 				return ErrDetectiveInvalid
 			}
 			switch target.Kind {
+			case "watch":
+				if target.Folder != "" || m.ValidateSharedProjectIdentifier(target.Environment) != nil {
+					return ErrDetectiveInvalid
+				}
+				if s.watchArtifact == nil {
+					return ErrDetectiveUnavailable
+				}
+				if e = s.watchArtifact(ctx, u.tx, actor, u.space, u.project, target.Environment, target.ID); e != nil {
+					return e
+				}
 			case "check":
 				if target.Folder != "" {
 					return ErrDetectiveInvalid
