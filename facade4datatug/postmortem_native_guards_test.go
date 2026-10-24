@@ -9,6 +9,7 @@ import (
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-cli/pkg/watch"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 )
 
@@ -272,5 +273,37 @@ func TestPostmortemOverlayEnforcesUniqueNativeIDsAndWatchGraphPins(t *testing.T)
 	})
 	if err != nil {
 		t.Fatalf("rejected proposal blocked unrelated graph: %v", err)
+	}
+}
+
+func TestPostmortemRetainedSourceAdmissionChecksExecutedDependencyGraph(t *testing.T) {
+	f, s, d, _ := nativePostmortemFixture(t)
+	native := s.nativeDetective()
+	err := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		access, e := native.detectiveExecutionAccess(ctx, tx, "actor", f.space, f.project)
+		if e != nil {
+			return e
+		}
+		check, e := postmortemRead[detective.Check](ctx, tx, f.space, f.project, m.DetectiveChecksCollection, "watch-authority")
+		if e != nil {
+			return e
+		}
+		dependency := check
+		dependency.ID = "snapshot-dependency"
+		root := check
+		root.Steps = []detective.Step{{ID: "nested", Kind: "check", CheckID: dependency.ID, Bindings: []detective.Binding{{Input: "order_id", FromInput: "order_id"}}}}
+		run := detective.CheckRun{CheckID: root.ID, Definition: root, Environment: "demo", Dependencies: []detective.Check{dependency}}
+		if !postmortemRunSourceAllowed(ctx, tx, native, access, d.Work.Item, run) {
+			t.Fatal("authorized retained dependency graph was rejected")
+		}
+		run.CheckID = "deleted-check"
+		run.Definition.ID = "deleted-check"
+		if postmortemRunSourceAllowed(ctx, tx, native, access, d.Work.Item, run) {
+			t.Fatal("deleted current Check admitted historical snapshot")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
