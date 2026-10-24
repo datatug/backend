@@ -307,3 +307,29 @@ func TestPostmortemRetainedSourceAdmissionChecksExecutedDependencyGraph(t *testi
 		t.Fatal(err)
 	}
 }
+
+func TestPostmortemCatalogOverlayRejectsCorruptedNativeQueryAndRevokedReader(t *testing.T) {
+	f, s, d, _ := nativePostmortemFixture(t)
+	native := s.nativeDetective()
+	err := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		access, e := native.detectiveExecutionAccess(ctx, tx, "actor", f.space, f.project)
+		if e != nil {
+			return e
+		}
+		check, e := postmortemRead[detective.Check](ctx, tx, f.space, f.project, m.DetectiveChecksCollection, "watch-authority")
+		if e != nil {
+			return e
+		}
+		resolver := postmortemOverlay{detectiveCatalogReader: detectiveCatalogReader{tx: sharedQueryReadFaultTx{ReadTransaction: tx, corruptRead: true}, space: f.space, project: f.project}, access: access, detective: native}
+		if ok, e := resolver.QueryExists(ctx, check.Steps[0].QueryID); ok || e != ErrDetectiveInvalid {
+			t.Fatalf("corrupted native Query revision admitted: ok=%v error=%v", ok, e)
+		}
+		if _, e := s.retainedEvidence(ctx, tx, "outsider", d.Work.Item); e == nil {
+			t.Fatal("revoked reader obtained retained evidence")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
