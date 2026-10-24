@@ -260,7 +260,15 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 			return
 		}
 		if strings.HasPrefix(path, "/v0/datatug/session-") || strings.HasPrefix(path, "/v0/datatug/detective/") || strings.HasPrefix(path, "/v0/datatug/shipping/") || strings.HasPrefix(path, "/v0/datatug/queries/") || strings.HasPrefix(path, "/v0/datatug/environments/") || strings.HasPrefix(path, "/v0/datatug/environment/") || path == "/v0/datatug/projects/capabilities" || path == "/v0/datatug/projects/project_summary" {
-			mux.HandleFunc(method+" "+path, h)
+			// The production router uses :parameter segments; Go ServeMux uses
+			// {parameter}. Preserve the actual request path for native handlers.
+			segments := strings.Split(path, "/")
+			for n, segment := range segments {
+				if strings.HasPrefix(segment, ":") {
+					segments[n] = "{" + strings.TrimPrefix(segment, ":") + "}"
+				}
+			}
+			mux.HandleFunc(method+" "+strings.Join(segments, "/"), h)
 		}
 	}, fakeIDs{next: "unused"}, routeOptions)
 	t.Logf("WORK_BROWSER_SOURCE_READY environment=%s identity=%s subject=%+v query=shipping/order-receipt", sourceScope.EnvironmentID, sourceScope.IdentityDomain, subject)
@@ -317,6 +325,34 @@ func TestWorkBrowserServicesActualShippingRoutes(t *testing.T) {
 	item := f.action(command, http.StatusOK)
 	if item.Item.ContextSessionID == "" {
 		t.Fatal("missing Work source context")
+	}
+	// Traverse Work -> private snapshot -> the actual native dynamic HTTP route.
+	// A literal :id ServeMux registration would silently return plaintext 404.
+	snapshot := f.context(item.Item.ID)
+	value := apicontract.NewIntegerValue("11045")
+	put := sessioncontext.Command{Action: "putEntry", OpID: "native-context", SessionID: snapshot.Session.ID, ExpectedVersion: snapshot.Session.Version, BagID: snapshot.Bags[0].ID, ExpectedBagVersion: snapshot.Bags[0].Version, EntryID: "native-order", RevisionID: "native-order-v1", Alias: "Order", Subject: &f.environments[0].Subjects[0].Subject, Value: &sessioncontext.ValueEnvelope{SchemaVersion: 1, Kind: "scalar", Scalar: &value}}
+	item = f.action(m.WorkAction{Action: "context", OperationID: "native-context", ItemID: item.Item.ID, ExpectedVersion: item.Item.Version, ContextCommand: &put}, http.StatusOK)
+	snapshot = f.context(item.Item.ID)
+	executed := f.action(m.WorkAction{Action: "execution-snapshot", OperationID: "native-execution", ItemID: item.Item.ID, ExpectedVersion: item.Item.Version, SourceSessionVersion: snapshot.Session.Version, Selection: []sessioncontext.EntryRef{{EntryID: "native-order", RevisionID: "native-order-v1"}}}, http.StatusOK)
+	const scope = "storage=firestore&spaceID=space&project=project"
+	capResponse := httptest.NewRecorder()
+	mux.ServeHTTP(capResponse, httptest.NewRequest(http.MethodGet, "/v0/datatug/session-context/capabilities?"+scope, nil))
+	var caps SessionContextCapabilities
+	if capResponse.Code != http.StatusOK || json.Unmarshal(capResponse.Body.Bytes(), &caps) != nil {
+		t.Fatal("native capabilities unavailable", capResponse.Code, capResponse.Body.String())
+	}
+	path := "/v0/datatug/session-context/sessions/" + executed.ExecutionSessionID + "?" + scope + "&databaseId=" + caps.DatabaseID + "&projectId=" + caps.ProjectID
+	read := httptest.NewRecorder()
+	mux.ServeHTTP(read, httptest.NewRequest(http.MethodGet, path, nil))
+	var private sessioncontext.Snapshot
+	if read.Code != http.StatusOK || json.Unmarshal(read.Body.Bytes(), &private) != nil || private.Session.Owner != "alice" || len(private.Entries) != 1 {
+		t.Fatalf("native private snapshot: %d %s", read.Code, read.Body.String())
+	}
+	f.actor = "bob"
+	denied := httptest.NewRecorder()
+	mux.ServeHTTP(denied, httptest.NewRequest(http.MethodGet, path, nil))
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("private snapshot leaked: %d %s", denied.Code, denied.Body.String())
 	}
 }
 
