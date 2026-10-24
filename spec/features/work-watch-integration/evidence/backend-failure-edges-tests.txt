@@ -1,0 +1,10 @@
+wb run: admitted (queue empty)
+=== RUN   TestWorkWatchDeletedSourceBlocksNewHandoffsAndPreservesCommittedHistory
+--- PASS: TestWorkWatchDeletedSourceBlocksNewHandoffsAndPreservesCommittedHistory (0.01s)
+=== RUN   TestWorkWatchRemovedTargetRejectsLinkSyncReplayAndCorrelationWithoutRecreation
+--- PASS: TestWorkWatchRemovedTargetRejectsLinkSyncReplayAndCorrelationWithoutRecreation (0.01s)
+=== RUN   TestWorkWatchLateOutOfOrderEvidencePreservesHumanStateAndDeterministicHistory
+--- PASS: TestWorkWatchLateOutOfOrderEvidencePreservesHumanStateAndDeterministicHistory (0.01s)
+PASS
+ok  	github.com/datatug/backend/facade4datatug	0.052s
+wb run: done in 16s (exit 0)
