@@ -289,10 +289,9 @@ func (s *CloudWatchService) RunnerBundle(ctx context.Context, scope WatchCloudSc
 	if err != nil {
 		return bundle, err
 	}
-	store, ok := server.Store.(*watch.Store)
-	if !ok {
-		return bundle, watch.ErrForbidden
-	}
+	// ForRunner constructs the concrete Store through s.store; no caller can
+	// inject a different server/store into this method.
+	store := server.Store.(*watch.Store)
 	err = store.WithClaim(ctx, runner, request.ClaimID, request.Fence, func(ctx context.Context, tx dal.ReadTransaction, claim watch.Claim) error {
 		bundle = WatchExecutionBundle{}
 		var err error

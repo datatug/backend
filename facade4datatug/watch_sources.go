@@ -76,6 +76,18 @@ func (s *CloudWatchService) sourcesInTx(ctx context.Context, tx dal.ReadTransact
 	for _, id := range access.NativeSources[scope.Environment] {
 		sources = append(sources, watchNativeSource(id))
 	}
+	// Demo execution authorizes this native adapter through its current
+	// publication rather than the paid environment's NativeSources list. Expose
+	// it for enrollment only after the same publication and retained-image proof
+	// used by execution succeeds. Missing/disabled publication grants nothing.
+	if access.Demo && s.detective.shippingSQL {
+		pin, sourceErr := s.detective.shippingSourceInTx(ctx, tx, scope.SpaceID, scope.ProjectID, scope.Environment, access, nil)
+		if sourceErr == nil {
+			sources = append(sources, watchNativeSource(pin.SourceID))
+		} else if !errors.Is(sourceErr, ErrDetectiveUnauthorized) {
+			return nil, sourceErr
+		}
+	}
 	if access.Demo {
 		sources = append(sources, watchDemoSource(access.TemplateCommit))
 		queries, e := loadAdmittedDemoQueries()
