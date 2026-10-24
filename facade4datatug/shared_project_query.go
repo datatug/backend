@@ -230,6 +230,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 			result = receipt.Result
 			return nil
 		}
+		if err := guardNativePostmortemWrite(txCtx, tx, actorID, spaceID, request.ProjectID, "query", request.OperationID); err != nil {
+			return err
+		}
 		if err := tx.Get(txCtx, queryRecord); err != nil && !record.IsNotFound(err) {
 			return err
 		}

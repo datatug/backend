@@ -82,8 +82,8 @@ github.com/dal-go/dalgo2sqlite v0.4.8 h1:8f095AhFge7zoGh39yugXjwdfKLVL/AlEABAJ+N
 github.com/dal-go/dalgo2sqlite v0.4.8/go.mod h1:lQvd53Ci0FIECtSMSdj2lKVVR4uq71BcfO/FIOkRG6U=
 github.com/dal-go/record v0.1.5 h1:lkPxiJA7S2oE5tA0WUayezd+lmaiEekrEcGz/HRhzLg=
 github.com/dal-go/record v0.1.5/go.mod h1:PuoOCH74/Vf+pIVWSdrMg7OdUmlSlPgj68yJ+gM42To=
-github.com/datatug/datatug-cli v0.118.1-0.20261024121102-59a857bae2c9 h1:bxvomy878H8mgCEMYAJOTMjp4+KKdxKsgBuK/wQFhwg=
-github.com/datatug/datatug-cli v0.118.1-0.20261024121102-59a857bae2c9/go.mod h1:MD78Z+qM8Acj914lvePRjzuHTLrJuSx5HthifHgfXrE=
+github.com/datatug/datatug-cli v0.121.0 h1:fivyEQXgxVAIWCo/+gX0Qd1HELYIgtb2J5khLYBUEwY=
+github.com/datatug/datatug-cli v0.121.0/go.mod h1:MD78Z+qM8Acj914lvePRjzuHTLrJuSx5HthifHgfXrE=
 github.com/datatug/datatug-core v0.79.1-0.20261024001142-c14594e4f0b4 h1:ZWgxBCiCUKO2lklsbOhPI2DUjv/m/zwfUA01VnX2pCw=
 github.com/datatug/datatug-core v0.79.1-0.20261024001142-c14594e4f0b4/go.mod h1:V92o0v0gXOAvqr+1WXXErnfKbvabksEkkwxVCVoF/kY=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

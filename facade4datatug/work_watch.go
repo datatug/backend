@@ -170,25 +170,7 @@ func (s *WorkService) WatchEvents(ctx context.Context, actor, space, project, wa
 		out.Members = a.members
 		seen := map[string]bool{}
 		for _, d := range out.Watches {
-			target := m.WorkTarget{Kind: "watch", ID: d.ID, StoreID: m.FirestoreStoreID, ProjectID: project, Environment: remote.binding.Environment}
-			if e = listWorkRelated(ctx, tx, space, project, m.WorkLinksCollection, workArtifactSubject(target), 201, func(raw []byte) error {
-				var link m.WorkLink
-				if json.Unmarshal(raw, &link) != nil {
-					return ErrDetectiveUnavailable
-				}
-				if link.Deleted || link.Target.Kind != "watch" || link.Target.ID != d.ID {
-					return ErrDetectiveUnavailable
-				}
-				if !seen[link.SourceID] {
-					item, e := readWork(ctx, tx, space, project, link.SourceID)
-					if e != nil {
-						return e
-					}
-					out.LinkedItems = append(out.LinkedItems, item)
-					seen[item.ID] = true
-				}
-				return nil
-			}); e != nil {
+			if e = collectWatchLinkedItems(ctx, tx, space, project, d.ID, remote.binding, seen, &out.LinkedItems); e != nil {
 				return e
 			}
 		}
@@ -206,7 +188,10 @@ func validateWatchAction(r m.WorkWatchAction) error {
 	}
 	switch r.Action {
 	case "create":
-		if r.Draft == nil || r.Draft.Validate() != nil || r.ItemID != "" || r.ExpectedVersion != 0 || r.EventID == "" {
+		// A postmortem requires a parent Incident/Case and initialised payload,
+		// which the Watch handoff does not supply. WorkDraft.Validate accepts the
+		// type, so reject it here before any coordinator/remote admission.
+		if r.Draft == nil || r.Draft.Validate() != nil || r.Draft.Type == "postmortem" || r.ItemID != "" || r.ExpectedVersion != 0 || r.EventID == "" {
 			return ErrDetectiveInvalid
 		}
 	case "link":
@@ -380,7 +365,7 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 			}
 		}
 		if r.Action == "sync" {
-			linked, e := watchItemLinked(ctx, tx, item, r.WatchID)
+			linked, e := watchItemLinkedForBinding(ctx, tx, item, r.WatchID, remote.binding)
 			if e != nil {
 				return e
 			}
@@ -444,13 +429,18 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 		}
 		if r.Action != "sync" {
 			mapping := mappings[r.EventID]
-			if e = u.reserveWatchReferences(ctx, item, []m.WorkTarget{{Kind: "watch", ID: r.WatchID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID, Environment: mapping.Scope.EnvironmentID}, {Kind: "check", ID: mapping.WorkCheckID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID, Environment: mapping.Scope.EnvironmentID}}); e != nil {
+			// A Watch reference keeps the trusted native Watch environment that
+			// forms its canonical identity; the Check reference and imported
+			// context stay in the mapped local Work environment.
+			watchTarget := m.WorkTarget{Kind: "watch", ID: r.WatchID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID, Environment: remote.binding.Environment}
+			checkTarget := m.WorkTarget{Kind: "check", ID: mapping.WorkCheckID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID, Environment: mapping.Scope.EnvironmentID}
+			if e = u.reserveWatchReferences(ctx, item, []m.WorkTarget{watchTarget, checkTarget}); e != nil {
 				return e
 			}
-			if e = u.addWatchReference(ctx, actor, item, m.WorkTarget{Kind: "watch", ID: r.WatchID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID, Environment: mapping.Scope.EnvironmentID}); e != nil {
+			if e = u.addWatchReference(ctx, actor, item, watchTarget); e != nil {
 				return e
 			}
-			if e = u.addWatchReference(ctx, actor, item, m.WorkTarget{Kind: "check", ID: mapping.WorkCheckID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID, Environment: mapping.Scope.EnvironmentID}); e != nil {
+			if e = u.addWatchReference(ctx, actor, item, checkTarget); e != nil {
 				return e
 			}
 		}
@@ -543,8 +533,15 @@ func (s *WorkService) watchOperationReplay(ctx context.Context, actor string, r 
 	return id, found, e
 }
 
-func watchItemLinked(ctx context.Context, tx dal.ReadTransaction, item m.WorkItem, watchID string) (bool, error) {
-	target := m.WorkTarget{Kind: "watch", ID: watchID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID}
+// watchItemLinked matches a Watch by its native identity, so the trusted
+// remote binding environment is part of the comparison target. The variadic
+// form keeps helper-level callers that only exercise the link collection.
+func watchItemLinked(ctx context.Context, tx dal.ReadTransaction, item m.WorkItem, watchID string, environment ...string) (bool, error) {
+	native := ""
+	if len(environment) > 0 {
+		native = environment[0]
+	}
+	target := m.WorkTarget{Kind: "watch", ID: watchID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID, Environment: native}
 	linked := false
 	e := listWorkRelated(ctx, tx, item.SpaceID, item.ProjectID, m.WorkLinksCollection, item.ID, 201, func(raw []byte) error {
 		var l m.WorkLink
@@ -557,6 +554,147 @@ func watchItemLinked(ctx context.Context, tx dal.ReadTransaction, item m.WorkIte
 		return nil
 	})
 	return linked, e
+}
+
+// collectWatchLinkedItems appends the items linked to one Watch through the
+// native-environment identity, then through bounded read-only compatibility for
+// links persisted before 5f87. This adds one indexed lookup per Watch and, only
+// for a deduplicated legacy candidate, one bounded evidence read; a legacy link
+// is accepted only when retained WorkWatchEvidence proves the exact item, Watch
+// and native namespace/project/environment against the current trusted binding.
+// The fallback is permanent while pre-5f87 links exist; it is never a rewrite.
+func collectWatchLinkedItems(ctx context.Context, tx dal.ReadTransaction, space, project, watchID string, binding WorkWatchBinding, seen map[string]bool, out *[]m.WorkItem) error {
+	target := m.WorkTarget{Kind: "watch", ID: watchID, StoreID: m.FirestoreStoreID, ProjectID: project, Environment: binding.Environment}
+	nativeSubject := workArtifactSubject(target)
+	appendLink := func(link m.WorkLink) error {
+		if link.Deleted || link.Target.Kind != "watch" || link.Target.ID != watchID {
+			return ErrDetectiveUnavailable
+		}
+		if seen[link.SourceID] {
+			return nil
+		}
+		item, e := readWork(ctx, tx, space, project, link.SourceID)
+		if e != nil {
+			return e
+		}
+		*out = append(*out, item)
+		seen[item.ID] = true
+		return nil
+	}
+	if e := listWorkRelated(ctx, tx, space, project, m.WorkLinksCollection, nativeSubject, 201, func(raw []byte) error {
+		var link m.WorkLink
+		if json.Unmarshal(raw, &link) != nil {
+			return ErrDetectiveUnavailable
+		}
+		return appendLink(link)
+	}); e != nil {
+		return e
+	}
+	legacySubject := legacyWatchArtifactSubject(target)
+	if legacySubject == nativeSubject {
+		return nil
+	}
+	return listWorkRelated(ctx, tx, space, project, m.WorkLinksCollection, legacySubject, 201, func(raw []byte) error {
+		var link m.WorkLink
+		if json.Unmarshal(raw, &link) != nil {
+			return ErrDetectiveUnavailable
+		}
+		if link.Deleted || link.Target.Kind != "watch" || link.Target.ID != watchID {
+			return ErrDetectiveUnavailable
+		}
+		// Only the exact pre-native environment-free identity is compatible.
+		if legacyWatchArtifactSubject(link.Target) != legacySubject || seen[link.SourceID] {
+			return nil
+		}
+		item, e := readWork(ctx, tx, space, project, link.SourceID)
+		if e != nil {
+			return e
+		}
+		proven, e := legacyWatchEvidenceProves(ctx, tx, item, watchID, binding)
+		if e != nil {
+			return e
+		}
+		if !proven {
+			return nil
+		}
+		*out = append(*out, item)
+		seen[item.ID] = true
+		return nil
+	})
+}
+
+// watchItemLinkedForBinding extends watchItemLinked with the bounded legacy
+// compatibility lookup for links persisted before the native environment was
+// part of the Watch identity. The native-environment match always wins; the
+// legacy form is considered only when the item-scoped link list contains no
+// native match and retained evidence proves the current trusted binding.
+func watchItemLinkedForBinding(ctx context.Context, tx dal.ReadTransaction, item m.WorkItem, watchID string, binding WorkWatchBinding) (bool, error) {
+	linked, e := watchItemLinked(ctx, tx, item, watchID, binding.Environment)
+	if e != nil || linked {
+		return linked, e
+	}
+	target := m.WorkTarget{Kind: "watch", ID: watchID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID}
+	legacySubject := legacyWatchArtifactSubject(target)
+	if legacySubject == workArtifactSubject(m.WorkTarget{Kind: "watch", ID: watchID, StoreID: m.FirestoreStoreID, ProjectID: item.ProjectID, Environment: binding.Environment}) {
+		return false, nil
+	}
+	proven := false
+	// Query the environment-free subject index, exactly like discovery, so only a
+	// link actually persisted by 795 and earlier is considered. A current-format
+	// link for the same Watch in another environment is indexed under that
+	// environment and must not authorize this one.
+	e = listWorkRelated(ctx, tx, item.SpaceID, item.ProjectID, m.WorkLinksCollection, legacySubject, 201, func(raw []byte) error {
+		var link m.WorkLink
+		if json.Unmarshal(raw, &link) != nil {
+			return ErrDetectiveUnavailable
+		}
+		if link.Deleted || link.SourceID != item.ID || link.Target.Kind != "watch" || link.Target.ID != watchID {
+			return nil
+		}
+		if legacyWatchArtifactSubject(link.Target) != legacySubject {
+			return nil
+		}
+		ok, e := legacyWatchEvidenceProves(ctx, tx, item, watchID, binding)
+		if e != nil {
+			return e
+		}
+		if ok {
+			proven = true
+		}
+		return nil
+	})
+	return proven, e
+}
+
+// legacyWatchArtifactSubject is the environment-free Watch reference identity
+// written by 795 and earlier. It is read-only compatibility: every new link is
+// indexed by the native-environment identity.
+func legacyWatchArtifactSubject(target m.WorkTarget) string {
+	target.Environment = ""
+	return "artifact-" + workHash(target)
+}
+
+// legacyWatchEvidenceProves reports whether retained Watch evidence for the
+// exact item proves the same Watch and native namespace/project/environment as
+// the current trusted binding. Missing, incomplete or mismatched evidence fails
+// closed, so a stale or foreign link is never upgraded into an authorized one.
+func legacyWatchEvidenceProves(ctx context.Context, tx dal.ReadTransaction, item m.WorkItem, watchID string, binding WorkWatchBinding) (bool, error) {
+	if binding.Namespace == "" || binding.CoordinatorProject == "" || binding.Environment == "" {
+		return false, nil
+	}
+	evidences, e := readWorkWatchEvidence(ctx, tx, item.SpaceID, item.ProjectID, item.ID)
+	if e != nil {
+		return false, e
+	}
+	for _, evidence := range evidences {
+		if evidence.ItemID != item.ID || evidence.WatchID != watchID || evidence.Event.WatchID != watchID {
+			continue
+		}
+		if evidence.Event.Namespace == binding.Namespace && evidence.Event.Project == binding.CoordinatorProject && evidence.Event.Environment == binding.Environment {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 func (u *workUnit) addWatchReference(ctx context.Context, actor string, item m.WorkItem, target m.WorkTarget) error {
 	if target.Kind == "check" {
