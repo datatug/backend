@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-cli/pkg/watch"
+	"github.com/datatug/datatug-cli/pkg/watchdaemon"
 	"github.com/strongo/aichat/ai"
 	"iter"
 	"strings"
@@ -349,4 +351,63 @@ func TestSecurityPostmortemDistributedLinkExpiresAtReadTime(t *testing.T) {
 		t.Fatalf("distributed link usable after expiry: %v", e)
 	}
 	f.s.project.now = before
+}
+
+// A project-visible Work backlink must not expand a different principal's private Watch.
+func TestSecurityPostmortemWatchBacklinkDoesNotExpandPrivateDefinition(t *testing.T) {
+	cloud := newWatchAuthorityMultiownerFixture(t)
+	cloud.s.detective.project.db = watchAuthorityDB{cloud.s.detective.project.db}
+	db := cloud.s.detective.project.db
+	work, e := NewWorkService(cloud.s.detective.project, migrationTestMount{db}, func(context.Context, string, string, string) ([]m.WorkEnvironment, error) {
+		return []m.WorkEnvironment{{EnvironmentID: "training", IdentityDomain: "native-source"}}, nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	work.ConfigureWatchArtifacts(cloud.s)
+	ctx := context.Background()
+	plan, e := work.PlanMigration(ctx, "actor", cloud.scope.SpaceID, cloud.scope.ProjectID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = work.MigrateLegacy(ctx, "actor", cloud.scope.SpaceID, cloud.scope.ProjectID, plan.Digest); e != nil {
+		t.Fatal(e)
+	}
+	f := &workTestFixture{t: t, ctx: ctx, db: db, s: work, space: cloud.scope.SpaceID, project: cloud.scope.ProjectID}
+	handler, e := cloud.s.ForUser(ctx, "actor", cloud.scope)
+	if e != nil {
+		t.Fatal(e)
+	}
+	store := handler.(*watchdaemon.Server).Store.(*watch.Store)
+	actor := watch.Actor{ID: "actor", Scope: cloud.scope.Scope(), SharedEditor: true}
+	definition := cloud.definition
+	definition.Title = "Private owner-only settings"
+	definition.Lifecycle = "paused"
+	saved, e := store.PutDefinition(ctx, actor, definition, "private-for-reference", 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	d := f.create("task")
+	d = f.action(m.WorkAction{Action: "link", ItemID: d.Item.ID, ExpectedVersion: d.Item.Version, Relation: "reference", Target: &m.WorkTarget{Kind: "watch", ID: saved.ID, StoreID: "firestore", ProjectID: f.project, Environment: "training"}})
+	handler, e = cloud.s.ForUser(ctx, "bob", cloud.scope)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = handler.(*watchdaemon.Server).Store.(*watch.Store).GetDefinition(ctx, watch.Actor{ID: "bob", Scope: cloud.scope.Scope(), SharedEditor: true}, saved.ID); !errors.Is(e, watch.ErrNotFound) {
+		t.Fatalf("private definition disclosed: %v", e)
+	}
+	detail, e := work.Get(ctx, "bob", f.space, f.project, d.Item.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	payload, e := json.Marshal(detail)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if strings.Contains(string(payload), saved.Title) {
+		t.Fatal("Work expanded private Watch definition")
+	}
+	if len(detail.Links) != 1 || detail.Links[0].Target.ID != saved.ID {
+		t.Fatal("project provenance missing")
+	}
 }
