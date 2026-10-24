@@ -131,6 +131,9 @@ func (db watchNativeObservedDB) RunReadwriteTransaction(ctx context.Context, wor
 		return err
 	}, options...)
 	trace.finish(err)
+	if completion != nil && finishCall && (trace.phase == "sdk_commit_or_retry" || completion.abortUsed.Load()) {
+		completion.finishBoundary.Store(true)
+	}
 	db.observe(ctx, err)
 	return err
 }

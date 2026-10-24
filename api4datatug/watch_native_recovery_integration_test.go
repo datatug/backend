@@ -36,6 +36,7 @@ type watchNativeCompletionAttempt struct {
 	started                                        time.Time
 	abortUsed                                      atomic.Bool
 	deadline                                       atomic.Int32 // 1=FinishRun; 2=unclassified
+	finishBoundary                                 atomic.Bool
 	status                                         int
 	run                                            watch.Run
 	snapshot                                       *watchNativeCompletionSnapshot
@@ -132,6 +133,10 @@ func watchNativeCompletionError(ctx context.Context, err error, functions []stri
 	if a == nil {
 		return "none", false
 	}
+	// A FinishRun frame must not excuse an authorization/source read deadline
+	// inside its callback. Only the completed worker's SDK boundary or the
+	// explicitly controlled before-commit fault can acquire this proof.
+	finish = finish && a.finishBoundary.Load()
 	if status.Code(err) == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
 		kind := int32(2)
 		if finish {
@@ -523,12 +528,18 @@ func TestWatchNativeCompletionCorrelationKeepsBytesAndSemanticsIndependent(t *te
 		ctx := context.WithValue(context.Background(), watchNativeCompletionContext{}, a)
 		functions := []string{"github.com/datatug/backend/facade4datatug.(*CloudWatchService).ForRunner"}
 		if finish {
+			a.finishBoundary.Store(true)
 			functions = []string{"github.com/datatug/datatug-cli/pkg/watch.(*Store).FinishRun"}
 		}
 		correlation, classified := watchNativeCompletionError(ctx, status.Error(codes.DeadlineExceeded, "test"), functions)
 		if correlation != a.correlation || classified != finish || (a.deadline.Load() == 1) != finish {
 			t.Fatal("non-completion deadline acquired replay classification")
 		}
+	}
+	a := &watchNativeCompletionAttempt{correlation: strings.Repeat("b", 64)}
+	ctx := context.WithValue(context.Background(), watchNativeCompletionContext{}, a)
+	if _, finish := watchNativeCompletionError(ctx, context.DeadlineExceeded, []string{"github.com/datatug/datatug-cli/pkg/watch.(*Store).FinishRun"}); finish || a.deadline.Load() != 2 {
+		t.Fatal("authorization callback deadline acquired completion-boundary proof")
 	}
 	if correlation, finish := watchNativeCompletionError(context.Background(), context.DeadlineExceeded, []string{"github.com/datatug/datatug-cli/pkg/watch.(*Store).FinishRun"}); correlation != "none" || finish {
 		t.Fatal("uncorrelated deadline acquired recovery classification")
