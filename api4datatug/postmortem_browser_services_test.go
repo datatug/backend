@@ -47,7 +47,19 @@ func registerPostmortemBrowserServices(t *testing.T, f *workFirestoreFixture, mu
 		mux.HandleFunc(method+" "+strings.Join(segments, "/"), h)
 	}, CloudWatchRouteOptions{Service: cloudWatch})
 	service := &facade4datatug.PostmortemService{Work: f.service, Email: mailbox, PublicBaseURL: "https://datatug.app", Promote: facade4datatug.NewNativePostmortemPromoter(detectiveService, cloudWatch)}
-	registerPostmortemRoutes(func(method, path string, h http.HandlerFunc) { mux.HandleFunc(method+" "+path, h) }, PostmortemRouteOptions{Service: service, AIProvider: func(context.Context, *http.Request) (ai.LLMProvider, error) { return postmortemBrowserProvider{}, nil }})
+	registerPostmortemRoutes(func(method, path string, h http.HandlerFunc) {
+		mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Postmortem-Test-Email-Failure") == "1" {
+				r = r.WithContext(context.WithValue(r.Context(), postmortemBrowserEmailFailureKey{}, true))
+			}
+			h(w, r)
+		})
+	}, PostmortemRouteOptions{Service: service, AIProvider: func(_ context.Context, r *http.Request) (ai.LLMProvider, error) {
+		if r.Header.Get("X-Postmortem-Test-AI-Failure") == "1" {
+			return nil, facade4datatug.ErrDetectiveUnavailable
+		}
+		return postmortemBrowserProvider{}, nil
+	}})
 	// A private deterministic local mailbox is available only in this explicit
 	// integration test host. It requires the same verified owner principal as UI.
 	mux.HandleFunc("GET /__postmortem-test/mail", func(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +85,14 @@ type postmortemBrowserMailbox struct {
 	messages map[string]facade4datatug.PostmortemEmailMessage
 }
 
-func (s *postmortemBrowserMailbox) Send(_ context.Context, message facade4datatug.PostmortemEmailMessage) (string, error) {
+// Fault switches exist only at test provider ports in this integration host.
+// They never bypass production authorization, approval or persistence.
+type postmortemBrowserEmailFailureKey struct{}
+
+func (s *postmortemBrowserMailbox) Send(ctx context.Context, message facade4datatug.PostmortemEmailMessage) (string, error) {
+	if failed, _ := ctx.Value(postmortemBrowserEmailFailureKey{}).(bool); failed {
+		return "", facade4datatug.ErrDetectiveUnavailable
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if previous, found := s.messages[message.ID]; found && previous != message {
