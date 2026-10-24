@@ -204,6 +204,15 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 	if !ok {
 		t.Fatal("source-aware Work service unavailable")
 	}
+	if path := os.Getenv("DATATUG_WORK_WATCH_CONFIG"); path != "" {
+		if err = f.service.ConfigureWatchFile(path); err != nil {
+			t.Fatal("Work Watch bridge configuration invalid")
+		}
+		if err = f.service.PublishWatchCoordination(actorContext, "alice", "space", "project"); err != nil {
+			t.Fatal(err)
+		}
+		t.Log("WORK_WATCH_BRIDGE_READY private runtime mappings validated; credential-free coordinator descriptor published")
+	}
 	f.environments = []m.WorkEnvironment{{EnvironmentID: sourceScope.EnvironmentID, IdentityDomain: sourceScope.IdentityDomain, Title: "UAT shipping", Subjects: []m.WorkSubject{{ID: "shipping-order-id", Label: "Order ID", Subject: subject, Type: "integer", Shape: "scalar"}}}}
 	query := datatug.QueryDefWithFolderPath{FolderPath: "shipping"}
 	query.ID, query.Title, query.CreatedAt = "order-receipt", "Order receipt evidence", f.now.Format(time.RFC3339)
@@ -254,7 +263,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 			t.Fatal(err)
 		}
 	}
-	routeOptions := RouteOptions{SessionContext: options, Detective: DetectiveRouteOptions{Service: detective}, Shipping: ShippingRouteOptions{Service: detective}, SharedProjectQueries: SharedProjectQueryRouteOptions{Service: shared}, Environments: EnvironmentRouteOptions{Service: shared}}
+	routeOptions := RouteOptions{SessionContext: options, Detective: DetectiveRouteOptions{Service: detective}, Shipping: ShippingRouteOptions{Service: workWatchBrowserSource(t, actorContext, detective)}, SharedProjectQueries: SharedProjectQueryRouteOptions{Service: shared}, Environments: EnvironmentRouteOptions{Service: shared}}
 	RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) {
 		if strings.HasPrefix(path, "/v0/datatug/work/") {
 			return

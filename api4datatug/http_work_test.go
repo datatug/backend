@@ -139,7 +139,7 @@ func TestWorkHTTPOptionalRoutesAndRegistration(t *testing.T) {
 	}
 	routes := map[string]http.HandlerFunc{}
 	registerWorkRoutes(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, extra)
-	if len(routes) != 6 || routes["POST /v0/datatug/work/actions"] == nil || routes["GET /v0/datatug/work/artifact-links"] == nil {
+	if len(routes) != 8 || routes["POST /v0/datatug/work/actions"] == nil || routes["GET /v0/datatug/work/artifact-links"] == nil {
 		t.Fatalf("routes=%v", routes)
 	}
 }

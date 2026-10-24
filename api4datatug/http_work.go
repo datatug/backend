@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 
 	"github.com/datatug/backend/facade4datatug"
@@ -27,6 +28,8 @@ func registerWorkRoutes(handle extension.HTTPHandleFunc, service WorkRouteServic
 		handle(http.MethodGet, "/v0/datatug/work/"+path, workHandler(service, path))
 	}
 	handle(http.MethodPost, "/v0/datatug/work/actions", workHandler(service, "actions"))
+	handle(http.MethodGet, "/v0/datatug/work/watch-events", workWatchHandler(service, false))
+	handle(http.MethodPost, "/v0/datatug/work/watch-actions", workWatchHandler(service, true))
 }
 
 func workHandler(service WorkRouteService, mode string) http.HandlerFunc {
@@ -182,5 +185,70 @@ func newSessionWorkService(mounted sessioncontext.MountedDatabase, shared *facad
 	if e != nil {
 		return nil
 	}
+	if path := os.Getenv("DATATUG_WORK_WATCH_CONFIG"); path != "" {
+		// A bad optional bridge configuration must not disable ordinary Work.
+		// ConfigureWatchFile leaves the bridge absent on validation failure.
+		_ = service.ConfigureWatchFile(path)
+	}
 	return service
+}
+
+func workWatchHandler(service WorkRouteService, mutation bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		bridge, ok := service.(interface {
+			WatchEvents(context.Context, string, string, string, string) (m.WorkWatchView, error)
+			WatchAction(context.Context, string, m.WorkWatchAction) (m.WorkDetail, error)
+		})
+		if !ok {
+			workError(w, facade4datatug.ErrDetectiveUnavailable)
+			return
+		}
+		var ctx facade.ContextWithUser
+		var request m.WorkWatchAction
+		if mutation {
+			var valid bool
+			ctx, valid = detectivePostBody(w, r, &request)
+			if !valid {
+				return
+			}
+			if r.URL.RawQuery != "" {
+				workError(w, facade4datatug.ErrDetectiveInvalid)
+				return
+			}
+		} else {
+			var e error
+			ctx, e = verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+			if e != nil {
+				return
+			}
+		}
+		actor, e := verifiedFirebaseUID(ctx)
+		if e != nil {
+			workError(w, facade4datatug.ErrDetectiveUnauthorized)
+			return
+		}
+		var result any
+		if mutation {
+			result, e = bridge.WatchAction(ctx, actor, request)
+		} else {
+			q, err := url.ParseQuery(r.URL.RawQuery)
+			if err != nil || q.Get("spaceID") == "" || q.Get("projectID") == "" {
+				workError(w, facade4datatug.ErrDetectiveInvalid)
+				return
+			}
+			for key, values := range q {
+				if len(values) != 1 || key != "spaceID" && key != "projectID" && key != "watchId" {
+					workError(w, facade4datatug.ErrDetectiveInvalid)
+					return
+				}
+			}
+			result, e = bridge.WatchEvents(ctx, actor, q.Get("spaceID"), q.Get("projectID"), q.Get("watchId"))
+		}
+		if e != nil {
+			workError(w, e)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, result)
+	}
 }

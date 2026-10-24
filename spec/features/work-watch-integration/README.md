@@ -1,3 +1,8 @@
+---
+format: https://specscore.md/feature-specification
+status: Implementing
+---
+
 # Work + Watch integration specification v1
 
 Status: reviewed v1, independent findings addressed below, 2026-10-24.
@@ -206,3 +211,51 @@ from bounded runtime pruning; operators back up coordinator storage. Explicit
 retention/purge tooling is a documented follow-up, with storage growth disclosed.
 H4: access race. Accepted: event/current-definition visibility reads share one
 DALGO transaction, including list operations.
+
+Both Work/UX reviewers require personal evidence consent in the command, not
+just a modal. Accepted: a strict `sharePersonal` boolean bound to immutable
+event ID and current mapped owner is mandatory for create, link and history
+import that would disclose personal evidence. Persist consenting actor/event
+provenance. Revalidate current definition version and event scope. Runtime
+subject mappings are explicit safe-value allowlists, never name heuristics.
+
+The UI clears previews, drafts and derived Work state synchronously on Firebase
+UID/project changes and fences every asynchronous result/action with that
+generation. Optional Watch projection failure must not break ordinary Work.
+Bridge HTTP requests have a 5-second deadline, maximum 1 MiB response, no
+redirects and fixed configured endpoints. Event reads are bounded and ordered
+by occurredAt plus ID. Shared snapshot history survives source unavailability.
+
+Transition table: initial matching observation with notify records trigger;
+initial baseline records none. Unchanged known observations and unknown results
+record none. Known false→true records recovery; other transitions that satisfy
+the configured becomes_true/becomes_false/changes trigger record trigger.
+Preserve last-known across transient unknown results. Source-reset starts a new
+baseline. Meaningful one-shot matching trigger completes even without subscribers
+or delivery, while recurring Watches continue. Existing delivery cooldown and
+recovery preference affect delivery only. Event `previous` uses true/false/never;
+`outcome` uses pass/fail. Current-definition access remains authoritative even
+when an event snapshots historical owner/visibility.
+
+Implementation review corrections: current definition visibility/lifecycle
+authorizes new handoffs, while an older event retains its own pinned Check
+version and allowlisted mapping. Reject future event versions; cosmetic current
+definition changes do not invalidate historical recovery evidence. Personal
+event snapshots additionally retain owner-only read and explicit sharing
+consent even if the current Watch becomes shared.
+
+An exact committed operation replay is recovered from local receipts before any
+coordinator request, after current project read authorization and payload digest
+validation. Correlated creation returns existing project-readable Work without
+granting edit authority or copying new context. New link/sync mutations still
+require current edit rights. Archived items retain the explicit 409 policy for
+both new commands and exact replay; users can open their retained history by ID.
+This deliberate UX limitation is recorded rather than called an execution loss.
+
+Event reads follow five-event pages (each response at most 1 MiB) and reject
+more than 200 events with a visible capacity failure, never silently truncate.
+Imports atomically validate existing plus pending evidence and both references
+against each 200-record bound. Linking an existing Incident requires its exact
+environment to match. Linking adds mapped values in a separate, unapplied bag;
+it never overwrites existing local context. Reconciliation imports safe event
+metadata only, leaving all context and lifecycle choices with the user.

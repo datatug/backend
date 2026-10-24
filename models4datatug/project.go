@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dal-go/record"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 )
 
@@ -54,6 +55,7 @@ const (
 
 // Project is the data stored in a datatug_projects/{projectID} record.
 type Project struct {
+	Coordination *datatug.WatchCoordination `json:"coordination,omitempty" firestore:"coordination,omitempty"`
 	// Preserve canonical environment metadata through lifecycle serializers that
 	// read and replace this existing project DTO.
 	EnvironmentOrder      []string               `json:"environmentOrder,omitempty" firestore:"environmentOrder"`

@@ -1,0 +1,5 @@
+wb run: admitted (queue empty)
+ok  	github.com/datatug/backend/facade4datatug	10.070s
+ok  	github.com/datatug/backend/api4datatug	0.055s
+ok  	github.com/datatug/backend/models4datatug	0.028s
+wb run: done in 29s (exit 0)

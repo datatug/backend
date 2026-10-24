@@ -1,0 +1,3 @@
+wb run: queued go test (position 1 of 1, waiting on: 938377 go vet)
+wb run: admitted after 1s
+wb run: done in 20s (exit 0)

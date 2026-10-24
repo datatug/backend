@@ -516,6 +516,8 @@ func TestWorkBrowserHost(t *testing.T) {
 		}
 		mux.HandleFunc(method+"/v0/datatug/work/"+mode, workHandler(f.service, mode))
 	}
+	mux.HandleFunc("GET /v0/datatug/work/watch-events", workWatchHandler(f.service, false))
+	mux.HandleFunc("POST /v0/datatug/work/watch-actions", workWatchHandler(f.service, true))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
