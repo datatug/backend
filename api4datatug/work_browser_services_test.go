@@ -100,7 +100,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 	t.Log("WORK_BROWSER_CONFIG reading native environment metadata")
 	envState, err := shared.ReadEnvironmentState(actorContext, "alice", dto.EnvironmentScope{StoreID: "firestore", SpaceID: &space, ProjectID: "project"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("native environment metadata: %v", err)
 	}
 	found := false
 	for _, env := range envState.Environments {
@@ -111,7 +111,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 	if !found {
 		_, err = shared.CreateEnvironment(actorContext, "alice", dto.CreateEnvironmentRequest{EnvironmentMutation: dto.EnvironmentMutation{Scope: envState.Scope, IfRevision: envState.Revision, OperationID: envState.ScopeBinding + ".4cc08689-cce2-4386-8192-a2085a534d21"}, Name: "uat"})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("native environment creation: %v", err)
 		}
 	}
 	// Native authoring rechecks the real Auth emulator and durable account status.
@@ -180,7 +180,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 	})
 	options, err := WithHostedShippingSessionContext(base, f.mounted, detective, activeAccount)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("shipping session context composition: %v", err)
 	}
 	// The wrapper adds Shipping metadata to the base scope. Collapse the identical
 	// initial placeholder so Work and native pickers expose one real source scope.
@@ -244,12 +244,12 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 		}
 		_, err = shared.SaveSharedProjectQuery(actorContext, "alice", "space", request)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("browser fixture query save: %v", err)
 		}
 	}
 	state, err := detective.State(actorContext, "alice", "space", "project", "")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("browser detective state: %v", err)
 	}
 	checkFound := false
 	for _, check := range state.Checks {
@@ -261,7 +261,7 @@ func registerWorkBrowserServices(t *testing.T, f *workFirestoreFixture, mux *htt
 		one := apicontract.NewIntegerValue("1")
 		check := detectivecore.Check{ID: "shipping-request-received", Title: "Shipping request received", Inputs: []detectivecore.Input{{Name: "order_id", Type: apicontract.ValueTypeInteger, Cardinality: "scalar", Required: true}}, Steps: []detectivecore.Step{{ID: "receipt", Kind: "query", QueryID: "shipping/order-receipt", Bindings: []detectivecore.Binding{{Input: "order_id", FromInput: "order_id"}}, Validators: []detectivecore.Validator{{ID: "one-receipt", Scope: "set", Kind: "row-count", Severity: "error", Expected: &one}}}}}
 		if _, err = detective.Action(actorContext, "alice", facade4datatug.HostedDetectiveAction{Storage: "firestore", SpaceID: "space", OperationID: "work-browser-check", ActionRequest: detectivecore.ActionRequest{Type: "save-check", Project: "project", Check: &check}}); err != nil {
-			t.Fatal(err)
+			t.Fatalf("browser check save: %v", err)
 		}
 	}
 	routeOptions := RouteOptions{SessionContext: options, Detective: DetectiveRouteOptions{Service: detective}, Shipping: ShippingRouteOptions{Service: workWatchBrowserSource(t, actorContext, detective)}, SharedProjectQueries: SharedProjectQueryRouteOptions{Service: shared}, Environments: EnvironmentRouteOptions{Service: shared}}

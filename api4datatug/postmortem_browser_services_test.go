@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	firebase "firebase.google.com/go/v4"
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo2firestore"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -50,14 +49,17 @@ func registerPostmortemBrowserServices(t *testing.T, f *workFirestoreFixture, mu
 	service := &facade4datatug.PostmortemService{Work: f.service, Email: mailbox, PublicBaseURL: "https://datatug.app", Promote: facade4datatug.NewNativePostmortemPromoter(detectiveService, cloudWatch)}
 	// A separate clock exercises expiry without mutating shared clock state.
 	// Admission setup preserves existing records, including revoked access.
-	futureWork, err := facade4datatug.NewWorkService(workAdmissionService(t, dalgo2firestore.NewDatabase("(default)", f.client), f.now.Add(8*24*time.Hour)), f.mounted, func(_ context.Context, _, space, project string) ([]m.WorkEnvironment, error) {
+	// The future-clock fixture shares the exact mounted DB port: NewWorkService
+	// admits only the same native port, and a second wrapper over the same client
+	// is a different port at that seam.
+	futureWork, err := facade4datatug.NewWorkService(workAdmissionService(t, f.mounted.DB(), f.now.Add(8*24*time.Hour)), f.mounted, func(_ context.Context, _, space, project string) ([]m.WorkEnvironment, error) {
 		if space != "space" || project != "project" {
 			return nil, facade4datatug.ErrSharedProjectUnauthorized
 		}
 		return f.environments, nil
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("future work service: %v", err)
 	}
 	futureShared := postmortemHandler(PostmortemRouteOptions{Service: &facade4datatug.PostmortemService{Work: futureWork}}, "shared")
 	registerPostmortemRoutes(func(method, path string, h http.HandlerFunc) {
