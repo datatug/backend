@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/datatug/backend/facade4datatug"
 	m "github.com/datatug/backend/models4datatug"
 )
 
@@ -18,10 +19,23 @@ import (
 // ShippingAction remains the sole mutation authority, and the sidecar records
 // the exact accepted generation/revision/SHA used by the native Runner.
 type workWatchBrowserShipping struct {
-	ShippingRouteService
+	*facade4datatug.DetectiveService
 	path string
 	mu   sync.Mutex
 }
+
+// Production handlers discover these optional ports by type assertion. Embed
+// the concrete service so the test-only materializer preserves its full method
+// set; embedding the minimal ShippingRouteService silently hid these routes.
+var (
+	_ ShippingRouteService                = (*workWatchBrowserShipping)(nil)
+	_ shippingEvidenceRouteService        = (*workWatchBrowserShipping)(nil)
+	_ shippingRetainedRouteService        = (*workWatchBrowserShipping)(nil)
+	_ ShippingSourceRouteService          = (*workWatchBrowserShipping)(nil)
+	_ shippingPublicationReader           = (*workWatchBrowserShipping)(nil)
+	_ shippingSourceOperationRouteService = (*workWatchBrowserShipping)(nil)
+	_ ShippingComponentRouteService       = (*workWatchBrowserShipping)(nil)
+)
 
 func (s *workWatchBrowserShipping) materialize(ctx context.Context) error {
 	s.mu.Lock()
@@ -63,7 +77,7 @@ func workWatchAtomicFile(path string, bytes []byte) error {
 	return os.Rename(name, path)
 }
 func (s *workWatchBrowserShipping) ShippingAction(ctx context.Context, actor string, request m.ShippingAction) (m.ShippingActionResponse, error) {
-	response, e := s.ShippingRouteService.ShippingAction(ctx, actor, request)
+	response, e := s.DetectiveService.ShippingAction(ctx, actor, request)
 	if e != nil {
 		return response, e
 	}
@@ -72,7 +86,7 @@ func (s *workWatchBrowserShipping) ShippingAction(ctx context.Context, actor str
 	}
 	return response, nil
 }
-func workWatchBrowserSource(t *testing.T, ctx context.Context, service ShippingRouteService) ShippingRouteService {
+func workWatchBrowserSource(t *testing.T, ctx context.Context, service *facade4datatug.DetectiveService) ShippingRouteService {
 	t.Helper()
 	path := os.Getenv("DATATUG_WORK_WATCH_NATIVE_SQLITE")
 	if path == "" {
@@ -81,7 +95,7 @@ func workWatchBrowserSource(t *testing.T, ctx context.Context, service ShippingR
 	if !filepath.IsAbs(path) {
 		t.Fatal("DATATUG_WORK_WATCH_NATIVE_SQLITE must be an owned absolute fixture path")
 	}
-	wrapper := &workWatchBrowserShipping{ShippingRouteService: service, path: path}
+	wrapper := &workWatchBrowserShipping{DetectiveService: service, path: path}
 	if e := wrapper.materialize(ctx); e != nil {
 		t.Fatal(e)
 	}

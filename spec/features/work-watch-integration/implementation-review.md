@@ -27,6 +27,17 @@ missing current context, mismatched scope and unauthorized investigator cases
 were rejected. See `evidence/backend-canonical-context-tests.txt`. This does not
 claim browser acceptance; the orchestrator records that separately.
 
+The subsequent real browser exposed a test-host composition error: the SQLite
+materializer embedded only the minimal Shipping interface, hiding optional
+context-scope and retained-evidence ports from production route assertions.
+The integration-only adapter now embeds the concrete Detective service and
+overrides only source mutation/materialization. Compile-time assertions preserve
+all seven route interfaces. The actual emulator fixture test enables the adapter
+and verifies context-scope, the retained-reader guard, native SQL, private-session
+isolation and Bob's private-copy discovery through ordinary Session LIST. Shared
+Work sessions and Alice's private copy remain absent from Bob's list. See
+`evidence/backend-materializer-route-test.txt`; no production port changed.
+
 ## Findings and fixes verified
 
 | Finding | Severity | Resolution |
