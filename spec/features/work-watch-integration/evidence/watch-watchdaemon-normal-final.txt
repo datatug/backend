@@ -1,0 +1,9 @@
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+AssertionError
+wb run: queued go test (position 1 of 1, waiting on: 902112 go build)
+wb run: still queued 10s (position 1 of 1; running: 902112 go build 1m53s)
+wb run: admitted after 12s
+ok  	github.com/datatug/datatug-cli/pkg/watch	31.546s
+ok  	github.com/datatug/datatug-cli/pkg/watchdaemon	8.265s
+wb run: done in 47s (exit 0)

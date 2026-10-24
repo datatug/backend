@@ -1,0 +1,54 @@
+{
+  "date": "2026-10-24",
+  "branch": "datatug-work-watch",
+  "baseline": "13be85f",
+  "runtimeBinarySHA256": "709604feb355e8d9549c586a070fa6cded574a8e19d730a1101face94c402802",
+  "status": "implemented; relevant Backend verification passed; browser/restart acceptance recorded separately by orchestrator",
+  "checks": [
+    {
+      "command": "GOWORK=off GOMAXPROCS=2 wb run -- go test ./facade4datatug ./api4datatug ./models4datatug -run '^(TestWork|TestSharedProjectQuerySummary)' -count=1",
+      "result": "PASS",
+      "log": "backend-work-regression.txt"
+    },
+    {
+      "command": "GOWORK=off wb run -- go test ./api4datatug -run '^(TestWorkHTTP|TestWorkWatchHTTP)' -count=1",
+      "result": "PASS",
+      "log": "backend-http-tests.txt"
+    },
+    {
+      "command": "GCLOUD_PROJECT=demo-local-sneat-app FIRESTORE_EMULATOR_HOST=127.0.0.1:8180 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 GOWORK=off CGO_ENABLED=1 CC=<owned-compiler> wb run -- go test -tags=integration ./api4datatug -run '^TestWorkWatchFirestore' -count=1 -v",
+      "result": "PASS; 2 tests; 4.826s package execution",
+      "log": "backend-firestore-tests.txt"
+    },
+    {
+      "command": "GOWORK=off GOMAXPROCS=2 wb run -- go vet ./facade4datatug ./api4datatug ./models4datatug",
+      "result": "PASS",
+      "log": "backend-vet.txt"
+    },
+    {
+      "command": "CGO_ENABLED=1 CC=<owned-compiler> GOWORK=off wb run -- go test -tags=integration -c -o <private-runtime>/backend-reviewed.test ./api4datatug",
+      "result": "PASS",
+      "log": "backend-host-build.txt"
+    }
+  ],
+  "focusedFacadeCoverage": {
+    "github.com/datatug/backend/facade4datatug/work_watch.go": {
+      "coveredStatements": 392,
+      "statements": 456,
+      "percent": 86.0
+    },
+    "github.com/datatug/backend/facade4datatug/work_watch_provider.go": {
+      "coveredStatements": 133,
+      "statements": 166,
+      "percent": 80.1
+    }
+  },
+  "coverageNote": "Focused Watch tests exercise only part of the whole facade package; aggregate package coverage is not a full-suite coverage claim. External browser-host execution is not included in this profile.",
+  "independentReview": "../implementation-review.md",
+  "browserAcceptance": "Pending orchestrator evidence; this Backend report makes no browser-validation claim.",
+  "scopeNotes": [
+    "Real Firestore transactions used separate disposable emulator project IDs; browser fixture records were not modified.",
+    "Coordinator protocol and notification delivery acceptance are recorded in the CLI and browser evidence, not inferred from the provider HTTP fixture.",
+    "No production deployment or external email delivery claim."
+  ]
+}
