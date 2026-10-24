@@ -142,3 +142,30 @@ func TestWorkWatchNativeAndHostedCoordinatorMetadataRemainDistinct(t *testing.T)
 		t.Fatal("native bridge no longer uses its trusted endpoint", e)
 	}
 }
+
+func TestWorkWatchRuntimeConfigRootedAbsoluteRelativeAndMissingParent(t *testing.T) {
+	f, _ := newWorkWatchFixture(t)
+	encoded, e := json.Marshal(WorkWatchConfig{Bindings: f.s.watch.bindings})
+	if e != nil {
+		t.Fatal(e)
+	}
+	directory := t.TempDir()
+	path := filepath.Join(directory, "private.json")
+	if e = os.WriteFile(path, encoded, 0600); e != nil {
+		t.Fatal(e)
+	}
+	f.s.watch = nil
+	if e = f.s.ConfigureWatchFile(path); e != nil || f.s.watch == nil {
+		t.Fatal("absolute private runtime config rejected", e)
+	}
+	t.Chdir(directory)
+	f.s.watch = nil
+	if e = f.s.ConfigureWatchFile("private.json"); e != nil || f.s.watch == nil {
+		t.Fatal("relative private runtime config rejected", e)
+	}
+	for _, name := range []string{"missing-parent/private.json", "private.json/child.json", "missing.json", "."} {
+		if e = f.s.ConfigureWatchFile(name); !errors.Is(e, ErrDetectiveInvalid) {
+			t.Fatalf("invalid runtime config path %q accepted: %v", name, e)
+		}
+	}
+}

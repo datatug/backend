@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -141,11 +142,17 @@ func (s *WorkService) ConfigureWatch(config WorkWatchConfig) error {
 	return nil
 }
 func (s *WorkService) ConfigureWatchFile(path string) error {
-	info, e := os.Lstat(path)
+	root, e := os.OpenRoot(filepath.Dir(path))
+	if e != nil {
+		return ErrDetectiveInvalid
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(path)
+	info, e := root.Lstat(name)
 	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
 		return ErrDetectiveInvalid
 	}
-	f, e := os.Open(path)
+	f, e := root.Open(name)
 	if e != nil {
 		return ErrDetectiveUnavailable
 	}
