@@ -53,29 +53,37 @@ Focused tests exercise canonical creation, immutable revisions, stale edits, sch
 
 ## Source acceptance matrix
 
-These are the original eighteen requested scenarios. Unit evidence is partial support, not an end-to-end PASS. The integration owner must replace BLOCKED with executed browser receipts before completion.
+These are the original eighteen requested scenarios. A combined local candidate
+(backend `8774440`, application runtime `3ba7d7d`, test source `dcc062a8`) now
+executes the Postmortem and existing Work browser suites against real
+authenticated handlers, an isolated Auth emulator, an isolated Firestore
+emulator and the production HTTP routes: 12 Postmortem journeys pass and the two
+existing Work journeys pass (one Watch-bridge journey is skipped without a real
+bridge and is not counted). AI is a deterministic integration double and email a
+private local mailbox, so PASS (local) never means real model quality or SES
+delivery. Production deployment, live AI/email and the remaining rows are still
+delivery gates.
 
 | Scenario | Status | Current evidence / remaining gate |
 |---|---|---|
-| 1 Incident origin, Work/My Work | BLOCKED | Canonical unit fixture; real Incident browser journey pending |
-| 2 Case origin without Incident | BLOCKED | TestPostmortemCanonicalRevisionApprovalAndConflict; browser pending |
-| 3 inherited/enriched/propagated Context Bag | BLOCKED | Existing TestWork suite; Postmortem browser pending |
-| 4 persisted evidence and citations | BLOCKED | Native metadata/run collector; browser/source navigation pending |
-| 5 edit/regenerate/audit | BLOCKED | Immutable revision/stale tests; provider/browser pending |
-| 6 reviewer authorization | BLOCKED | Existing Work authority reused; two-principal browser pending |
-| 7 immutable approved publication | BLOCKED | Publication unit test; browser pending |
-| 8 controlled link expiry/revoke/privacy | BLOCKED | Token/revoke unit test; expiry/browser/privacy review pending |
-| 9 email confirmation/outcomes/idempotency | BLOCKED | Replay/ambiguity/transaction retry units; mailbox/browser pending |
-| 10 proposed Check/Watch remain inert | BLOCKED | Distinct proposal actions/native paused saving; browser pending |
-| 11 Adjust/Reject/Ignore persistence | BLOCKED | Decision implementation; browser pending |
-| 12 explicit native create/reuse/provenance | BLOCKED | Existing authorities composed; full promotion browser pending |
-| 13 duplicate/race effects | BLOCKED | Operation receipts and email retry units; cross-session acceptance pending |
-| 14 assignment/notifications/My Work | BLOCKED | Existing Work metadata reused; notification/browser pending |
-| 15 missing evidence/provider/coordinator failures | BLOCKED | Bounded error handling; integration failures pending |
-| 16 existing workflows regressions | BLOCKED | Focused TestWork regression command; combined browser pending |
-| 17 project/user/share isolation | BLOCKED | Native authorization composed; two-project browser pending |
-| 18 two-session edit/approval races | BLOCKED | Stale version unit; concurrent browser pending |
-
+| 1 Incident origin, Work/My Work | PASS (local) | Origins browser journey from a persisted Northwind order 11045 Incident; real handlers |
+| 2 Case origin without Incident | PASS (local) | Persisted Case to Postmortem publication journey |
+| 3 inherited/enriched/propagated Context Bag | PASS (local) | Origins journey: inherited order context, local enrichment, explicit parent refresh and selected propagation |
+| 4 persisted evidence and citations | PASS (local) | Origins/postmortem journeys render retained Check evidence and citation links; arbitrary prose still needs a citation |
+| 5 edit/regenerate/audit | PASS (local, deterministic AI) | Generate preview and explicit apply, immutable revisions and stale edit handling; real model quality not verified |
+| 6 reviewer authorization | PASS (local) | Viewer denial through the real API and UI; Bob assignment/My Work; two-principal browser exercise |
+| 7 immutable approved publication | PASS (local) | Exact-digest approval then publication; unapproved publication and link creation refused |
+| 8 controlled link expiry/revoke/privacy | PASS (local, injected clock) | Expiry uses the documented injected +8-day clock with a 20-day positive control, not wall-clock passage; revoke and fresh-recipient reads covered |
+| 9 email confirmation/outcomes/idempotency | PARTIAL | Local mailbox, unknown delivery, fault reset and replay covered; real SMTP/SES mailbox delivery not verified and no external recipient authorized |
+| 10 proposed Check/Watch remain inert | PASS (local) | Generation/approval create no catalog artifact; explicit native saves verified separately, including a paused, disabled Watch |
+| 11 Adjust/Reject/Ignore persistence | PARTIAL | Recommendation decisions and race handling exercised; full Adjust/Reject/Ignore browser coverage still to be recorded |
+| 12 explicit native create/reuse/provenance | PARTIAL | Query promotion replay and provenance verified; native Check/Watch reuse browser journey remains the documented gap |
+| 13 duplicate/race effects | PASS (local) | Same-operation replay produces one save, publication, link and email effect |
+| 14 assignment/notifications/My Work | PASS (local) | Assigning Bob puts the Postmortem in Bob My Work; notification provider delivery is separate (row 9) |
+| 15 missing evidence/provider/coordinator failures | PASS (local) | AI unavailability preserves the manual report; host mailbox fault reported truthfully and cleared after reset |
+| 16 existing workflows regressions | PASS (local) | Existing Work browser journeys pass against the combined candidate; the optional Watch bridge journey is skipped without a real bridge |
+| 17 project/user/share isolation | PARTIAL | Viewer/principal isolation and public share-token reads covered in one project; cross-project browser isolation not recorded |
+| 18 two-session edit/approval races | PASS (local) | Two independent editors keep a stale draft until explicit reload; concurrent approval yields one audit record and stale feedback |
 ## Northwind epilogue
 
 Continue the existing order 11045 investigation and completed Case, preserving actual retained Check outcomes and resolution uncertainty. Create a child Postmortem, generate/apply a candidate, review embedded native query/Check/Watch proposals without catalog writes, approve an exact revision, preview/publish, open/revoke a controlled link and confirm email. Save approved prerequisites explicitly before a dependent Check/Watch; verify the Watch stays paused. Fixture AI and mailbox evidence must be labelled deterministic doubles, with real AI/email verification reported independently.

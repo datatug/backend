@@ -1,8 +1,8 @@
 # Postmortem acceptance evidence
 
 This ledger distinguishes executed local application journeys from production
-delivery. It is an intermediate checkpoint: final combined-candidate acceptance,
-deployment and live AI/email verification remain pending.
+delivery. The combined local candidate is now fully exercised; deployment and
+live AI/email verification remain pending.
 
 ## Executed browser journeys
 
@@ -16,6 +16,7 @@ do not establish real model quality, SES delivery or production availability.
 |---|---|---|
 | Publication journey | Apps `7954e9c4`; backend `6e7bc65f4178a027d4e6997d32b07bb32db27f71`; fixture `ce9e566` | Two browser tests passed in 7.3 seconds; zero escaped requests |
 | Origins, context and concurrent editors | Test source `003a51ee9cb113230d72b2c735cd95860ac36c99`; runtime build `bb44ae5` | Two browser tests passed in 12.2 seconds; TypeScript and lint passed |
+| Combined Postmortem + Work candidate | Backend `8774440`; application runtime `3ba7d7d`; test source `dcc062a8` | 12 Postmortem journeys passed in 31.9s and 2 existing Work journeys passed in 33.6s; 1 Watch-bridge journey skipped without `DATATUG_WORK_WATCH_CONFIG` (not counted) |
 
 The first checkpoint exercised a persisted Northwind order 11045 Case and retained
 Check evidence; report editing, generation preview and explicit application;
@@ -47,14 +48,32 @@ Private local receipts and masked screenshots are retained under
 `89b7c0d8c15caad82978d5eb5d372179d484a3d1d645fe04c19aefe229c0b99b`.
 These machine-local artifacts are not embedded in a public report.
 
+## Combined candidate checkpoint
+
+The combined run used the same isolated emulators (Auth 9099, Firestore 8182
+with `firestore.e2e.rules`, demo project `demo-local-sneat-app`) and the
+production HTTP handlers. It covered the Northwind order 11045 Incident origin
+and a persisted Case origin, retained Check evidence and citations, generation
+preview plus explicit apply, recommendation approval/race handling, exact
+approval and immutable publication, controlled links with injected-clock expiry
+and revocation, viewer denial through the real API and UI, replay idempotency,
+host-mailbox failure reporting and reset, and the existing Work journeys.
+
+The email port was a private local mailbox and the AI provider the
+deterministic integration provider; neither proves real model quality or SES
+delivery. Three browser assertions were corrected before this checkpoint
+(textarea/section selection and role=status strict-mode collisions); no product
+check was weakened. The combined browser host itself needed a test-only fix:
+the future-clock fixture must share the exact mounted database port.
+
 ## Remaining delivery gates
 
-Re-run Postmortem and existing Work browser suites against the final combined
-backend and application candidate after native transaction guards and receipt
-reconciliation are frozen. Obtain independent final code, security and UX
-reviews; complete exact-head CI; merge and release dependencies; deploy the
-composed cloud and web application; and exercise authenticated live generation,
-publication, controlled sharing, revocation and authorized email delivery.
+The combined candidate browser suites have now run (above). Still required:
+independent final code and security reviews at the exact landing head; exact-head
+CI; merge and release of backend, cloud and application; deployment; and
+authenticated live generation, publication, controlled sharing, revocation and
+authorized email delivery against the deployed revision. Native Check/Watch
+reuse in a browser and real SMTP/SES delivery remain open gaps.
 
 Authorization, cross-project isolation, expiry, native reuse, ambiguous effects,
 fault recovery and approval races also have focused domain/HTTP tests. Those
