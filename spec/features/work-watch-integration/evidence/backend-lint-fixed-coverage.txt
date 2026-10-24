@@ -1,0 +1,7 @@
+wb run: queued go test (position 1 of 1, waiting on: 1112437 golangci-lint run)
+wb run: still queued 10s (position 1 of 1; running: 1112437 golangci-lint run 25s)
+wb run: admitted after 12s
+ok  	github.com/datatug/backend/facade4datatug	78.689s	coverage: 81.1% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+ok  	github.com/datatug/backend/api4datatug	2.248s	coverage: 48.4% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+ok  	github.com/datatug/backend/models4datatug	0.059s	coverage: 2.4% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+wb run: done in 1m48s (exit 0)

@@ -67,15 +67,15 @@ func newWorkWatchFixture(t *testing.T) (*workTestFixture, *workWatchHTTPFixture)
 			if h.wrongIdentity {
 				actor = "forged"
 			}
-			json.NewEncoder(w).Encode(map[string]string{"id": actor, "namespace": "native", "project": "project", "environment": "demo"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": actor, "namespace": "native", "project": "project", "environment": "demo"})
 		case "/v1/watch/definition":
-			json.NewEncoder(w).Encode(map[string]any{"definition": h.definition})
+			_ = json.NewEncoder(w).Encode(map[string]any{"definition": h.definition})
 		case "/v1/watch/definitions":
-			json.NewEncoder(w).Encode(map[string]any{"definitions": []m.WorkWatchDefinition{h.definition}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"definitions": []m.WorkWatchDefinition{h.definition}})
 		case "/v1/watch/event":
 			for _, event := range h.events {
 				if event.ID == r.URL.Query().Get("id") {
-					json.NewEncoder(w).Encode(map[string]any{"event": event})
+					_ = json.NewEncoder(w).Encode(map[string]any{"event": event})
 					return
 				}
 			}
@@ -101,13 +101,13 @@ func newWorkWatchFixture(t *testing.T) (*workTestFixture, *workWatchHTTPFixture)
 			if end < len(h.events) && end > start {
 				next = h.events[end-1].ID
 			}
-			json.NewEncoder(w).Encode(map[string]any{"events": h.events[start:end], "nextCursor": next})
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": h.events[start:end], "nextCursor": next})
 		case "/v1/watch/status":
-			json.NewEncoder(w).Encode(map[string]any{"observations": []map[string]string{{"watchId": "watch", "value": "false", "lastKnown": "false", "availability": "available"}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"observations": []map[string]string{{"watchId": "watch", "value": "false", "lastKnown": "false", "availability": "available"}}})
 		case "/v1/watch/inbox":
-			json.NewEncoder(w).Encode(map[string]any{"notifications": []m.WorkWatchNotification{{ID: "notification", EventID: "event-1", WatchID: "watch", Title: "Shipment overdue", CreatedAt: sharedTestTime}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"notifications": []m.WorkWatchNotification{{ID: "notification", EventID: "event-1", WatchID: "watch", Title: "Shipment overdue", CreatedAt: sharedTestTime}}})
 		case "/v1/watch/deliveries":
-			json.NewEncoder(w).Encode(map[string]any{"deliveries": []m.WorkWatchDelivery{{ID: "email", WatchID: "watch", Channel: "email", State: "delivered", Attempts: 1, CreatedAt: sharedTestTime}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"deliveries": []m.WorkWatchDelivery{{ID: "email", WatchID: "watch", Channel: "email", State: "delivered", Attempts: 1, CreatedAt: sharedTestTime}}})
 		default:
 			w.WriteHeader(404)
 		}

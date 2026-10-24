@@ -63,11 +63,10 @@ type workWatchNativeEvent struct {
 	Inputs     map[string]detective.InputValue `json:"inputs"`
 }
 type workWatchRemote struct {
-	binding       WorkWatchBinding
-	actor         WorkWatchActor
-	definitions   []m.WorkWatchDefinition
-	events        []workWatchNativeEvent
-	notifications []m.WorkWatchNotification
+	binding     WorkWatchBinding
+	actor       WorkWatchActor
+	definitions []m.WorkWatchDefinition
+	events      []workWatchNativeEvent
 }
 
 // PublishWatchCoordination is a trusted deployment operation, subject to current
@@ -108,7 +107,7 @@ func (s *WorkService) ConfigureWatch(config WorkWatchConfig) error {
 	seen := map[string]bool{}
 	for _, b := range config.Bindings {
 		u, e := url.Parse(b.Endpoint)
-		if e != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()) != nil && net.ParseIP(u.Hostname()).IsLoopback()))) || !detectiveID(b.ID) || detectiveScope("configured", b.SpaceID, b.ProjectID) != nil || !detectiveID(b.Namespace) || !detectiveID(b.CoordinatorProject) || !detectiveID(b.Environment) || len(b.Actors) == 0 || len(b.Checks) == 0 {
+		if e != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || u.Hostname() != "localhost" && (net.ParseIP(u.Hostname()) == nil || !net.ParseIP(u.Hostname()).IsLoopback()))) || !detectiveID(b.ID) || detectiveScope("configured", b.SpaceID, b.ProjectID) != nil || !detectiveID(b.Namespace) || !detectiveID(b.CoordinatorProject) || !detectiveID(b.Environment) || len(b.Actors) == 0 || len(b.Checks) == 0 {
 			return ErrDetectiveInvalid
 		}
 		key := b.SpaceID + "\x00" + b.ProjectID
@@ -150,7 +149,7 @@ func (s *WorkService) ConfigureWatchFile(path string) error {
 	if e != nil {
 		return ErrDetectiveUnavailable
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
 	decoder.DisallowUnknownFields()
 	var config WorkWatchConfig
@@ -201,7 +200,7 @@ func (s *WorkService) watchGet(ctx context.Context, b WorkWatchBinding, a WorkWa
 	if e != nil {
 		return ErrDetectiveUnavailable
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:

@@ -104,7 +104,7 @@ func TestWorkWatchHTTPNeverRedirectsCredentialsAndBoundsResponses(t *testing.T) 
 		t.Fatal("runtime credential forwarded to redirected origin")
 	}
 	huge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"oversized":"` + strings.Repeat("x", 1<<20) + `"}`))
+		_, _ = w.Write([]byte(`{"oversized":"` + strings.Repeat("x", 1<<20) + `"}`))
 	}))
 	defer huge.Close()
 	binding.Endpoint = huge.URL

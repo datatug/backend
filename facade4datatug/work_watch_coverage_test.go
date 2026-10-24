@@ -116,27 +116,30 @@ func TestWorkWatchCorruptLinkedHistoryFailsClosed(t *testing.T) {
 			workWatchCorruptDocument(t, f, collection, id, func(d *m.DetectiveDocument) {
 				if mode == "link target" {
 					var l m.WorkLink
-					json.Unmarshal(d.Payload, &l)
+					if e := json.Unmarshal(d.Payload, &l); e != nil {
+						t.Fatal(e)
+					}
 					l.Deleted = true
 					d.Payload, _ = json.Marshal(l)
 				} else {
 					d.Payload = json.RawMessage(`"wrong model"`)
 				}
 			})
-			if mode == "receipt payload" {
+			switch mode {
+			case "receipt payload":
 				if _, e = f.s.WatchAction(f.ctx, "actor", r); !errors.Is(e, ErrDetectiveConflict) {
 					t.Fatal(e)
 				}
-			} else if mode == "sync link payload" {
+			case "sync link payload":
 				_, e = f.s.WatchAction(f.ctx, "actor", m.WorkWatchAction{SpaceID: f.space, ProjectID: f.project, Action: "sync", OperationID: "sync-broken-link", WatchID: "watch", ItemID: item.Item.ID, ExpectedVersion: item.Item.Version})
 				if !errors.Is(e, ErrDetectiveUnavailable) {
 					t.Fatal(e)
 				}
-			} else if mode == "evidence payload" {
+			case "evidence payload":
 				if _, e = f.s.Get(f.ctx, "actor", f.space, f.project, item.Item.ID); !errors.Is(e, ErrDetectiveUnavailable) {
 					t.Fatal(e)
 				}
-			} else {
+			default:
 				if _, e = f.s.WatchEvents(f.ctx, "actor", f.space, f.project, "watch"); !errors.Is(e, ErrDetectiveUnavailable) {
 					t.Fatal(e)
 				}
