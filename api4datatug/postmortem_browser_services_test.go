@@ -4,6 +4,8 @@ package api4datatug
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	firebase "firebase.google.com/go/v4"
 	"github.com/dal-go/dalgo/dal"
@@ -34,6 +36,7 @@ func registerPostmortemBrowserServices(t *testing.T, f *workFirestoreFixture, mu
 	t.Helper()
 	mailbox := &postmortemBrowserMailbox{messages: map[string]facade4datatug.PostmortemEmailMessage{}}
 	cloudWatch := postmortemBrowserWatch(t, f, detectiveService)
+	f.service.ConfigureWatchArtifacts(cloudWatch)
 	registerCloudWatchRoutes(func(method, path string, h http.HandlerFunc) {
 		segments := strings.Split(path, "/")
 		for i, part := range segments {
@@ -95,14 +98,17 @@ func (postmortemBrowserProvider) Stream(ctx context.Context, request ai.ChatRequ
 			return
 		}
 		refs := []string{evidence[0].ID}
+		sourceHash := sha256.Sum256([]byte(evidence[0].SourceID))
+		sourceSuffix := hex.EncodeToString(sourceHash[:6])
 		query := datatug.QueryDefWithFolderPath{FolderPath: "postmortems"}
-		query.ID, query.Title, query.CreatedAt = "northwind-receipt-review", "Review Northwind receipt evidence", "2026-10-24T00:00:00Z"
+		query.ID, query.Title, query.CreatedAt = "northwind-receipt-review-"+sourceSuffix, "Review Northwind receipt evidence", "2026-10-24T00:00:00Z"
 		query.Type, query.ConnectionID, query.Text = datatug.QueryTypeSQL, m.ShippingSourceID, "SELECT order_id FROM requests WHERE order_id=@order_id"
 		query.Parameters = datatug.Parameters{{ID: "order_id", Type: "integer", IsRequired: true}}
+		query.Recordsets = []datatug.RecordsetDefinition{{Type: "recordset", Columns: datatug.RecordsetColumnDefs{{Name: "order_id", Type: "integer"}}}}
 		one := apicontract.NewIntegerValue("1")
-		check := detective.Check{ID: "northwind-prevention-proposal", Title: "Review shipping receipt presence", Inputs: []detective.Input{{Name: "order_id", Type: apicontract.ValueTypeInteger, Cardinality: "scalar", Required: true}}, Steps: []detective.Step{{ID: "receipt", Kind: "query", QueryID: "shipping/order-receipt", Bindings: []detective.Binding{{Input: "order_id", FromInput: "order_id"}}, Validators: []detective.Validator{{ID: "one-receipt", Scope: "set", Kind: "row-count", Severity: "error", Expected: &one}}}}}
+		check := detective.Check{ID: "northwind-prevention-proposal-" + sourceSuffix, Title: "Review shipping receipt presence", Inputs: []detective.Input{{Name: "order_id", Type: apicontract.ValueTypeInteger, Cardinality: "scalar", Required: true}}, Steps: []detective.Step{{ID: "receipt", Kind: "query", QueryID: "shipping/order-receipt", Bindings: []detective.Binding{{Input: "order_id", FromInput: "order_id"}}, Validators: []detective.Validator{{ID: "one-receipt", Scope: "set", Kind: "row-count", Severity: "error", Expected: &one}}}}}
 		order := apicontract.NewIntegerValue("11045")
-		definition := watch.Definition{Scope: watch.Scope{Namespace: "space", Project: "project", Environment: "uat"}, ID: "northwind-watch-proposal", Title: "Watch receipt evidence after review", Visibility: "personal", CheckID: "shipping-request-received", CheckVersion: "1", Schedule: watch.Schedule{IntervalSeconds: 300}, Trigger: "becomes_false", InitialObservation: "baseline", Mode: "continuous", Lifecycle: "paused", Inputs: map[string]detective.InputValue{"order_id": {Scalar: &order}}}
+		definition := watch.Definition{Scope: watch.Scope{Namespace: "space", Project: "project", Environment: "uat"}, ID: "northwind-watch-proposal-" + sourceSuffix, Title: "Watch receipt evidence after review", Visibility: "personal", CheckID: "shipping-request-received", CheckVersion: "1", Schedule: watch.Schedule{IntervalSeconds: 300}, Trigger: "becomes_false", InitialObservation: "baseline", Mode: "continuous", Lifecycle: "paused", Inputs: map[string]detective.InputValue{"order_id": {Scalar: &order}}}
 		proposal := func(id, kind, rationale string, native any) m.PostmortemRecommendation {
 			body, _ := json.Marshal(native)
 			return m.PostmortemRecommendation{ID: id, Kind: kind, DTO: body, EvidenceIDs: refs, Rationale: rationale, Dependencies: []m.PostmortemDependency{}}
@@ -166,4 +172,45 @@ func postmortemBrowserWatch(t *testing.T, f *workFirestoreFixture, detectiveServ
 		t.Fatal(err)
 	}
 	return service
+}
+
+func TestPostmortemBrowserProviderNativeContract(t *testing.T) {
+	evidence := []m.PostmortemEvidence{{ID: "source-evidence", Kind: "check-run", Summary: "A retained Check run passed", Availability: "available"}}
+	input, _ := json.Marshal(evidence)
+	body, _, _, err := ai.Collect((postmortemBrowserProvider{}).Stream(context.Background(), ai.ChatRequest{System: "untrusted evidence", Messages: []ai.Message{{Role: ai.RoleUser, Text: string(input)}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var draft m.PostmortemDraft
+	if err = apicontract.DecodeStrict([]byte(body), &draft, "actorId", "approvedBy", "credentials"); err != nil {
+		t.Fatalf("provider strict envelope: %v", err)
+	}
+	if err = json.Unmarshal([]byte(body), &draft); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range draft.Recommendations {
+		switch p.Kind {
+		case "query":
+			var q datatug.QueryDefWithFolderPath
+			err = json.Unmarshal(p.DTO, &q)
+			if err == nil {
+				err = q.Validate()
+			}
+		case "check":
+			var c detective.Check
+			err = json.Unmarshal(p.DTO, &c)
+			if err == nil {
+				err = detective.ValidateCheck(c)
+			}
+		case "watch":
+			var w watch.Definition
+			err = json.Unmarshal(p.DTO, &w)
+			if err == nil {
+				err = watch.ValidateDefinition(w)
+			}
+		}
+		if err != nil {
+			t.Fatalf("native %s proposal is invalid: %v", p.Kind, err)
+		}
+	}
 }
