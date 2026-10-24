@@ -63,26 +63,27 @@ import (
 // have separate ordinary tests (importing host4datatug here creates a cycle).
 // No test provider, evaluator or query-result substitution is used.
 type watchNativeFixture struct {
-	t            *testing.T
-	ctx          context.Context
-	db           dal.DB
-	client       *firestore.Client
-	auth         *firebaseauth.Client
-	detective    *facade4datatug.DetectiveService
-	cloud        *facade4datatug.CloudWatchService
-	server       *httptest.Server
-	tokens       map[string]string
-	dir          string
-	smtp         *watchNativeSMTP
-	tasks        chan string
-	processes    []*exec.Cmd
-	logs         []*os.File
-	users        []string
-	mu           sync.Mutex
-	gate         *watchNativeBundleGate
-	newCloud     func() (*facade4datatug.CloudWatchService, error)
-	completions  *watchNativeCompletions
-	publications *watchNativePublications
+	t             *testing.T
+	ctx           context.Context
+	db            dal.DB
+	client        *firestore.Client
+	auth          *firebaseauth.Client
+	detective     *facade4datatug.DetectiveService
+	cloud         *facade4datatug.CloudWatchService
+	server        *httptest.Server
+	tokens        map[string]string
+	dir           string
+	smtp          *watchNativeSMTP
+	tasks         chan string
+	processes     []*exec.Cmd
+	logs          []*os.File
+	users         []string
+	mu            sync.Mutex
+	gate          *watchNativeBundleGate
+	newCloud      func() (*facade4datatug.CloudWatchService, error)
+	completions   *watchNativeCompletions
+	publications  *watchNativePublications
+	registrations *watchNativeRegistrations
 }
 
 type watchNativeBundleGate struct {
@@ -121,6 +122,7 @@ func (db watchNativeObservedDB) RunReadwriteTransaction(ctx context.Context, wor
 	trace := newWatchNativeTxTrace(db, "readwrite")
 	trace.publication = watchNativePublicationAttemptFor(ctx, db.metrics.publications)
 	completion, _ := ctx.Value(watchNativeCompletionContext{}).(*watchNativeCompletionAttempt)
+	registration, _ := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt)
 	finishCall := completion != nil && watchNativeFinishStack()
 	err := db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		trace.beginAttempt()
@@ -135,6 +137,11 @@ func (db watchNativeObservedDB) RunReadwriteTransaction(ctx context.Context, wor
 	trace.finish(err)
 	if completion != nil && finishCall && (trace.phase == "sdk_commit_or_retry" || completion.abortUsed.Load()) {
 		completion.finishBoundary.Store(true)
+	}
+	// A registration deadline may acquire proof only when the actual RegisterRunner
+	// transaction reached its SDK commit/retry boundary, never from inside its callback.
+	if registration != nil && trace.phase == "sdk_commit_or_retry" {
+		registration.commitBoundary.Store(true)
 	}
 	publication := trace.publication.finish(err, trace.phase)
 	db.observe(ctx, err, publication)
@@ -168,11 +175,12 @@ func (db watchNativeObservedDB) observe(ctx context.Context, err error, publicat
 		}
 	}
 	correlation, finish := watchNativeCompletionError(ctx, err, functions)
+	registrationCorrelation, registerRun := watchNativeRegistrationError(ctx, err, functions)
 	published := "none"
 	if len(publication) == 1 && publication[0] != "" {
 		published = publication[0]
 	}
-	db.t.Logf("WATCH_NATIVE_TRANSACTION_ERROR grpc=%s class=%s type=%T completion=%s finishRun=%t publication=%s bestEffortPublisher=%t functions=%v", status.Code(err), kind, err, correlation, finish, published, published != "none", functions)
+	db.t.Logf("WATCH_NATIVE_TRANSACTION_ERROR grpc=%s class=%s type=%T completion=%s finishRun=%t registration=%s registerRun=%t publication=%s bestEffortPublisher=%t functions=%v", status.Code(err), kind, err, correlation, finish, registrationCorrelation, registerRun, published, published != "none", functions)
 }
 
 func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watchNativeFixture {
@@ -366,6 +374,9 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 			return
 		}
 		if f.observeCompletion(w, r, mux) {
+			return
+		}
+		if f.observeRegistration(w, r, mux) {
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/runner/bundle") {
@@ -613,6 +624,9 @@ func (f *watchNativeFixture) tokenRequest(token, environment, method, path strin
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	// Fixture-originated calls are not actual OS runner processes and must never
+	// acquire a process-correlated registration recovery proof.
+	req.Header.Set("Watch-Native-Fixture-Direct", "1")
 	started := time.Now()
 	response, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -635,7 +649,7 @@ func (f *watchNativeFixture) tokenRequest(token, environment, method, path strin
 }
 func (f *watchNativeFixture) startRunner(binary, user string, grant facade4datatug.WatchEnrollmentResult, sourceID string) {
 	f.t.Helper()
-	f.completionState().register(user, grant.Token, grant.Enrollment.ID)
+	f.completionState().register(user, grant.Token, grant.Enrollment.ID, grant.Enrollment.Scope, grant.Enrollment.Capabilities)
 	dir := filepath.Join(f.dir, user)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		f.t.Fatal(err)
@@ -1237,6 +1251,8 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	receipt := map[string]any{"host": f.server.URL, "runnerCount": 3, "owners": []string{"alice", "bob", "carol"}, "sharedSubscribers": []string{"bob", "carol"}, "smtpLogicalMessages": messages, "smtpAcceptedTransactions": acceptedSMTP, "privateInboxReadState": true, "personalSharedEventPrivacy": true, "personalRunnerOwnership": true, "fixtureCheckCreated": true, "checkID": "shipping-carrier-assignment", "queryID": "shipping/assignment", "shippingFixtureCommit": m.ShippingFixtureCommit, "sourceBuiltBinary": binary, "sourceGitSHA": sourceSHA, "cliSourceGitSHA": sourceSHA, "backendSourceGitSHA": os.Getenv("DATATUG_WATCH_NATIVE_BACKEND_SHA"), "binarySHA256": hex.EncodeToString(binaryHash.Sum(nil)), "condition": "existing carrier assignment for 11045", "continuousFailureRecovery": backlog.ID != "", "crashedRunnerLeaseReclaim": backlog.ID != "", "coordinatorRecreated": backlog.ID != "", "identityBoundary": "actual Firebase token verifier and current native owner port; production host adapter separately tested", "at": time.Now().UTC()}
 	receipt["completionRecoveries"] = f.verifyCompletionRecoveries()
 	receipt["publicationRecoveries"] = f.verifyPublicationRecoveries()
+	receipt["registrationRecoveries"] = f.verifyRegistrationRecoveries()
+	receipt["registrationObservedRunners"] = f.registrationObservedRunners()
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
 		t.Fatal(err)

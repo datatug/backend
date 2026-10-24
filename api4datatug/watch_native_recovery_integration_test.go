@@ -49,7 +49,7 @@ type watchNativeCompletionAttempt struct {
 }
 type watchNativeCompletions struct {
 	mu       sync.Mutex
-	runners  map[string][2]string
+	runners  map[string]watchNativeRunnerIdentity
 	attempts map[string][]*watchNativeCompletionAttempt
 	faulted  map[string]bool
 }
@@ -107,14 +107,14 @@ func (f *watchNativeFixture) completionState() *watchNativeCompletions {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.completions == nil {
-		f.completions = &watchNativeCompletions{runners: map[string][2]string{}, attempts: map[string][]*watchNativeCompletionAttempt{}, faulted: map[string]bool{}}
+		f.completions = &watchNativeCompletions{runners: map[string]watchNativeRunnerIdentity{}, attempts: map[string][]*watchNativeCompletionAttempt{}, faulted: map[string]bool{}}
 	}
 	return f.completions
 }
-func (s *watchNativeCompletions) register(owner, token, runner string) {
+func (s *watchNativeCompletions) register(owner, token, runner string, scope watch.Scope, capabilities []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.runners[watchNativeHash(token)] = [2]string{runner, owner}
+	s.runners[watchNativeHash(token)] = watchNativeRunnerIdentity{Runner: runner, Owner: owner, Scope: scope, Capabilities: append([]string(nil), capabilities...)}
 }
 
 func watchNativeFinishStack() bool {
@@ -175,13 +175,13 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 	s.mu.Lock()
 	issuer := s.runners[watchNativeHash(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))]
 	s.mu.Unlock()
-	if issuer[0] == "" {
+	if issuer.Runner == "" {
 		// Unknown credentials retain the real transport's denial and cannot
 		// acquire a recovery exemption through request-controlled identity.
 		handler.ServeHTTP(w, r)
 		return true
 	}
-	a := &watchNativeCompletionAttempt{runner: issuer[0], owner: issuer[1], request: c, started: time.Now()}
+	a := &watchNativeCompletionAttempt{runner: issuer.Runner, owner: issuer.Owner, request: c, started: time.Now()}
 	// Hash the exact bytes independently of the coordinator's semantic digest.
 	a.requestHash = watchNativeHash(raw)
 	a.correlation = watchNativeHash([]string{a.runner, c.RunID, fmt.Sprint(c.Fence), a.requestHash})
