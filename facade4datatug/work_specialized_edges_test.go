@@ -14,6 +14,12 @@ import (
 )
 
 func TestWorkSpecializedTransitionsRecoverEveryPersistenceInterruption(t *testing.T) {
+	outcome := func(status string) string {
+		if status == "resolved" || status == "watching" || status == "closed" {
+			return "resolved"
+		}
+		return ""
+	}
 	statuses := []string{"investigating", "recovering", "resolved", "watching", "closed", "investigating"}
 	for stage, status := range statuses {
 		t.Run(fmt.Sprintf("%d-%s", stage, status), func(t *testing.T) {
@@ -22,9 +28,9 @@ func TestWorkSpecializedTransitionsRecoverEveryPersistenceInterruption(t *testin
 				f := newWorkTestFixture(t)
 				current := f.create("incident")
 				for n := 0; n < stage; n++ {
-					current = f.action(m.WorkAction{Action: "transition", ItemID: current.Item.ID, ExpectedVersion: current.Item.Version, Status: statuses[n], Summary: "Explicit recovery decision", Outcome: "resolved"})
+					current = f.action(m.WorkAction{Action: "transition", ItemID: current.Item.ID, ExpectedVersion: current.Item.Version, Status: statuses[n], Summary: "Explicit recovery decision", Outcome: outcome(statuses[n])})
 				}
-				request := m.WorkAction{OperationID: "recover-transition", Action: "transition", ItemID: current.Item.ID, ExpectedVersion: current.Item.Version, Status: status, Summary: "Explicit recovery decision", Outcome: "resolved"}
+				request := m.WorkAction{OperationID: "recover-transition", Action: "transition", ItemID: current.Item.ID, ExpectedVersion: current.Item.Version, Status: status, Summary: "Explicit recovery decision", Outcome: outcome(status)}
 				fault := &workIOFault{target: boundary}
 				f.inject(fault)
 				result, err := f.request(request)
