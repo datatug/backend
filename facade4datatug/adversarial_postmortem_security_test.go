@@ -411,3 +411,79 @@ func TestSecurityPostmortemWatchBacklinkDoesNotExpandPrivateDefinition(t *testin
 		t.Fatal("project provenance missing")
 	}
 }
+
+func TestSecurityPostmortemEmailStorageFaultsNeverResend(t *testing.T) {
+	observed := 0
+	for boundary := 0; boundary <= observed; boundary++ {
+		t.Run(fmt.Sprintf("io-%d", boundary), func(t *testing.T) {
+			f, s, d := publishedPostmortem(t)
+			d = postmortemCommand(t, f, s, d, "fault-link", m.PostmortemAction{Action: "create-link", PublicationID: d.Publications[0].ID})
+			mailer := &postmortemTestMail{}
+			s.Email = mailer
+			r := securityPostmortemRequest(f, d, "fault-send", "send-email")
+			r.Token = d.Token
+			r.PublicationID = d.Publications[0].ID
+			r.Recipients = []string{"recipient@example.test"}
+			fault := &workIOFault{target: boundary}
+			f.inject(fault)
+			_, firstErr := s.Action(f.ctx, "actor", r)
+			f.s.project.db = f.db
+			if boundary == 0 {
+				if firstErr != nil {
+					t.Fatal(firstErr)
+				}
+				observed = fault.count
+				if observed == 0 {
+					t.Fatal("no persistence boundaries observed")
+				}
+			} else if !fault.triggered {
+				t.Fatal("fault boundary was not exercised")
+			}
+			result, e := s.Action(f.ctx, "actor", r)
+			if e != nil {
+				t.Fatalf("recovery failed: %v (original %v)", e, firstErr)
+			}
+			if mailer.calls > 1 {
+				t.Fatalf("storage interruption duplicated provider send: %d", mailer.calls)
+			}
+			if result.SendStatus != "sent" && result.SendStatus != "unknown" {
+				t.Fatalf("unsafe recovery status %s", result.SendStatus)
+			}
+			securityAssertUnchanged(t, f, s, d)
+		})
+	}
+}
+func TestSecurityPostmortemGenerationAcceptanceStorageFaultsPreserveDraft(t *testing.T) {
+	observed := 0
+	for boundary := 0; boundary <= observed; boundary++ {
+		t.Run(fmt.Sprintf("io-%d", boundary), func(t *testing.T) {
+			f, s, d := postmortemFixture(t)
+			request := securityPostmortemRequest(f, d, "fault-generation", "generate")
+			fault := &workIOFault{target: boundary}
+			p := &securityPostmortemProvider{output: `{"sections":[{"name":"root-cause","text":"Unknown","classification":"unknown","evidenceIds":[]}],"recommendations":[]}`, before: func() { f.inject(fault) }}
+			_, firstErr := s.Generate(f.ctx, "actor", request, p)
+			f.s.project.db = f.db
+			p.before = nil
+			if boundary == 0 {
+				if firstErr != nil {
+					t.Fatal(firstErr)
+				}
+				observed = fault.count
+				if observed == 0 {
+					t.Fatal("acceptance transaction not exercised")
+				}
+			} else if !fault.triggered {
+				t.Fatal("fault boundary was not exercised")
+			}
+			candidate, e := s.Generate(f.ctx, "actor", request, p)
+			if e != nil || candidate.ID == "" {
+				t.Fatalf("generation retry failed: %v (original %v)", e, firstErr)
+			}
+			replay, e := s.Generate(f.ctx, "actor", request, p)
+			if e != nil || replay.ID != candidate.ID {
+				t.Fatalf("accepted candidate not idempotent: %v", e)
+			}
+			securityAssertUnchanged(t, f, s, d)
+		})
+	}
+}

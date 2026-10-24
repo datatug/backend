@@ -96,3 +96,43 @@ func TestSecurityPostmortemPublicHTTPRejectsTokenReflection(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityPostmortemHTTPReadAuthenticationAndScopeFailures(t *testing.T) {
+	options := PostmortemRouteOptions{Service: &facade4datatug.PostmortemService{}}
+	for _, mode := range []string{"item", "evidence", "revisions"} {
+		t.Run(mode, func(t *testing.T) {
+			setQueryActivityVerifier(t, func(w http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+				http.Error(w, "authentication required", http.StatusUnauthorized)
+				return nil, errors.New("private verification details")
+			})
+			w := httptest.NewRecorder()
+			postmortemHandler(options, mode)(w, httptest.NewRequest(http.MethodGet, "/?spaceID=space&projectID=project&id=item", nil))
+			if w.Code != 401 || strings.Contains(w.Body.String(), "private") {
+				t.Fatalf("authentication failure status=%d body=%s", w.Code, w.Body.String())
+			}
+			setQueryActivityVerifier(t, func(_ http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+				return facade.NewContextWithUser(r.Context(), nil), nil
+			})
+			w = httptest.NewRecorder()
+			postmortemHandler(options, mode)(w, httptest.NewRequest(http.MethodGet, "/", nil))
+			if w.Code != 403 {
+				t.Fatalf("missing principal read status=%d", w.Code)
+			}
+			setQueryActivityVerifier(t, func(_ http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+				return facade.NewContextWithUser(r.Context(), facade.NewUserContext("actor")), nil
+			})
+			for _, query := range []string{"?spaceID=space&projectID=project&id=item&actorID=forged", "?spaceID=space&spaceID=other&projectID=project&id=item", "?spaceID=%zz&projectID=project&id=item"} {
+				w = httptest.NewRecorder()
+				postmortemHandler(options, mode)(w, httptest.NewRequest(http.MethodGet, "/"+query, nil))
+				if w.Code != 400 {
+					t.Fatalf("scope smuggling admitted status=%d body=%s", w.Code, w.Body.String())
+				}
+			}
+			w = httptest.NewRecorder()
+			postmortemHandler(options, mode)(w, httptest.NewRequest(http.MethodGet, "/?spaceID=space&projectID=project&id=item", nil))
+			if w.Code != 503 {
+				t.Fatalf("uncomposed storage read status=%d", w.Code)
+			}
+		})
+	}
+}
