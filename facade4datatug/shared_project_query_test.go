@@ -1145,3 +1145,37 @@ func TestSharedProjectQueryHTTPBlockSavesReadsAndLists(t *testing.T) {
 		t.Fatalf("credential header save = %v", err)
 	}
 }
+
+func TestSharedProjectQueryWatchEventsAllowUnchangedNewOperationAndContentRevert(t *testing.T) {
+	_, service := sharedProjectQueryServiceFixture(t)
+	ctx := context.Background()
+	created, err := service.Create(ctx, sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := sharedQuerySaveRequest(created.ProjectID, "watch-initial")
+	first, err := service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.IfNoneMatch, request.IfMatch, request.OperationID = false, first.Revision, "watch-same-content"
+	same, err := service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, request)
+	if err != nil || same.Revision != first.Revision {
+		t.Fatalf("unchanged new operation: %+v %v", same, err)
+	}
+	original := request.Query
+	request.Query.Text += " LIMIT 1"
+	request.OperationID = "watch-content-b"
+	changed, err := service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Query, request.OperationID, request.IfMatch = original, "watch-revert-a", changed.Revision
+	reverted, err := service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, request)
+	if err != nil || reverted.Revision != first.Revision {
+		t.Fatalf("content revert: %+v %v", reverted, err)
+	}
+	if _, err = service.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, request); err != nil {
+		t.Fatalf("exact replay: %v", err)
+	}
+}

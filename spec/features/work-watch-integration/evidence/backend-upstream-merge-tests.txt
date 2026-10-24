@@ -1,0 +1,6 @@
+wb run: admitted (queue empty)
+go: downloading github.com/datatug/datatug-cli v0.116.1-0.20261024105414-eb8523c5bd72
+ok  	github.com/datatug/backend/facade4datatug	94.482s	coverage: 81.5% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+ok  	github.com/datatug/backend/api4datatug	2.206s	coverage: 48.9% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+ok  	github.com/datatug/backend/models4datatug	0.065s	coverage: 2.3% of statements in ./facade4datatug, ./api4datatug, ./models4datatug
+wb run: done in 2m7s (exit 0)

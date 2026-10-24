@@ -1,0 +1,47 @@
+{
+  "formatVersion": 1,
+  "status": "PASS",
+  "sourceParent": "f35c2fb3283482f08eab523406a8e1194e8826ea",
+  "upstreamParent": "ceefb1db0a660df1c416bc291b0d32a7ca1aa356",
+  "scope": "Reconcile four source conflicts after upstream public cloud Watch facade merged. No additional feature implementation, endpoint/auth fallback, push, deployment or runtime changes.",
+  "resolved": {
+    "models4datatug/project.go": "Preserve both Core native coordination pointer and hosted coordinationByEnvironment map.",
+    "facade4datatug/shared_project_query.go": "Publish both distinct safe descriptors in the same authorized summary; retain native descriptor validation and current upstream project authority.",
+    "api4datatug/http_shared_project_create_test.go": "Preserve Work bridge routes and 35 hosted protocol resources with GET/POST/OPTIONS: 106+35*3=211 routes. Retain disabled-service 503 assertions for both systems.",
+    "spec/features/README.md": "Preserve Work + Watch integration row and upstream Work/cloud feature entries in one intact table."
+  },
+  "regression": "TestWorkWatchNativeAndHostedCoordinatorMetadataRemainDistinct verifies the hosted map survives native descriptor publication and both survive project summary serialization; native bridge continues reading its fixed trusted endpoint.",
+  "security": "No original reciprocal Work association, canonical active Case status, participant, current source, private actor mapping, descriptor matching or project authorization guard removed.",
+  "tests": {
+    "command": "env GOWORK=off CGO_ENABLED=1 CC='/tmp/datatug-work-watch-runtime-zvar2yo2/compiler/ziglang/zig cc' GOMAXPROCS=2 wb run -- go test ./facade4datatug ./api4datatug ./models4datatug -count=1 -coverpkg=./facade4datatug,./api4datatug,./models4datatug -coverprofile=/tmp/datatug-work-watch-backend-merged.cover",
+    "outcomes": {
+      "facadeSeconds": 94.482,
+      "apiSeconds": 2.206,
+      "modelsSeconds": 0.065,
+      "wbElapsed": "2m7s",
+      "exitCode": 0
+    },
+    "statements": 21630,
+    "positiveBlocks": 15432,
+    "uncoveredStatements": 0,
+    "profileSha256": "d1e4d0344ea8b79fedc40ea6d9155501a05ea6cb2ec13635b4499cb8ce481f01",
+    "scope": "Merged profile for the three selected packages, not repository-wide coverage."
+  },
+  "lint": {
+    "tool": "Official checksum-verified golangci-lint v2.14.0",
+    "scope": "Entire repository, CGO_ENABLED=0, timeout3m, reporting caps removed; no lint policy modifications.",
+    "issues": 0,
+    "wbElapsed": "2m55s including1m55s queue",
+    "exitCode": 0
+  },
+  "review": {
+    "reviewer": "Independent watch_scout",
+    "status": "PASS, no unresolved critical/high findings",
+    "evidence": "Reviewed all four conflict resolutions, route/auth separation, shared CLI Watch persistence/events/outbox reuse, current source and enrollment checks, per-field manifest patches, coexistence regression and raw test/lint outputs."
+  },
+  "limits": [
+    "Native Work bridge uses an origin-only coordinator endpoint with explicit private native actor credentials. Hosted Cloud facade uses path-scoped endpoints with Firebase user authentication. The two descriptors are preserved distinctly; no automatic bridge consumption/fallback for hosted endpoints is claimed.",
+    "Positive browser acceptance remains pinned to Backend165ea87; this reconciliation did not replace or restart that runtime.",
+    "Upstream-only code outside the three selected test packages was covered by repository-wide lint here; no extra local full-repository regression claim is made."
+  ]
+}

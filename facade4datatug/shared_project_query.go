@@ -62,31 +62,33 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 			return err
 		}
 		result, err = json.Marshal(struct {
-			Coordination          *datatug.WatchCoordination `json:"coordination,omitempty"`
-			Environments          []dto.EnvironmentBrief     `json:"environments,omitempty"`
-			EnvironmentOrder      []string                   `json:"environmentOrder,omitempty"`
-			EnvironmentGeneration int64                      `json:"environmentGeneration,omitempty"`
-			ID                    string                     `json:"id"`
-			Title                 string                     `json:"title"`
-			Access                string                     `json:"access"`
-			Storage               string                     `json:"storage"`
-		}{Coordination: project.Coordination, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
+			Coordination              *datatug.WatchCoordination                  `json:"coordination,omitempty"`
+			CoordinationByEnvironment map[string]models4datatug.WatchCoordination `json:"coordinationByEnvironment,omitempty"`
+			Environments              []dto.EnvironmentBrief                      `json:"environments,omitempty"`
+			EnvironmentOrder          []string                                    `json:"environmentOrder,omitempty"`
+			EnvironmentGeneration     int64                                       `json:"environmentGeneration,omitempty"`
+			ID                        string                                      `json:"id"`
+			Title                     string                                      `json:"title"`
+			Access                    string                                      `json:"access"`
+			Storage                   string                                      `json:"storage"`
+		}{Coordination: project.Coordination, CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
 		return err
 	})
 	return result, err
 }
 
 type sharedProjectQueryAccess struct {
-	builtinDemoCatalogue bool
-	Admission            *models4datatug.ProjectAdmission
-	Demo                 bool
-	TemplateCommit       string
-	Environments         []string
-	EnvironmentSources   map[string][]HostedProjectSourceBinding
-	NativeSources        map[string][]string
-	CanRun               bool
-	CanSave              bool
-	CanManageAssignments bool
+	CoordinationByEnvironment map[string]models4datatug.WatchCoordination
+	builtinDemoCatalogue      bool
+	Admission                 *models4datatug.ProjectAdmission
+	Demo                      bool
+	TemplateCommit            string
+	Environments              []string
+	EnvironmentSources        map[string][]HostedProjectSourceBinding
+	NativeSources             map[string][]string
+	CanRun                    bool
+	CanSave                   bool
+	CanManageAssignments      bool
 }
 
 // ReadSharedProjectQuery authorizes the current assigned project contact in
@@ -284,6 +286,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		} else if err := tx.Insert(txCtx, queryRecord); err != nil {
 			return err
 		}
+		if err := writeWatchChange(txCtx, tx, WatchCloudScope{SpaceID: spaceID, ProjectID: request.ProjectID}, "query", request.Query.FolderPath+"/"+request.Query.ID, revision, acceptedAt, actorID, request.OperationID); err != nil {
+			return err
+		}
 		return tx.Insert(txCtx, receiptRecord)
 	})
 	if err != nil {
@@ -369,7 +374,7 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), roles) {
 			return zero, ErrSharedProjectConflict
 		}
-		current := sharedProjectQueryAccess{Admission: admission}
+		current := sharedProjectQueryAccess{Admission: admission, CoordinationByEnvironment: project.CoordinationByEnvironment}
 		for _, role := range roles {
 			permission, ok := permissions[role]
 			if !ok {

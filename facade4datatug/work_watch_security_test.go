@@ -14,6 +14,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"reflect"
 )
 
 func TestWorkWatchRuntimeConfigPrivateFileAndManifestBoundary(t *testing.T) {
@@ -110,5 +111,34 @@ func TestWorkWatchHTTPNeverRedirectsCredentialsAndBoundsResponses(t *testing.T) 
 	binding.Endpoint = huge.URL
 	if e := f.s.watchGet(f.ctx, binding, WorkWatchActor{ActorID: "actor", Token: "private"}, "identity", nil, new(any)); !errors.Is(e, ErrDetectiveUnavailable) {
 		t.Fatal("oversize response accepted", e)
+	}
+}
+
+func TestWorkWatchNativeAndHostedCoordinatorMetadataRemainDistinct(t *testing.T) {
+	f, _ := newWorkWatchFixture(t)
+	hosted := map[string]m.WatchCoordination{"demo": {Endpoint: "https://datatug.example/v0/datatug/watch/space/project/demo", Namespace: "hosted-space"}}
+	if e := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		r, project := m.NewSharedLinkedProjectRecord(f.space, f.project)
+		if e := tx.Get(ctx, r); e != nil {
+			return e
+		}
+		project.CoordinationByEnvironment = hosted
+		return tx.Set(ctx, r)
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.s.PublishWatchCoordination(f.ctx, "actor", f.space, f.project); e != nil {
+		t.Fatal(e)
+	}
+	raw, e := f.s.project.ReadSharedProjectSummary(f.ctx, "actor", f.space, f.project)
+	var summary struct {
+		Coordination              *datatug.WatchCoordination     `json:"coordination"`
+		CoordinationByEnvironment map[string]m.WatchCoordination `json:"coordinationByEnvironment"`
+	}
+	if e != nil || json.Unmarshal(raw, &summary) != nil || summary.Coordination == nil || summary.Coordination.Endpoint != f.s.watch.bindings[0].Endpoint || summary.Coordination.Namespace != "native" || !reflect.DeepEqual(summary.CoordinationByEnvironment, hosted) {
+		t.Fatalf("coordinator metadata was lost or aliased: %+v %v", summary, e)
+	}
+	if _, e = f.s.WatchEvents(f.ctx, "actor", f.space, f.project, "watch"); e != nil {
+		t.Fatal("native bridge no longer uses its trusted endpoint", e)
 	}
 }
