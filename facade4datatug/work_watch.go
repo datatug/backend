@@ -558,10 +558,11 @@ func watchItemLinked(ctx context.Context, tx dal.ReadTransaction, item m.WorkIte
 
 // collectWatchLinkedItems appends the items linked to one Watch through the
 // native-environment identity, then through bounded read-only compatibility for
-// links persisted before 5f87. The legacy scan is one extra indexed lookup per
-// Watch, deduplicated by source item, and a legacy link is accepted only when
-// retained WorkWatchEvidence proves the exact item, Watch and native
-// namespace/project/environment against the current trusted binding.
+// links persisted before 5f87. This adds one indexed lookup per Watch and, only
+// for a deduplicated legacy candidate, one bounded evidence read; a legacy link
+// is accepted only when retained WorkWatchEvidence proves the exact item, Watch
+// and native namespace/project/environment against the current trusted binding.
+// The fallback is permanent while pre-5f87 links exist; it is never a rewrite.
 func collectWatchLinkedItems(ctx context.Context, tx dal.ReadTransaction, space, project, watchID string, binding WorkWatchBinding, seen map[string]bool, out *[]m.WorkItem) error {
 	target := m.WorkTarget{Kind: "watch", ID: watchID, StoreID: m.FirestoreStoreID, ProjectID: project, Environment: binding.Environment}
 	nativeSubject := workArtifactSubject(target)
@@ -638,7 +639,11 @@ func watchItemLinkedForBinding(ctx context.Context, tx dal.ReadTransaction, item
 		return false, nil
 	}
 	proven := false
-	e = listWorkRelated(ctx, tx, item.SpaceID, item.ProjectID, m.WorkLinksCollection, item.ID, 201, func(raw []byte) error {
+	// Query the environment-free subject index, exactly like discovery, so only a
+	// link actually persisted by 795 and earlier is considered. A current-format
+	// link for the same Watch in another environment is indexed under that
+	// environment and must not authorize this one.
+	e = listWorkRelated(ctx, tx, item.SpaceID, item.ProjectID, m.WorkLinksCollection, legacySubject, 201, func(raw []byte) error {
 		var link m.WorkLink
 		if json.Unmarshal(raw, &link) != nil {
 			return ErrDetectiveUnavailable
