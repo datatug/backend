@@ -303,7 +303,7 @@ func (s *CloudWatchService) RunnerBundle(ctx context.Context, scope WatchCloudSc
 		if bundle.SourceRevision != claim.Definition.SourceRevision {
 			return watch.ErrConflict
 		}
-		return nil
+		return attachWatchArtifacts(ctx, tx, &bundle)
 	})
 	if err != nil {
 		return WatchExecutionBundle{}, err

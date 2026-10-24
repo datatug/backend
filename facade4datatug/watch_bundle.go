@@ -18,9 +18,29 @@ import (
 // excludes transport leases and contains no monitored-source credentials.
 // A receiver rebuilds Catalog with Core.LoadCatalog before Core.EvaluateCheck.
 type WatchBundleQuery struct {
-	Revision  string                            `json:"revision"`
-	JSON      json.RawMessage                   `json:"json"`
-	SourcePin *models4datatug.ShippingSourcePin `json:"sourcePin,omitempty"`
+	Revision       string                            `json:"revision"`
+	JSON           json.RawMessage                   `json:"json"`
+	SourcePin      *models4datatug.ShippingSourcePin `json:"sourcePin,omitempty"`
+	SourceIdentity *WatchSourceIdentity              `json:"sourceIdentity,omitempty"`
+}
+
+// WatchSourceIdentity describes execution semantics, not changing business rows.
+// A shipping reset changes Generation; correction/replay within it does not.
+type WatchSourceIdentity struct {
+	SourceID        string `json:"sourceId"`
+	Environment     string `json:"environment"`
+	BindingRevision int64  `json:"bindingRevision"`
+	Generation      string `json:"generation"`
+	FixtureCommit   string `json:"fixtureCommit"`
+	FixtureSHA256   string `json:"fixtureSHA256"`
+	SchemaSHA256    string `json:"schemaSHA256"`
+}
+
+func watchShippingIdentity(pin *models4datatug.ShippingSourcePin) *WatchSourceIdentity {
+	if pin == nil {
+		return nil
+	}
+	return &WatchSourceIdentity{pin.SourceID, pin.Environment, pin.BindingRevision, pin.Revision.Generation, pin.Revision.FixtureCommit, pin.Revision.FixtureSHA256, pin.Revision.SchemaSHA256}
 }
 
 type WatchExecutionBundle struct {
@@ -29,10 +49,12 @@ type WatchExecutionBundle struct {
 	CheckID        string                      `json:"checkId"`
 	CheckVersion   string                      `json:"checkVersion"`
 	SourceRevision string                      `json:"sourceRevision"`
+	BundleDigest   string                      `json:"bundleDigest"`
 	Catalog        detective.Catalog           `json:"catalog"`
 	Queries        map[string]WatchBundleQuery `json:"queries"`
 	Sources        []WatchSource               `json:"sources"`
 	Dependencies   []WatchDependency           `json:"dependencies"`
+	Artifacts      map[string][]byte           `json:"artifacts,omitempty"`
 }
 type WatchDependency struct {
 	Kind     string `json:"kind" firestore:"kind"`
@@ -115,7 +137,7 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 		if e != nil {
 			return empty, e
 		}
-		bundle.Queries[id] = WatchBundleQuery{Revision: q.Revision, JSON: raw, SourcePin: pin}
+		bundle.Queries[id] = WatchBundleQuery{Revision: q.Revision, JSON: raw, SourcePin: pin, SourceIdentity: watchShippingIdentity(pin)}
 		sources, e := watchQuerySources(access, d.Environment, q.Query, pin)
 		if e != nil {
 			return empty, e
@@ -136,7 +158,8 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 		return a.Kind < b.Kind || a.Kind == b.Kind && a.ID < b.ID
 	})
 	sort.Slice(bundle.Sources, func(i, j int) bool { return bundle.Sources[i].ID < bundle.Sources[j].ID })
-	raw, err := json.Marshal(bundle)
+	semantic := watchSemanticBundle(bundle)
+	raw, err := json.Marshal(semantic)
 	if err != nil {
 		return empty, err
 	}
@@ -149,4 +172,54 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 		state.bundles[cacheKey] = bundle
 	}
 	return bundle, nil
+}
+
+func watchSemanticBundle(bundle WatchExecutionBundle) WatchExecutionBundle {
+	bundle.SourceRevision, bundle.BundleDigest, bundle.Artifacts = "", "", nil
+	queries := make(map[string]WatchBundleQuery, len(bundle.Queries))
+	for id, query := range bundle.Queries {
+		query.SourcePin = nil
+		queries[id] = query
+	}
+	bundle.Queries = queries
+	return bundle
+}
+
+// attachWatchArtifacts runs only inside WithClaim's authorized snapshot. The
+// bounded synthetic database is read with its exact admitted pointer, never by
+// a URL or caller-supplied artifact ID. Missing/pruned bytes remain an error.
+func attachWatchArtifacts(ctx context.Context, tx dal.ReadTransaction, bundle *WatchExecutionBundle) error {
+	metadata, err := json.Marshal(bundle)
+	if err != nil || len(metadata) > 256<<10 {
+		return watch.ErrCapacity
+	}
+	bundle.Artifacts = map[string][]byte{}
+	for _, query := range bundle.Queries {
+		pin := query.SourcePin
+		if pin == nil {
+			continue
+		}
+		if _, ok := bundle.Artifacts[pin.SourceID]; ok {
+			continue
+		}
+		if len(bundle.Artifacts) != 0 || pin.SourceID != models4datatug.ShippingSourceID {
+			return watch.ErrForbidden
+		}
+		meta, data, err := shippingLoadRevision(ctx, tx, pin.SpaceID, pin.ProjectID, pin.Revision.ShippingPointer)
+		if err != nil {
+			return err
+		}
+		if meta.ShippingPointer != pin.Revision.ShippingPointer || len(data) == 0 || len(data) > models4datatug.ShippingMaxBytes {
+			return watch.ErrInvalid
+		}
+		bundle.Artifacts[pin.SourceID] = data
+	}
+	bundle.BundleDigest = ""
+	raw, err := json.Marshal(bundle)
+	if err != nil || len(raw) > 1<<20 {
+		return watch.ErrCapacity
+	}
+	sum := sha256.Sum256(raw)
+	bundle.BundleDigest = hex.EncodeToString(sum[:])
+	return nil
 }

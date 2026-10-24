@@ -57,11 +57,13 @@ func watchScopeRecord(scope WatchCloudScope, v *watchActiveScope) record.Record 
 
 // writeWatchChange performs writes only. Call it after all authorisation/source
 // reads in the mutation transaction. Publishing is deliberately outside it.
-func writeWatchChange(ctx context.Context, tx dal.ReadwriteTransaction, scope WatchCloudScope, kind, id, revision string, at time.Time) error {
+func writeWatchChange(ctx context.Context, tx dal.ReadwriteTransaction, scope WatchCloudScope, kind, id, revision string, at time.Time, mutationID ...string) error {
 	if scope.SpaceID == "" || scope.ProjectID == "" || kind == "" || id == "" || revision == "" || at.IsZero() {
 		return watch.ErrInvalid
 	}
-	eventID := watchHash([]string{scope.SpaceID, scope.ProjectID, scope.Environment, kind, id, revision})
+	identity := []string{scope.SpaceID, scope.ProjectID, scope.Environment, kind, id, revision}
+	identity = append(identity, mutationID...)
+	eventID := watchHash(identity)
 	change := WatchChange{ID: eventID, SpaceID: scope.SpaceID, ProjectID: scope.ProjectID, Environment: scope.Environment, Kind: kind, ResourceID: watchHash(id), Revision: revision, State: "pending", NotBefore: at, CreatedAt: at}
 	return tx.Insert(ctx, watchChangeRecord(eventID, &change))
 }
