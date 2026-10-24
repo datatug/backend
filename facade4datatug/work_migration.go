@@ -270,6 +270,9 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 		if !a.access.CanManageAssignments {
 			return ErrDetectiveUnauthorized
 		}
+		if e = s.project.verifyQueryProjectWriteService(ctx, tx, a.access, s.project.now().UTC()); e != nil {
+			return e
+		}
 		control, controlVersion, e := readWorkMigrationControl(ctx, tx, space, project)
 		if e != nil {
 			return e
