@@ -5,7 +5,16 @@ status: Draft
 
 # Feature: DataTug Work
 
+> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work?op=request-change) |
 Version 2, 2026-10-23. Implementation specification and delivered architecture; executed acceptance, exact source revisions and boundaries are recorded in [delivery.md](delivery.md). The independently approved [version 2 decisions](review.md) are authoritative where they refine the initial inventory/design below.
+
+**Source Ideas:** —
+
+## Index
+
+| Feature | Description |
+|---|---|
+| [Evidence](evidence/README.md) | Retained validation records and their stated limits. |
 
 ## Summary
 
