@@ -333,3 +333,55 @@ func TestPostmortemCatalogOverlayRejectsCorruptedNativeQueryAndRevokedReader(t *
 		t.Fatal(err)
 	}
 }
+
+func TestPostmortemWatchCoordinatorConfigurationFailsClosed(t *testing.T) {
+	f, s, d, proposals := nativePostmortemFixture(t)
+	native := s.Promote.(*NativePostmortemPromoter)
+	native.Watch.limits.MinIntervalSeconds = 4
+	if _, _, err := native.Save(f.ctx, "actor", d.Work.Item, proposals[2], "bad-coordinator-config"); err == nil {
+		t.Fatal("native Watch saved with invalid coordinator configuration")
+	}
+	err := f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		_, e := native.Watch.readWorkWatch(ctx, tx, "actor", WatchCloudScope{SpaceID: f.space, ProjectID: f.project, Environment: "demo"}, "any-watch")
+		return e
+	})
+	if err == nil {
+		t.Fatal("native Watch read accepted invalid coordinator configuration")
+	}
+}
+
+func TestPostmortemWatchPromotionAdmitsPaidIdentityWithoutActivation(t *testing.T) {
+	f, s, d, proposals := nativePostmortemFixture(t)
+	native := s.Promote.(*NativePostmortemPromoter)
+	identity := native.Watch.identity
+	native.Watch.identity = func(ctx context.Context, tx dal.ReadTransaction, actor string) (watch.RecipientAuthority, error) {
+		current, err := identity(ctx, tx, actor)
+		current.Paid = true
+		return current, err
+	}
+	var definition watch.Definition
+	if err := json.Unmarshal(proposals[2].DTO, &definition); err != nil {
+		t.Fatal(err)
+	}
+	definition.ID = "paid-reviewed-watch"
+	definition.CheckID = "watch-authority"
+	proposal := proposals[2]
+	proposal.DTO, _ = json.Marshal(definition)
+	target, version, err := native.Save(f.ctx, "actor", d.Work.Item, proposal, "paid-watch-save")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		saved, e := s.readReusedWatch(ctx, tx, "actor", d.Work.Item, target, version)
+		if e != nil {
+			return e
+		}
+		if saved.Enabled || saved.Lifecycle != "paused" {
+			t.Fatal("paid identity bypassed explicit activation")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

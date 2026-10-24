@@ -15,11 +15,21 @@ func TestPostmortemReportActionsRejectInvalidLifecycleAndProposalReview(t *testi
 		setup  func(*m.WorkItem, *m.PostmortemReport)
 	}{
 		{"save-without-draft", m.PostmortemAction{Action: "save"}, nil},
+		{"save-forged-fact", m.PostmortemAction{Action: "save", Draft: &m.PostmortemDraft{Sections: []m.PostmortemSection{{Name: "root-cause", Classification: "fact", Text: "Unproven cause", EvidenceIDs: []string{"forged-source"}}}}}, nil},
 		{"closed-save", m.PostmortemAction{Action: "save", Draft: &m.PostmortemDraft{}}, func(w *m.WorkItem, _ *m.PostmortemReport) { w.Status = "closed" }},
 		{"missing-candidate", m.PostmortemAction{Action: "apply-generation", CandidateID: "absent"}, nil},
 		{"submit-review-twice", m.PostmortemAction{Action: "submit"}, func(w *m.WorkItem, _ *m.PostmortemReport) { w.Status = "in-review" }},
 		{"approve-before-submit", m.PostmortemAction{Action: "approve"}, nil},
 		{"close-before-approval", m.PostmortemAction{Action: "close"}, nil},
+		{"close-with-unaccepted-criteria", m.PostmortemAction{Action: "close"}, func(w *m.WorkItem, _ *m.PostmortemReport) {
+			w.Status = "approved"
+			w.Postmortem.ApprovedRevision = 1
+			w.Criteria = "Review closure criteria"
+		}},
+		{"unconfigured-native-approval", m.PostmortemAction{Action: "proposal-decision", ProposalID: "p", Decision: "approved"}, func(_ *m.WorkItem, r *m.PostmortemReport) {
+			q := shippingSQLDefinition("SELECT a.assignment_id AS n FROM requests r JOIN attempts t ON t.request_id=r.request_id JOIN assignments a ON a.attempt_id=t.attempt_id WHERE r.order_id=@order_id")
+			r.Draft.Recommendations[0].DTO, _ = json.Marshal(q)
+		}},
 		{"reopen-open-report", m.PostmortemAction{Action: "reopen"}, nil},
 		{"closed-proposal-review", m.PostmortemAction{Action: "proposal-decision", ProposalID: "p", Decision: "approved"}, func(w *m.WorkItem, _ *m.PostmortemReport) { w.Status = "closed" }},
 		{"proposal-missing", m.PostmortemAction{Action: "proposal-decision", ProposalID: "absent", Decision: "approved"}, nil},
@@ -203,5 +213,56 @@ func TestPostmortemInvalidAdjustedKindCannotReplaceCurrentRevision(t *testing.T)
 	current, err := s.Get(f.ctx, "actor", f.space, f.project, d.Work.Item.ID)
 	if err != nil || current.Report.Digest != d.Report.Digest || current.Work.Item.Version != d.Work.Item.Version {
 		t.Fatal("invalid adjusted DTO committed")
+	}
+}
+
+func TestPostmortemManualSaveCannotInjectServerOwnedApprovalAndTargets(t *testing.T) {
+	for _, field := range []string{"state", "target", "target-version", "decisions"} {
+		t.Run(field, func(t *testing.T) {
+			f, s, d := postmortemFixture(t)
+			p := m.PostmortemRecommendation{ID: "new-proposal", Kind: "query", DTO: json.RawMessage(`{}`)}
+			switch field {
+			case "state":
+				p.State = "approved"
+			case "target":
+				p.Target = &m.WorkTarget{Kind: "query", ID: "unreviewed", StoreID: "firestore", ProjectID: f.project}
+			case "target-version":
+				p.TargetVersion = "forged-version"
+			case "decisions":
+				p.Decisions = []m.PostmortemDecision{{State: "approved", ActorID: "owner"}}
+			}
+			r := m.PostmortemAction{SpaceID: f.space, ProjectID: f.project, ItemID: d.Work.Item.ID, ExpectedVersion: d.Work.Item.Version, OperationID: "spoof-approval", Action: "save", Draft: &m.PostmortemDraft{Recommendations: []m.PostmortemRecommendation{p}}}
+			if _, err := s.Action(f.ctx, "actor", r); err != ErrDetectiveInvalid {
+				t.Fatalf("server-owned field %s accepted: %v", field, err)
+			}
+			current, err := s.Get(f.ctx, "actor", f.space, f.project, d.Work.Item.ID)
+			if err != nil || current.Report.Revision != 0 || current.Work.Item.Version != d.Work.Item.Version {
+				t.Fatal("spoofed approval changed report")
+			}
+		})
+	}
+}
+
+func TestPostmortemActionReceiptRejectsChangedPayloadAndNonReport(t *testing.T) {
+	f, s, d := postmortemFixture(t)
+	r := m.PostmortemAction{SpaceID: f.space, ProjectID: f.project, ItemID: d.Work.Item.ID, ExpectedVersion: d.Work.Item.Version, OperationID: "receipt-bound", Action: "save", Draft: &m.PostmortemDraft{Sections: []m.PostmortemSection{{Name: "root-cause", Classification: "unknown", Text: "Unknown"}}}}
+	accepted, err := s.Action(f.ctx, "actor", r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Draft.Sections[0].Text = "Changed intent"
+	if _, err = s.Action(f.ctx, "actor", r); err != ErrDetectiveConflict {
+		t.Fatalf("changed payload reused receipt: %v", err)
+	}
+	current, err := s.Get(f.ctx, "actor", f.space, f.project, d.Work.Item.ID)
+	if err != nil || current.Report.Digest != accepted.Report.Digest || current.Work.Item.Version != accepted.Work.Item.Version {
+		t.Fatal("receipt conflict changed report")
+	}
+	other := f.create("case")
+	r.ItemID = other.Item.ID
+	r.ExpectedVersion = other.Item.Version
+	r.OperationID = "case-is-not-report"
+	if _, err = s.Action(f.ctx, "actor", r); err != ErrDetectiveInvalid {
+		t.Fatalf("Case admitted report mutation: %v", err)
 	}
 }

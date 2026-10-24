@@ -87,9 +87,6 @@ func (s *PostmortemService) evidenceInTx(ctx context.Context, tx dal.ReadTransac
 			if len(text) > 1024 {
 				text = text[:1024]
 			}
-			if len(out) >= 100 {
-				return nil, ErrDetectiveCapacity
-			}
 			out = append(out, m.PostmortemEvidence{ID: "activity-" + event.ID, Kind: "work-activity", SourceID: id, SourceVersion: event.Version, Digest: workHash(event), CapturedAt: event.At, Summary: text, Availability: "available"})
 			if len(out) > 100 {
 				return nil, ErrDetectiveCapacity

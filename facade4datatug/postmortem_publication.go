@@ -17,12 +17,12 @@ type storedPostmortemLink struct {
 	Hash string           `json:"hash"`
 }
 
-func newPostmortemToken() (string, error) {
+func newPostmortemToken() string {
 	b := make([]byte, 32)
-	if _, e := rand.Read(b); e != nil {
-		return "", e
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
+	// crypto/rand.Read guarantees a full buffer and no returned error; an OS
+	// entropy failure terminates the process rather than returning partial data.
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 func publicToken(space, project, secret string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(space)) + "." + base64.RawURLEncoding.EncodeToString([]byte(project)) + "." + secret

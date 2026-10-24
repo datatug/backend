@@ -16,7 +16,8 @@ func (s *PostmortemService) Action(ctx context.Context, actor string, r m.Postmo
 	if detectiveScope(actor, r.SpaceID, r.ProjectID) != nil || !detectiveID(r.ItemID) || !detectiveID(r.OperationID) || r.ExpectedVersion < 1 || len(r.Rationale) > 2048 {
 		return out, ErrDetectiveInvalid
 	}
-	if e := validatePostmortemAction(r); e != nil {
+	wire, e := encodePostmortemAction(r)
+	if e != nil {
 		return out, e
 	}
 	if r.Action == "send-email" {
@@ -24,10 +25,6 @@ func (s *PostmortemService) Action(ctx context.Context, actor string, r m.Postmo
 	}
 	if r.Action == "promote" {
 		return s.promote(ctx, actor, r)
-	}
-	wire, e := json.Marshal(r)
-	if e != nil {
-		return out, ErrDetectiveInvalid
 	}
 	var owned m.PostmortemAction
 	// wire was just encoded from this exact concrete type; all fields are
@@ -38,11 +35,7 @@ func (s *PostmortemService) Action(ctx context.Context, actor string, r m.Postmo
 	receiptID := "pm_" + workHash([]string{actor, r.OperationID})
 	var token string
 	if r.Action == "create-link" {
-		var e error
-		token, e = newPostmortemToken()
-		if e != nil {
-			return out, e
-		}
+		token = newPostmortemToken()
 	}
 	err := s.Work.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		a, e := s.Work.access(ctx, tx, actor, r.SpaceID, r.ProjectID)

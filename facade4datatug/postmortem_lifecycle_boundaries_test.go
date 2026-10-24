@@ -14,6 +14,10 @@ func TestPostmortemClosedAuthoringRequiresExplicitReopen(t *testing.T) {
 	if d.Work.Item.Closure == nil {
 		t.Fatal("shared closure missing")
 	}
+	closedRequest := m.PostmortemAction{SpaceID: f.space, ProjectID: f.project, ItemID: d.Work.Item.ID, ExpectedVersion: d.Work.Item.Version}
+	if err := s.beginPromotion(f.ctx, "actor", closedRequest, m.PostmortemRecommendation{}, "closed-intent"); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("transaction accepted closed effect intent: %v", err)
+	}
 	s.Promote = postmortemRacePromoter{before: func() { t.Fatal("closed report created catalog object") }}
 	for _, action := range []string{"apply-generation", "reuse", "promote"} {
 		r := m.PostmortemAction{SpaceID: f.space, ProjectID: f.project, ItemID: d.Work.Item.ID, ExpectedVersion: d.Work.Item.Version, OperationID: "closed-" + action, Action: action}
@@ -61,5 +65,8 @@ func TestPostmortemPromotionCapacityIsCheckedBeforeExternalSave(t *testing.T) {
 	r := m.PostmortemAction{SpaceID: f.space, ProjectID: f.project, ItemID: d.Work.Item.ID, ExpectedVersion: d.Work.Item.Version, OperationID: "cap-promote", Action: "promote", ProposalID: "query-proposal"}
 	if _, e = s.Action(f.ctx, "actor", r); !errors.Is(e, ErrDetectiveCapacity) {
 		t.Fatalf("revision50 promotion admitted %v", e)
+	}
+	if err := s.beginPromotion(f.ctx, "actor", r, d.Report.Draft.Recommendations[0], "capacity-intent"); !errors.Is(err, ErrDetectiveCapacity) {
+		t.Fatalf("transaction accepted revision50 effect intent: %v", err)
 	}
 }
