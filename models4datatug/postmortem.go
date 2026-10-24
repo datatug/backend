@@ -115,9 +115,10 @@ type PostmortemCandidate struct {
 	CreatedAt       time.Time            `json:"createdAt"`
 }
 type PostmortemCapabilities struct {
-	CanApprove bool `json:"canApprove"`
-	CanPublish bool `json:"canPublish"`
-	CanShare   bool `json:"canShare"`
+	CanReconcile bool `json:"canReconcile"`
+	CanApprove   bool `json:"canApprove"`
+	CanPublish   bool `json:"canPublish"`
+	CanShare     bool `json:"canShare"`
 }
 type PostmortemDetail struct {
 	PromotionState      string                  `json:"promotionState,omitempty"`

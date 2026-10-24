@@ -63,7 +63,7 @@ func (o postmortemOverlay) QueryExists(ctx context.Context, id string) (bool, er
 	}
 	return false, ErrDetectiveUnauthorized
 }
-func (s *PostmortemService) validateOverlay(ctx context.Context, tx dal.ReadTransaction, actor string, w m.WorkItem, draft m.PostmortemDraft, selected ...string) error {
+func (s *PostmortemService) validateOverlaySnapshot(ctx context.Context, tx dal.ReadTransaction, actor string, w m.WorkItem, draft m.PostmortemDraft, selected ...string) error {
 	if e := validatePostmortemBindings(draft, selected...); e != nil {
 		return e
 	}

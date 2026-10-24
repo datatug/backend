@@ -26,6 +26,9 @@ func (s *PostmortemService) Action(ctx context.Context, actor string, r m.Postmo
 	if r.Action == "promote" {
 		return s.promote(ctx, actor, r)
 	}
+	if r.Action == "reconcile-promotion" {
+		return s.reconcilePromotion(ctx, actor, r)
+	}
 	var owned m.PostmortemAction
 	// wire was just encoded from this exact concrete type; all fields are
 	// strings, typed slices, time.Time and validated RawMessage values.

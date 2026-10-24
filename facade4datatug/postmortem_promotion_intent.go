@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
+	"time"
 )
 
 type postmortemPromotionIntent struct {
 	WorkItemID, Actor, Digest, Operation, State, ProposalID string
+	ClientOperationID, RequestDigest                        string
+	ReportRevision                                          int64
 	ProposalRevision, WorkVersion                           int64
 	Target                                                  *m.WorkTarget
 	TargetVersion                                           string
@@ -72,8 +75,19 @@ func (s *PostmortemService) beginPromotion(ctx context.Context, actor string, r 
 		if e = s.validateOverlay(ctx, tx, actor, w, report.Draft, chosen.ID); e != nil {
 			return e
 		}
-		intent := postmortemPromotionIntent{WorkItemID: w.ID, Actor: actor, Digest: workHash(chosen), Operation: op, State: "pending", ProposalID: chosen.ID, ProposalRevision: chosen.Revision, WorkVersion: w.Version}
+		requestID := "pm_" + workHash([]string{actor, r.OperationID})
+		requestPrior, requestErr := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotionRequests", requestID)
+		if requestErr != nil && requestErr != ErrWorkNotFound {
+			return requestErr
+		}
+		if requestErr == nil && (requestPrior.Actor != actor || requestPrior.WorkItemID != w.ID || requestPrior.RequestDigest != workHash(r)) {
+			return ErrDetectiveConflict
+		}
+		intent := postmortemPromotionIntent{WorkItemID: w.ID, Actor: actor, Digest: workHash(chosen), Operation: op, State: "pending", ProposalID: chosen.ID, ProposalRevision: chosen.Revision, WorkVersion: w.Version, ClientOperationID: r.OperationID, RequestDigest: workHash(r), ReportRevision: report.Revision}
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		if e = u.put(ctx, "postmortemPromotionRequests", "pm_"+workHash([]string{actor, r.OperationID}), 1, intent); e != nil {
+			return e
+		}
 		if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(op, actor), 1, intent); e != nil {
 			return e
 		}
@@ -109,6 +123,9 @@ func (s *PostmortemService) promotionFailure(ctx context.Context, actor string, 
 		if e != nil {
 			return e
 		}
+		if intent.State == "saved" || intent.State == "reconcile" {
+			return nil
+		}
 		intent.State = "unknown"
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
 		if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor), 2, intent); e != nil {
@@ -124,3 +141,11 @@ func (s *PostmortemService) promotionFailure(ctx context.Context, actor string, 
 }
 
 func promotionOutcomeID(operation, actor string) string { return workHash([]string{operation, actor}) }
+
+// Cleanup persists only effect metadata and never retries an external write.
+// A disconnected request must not leave the project permanently author-locked.
+func (s *PostmortemService) cleanupPromotion(ctx context.Context, actor string, r m.PostmortemAction, operation string) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = s.promotionFailure(cleanup, actor, r, operation)
+}

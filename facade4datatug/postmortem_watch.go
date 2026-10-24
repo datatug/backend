@@ -34,9 +34,11 @@ func (p *NativePostmortemPromoter) saveWatch(ctx context.Context, actor string, 
 	if e != nil {
 		return target, "", e
 	}
-	store, e := p.Watch.store(scope, func(ctx context.Context, tx dal.ReadTransaction) error {
+	store, e := p.Watch.storeBeforeDefinition(scope, func(ctx context.Context, tx dal.ReadTransaction) error {
 		_, _, e := p.Watch.currentUser(ctx, tx, actor, scope, true)
 		return e
+	}, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return guardNativePostmortemWrite(ctx, tx, actor, item.SpaceID, item.ProjectID, "watch", operation)
 	})
 	if e != nil {
 		return target, "", e

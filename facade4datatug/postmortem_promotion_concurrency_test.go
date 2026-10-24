@@ -15,13 +15,18 @@ type postmortemBlockedPromoter struct {
 }
 
 func (p postmortemBlockedPromoter) Save(ctx context.Context, actor string, w m.WorkItem, r m.PostmortemRecommendation, op string) (m.WorkTarget, string, error) {
+	target, version, err := p.delegate.Save(ctx, actor, w, r, op)
+	if err != nil {
+		return target, version, err
+	}
+	// The native effect is accepted; block only its return/finalization.
 	close(p.starts[r.ID])
 	select {
 	case <-ctx.Done():
 		return m.WorkTarget{}, "", ctx.Err()
 	case <-p.releases[r.ID]:
 	}
-	return p.delegate.Save(ctx, actor, w, r, op)
+	return target, version, nil
 }
 
 type postmortemAsyncResult struct {

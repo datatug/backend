@@ -149,6 +149,10 @@ func (s *PostmortemService) sendEmail(ctx context.Context, actor string, r m.Pos
 	return out, e
 }
 func (s *PostmortemService) promote(ctx context.Context, actor string, r m.PostmortemAction) (m.PostmortemDetail, error) {
+	return s.promoteWithMode(ctx, actor, r, false)
+}
+
+func (s *PostmortemService) promoteWithMode(ctx context.Context, actor string, r m.PostmortemAction, lookupOnly bool) (m.PostmortemDetail, error) {
 	var out m.PostmortemDetail
 	if s.Promote == nil {
 		return out, ErrDetectiveUnavailable
@@ -182,47 +186,8 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 	if replay {
 		return detail, nil
 	}
-	if detail.Work.Item.Status == "closed" {
-		return out, ErrDetectiveConflict
-	}
-	if detail.Report.Revision >= 50 {
-		return out, ErrDetectiveCapacity
-	}
-	if detail.Work.Item.Version != r.ExpectedVersion {
-		return out, ErrDetectiveConflict
-	}
-	var chosen *m.PostmortemRecommendation
-	for i := range detail.Report.Draft.Recommendations {
-		p := &detail.Report.Draft.Recommendations[i]
-		if p.ID == r.ProposalID {
-			chosen = p
-		}
-	}
-	if chosen == nil || chosen.State != "approved" {
-		return out, ErrDetectiveInvalid
-	}
-	for _, dep := range chosen.Dependencies {
-		found := false
-		for _, p := range detail.Report.Draft.Recommendations {
-			if p.ID == dep.ProposalID && p.Revision == dep.Revision && p.Target != nil {
-				found = true
-			}
-		}
-		if !found {
-			return out, ErrDetectiveConflict
-		}
-	}
-	operation := "promote_" + workHash([]any{r.ItemID, chosen.ID, chosen.Revision})[:32]
-	mapped, e := remapPostmortemProposal(*chosen, detail.Report.Draft.Recommendations)
+	chosen, target, version, operation, e := s.promotionTarget(ctx, actor, r, detail, lookupOnly)
 	if e != nil {
-		return out, e
-	}
-	if e = s.beginPromotion(ctx, actor, r, *chosen, operation); e != nil {
-		return out, e
-	}
-	target, version, e := s.Promote.Save(ctx, actor, detail.Work.Item, mapped, operation)
-	if e != nil {
-		_ = s.promotionFailure(ctx, actor, r, operation)
 		return out, e
 	}
 	e = s.Work.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -251,9 +216,29 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 		if e != nil {
 			return e
 		}
+		intent, e := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotions", w.ID)
+		if e != nil {
+			return e
+		}
+		ownsLock := intent.Operation == operation && intent.Actor == actor
+		outcome, e := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor))
+		if e != nil {
+			return e
+		}
+		outcome.Target = &target
+		outcome.TargetVersion = version
 		for _, p := range report.Draft.Recommendations {
 			if p.ID == chosen.ID && p.Revision == chosen.Revision && p.Target != nil && workHash(*p.Target) == workHash(target) && p.TargetVersion == version {
 				u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+				outcome.State = "saved"
+				if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor), 2, outcome); e != nil {
+					return e
+				}
+				if ownsLock {
+					if e = u.put(ctx, "postmortemPromotions", w.ID, 2, outcome); e != nil {
+						return e
+					}
+				}
 				if e = u.put(ctx, m.WorkReceiptsCollection, receiptID, 1, postmortemReceipt{Actor: actor, Digest: workHash(r), ItemID: w.ID, Version: w.Version}); e != nil {
 					return e
 				}
@@ -270,18 +255,7 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 				found = true
 			}
 		}
-		intent, e := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotions", w.ID)
-		if e != nil {
-			return e
-		}
-		ownsLock := intent.Operation == operation && intent.Actor == actor
 		found = found && ownsLock
-		outcome, e := postmortemRead[postmortemPromotionIntent](ctx, tx, r.SpaceID, r.ProjectID, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor))
-		if e != nil {
-			return e
-		}
-		outcome.Target = &target
-		outcome.TargetVersion = version
 		outcome.State = "saved"
 		if !found {
 			outcome.State = "reconcile"
@@ -345,6 +319,7 @@ func (s *PostmortemService) promote(ctx context.Context, actor string, r m.Postm
 		return u.flush(ctx)
 	})
 	if e != nil {
+		s.cleanupPromotion(ctx, actor, r, operation)
 		return out, e
 	}
 	return s.Get(ctx, actor, r.SpaceID, r.ProjectID, r.ItemID)

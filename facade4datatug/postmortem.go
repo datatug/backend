@@ -84,15 +84,17 @@ func (s *PostmortemService) Get(ctx context.Context, actor, space, project, id s
 		if e != nil {
 			return e
 		}
+		canReconcile := false
 		intent, err := postmortemRead[postmortemPromotionIntent](ctx, tx, space, project, "postmortemPromotions", id)
 		if err == nil {
 			out.PromotionState = intent.State
 			out.PromotionProposalID = intent.ProposalID
+			canReconcile = intent.Actor == actor && (intent.State == "unknown" || intent.State == "pending") && out.Work.Capabilities.CanEdit
 		} else if err != ErrWorkNotFound {
 			return err
 		}
 		owner := a.access.CanSave && a.access.CanManageAssignments
-		out.Capabilities = m.PostmortemCapabilities{CanApprove: owner, CanPublish: owner, CanShare: owner}
+		out.Capabilities = m.PostmortemCapabilities{CanApprove: owner, CanPublish: owner, CanShare: owner, CanReconcile: canReconcile}
 		for _, id := range w.Postmortem.PublicationIDs {
 			p, e := postmortemRead[m.PostmortemPublication](ctx, tx, space, project, m.PostmortemPublicationsCollection, id)
 			if e != nil {

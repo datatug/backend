@@ -166,6 +166,8 @@ func workError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, m.ErrInvalidWork), errors.Is(err, facade4datatug.ErrDetectiveInvalid), errors.Is(err, sessioncontext.ErrInvalid), errors.Is(err, watch.ErrInvalid), errors.Is(err, detective.ErrInvalid):
 		status, code = http.StatusBadRequest, "invalid_request"
+	case errors.Is(err, facade4datatug.ErrPostmortemUnconfirmed):
+		status, code = http.StatusConflict, "promotion_unconfirmed"
 	case errors.Is(err, facade4datatug.ErrWorkMigrationRequired):
 		status, code = http.StatusConflict, "work_migration_required"
 	case errors.Is(err, m.ErrWorkTransition), errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, sessioncontext.ErrConflict), errors.Is(err, sessioncontext.ErrReadOnly), errors.Is(err, watch.ErrConflict), errors.Is(err, watch.ErrStaleLease), errors.Is(err, detective.ErrConflict):

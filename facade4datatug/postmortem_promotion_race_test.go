@@ -55,7 +55,7 @@ func TestPostmortemCancelledAndRejectedInFlightSaveRecordsReconciliation(t *test
 	native := s.Promote.(*NativePostmortemPromoter)
 	s.Detective = native.Detective
 	calls := 0
-	s.Promote = postmortemRacePromoter{delegate: native, before: func() {
+	s.Promote = postmortemAfterEffect{delegate: native, after: func() {
 		calls++
 		cancelled := postmortemCommand(t, f, s, d, "cancel-inflight", m.PostmortemAction{Action: "cancel-promotion"})
 		_ = postmortemCommand(t, f, s, cancelled, "reject-after-cancel", m.PostmortemAction{Action: "proposal-decision", ProposalID: "query-proposal", Decision: "rejected"})
