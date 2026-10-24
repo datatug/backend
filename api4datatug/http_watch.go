@@ -82,7 +82,7 @@ func httpCloudWatch(options CloudWatchRouteOptions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if options.Service == nil {
-			watchError(w, errors.New("Watch unconfigured"))
+			watchError(w, errors.New("watch unconfigured"))
 			return
 		}
 		if r.Method == http.MethodOptions {
