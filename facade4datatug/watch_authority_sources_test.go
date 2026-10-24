@@ -89,6 +89,9 @@ func TestWatchAuthorityRunnerRequiresCurrentEnrollmentAndSources(t *testing.T) {
 				grant.ID = "different"
 			case "manager":
 				grant.OwnerID = "stranger"
+				// Sharing permits other owners' runners, but never bypasses
+				// the enrollment owner's current project authority.
+				definition.Visibility = "shared"
 			case "grant-source":
 				grant.SourceIDs = []string{strings.Repeat("0", 64)}
 			case "current-source":

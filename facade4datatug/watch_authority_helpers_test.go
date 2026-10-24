@@ -36,7 +36,7 @@ type watchAuthorityFixture struct {
 func newWatchAuthorityFixture(t *testing.T) watchAuthorityFixture {
 	t.Helper()
 	detective, action, _ := shippingPublishedFixture(t)
-	shippingSaveTestQuery(t, detective, action, shippingSQLDefinition("SELECT assignment_id AS n FROM assignments WHERE order_id=@order_id"))
+	shippingSaveTestQuery(t, detective, action, shippingSQLDefinition("SELECT a.assignment_id AS n FROM requests r JOIN attempts t ON t.request_id=r.request_id JOIN assignments a ON a.attempt_id=t.attempt_id WHERE r.order_id=@order_id"))
 	check := shippingSaveTestCheck(t, detective, action, "watch-authority", "shipping/receipt")
 	db := watchAuthorityDB{detective.project.db}
 	s, e := NewCloudWatchService(CloudWatchOptions{DB: db, Detective: detective, Now: detective.now, Identity: func(context.Context, dal.ReadTransaction, string) (watch.RecipientAuthority, error) {
@@ -269,6 +269,11 @@ func (tx watchAuthorityCodecRead) ExecuteQueryToRecordsReader(ctx context.Contex
 			return record.NewRecordWithData(record.NewIncompleteKey(from.Name(), reflect.String, from.Parent()), data)
 		})
 	}
+	if from.Name() == watchScopesCollection && q.Where() != nil {
+		comparison := q.Where().(dal.Comparison)
+		builder := dal.From(from).NewQuery().Limit(q.Limit()).OrderBy(q.OrderBy()...).StartAfter(dal.Cursor(comparison.Right.(dal.Constant).Value.(string)))
+		query = builder.SelectIntoRecord(q.IntoRecord)
+	}
 	r, e := tx.ReadTransaction.ExecuteQueryToRecordsReader(ctx, query)
 	if e != nil {
 		return nil, e
@@ -390,4 +395,38 @@ func watchAuthoritySetActorRole(t *testing.T, f watchAuthorityFixture, role stri
 	}); e != nil {
 		t.Fatal(e)
 	}
+}
+
+func (db watchAuthorityDB) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
+	var reader dal.RecordsReader
+	e := db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		var e error
+		reader, e = tx.ExecuteQueryToRecordsReader(ctx, q)
+		return e
+	})
+	return reader, e
+}
+func (db watchAuthorityFaultDB) Get(ctx context.Context, r record.Record) error {
+	if e := db.fault.hit("get", r.Key().Collection()); e != nil {
+		return e
+	}
+	return db.DB.Get(ctx, r)
+}
+func (db watchAuthorityFaultDB) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
+	table := q.(dal.StructuredQuery).From().Base().(dal.CollectionRef).Name()
+	if e := db.fault.hit("query", table); e != nil {
+		return nil, e
+	}
+	reader, e := db.DB.ExecuteQueryToRecordsReader(ctx, q)
+	if e != nil {
+		return nil, e
+	}
+	return watchAuthorityFaultReader{reader, db.fault, table}, nil
+}
+func (r watchAuthorityFaultReader) Close() error {
+	e := r.RecordsReader.Close()
+	if failure := r.fault.hit("close", r.table); failure != nil {
+		return failure
+	}
+	return e
 }
