@@ -93,13 +93,21 @@ type watchNativeBundleGate struct {
 // tokens, addresses or source payloads. No blanket HTTP retry hides a failure.
 type watchNativeObservedDB struct {
 	dal.DB
-	t *testing.T
+	t       *testing.T
+	metrics *watchNativeTxMetrics
 }
 
 type watchNativeSubscriptionFaultKey struct{}
 
 func (db watchNativeObservedDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
-	err := db.DB.RunReadonlyTransaction(ctx, worker, options...)
+	trace := newWatchNativeTxTrace(db, "readonly")
+	err := db.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		trace.beginAttempt()
+		err := worker(ctx, watchNativeTraceRead{ReadTransaction: tx, trace: trace})
+		trace.endAttempt(err)
+		return err
+	}, options...)
+	trace.finish(err)
 	db.observe(err)
 	return err
 }
@@ -108,7 +116,14 @@ func (db watchNativeObservedDB) RunReadwriteTransaction(ctx context.Context, wor
 		db.observe(context.DeadlineExceeded)
 		return context.DeadlineExceeded
 	}
-	err := db.DB.RunReadwriteTransaction(ctx, worker, options...)
+	trace := newWatchNativeTxTrace(db, "readwrite")
+	err := db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		trace.beginAttempt()
+		err := worker(ctx, watchNativeTraceWrite{ReadwriteTransaction: tx, read: watchNativeTraceRead{ReadTransaction: tx, trace: trace}})
+		trace.endAttempt(err)
+		return err
+	}, options...)
+	trace.finish(err)
 	db.observe(err)
 	return err
 }
@@ -156,7 +171,9 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	var db dal.DB = watchNativeObservedDB{DB: dalgo2firestore.NewDatabase("sneat", client), t: t}
+	metrics := &watchNativeTxMetrics{}
+	t.Cleanup(func() { metrics.report(t) })
+	var db dal.DB = watchNativeObservedDB{DB: dalgo2firestore.NewDatabase("sneat", client), t: t, metrics: metrics}
 	now := time.Now().UTC()
 	seedWorkAdmission(t, ctx, client, now)
 	shared := workPaidAdmissionService(t, db, now)
