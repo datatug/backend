@@ -28,6 +28,15 @@ Date: 2026-10-23–24. Reviewers: independent architecture/security agent; orche
 | Empty-role or foreign-space contacts appeared in assignment directory | Member enumeration now uses the same project-scope/nonempty-role boundary as project authorization; `TestWorkAssignmentDirectoryExcludesUnassignedAndForeignContacts`. |
 | Empty local default set hid delegated inherited values | Initial selection prefers populated inherited set; explicit local selection remains available; component and real browser regression. |
 
+| Relationship activity did not identify the exact changed edge | Immutable child creation now records parent/inheritance/link ID; link/unlink events record stable edge ID. `TestWorkAuditIdentifiesDelegationAndExactChangedRelationship`. No bilateral parent version bump is required: child audit plus the single authoritative edge identifies delegation without invalidating unrelated parent edits. |
+
+| Active Incident transitions could carry a misleading resolved outcome in audit | Model rejects outcomes on active transitions; UI sends outcomes only for resolution/watching/closure. `TestWorkActiveIncidentTransitionCannotClaimResolutionOutcome`; final UI regression required. |
+| Failed modal mutations hid retry/conflict controls behind a disabled overlay | Frontend closes failed overlay to focused recovery while preserving immutable pending command/drafts; final component/browser regression required. |
+
+## Independent checkpoint
+
+At backend `feec876` (native/API boundary regressions `bce09a7`), independent review found no remaining blocking architecture/security finding in Work API/context/graph/audit/native bridging or frontend identity cleanup. Root independently approved reviewer-authored native integration and the narrow unreachable-guard simplifications. Stable Incident desktop/390px and inherited Case Context Bag390px captures passed visual review. Complete final browser journey, form/status captures and final CI gates remain separate acceptance evidence.
+
 ## Watch boundary
 
 Core PR [409](https://github.com/datatug/datatug-core/pull/409) merged. WB updated Work PR [410](https://github.com/datatug/datatug-core/pull/410) to combined commit `a3b525b277718f5c2e488b5756c4fc9e037011bd`, with main parent `d3579d7c6a1d2280f3fd9b3a7a618857fd3070fc`. Core domain, Context Bag, project schema and DALGO/file storage tests passed against that combined commit. No Watch scheduler, runner, coordinator, lease or delivery code was edited. The exact published Watch CLI PR [473](https://github.com/datatug/datatug-cli/pull/473), `be05d87a4805ff3465150839a97cd3dd95e73f18`, subsequently passed the unchanged native order11045 script against that combined Core: three real runners, seven local email-sink deliveries, durable coordinator restart, and all owned processes stopped. [Evidence](evidence/watch-2026-10-24/README.md) records commands, package results and the host umask correction. Watch browser UI was not rerun. Final Core `c14594e4f0b4f5b07753f4ec15f81067851b4e52` adds tests and an independently reviewed unreachable-guard simplification; PR410 checks passed (three pass/four skipped).

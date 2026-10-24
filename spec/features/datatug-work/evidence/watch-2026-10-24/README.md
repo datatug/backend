@@ -16,3 +16,5 @@ The five Watch/daemon/Detective/endpoint packages passed. Commands package initi
 Actual native script PASS: three outbound runners, missing assignment false, correction alone false, replay true, one-shot completion after durable notification, unchanged-true suppression, later continuous failure, all seven local sink deliveries, coordinator restart with durable definitions and three runners. Native receipt, full receipt and cleanup are under runtime/. Owned listener38385 and SQLite were separate from Work8090/Firestore8180/Auth9099/browser4201. No real external notification channel configured. All four child PIDs (including retired coordinator) exited0; cleanup allStopped=true.
 
 Limitations: Watch browser UI was not rerun. The candidate itself is not landed. Subsequent Core c14594e adds reviewed tests and removes an unreachable guard and was not the dependency used for this native run.
+
+The task-local compiler was removed after validation to recover disk space; the tested binary and build provenance remain. Reinstall the recorded ziglang version to reproduce the build on a host without a C compiler.

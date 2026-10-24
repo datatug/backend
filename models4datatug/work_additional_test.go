@@ -77,3 +77,16 @@ func TestWorkTransitionInvalidInputIsAtomic(t *testing.T) {
 		t.Fatalf("watching reopen retained obsolete proof metadata: %+v %v", w, err)
 	}
 }
+
+func TestWorkActiveIncidentTransitionCannotClaimResolutionOutcome(t *testing.T) {
+	for _, from := range []string{"open", "closed", "watching"} {
+		w := WorkItem{Type: "incident", Status: from, Lifecycle: WorkLifecycle("incident", from)}
+		before := w
+		if err := w.Transition("investigating", "Investigate new evidence", "resolved", "lead", false, workReviewClock()); !errors.Is(err, ErrWorkTransition) || !reflect.DeepEqual(w, before) {
+			t.Fatal("active transition accepted misleading outcome", from, err)
+		}
+		if err := w.Transition("investigating", "Investigate new evidence", "", "lead", false, workReviewClock()); err != nil {
+			t.Fatal("valid active transition rejected", from, err)
+		}
+	}
+}

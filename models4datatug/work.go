@@ -292,7 +292,7 @@ func validWorkActor(actor string) bool {
 // Transition validates lifecycle only. The facade must additionally verify
 // current roles and Incident resolution evidence in its transaction.
 func (w *WorkItem) Transition(status, summary, outcome, actor string, criteriaAccepted bool, now time.Time) error {
-	if !slices.Contains(WorkTransitions(w.Type, w.Status), status) || strings.TrimSpace(summary) == "" || len(summary) > 4096 || !validWorkActor(actor) || now.IsZero() || w.Type != "incident" && outcome != "" {
+	if !slices.Contains(WorkTransitions(w.Type, w.Status), status) || strings.TrimSpace(summary) == "" || len(summary) > 4096 || !validWorkActor(actor) || now.IsZero() || outcome != "" && (w.Type != "incident" || status != "resolved" && status != "watching" && status != "closed") {
 		return ErrWorkTransition
 	}
 	closing := WorkLifecycle(w.Type, status) == "done"

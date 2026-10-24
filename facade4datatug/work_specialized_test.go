@@ -448,6 +448,21 @@ func TestWorkMigratedVerifiedLegacyResolutionCanCloseWithoutRewritingProof(t *te
 		t.Fatalf("verified proof admitted contradictory outcome: %v", err)
 	}
 	transition.Outcome = "resolved"
+	// Importing a historical proof must not commit a close if its new outcome
+	// event cannot be staged. Retry uses the same operation and retained proof.
+	base := service.project.db
+	interrupted := errors.New("outcome event read interrupted")
+	service.project.db = incidentFaultDB{DB: base, wrapRW: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return workOutcomeReadFailure{tx, hostedIncidentEventID(ref.IncidentID, legacy.Event.Seq+1), interrupted}
+	}}
+	if _, err = service.Action(ctx, "actor", transition); !errors.Is(err, interrupted) {
+		t.Fatalf("outcome staging failure lost: %v", err)
+	}
+	service.project.db = base
+	unchanged, err := service.Get(ctx, "actor", scope.space, scope.project, id)
+	if err != nil || unchanged.Item.Status != "resolved" || unchanged.Item.Version != detail.Item.Version {
+		t.Fatalf("failed close changed canonical record: %+v %v", unchanged.Item, err)
+	}
 	closed, err := service.Action(ctx, "actor", transition)
 	if err != nil {
 		t.Fatal(err)
