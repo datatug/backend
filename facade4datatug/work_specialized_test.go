@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -382,5 +383,88 @@ func TestWorkNativeResolveApprovalIsBoundToDisplayedCriteria(t *testing.T) {
 	request.CriteriaAccepted = true
 	if _, err = s.IncidentAction(ctx, "actor", request); err != nil {
 		t.Fatalf("explicit current criteria acceptance refused: %v", err)
+	}
+}
+
+func TestWorkMigratedVerifiedLegacyResolutionCanCloseWithoutRewritingProof(t *testing.T) {
+	s, _, _, request, _, _ := resolveJourneyFixture(t)
+	s.project.now = s.now
+	ctx := context.Background()
+	scope := hostedIncidentScope{"actor", request.SpaceID, request.Project, request.Environment}
+	var captured resolveCapture
+	var before, after []byte
+	err := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		var e error
+		captured, before, after, e = s.captureResolve(ctx, tx, scope, request)
+		return e
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := prepareResolveProof(ctx, captured, before, after, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(incidents.ResolvedPayload{HumanNote: request.HumanNote, Proof: proof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := incidents.ParseIncidentRef(request.IncidentRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := s.incidentStore.(*HostedIncidentStore)
+	legacy, err := store.Append(withHostedIncidentScope(ctx, "actor", scope.space, scope.project, scope.environment), incidents.Mutation{MutationID: "verified-resolution-v0", Incident: ref, ExpectedSeq: request.ExpectedSeq, Event: incidents.EventDraft{At: s.now(), Actor: incidents.Actor{Kind: incidents.ActorHuman, ID: "actor", Via: incidents.ActorViaWeb}, Type: incidents.EventIncidentResolved, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Payload: payload, Refs: resolveProofRefs(proof)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Projection.Status != incidents.StatusResolved || legacy.Projection.Outcome != "" {
+		t.Fatalf("not historical v0 semantics: %+v", legacy.Projection)
+	}
+	service, err := NewWorkService(s.project, migrationTestMount{s.project.db}, func(context.Context, string, string, string) ([]m.WorkEnvironment, error) {
+		return []m.WorkEnvironment{{EnvironmentID: scope.environment, IdentityDomain: "legacy-migration"}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := service.PlanMigration(ctx, "actor", scope.space, scope.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.MigrateLegacy(ctx, "actor", scope.space, scope.project, plan.Digest)
+	if err != nil || result.State != "ready" {
+		t.Fatalf("migration: %+v %v", result, err)
+	}
+	id := WorkLegacyID("incident", ref.String())
+	detail, err := service.Get(ctx, "actor", scope.space, scope.project, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Item.Closure == nil || detail.Item.Closure.Outcome != "" {
+		t.Fatal("migration invented historical outcome")
+	}
+	transition := m.WorkAction{SpaceID: scope.space, ProjectID: scope.project, ItemID: id, ExpectedVersion: detail.Item.Version, OperationID: strings.Repeat("x", 128), Action: "transition", Status: "closed", Summary: "Lead accepts the verified recovery", Outcome: "false-alarm"}
+	if _, err = service.Action(ctx, "actor", transition); !errors.Is(err, m.ErrWorkTransition) {
+		t.Fatalf("verified proof admitted contradictory outcome: %v", err)
+	}
+	transition.Outcome = "resolved"
+	closed, err := service.Action(ctx, "actor", transition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed.Item.Status != "closed" || closed.Item.Closure.Outcome != "resolved" {
+		t.Fatalf("legacy resolution failed to close: %+v", closed.Item)
+	}
+	events, err := store.Events(withHostedIncidentScope(ctx, "actor", scope.space, scope.project, scope.environment), ref, legacy.Event.Seq-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || string(events[0].Payload) != string(payload) || events[1].Type != incidents.EventIncidentOutcome || events[2].Type != incidents.EventIncidentStatus {
+		t.Fatalf("legacy proof changed or event bridge absent: %+v", events)
+	}
+	for _, event := range events[1:] {
+		if len(event.ID) > 128 {
+			t.Fatal("long operation exceeded event ID bound")
+		}
 	}
 }

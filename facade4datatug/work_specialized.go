@@ -172,7 +172,7 @@ func (s *WorkService) transitionWorkIncident(ctx context.Context, u *workUnit, a
 		if e != nil {
 			return e
 		}
-		event := incidents.Event{ID: r.OperationID + suffix, Seq: uint64(len(events) + 1), At: u.at, VisibleAt: u.at, Incident: ref, Actor: who, Type: kind, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Payload: b}
+		event := incidents.Event{ID: "we_" + workHash([]string{actor, r.OperationID, item.ID, suffix}), Seq: uint64(len(events) + 1), At: u.at, VisibleAt: u.at, Incident: ref, Actor: who, Type: kind, Assertion: incidents.Assertion{Kind: incidents.AssertionClaim}, Payload: b}
 		events = append(events, event)
 		return u.put(ctx, m.DetectiveIncidentEventsCollection, hostedIncidentEventID(ref.IncidentID, event.Seq), 1, event)
 	}
@@ -182,8 +182,20 @@ func (s *WorkService) transitionWorkIncident(ctx context.Context, u *workUnit, a
 		if r.Status == "resolved" && current.ResolutionCriterion != nil && current.Resolution == nil {
 			return m.ErrWorkTransition
 		}
-		if (r.Status == "watching" || r.Status == "closed") && string(current.Outcome) != r.Outcome {
-			return m.ErrWorkTransition
+		if r.Status == "watching" || r.Status == "closed" {
+			if current.Outcome == "" && current.Resolution != nil {
+				// Historical verified resolution v0 did not record an outcome.
+				// Admit only the verified result and append a new event; never
+				// rewrite retained proof or fabricate an imported outcome.
+				if r.Outcome != string(incidents.OutcomeResolved) {
+					return m.ErrWorkTransition
+				}
+				if e = appendEvent(incidents.EventIncidentOutcome, incidents.OutcomePayload{Outcome: incidents.OutcomeResolved}, "-outcome"); e != nil {
+					return e
+				}
+			} else if string(current.Outcome) != r.Outcome {
+				return m.ErrWorkTransition
+			}
 		}
 		e = appendEvent(incidents.EventIncidentStatus, incidents.StatusPayload{Status: incidents.Status(r.Status), LifecycleVersion: 1}, "-status")
 		if e == nil && r.Status == "resolved" && current.Outcome == "" {
