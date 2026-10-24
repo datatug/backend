@@ -1,9 +1,9 @@
 {
-  "backendProductionCommit": "1742f398918096bfbc81e5500cb53a099f43d83e",
+  "backendProductionCommit": "a53149534bb6775e0952fc4d2fa7d335a87bced0",
   "coreModule": "v0.79.1-0.20261024001142-c14594e4f0b4",
   "command": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8180 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 GCLOUD_PROJECT=demo-datatug-work GOWORK=off GOPRIVATE=github.com/datatug/datatug-core wb run -- go test -tags=integration ./api4datatug -run ^TestWork -count=1",
   "result": "PASS",
-  "packageElapsedSeconds": 6.452,
-  "output": "wb run: admitted (queue empty)\nok  \tgithub.com/datatug/backend/api4datatug\t6.452s\nwb run: done in 9s (exit 0)\n",
-  "fixtures": "Real owned loopback Firestore and Firebase Auth emulators; actual Shipping SQLite source, production HTTP handlers, native private snapshot access200/other project member403; unique demo project per test; live browserhostdata untouched."
+  "packageElapsedSeconds": 9.041,
+  "output": "wb run: admitted (queue empty)\nok  \tgithub.com/datatug/backend/api4datatug\t9.041s\nwb run: done in 12s (exit 0)\n",
+  "fixtures": "Real owned loopback Firestore and Firebase Auth emulators; actual Shipping SQLite source, production HTTP handlers, native private snapshot access200/other project member403; unique demo project per test; live browser host data untouched. Includes deterministic canonical-first, legacy-first and actual overlapping first-create transaction races proving one metadata authority."
 }
