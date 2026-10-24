@@ -77,13 +77,6 @@ func promotionCovIntent(f *workTestFixture, item m.WorkItem, actor string, p m.P
 	}
 }
 
-func createCovPostmortemItem(t *testing.T, f *workTestFixture) m.WorkDetail {
-	t.Helper()
-	parent := f.create("case")
-	parent = f.action(m.WorkAction{Action: "transition", ItemID: parent.Item.ID, ExpectedVersion: parent.Item.Version, Status: "closed", Summary: "Investigated"})
-	return f.action(m.WorkAction{Action: "create", ParentID: parent.Item.ID, ParentVersion: parent.Item.Version, Inheritance: "snapshot", Draft: &m.WorkDraft{Type: "postmortem", Title: "Coverage postmortem", Priority: "normal"}})
-}
-
 // TestPostmortemCoveragePromotionIntentWriteServiceFailure executes the
 // project-write-service verification failure inside beginPromotion. The work
 // fixture is a paid (non-demo) project, so expiring its plan makes the check
