@@ -122,15 +122,24 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 		if err := s.authorizeEnrollmentSources(ctx, tx, user, scope, request.SourceIDs); err != nil {
 			return err
 		}
+		projectKey, coordinationPatch, err := s.prepareEnrollmentCoordination(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
 		key := watchEnrollmentKey(scope, id)
 		var stored WatchRunnerEnrollment
-		err := tx.Get(ctx, record.NewRecordWithData(key, &stored))
+		err = tx.Get(ctx, record.NewRecordWithData(key, &stored))
 		if err == nil {
 			if stored.ID != id || stored.Environment != scope.Environment || stored.Scope != scope.Scope() || stored.OwnerID != user || stored.RequestHash != digest || stored.Revision < 1 {
 				return watch.ErrConflict
 			}
 			if _, err = s.telegramIssuer(ctx, tx, scope, stored.TelegramBotID, user, false); err != nil {
 				return err
+			}
+			if len(coordinationPatch) != 0 {
+				if err = tx.Update(ctx, projectKey, coordinationPatch); err != nil {
+					return err
+				}
 			}
 			result.Enrollment = stored
 			return nil
@@ -148,6 +157,11 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 		}
 		at := s.now().UTC()
 		stored = WatchRunnerEnrollment{ID: id, Scope: scope.Scope(), Environment: scope.Environment, OwnerID: user, Capabilities: append([]string{}, request.Capabilities...), SourceIDs: append([]string{}, request.SourceIDs...), TelegramBotID: request.TelegramBotID, TokenHash: hash, RequestHash: digest, Revision: 1, CreatedAt: at, UpdatedAt: at, ExpiresAt: at.Add(30 * 24 * time.Hour)}
+		if len(coordinationPatch) != 0 {
+			if err = tx.Update(ctx, projectKey, coordinationPatch); err != nil {
+				return err
+			}
+		}
 		if issuer != nil {
 			if err = tx.Insert(ctx, issuer); err != nil {
 				return err
@@ -195,6 +209,9 @@ func (s *CloudWatchService) ChangeEnrollment(ctx context.Context, user string, s
 		if !revoke {
 			if stored.OwnerID != user {
 				return watch.ErrForbidden
+			}
+			if err := s.requireEnrollmentCoordination(ctx, tx, scope); err != nil {
+				return err
 			}
 			if err := s.authorizeEnrollmentSources(ctx, tx, user, scope, stored.SourceIDs); err != nil {
 				return err
@@ -257,6 +274,9 @@ func (s *CloudWatchService) runnerInTx(ctx context.Context, tx dal.ReadTransacti
 		return WatchRunnerEnrollment{}, watch.ErrForbidden
 	}
 	if err = s.enrollmentManager(ctx, tx, grant.OwnerID, scope); err != nil {
+		return WatchRunnerEnrollment{}, err
+	}
+	if err = s.requireEnrollmentCoordination(ctx, tx, scope); err != nil {
 		return WatchRunnerEnrollment{}, err
 	}
 	if _, err = s.telegramIssuer(ctx, tx, scope, grant.TelegramBotID, grant.OwnerID, false); err != nil {

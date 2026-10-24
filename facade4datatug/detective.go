@@ -360,7 +360,7 @@ func (s *SharedProjectService) readDemoProjectAccess(ctx context.Context, tx dal
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), assigned) {
 			return zero, true, ErrDetectiveUnauthorized
 		}
-		current := sharedProjectQueryAccess{Demo: true, TemplateCommit: demo.TemplateCommit, Environments: append([]string(nil), demo.Environments...)}
+		current := sharedProjectQueryAccess{CoordinationByEnvironment: linked.CoordinationByEnvironment, Demo: true, TemplateCommit: demo.TemplateCommit, Environments: append([]string(nil), demo.Environments...)}
 		for _, role := range assigned {
 			for _, definition := range models4datatug.ProjectRoleCatalog().Roles {
 				if string(definition.ID) == role {

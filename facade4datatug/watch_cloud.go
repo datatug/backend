@@ -35,29 +35,31 @@ func (s WatchCloudScope) Scope() watch.Scope {
 // Provider account verification is additional evidence, not atomic Firestore proof.
 type WatchIdentityReader func(context.Context, dal.ReadTransaction, string) (watch.RecipientAuthority, error)
 type CloudWatchOptions struct {
-	DB             dal.DB
-	Detective      *DetectiveService
-	Identity       WatchIdentityReader
-	Now            func() time.Time
-	Limits         watchdaemon.Limits
-	AllowedOrigins []string
-	ProjectUIBase  func(WatchCloudScope) string
-	Email          watchdaemon.EmailSender
-	SMS            watchdaemon.SMSSender
-	Enqueue        func(context.Context, string, time.Duration) error
+	DB                  dal.DB
+	Detective           *DetectiveService
+	Identity            WatchIdentityReader
+	Now                 func() time.Time
+	Limits              watchdaemon.Limits
+	AllowedOrigins      []string
+	ProjectUIBase       func(WatchCloudScope) string
+	CoordinatorEndpoint func(WatchCloudScope) string
+	Email               watchdaemon.EmailSender
+	SMS                 watchdaemon.SMSSender
+	Enqueue             func(context.Context, string, time.Duration) error
 }
 type CloudWatchService struct {
-	db            dal.DB
-	detective     *DetectiveService
-	identity      WatchIdentityReader
-	now           func() time.Time
-	limits        watchdaemon.Limits
-	origins       []string
-	projectUIBase func(WatchCloudScope) string
-	email         watchdaemon.EmailSender
-	sms           watchdaemon.SMSSender
-	enqueue       func(context.Context, string, time.Duration) error
-	bundleCodec   *watchBundleCodec
+	db                  dal.DB
+	detective           *DetectiveService
+	identity            WatchIdentityReader
+	now                 func() time.Time
+	limits              watchdaemon.Limits
+	origins             []string
+	projectUIBase       func(WatchCloudScope) string
+	coordinatorEndpoint func(WatchCloudScope) string
+	email               watchdaemon.EmailSender
+	sms                 watchdaemon.SMSSender
+	enqueue             func(context.Context, string, time.Duration) error
+	bundleCodec         *watchBundleCodec
 }
 
 func NewCloudWatchService(o CloudWatchOptions) (*CloudWatchService, error) {
@@ -68,10 +70,13 @@ func NewCloudWatchService(o CloudWatchOptions) (*CloudWatchService, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.CoordinatorEndpoint == nil {
+		o.CoordinatorEndpoint = defaultWatchCoordinatorEndpoint
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &CloudWatchService{db: watchAdmissionDB{o.DB}, detective: o.Detective, identity: o.Identity, now: o.Now, limits: limits, origins: append([]string(nil), o.AllowedOrigins...), projectUIBase: o.ProjectUIBase, email: o.Email, sms: o.SMS, enqueue: o.Enqueue}, nil
+	return &CloudWatchService{db: watchAdmissionDB{o.DB}, detective: o.Detective, identity: o.Identity, now: o.Now, limits: limits, origins: append([]string(nil), o.AllowedOrigins...), projectUIBase: o.ProjectUIBase, coordinatorEndpoint: o.CoordinatorEndpoint, email: o.Email, sms: o.SMS, enqueue: o.Enqueue}, nil
 }
 
 func watchStorageRoot(scope WatchCloudScope) *record.Key {
@@ -100,6 +105,9 @@ func (s *CloudWatchService) currentUser(ctx context.Context, tx dal.ReadTransact
 	}
 	if !allowed {
 		return authority, zero, watch.ErrForbidden
+	}
+	if _, err = s.coordinationForScope(scope, access.CoordinationByEnvironment); err != nil {
+		return authority, zero, err
 	}
 	// Confirmed free/missing policy evidence closes SMS. Operational errors
 	// remain retryable so a temporary proof outage cannot revoke consent.
@@ -191,7 +199,9 @@ func (s *CloudWatchService) ForUser(ctx context.Context, user string, scope Watc
 		tier = "paid"
 	}
 	credential := watchdaemon.Credential{Kind: "user", ID: user, AccountID: authority.AccountID, Namespace: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment, SharedEditor: editor, Email: authority.Email, Phone: authority.Phone, Tier: tier, Hosted: true, SpaceID: scope.SpaceID, CanManageRunners: access.CanManageAssignments}
-	return s.server(store, scope, credential), nil
+	server := s.server(store, scope, credential)
+	server.Coordination, err = s.coordinationForScope(scope, access.CoordinationByEnvironment)
+	return server, err
 }
 func (s *CloudWatchService) server(store *watch.Store, scope WatchCloudScope, credential watchdaemon.Credential) *watchdaemon.Server {
 	return &watchdaemon.Server{Store: store, AllowedOrigins: append([]string(nil), s.origins...), Email: s.email, SMS: s.sms, ProjectUIURLs: map[string]string{scope.ProjectID: s.projectUIBase(scope)}, Limits: s.limits, ResolveCredential: func(_ *http.Request, kind string) (watchdaemon.Credential, error) {

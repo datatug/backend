@@ -266,7 +266,9 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 	}
 	f.smtp = newWatchNativeSMTP(t)
 	f.newCloud = func() (*facade4datatug.CloudWatchService, error) {
-		return facade4datatug.NewCloudWatchService(facade4datatug.CloudWatchOptions{DB: db, Detective: service, Identity: identity, AllowedOrigins: []string{"http://127.0.0.1:18848", "http://localhost:18848"}, Email: watchdaemon.SMTPSender{Config: watchdaemon.SMTPConfig{Address: f.smtp.listener.Addr().String(), From: "DataTug <noreply@example.test>", AllowLoopbackPlaintext: true}}, ProjectUIBase: func(facade4datatug.WatchCloudScope) string {
+		return facade4datatug.NewCloudWatchService(facade4datatug.CloudWatchOptions{CoordinatorEndpoint: func(scope facade4datatug.WatchCloudScope) string {
+			return f.server.URL + "/v0/datatug/watch/" + scope.SpaceID + "/" + scope.ProjectID + "/" + scope.Environment
+		}, DB: db, Detective: service, Identity: identity, AllowedOrigins: []string{"http://127.0.0.1:18848", "http://localhost:18848"}, Email: watchdaemon.SMTPSender{Config: watchdaemon.SMTPConfig{Address: f.smtp.listener.Addr().String(), From: "DataTug <noreply@example.test>", AllowLoopbackPlaintext: true}}, ProjectUIBase: func(facade4datatug.WatchCloudScope) string {
 			return "https://datatug.app/space/space/store/firestore/project/project"
 		}, Enqueue: func(_ context.Context, id string, delay time.Duration) error {
 			time.AfterFunc(delay, func() {

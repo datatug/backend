@@ -53,7 +53,14 @@ const (
 )
 
 // Project is the data stored in a datatug_projects/{projectID} record.
+type WatchCoordination struct {
+	Endpoint  string `json:"endpoint" firestore:"endpoint"`
+	Namespace string `json:"namespace" firestore:"namespace"`
+}
+
 type Project struct {
+	CoordinationByEnvironment map[string]WatchCoordination `json:"coordinationByEnvironment,omitempty" firestore:"coordinationByEnvironment,omitempty"`
+
 	// Preserve canonical environment metadata through lifecycle serializers that
 	// read and replace this existing project DTO.
 	EnvironmentOrder      []string               `json:"environmentOrder,omitempty" firestore:"environmentOrder"`
