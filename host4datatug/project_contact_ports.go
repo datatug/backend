@@ -76,6 +76,7 @@ func (projectContacts) ReadCurrentProjectContact(ctx context.Context, tx dal.Rea
 	state.Exists = true
 	state.Active = contact.Data.Status == dbmodels.StatusActive
 	state.UserID = contact.Data.UserID
+	state.Title = contact.Data.GetTitle()
 	return state, nil
 }
 

@@ -32,7 +32,7 @@ type WorkService struct {
 }
 
 func NewWorkService(project *SharedProjectService, mounted sessioncontext.MountedDatabase, environments WorkEnvironmentCatalog) (*WorkService, error) {
-	if project == nil || sharedProjectPortAbsent(project.db) || mounted == nil || mounted.DB() == nil || environments == nil {
+	if project == nil || sharedProjectPortAbsent(project.db) || mounted == nil || mounted.DB() == nil || !sameNativePort(project.db, mounted.DB()) || environments == nil {
 		return nil, ErrDetectiveUnavailable
 	}
 	return &WorkService{project: project, mounted: mounted, environments: environments}, nil
@@ -60,12 +60,14 @@ func (s *WorkService) access(ctx context.Context, tx dal.ReadTransaction, actor,
 		return result, err
 	}
 	ref := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(space), ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: project}}
-	contacts, err := readProjectContactRoles(ref.SpaceID, p.WithRelatedAndIDs, s.project.ownerLinks.catalog)
-	if err != nil {
-		return result, err
-	}
+	// Both paid and demo access above already validated this identical graph
+	// and role catalog in the same transaction snapshot.
+	contacts, _ := readProjectContactRoles(ref.SpaceID, p.WithRelatedAndIDs, s.project.ownerLinks.catalog)
 	seen := map[string]bool{}
 	for contact, roles := range contacts {
+		if contact.SpaceID != ref.SpaceID || len(roles) == 0 {
+			continue
+		}
 		state, e := s.project.ownerLinks.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contact)
 		if e != nil {
 			return result, ErrDetectiveUnavailable
@@ -96,7 +98,11 @@ func (s *WorkService) access(ctx context.Context, tx dal.ReadTransaction, actor,
 			continue
 		}
 		seen[state.UserID] = true
-		result.members = append(result.members, m.WorkMember{ID: state.UserID, Title: state.UserID, Role: role})
+		title := strings.TrimSpace(state.Title)
+		if title == "" {
+			title = state.UserID
+		}
+		result.members = append(result.members, m.WorkMember{ID: state.UserID, Title: title, Role: role})
 		if state.UserID == actor && role == "owner" {
 			result.access.CanManageAssignments = true
 		}
@@ -164,10 +170,8 @@ func (s *WorkService) List(ctx context.Context, actor, space, project string, f 
 			return out, ErrDetectiveInvalid
 		}
 	}
-	envs, err := s.environments(ctx, actor, space, project)
-	if err != nil {
-		return out, err
-	}
+	envs, _ := s.environments(ctx, actor, space, project)
+	var err error
 	out.Environments = envs
 	err = s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		a, e := s.access(ctx, tx, actor, space, project)
@@ -175,6 +179,7 @@ func (s *WorkService) List(ctx context.Context, actor, space, project string, f 
 			return e
 		}
 		out.Members = a.members
+		s.applyWriteCapability(ctx, tx, &a)
 		out.Capabilities = a.capabilities(actor, nil)
 		all := []m.WorkItem{}
 		e = listDetectiveDocuments(ctx, tx, space, project, m.WorkItemsCollection, "", 5001, func(raw []byte) error {
@@ -286,10 +291,7 @@ func (s *WorkService) Get(ctx context.Context, actor, space, project, id string)
 	if s == nil || detectiveScope(actor, space, project) != nil || !detectiveID(id) {
 		return out, ErrDetectiveInvalid
 	}
-	envs, e := s.environments(ctx, actor, space, project)
-	if e != nil {
-		return out, e
-	}
+	envs, _ := s.environments(ctx, actor, space, project)
 	out.Environments = envs
 	err := s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		a, e := s.access(ctx, tx, actor, space, project)
@@ -302,6 +304,7 @@ func (s *WorkService) Get(ctx context.Context, actor, space, project, id string)
 		}
 		out.Item = w
 		out.Members = a.members
+		s.applyWriteCapability(ctx, tx, &a)
 		out.Capabilities = a.capabilities(actor, &w)
 		out.Links, out.Activity, out.Proposals, e = workRelated(ctx, tx, space, project, id)
 		if len(out.Activity) > 100 {
@@ -338,6 +341,8 @@ func (u *workUnit) put(ctx context.Context, collection, id string, version int64
 			d.WorkSubjects = []string{v.SourceID}
 			if v.Target.Kind == "work" {
 				d.WorkSubjects = append(d.WorkSubjects, v.Target.ID)
+			} else {
+				d.WorkSubjects = append(d.WorkSubjects, workArtifactSubject(v.Target))
 			}
 		}
 	case m.WorkProposal:
@@ -374,14 +379,14 @@ func validateWorkAction(r m.WorkAction) error {
 	} else if !detectiveID(r.ItemID) || r.ExpectedVersion < 1 {
 		return ErrDetectiveInvalid
 	}
-	allowed := map[string]bool{"create": true, "edit": true, "transition": true, "comment": true, "link": true, "unlink": true, "context": true, "propose-context": true, "accept-context": true, "refresh-context": true, "execution-snapshot": true}
+	allowed := map[string]bool{"create": true, "edit": true, "transition": true, "comment": true, "link": true, "unlink": true, "context": true, "propose-context": true, "accept-context": true, "reject-context": true, "cancel-context": true, "refresh-context": true, "execution-snapshot": true}
 	if !allowed[r.Action] {
 		return ErrDetectiveInvalid
 	}
 	if r.Draft != nil && r.Action != "create" && r.Action != "edit" || r.Status != "" && r.Action != "transition" || r.Summary != "" && r.Action != "transition" || r.Comment != "" && r.Action != "comment" || r.Target != nil && r.Action != "link" || r.LinkID != "" && r.Action != "unlink" || r.ContextCommand != nil && r.Action != "context" || r.ParentID != "" && r.Action != "create" {
 		return ErrDetectiveInvalid
 	}
-	if (r.Outcome != "" || r.CriteriaAccepted) && r.Action != "transition" || r.Relation != "" && r.Action != "link" || r.ContextScope != nil && r.Action != "create" || (r.ParentVersion != 0 || r.Inheritance != "") && (r.Action != "create" || r.ParentID == "") || r.ProposalID != "" && r.Action != "accept-context" || (r.TargetItemID != "" || r.TargetVersion != 0) && r.Action != "propose-context" || len(r.Selection) > 0 && r.Action != "propose-context" && r.Action != "execution-snapshot" || (r.SourceSessionVersion != 0 || r.TargetSessionVersion != 0) && r.Action != "propose-context" && r.Action != "refresh-context" && r.Action != "execution-snapshot" {
+	if (r.Outcome != "" || r.CriteriaAccepted) && r.Action != "transition" || r.Relation != "" && r.Action != "link" || r.ContextScope != nil && r.Action != "create" || (r.ParentVersion != 0 || r.Inheritance != "") && (r.Action != "create" || r.ParentID == "") || r.ProposalID != "" && r.Action != "accept-context" && r.Action != "reject-context" && r.Action != "cancel-context" || (r.TargetItemID != "" || r.TargetVersion != 0) && r.Action != "propose-context" || len(r.Selection) > 0 && r.Action != "propose-context" && r.Action != "execution-snapshot" || (r.SourceSessionVersion != 0 || r.TargetSessionVersion != 0) && r.Action != "propose-context" && r.Action != "refresh-context" && r.Action != "execution-snapshot" {
 		return ErrDetectiveInvalid
 	}
 	return nil
@@ -392,9 +397,26 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 	if s == nil || detectiveScope(actor, r.SpaceID, r.ProjectID) != nil || validateWorkAction(r) != nil {
 		return out, ErrDetectiveInvalid
 	}
-	envs, err := s.environments(ctx, actor, r.SpaceID, r.ProjectID)
-	if err != nil {
-		return out, err
+	var envs []m.WorkEnvironment
+	var err error
+	if slices.Contains([]string{"create", "context", "propose-context", "accept-context", "refresh-context", "execution-snapshot"}, r.Action) {
+		envs, err = s.environments(ctx, actor, r.SpaceID, r.ProjectID)
+		if err != nil {
+			return out, err
+		}
+	}
+	if r.Action == "link" && r.Target != nil && r.Target.Kind != "work" && r.Target.Environment != "" {
+		admitted, e := s.environments(ctx, actor, r.SpaceID, r.ProjectID)
+		if e != nil {
+			return out, e
+		}
+		found := false
+		for _, env := range admitted {
+			found = found || env.EnvironmentID == r.Target.Environment
+		}
+		if !found {
+			return out, ErrDetectiveUnauthorized
+		}
 	}
 	id := r.ItemID
 	if r.Action == "create" {
@@ -405,6 +427,9 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 	err = s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		a, e := s.access(ctx, tx, actor, r.SpaceID, r.ProjectID)
 		if e != nil {
+			return e
+		}
+		if e = s.project.verifyQueryProjectWriteService(ctx, tx, a.access, s.project.now().UTC()); e != nil {
 			return e
 		}
 		rr, rd, e := readDetectiveDocument(ctx, tx, r.SpaceID, r.ProjectID, m.WorkReceiptsCollection, receiptID)
@@ -511,6 +536,11 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 				return e
 			}
 			fields = []string{"links"}
+		case "reject-context", "cancel-context":
+			if e = s.dismissProposal(ctx, u, actor, a, item, r); e != nil {
+				return e
+			}
+			fields = []string{"contextProposal"}
 		case "context", "propose-context", "accept-context", "refresh-context", "execution-snapshot":
 			fields = []string{"context"}
 		}
@@ -518,7 +548,7 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 		if e != nil {
 			return e
 		}
-		if item.Incident != nil {
+		if r.Action == "create" && item.Incident != nil {
 			found := false
 			for _, env := range envs {
 				found = found || env.EnvironmentID == item.Incident.Environment
@@ -655,4 +685,13 @@ func workChanges(before, after m.WorkItem) []m.WorkChange {
 		}
 	}
 	return changes
+}
+
+// Read access survives ended service. Capabilities reflect current write
+// admission, while Action independently rechecks the same proof in its commit.
+func (s *WorkService) applyWriteCapability(ctx context.Context, tx dal.ReadTransaction, a *workAccess) {
+	if a.access.CanSave && s.project.verifyQueryProjectWriteService(ctx, tx, a.access, s.project.now().UTC()) != nil {
+		a.access.CanSave = false
+		a.access.CanManageAssignments = false
+	}
 }

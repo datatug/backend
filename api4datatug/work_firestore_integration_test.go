@@ -303,6 +303,16 @@ func TestWorkFirestoreHTTPDelegationPersistenceAndAuthorization(t *testing.T) {
 	if len(task.Links) != 2 {
 		t.Fatalf("task parent and artefact links: %+v", task.Links)
 	}
+	var backlinks m.WorkArtifactLinks
+	linked := f.request("artifact-links", nil, "spaceID=space&projectID=project&kind=check&id="+checkID, http.StatusOK)
+	if json.Unmarshal(linked.Body.Bytes(), &backlinks) != nil || len(backlinks.Items) != 1 || backlinks.Items[0].ID != task.Item.ID || len(backlinks.Links) != 1 {
+		t.Fatal("artifact reverse navigation missing")
+	}
+	storedCheck, e := f.client.Doc(checkRecord.Key().String()).Get(ctx)
+	var retainedCheck m.DetectiveDocument
+	if e != nil || storedCheck.DataTo(&retainedCheck) != nil || retainedCheck.Revision != 1 || retainedCheck.WorkItemID != "" {
+		t.Fatal("link converted the Check into Work")
+	}
 	before := task.Item.Version
 	task = f.action(m.WorkAction{OperationID: "task-comment", Action: "comment", ItemID: task.Item.ID, ExpectedVersion: before, Comment: "Investigating the shipment"}, http.StatusOK)
 	f.action(m.WorkAction{OperationID: "stale-comment", Action: "comment", ItemID: task.Item.ID, ExpectedVersion: before, Comment: "Stale writer"}, http.StatusConflict)
@@ -498,7 +508,8 @@ func TestWorkBrowserHost(t *testing.T) {
 		return facade.NewContextWithUser(r.Context(), facade.NewUserContext(token.UID)), nil
 	})
 	mux := http.NewServeMux()
-	for _, mode := range []string{"items", "item", "context", "activity", "actions"} {
+	registerWorkBrowserServices(t, f, mux)
+	for _, mode := range []string{"items", "item", "context", "activity", "artifact-links", "actions"} {
 		method := "GET "
 		if mode == "actions" {
 			method = "POST "
@@ -542,15 +553,5 @@ func TestWorkBrowserHost(t *testing.T) {
 
 func workAdmissionService(t *testing.T, db dal.DB, now time.Time) *facade4datatug.SharedProjectService {
 	t.Helper()
-	zero, five := int64(0), int64(5)
-	free := m.PlanLimits{Contributors: 1, ProjectGuests: 2, ProtectedProjects: &zero, ProtectedProjectUsers: &zero, AIQuestions: 7, AIModelClasses: []string{"fast"}, AIPaysFor: "owner"}
-	pro := m.PlanLimits{Contributors: 1, ProjectGuests: 3, ProjectContributors: &five, ProtectedProjects: &five, ProtectedProjectUsers: &five, AIQuestions: 11, AIModelClasses: []string{"fast"}, AIPaysFor: "owner"}
-	config := facade4datatug.PlanConfig{FreeFirstMonthLimits: free, FreeLaterMonthLimits: free, ProLimits: pro, FreeModels: []facade4datatug.PlanModel{{ID: "fast", Class: "fast", Weight: 1, Default: true}}, ProModels: []facade4datatug.PlanModel{{ID: "fast", Class: "fast", Weight: 1, Default: true}}, DailyLimit: 17, UpgradeURL: "https://example.test/pro"}
-	ports := sessionContextAdmissionPorts{}
-	options := facade4datatug.PaidSharedProjectOptions{Version: "integration-1", Mode: "live", Product: "datatug", Config: config, Directory: ports, Personal: ports, Owner: ports, ContactLinks: &facade4datatug.PaidProjectOwnerLinksOptions{Roles: facade4datatug.ProjectRoleCatalog{Version: "roles-1", Roles: []string{"owner", "contributor", "viewer"}, OwnerRole: "owner"}, Owner: ports, Contacts: ports}}
-	service, err := facade4datatug.NewPaidSharedProjectService(db, fakeIDs{next: "unused"}, &sharedHTTPAuthority{issuedAt: now}, func() time.Time { return now }, options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return service
+	return workPaidAdmissionService(t, db, now)
 }

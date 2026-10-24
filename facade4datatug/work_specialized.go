@@ -16,7 +16,7 @@ import (
 
 func stripWorkMetadata(kind string, raw []byte) ([]byte, error) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return nil, ErrDetectiveInvalid
 	}
 	switch kind {
@@ -45,7 +45,7 @@ func hydrateWorkDocument(ctx context.Context, tx dal.ReadTransaction, doc *m.Det
 		return e
 	}
 	var fields map[string]any
-	if json.Unmarshal(doc.Payload, &fields) != nil {
+	if json.Unmarshal(doc.Payload, &fields) != nil || fields == nil {
 		return ErrDetectiveUnavailable
 	}
 	fields["title"] = w.Title

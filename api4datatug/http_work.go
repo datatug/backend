@@ -23,7 +23,7 @@ type WorkRouteService interface {
 }
 
 func registerWorkRoutes(handle extension.HTTPHandleFunc, service WorkRouteService) {
-	for _, path := range []string{"items", "item", "context", "activity"} {
+	for _, path := range []string{"items", "item", "context", "activity", "artifact-links"} {
 		handle(http.MethodGet, "/v0/datatug/work/"+path, workHandler(service, path))
 	}
 	handle(http.MethodPost, "/v0/datatug/work/actions", workHandler(service, "actions"))
@@ -82,6 +82,15 @@ func workHandler(service WorkRouteService, mode string) http.HandlerFunc {
 				result, e = service.List(ctx, actor, q.Get("spaceID"), q.Get("projectID"), facade4datatug.WorkFilter{Type: q.Get("type"), Owner: q.Get("owner"), Assignee: q.Get("assignee"), Status: q.Get("status"), Priority: q.Get("priority"), Due: q.Get("due"), Search: q.Get("search"), Cursor: q.Get("cursor"), Limit: limit})
 			case "item":
 				result, e = service.Get(ctx, actor, q.Get("spaceID"), q.Get("projectID"), q.Get("id"))
+			case "artifact-links":
+				artifacts, ok := service.(interface {
+					ArtifactLinks(context.Context, string, string, string, string, string, string) (m.WorkArtifactLinks, error)
+				})
+				if !ok {
+					e = facade4datatug.ErrDetectiveUnavailable
+				} else {
+					result, e = artifacts.ArtifactLinks(ctx, actor, q.Get("spaceID"), q.Get("projectID"), q.Get("kind"), q.Get("id"), q.Get("folder"))
+				}
 			case "activity":
 				activity, ok := service.(interface {
 					Activity(context.Context, string, string, string, string, string) (m.WorkActivityPage, error)
@@ -117,6 +126,10 @@ func workQuery(q url.Values, mode string) bool {
 			if mode == "items" {
 				return false
 			}
+		case "kind", "folder":
+			if mode != "artifact-links" {
+				return false
+			}
 		case "cursor":
 			if mode != "items" && mode != "activity" {
 				return false
@@ -138,7 +151,7 @@ func workError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, m.ErrWorkTransition), errors.Is(err, facade4datatug.ErrDetectiveConflict), errors.Is(err, sessioncontext.ErrConflict), errors.Is(err, sessioncontext.ErrReadOnly):
 		status, code = http.StatusConflict, "work_conflict"
-	case errors.Is(err, facade4datatug.ErrDetectiveUnauthorized), errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized), errors.Is(err, sessioncontext.ErrForbidden):
+	case errors.Is(err, facade4datatug.ErrBusinessServiceEnded), errors.Is(err, facade4datatug.ErrBusinessServiceUnproved), errors.Is(err, facade4datatug.ErrPlanEffectUnproved), errors.Is(err, facade4datatug.ErrDetectiveUnauthorized), errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized), errors.Is(err, sessioncontext.ErrForbidden):
 		status, code = http.StatusForbidden, "access_denied"
 	case errors.Is(err, facade4datatug.ErrWorkNotFound), errors.Is(err, sessioncontext.ErrNotFound):
 		status, code = http.StatusNotFound, "work_not_found"

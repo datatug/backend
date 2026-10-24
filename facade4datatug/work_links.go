@@ -87,6 +87,8 @@ func (s *WorkService) workLink(ctx context.Context, u *workUnit, actor string, i
 		ids := []string{item.ID}
 		if target.Kind == "work" {
 			ids = append(ids, target.ID)
+		} else {
+			ids = append(ids, workArtifactSubject(target))
 		}
 		if e = u.reserveRelated(ctx, m.WorkLinksCollection, ids...); e != nil {
 			return e

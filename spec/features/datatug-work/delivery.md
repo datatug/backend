@@ -11,11 +11,11 @@
 | UI | Work app lane: `libs/datatug/main/src/lib/work`, narrow route/menu/specialized adapters | Nx unit/lint/build and actual desktop/mobile browser evidence |
 | Integration | Orchestrator; reviewed exact revisions | Independent security/code/UX review, fixes, final regression |
 
-One writer per repository worktree. Helpers return findings or patches; they do not mutate another writer's checkout. Shared surfaces are route registration, project role admission, navigation, demo fixtures and dependency pins. Watch code is excluded. Do not cherry-pick unreviewed remote changes. Commit specification before implementation and meaningful code checkpoints before reviews. Record exact hashes/tests and any external blocker.
+Core and app lanes each have one writer. Backend work is partitioned explicitly: orchestrator owns Work service/API/integration; native adapter reviewer owns native lifecycle adapters; migration lane owns migration and browser fixture. Review-time tests use separate owned files; production changes require orchestration. No two agents edit the same file concurrently. Shared surfaces are route registration, project role admission, navigation, demo fixtures and dependency pins. Watch code is excluded. Do not cherry-pick unreviewed remote changes. Commit specification before implementation and meaningful code checkpoints before reviews. Record exact hashes/tests and any external blocker.
 
 ## Acceptance matrix
 
-All rows are currently **not run**. Planned test names describe required coverage, not existing passing tests.
+Execution is in progress. Automated Work/Shipping Firestore checks and native Watch regression have passed; full browser journey and final coverage/code review are still running. The table below defines required evidence; it is not a blanket passing verdict.
 
 | Requirement / scenario | Automated evidence required | Real browser evidence required |
 |---|---|---|

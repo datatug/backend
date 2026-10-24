@@ -334,3 +334,8 @@ type WorkActivityPage struct {
 	Items      []WorkActivity `json:"items"`
 	NextCursor string         `json:"nextCursor,omitempty"`
 }
+
+type WorkArtifactLinks struct {
+	Items []WorkItem `json:"items"`
+	Links []WorkLink `json:"links"`
+}
