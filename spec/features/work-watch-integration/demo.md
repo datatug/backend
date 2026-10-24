@@ -61,7 +61,10 @@ Reconcile Watch history on the Incident, observe recovery without automatic
 closure, then record human resolution. Verify another recurring execution after
 closure has no duplicate event, incident or notification when the condition is
 unchanged. The separate personal one-shot Watch completes on its matching
-transition, with explicit baseline reset as its existing rearm action.
+transition. In connected Coordinator controls, **Monitor next occurrence**
+deliberately re-enables it while preserving the last known result, so an
+unchanged condition does not immediately produce a new occurrence. Baseline
+reset is a separate action for an acknowledged source change.
 
 While the launcher runs, `SIGUSR1` restarts the combined Coordinator/Runner on
 its durable store; `SIGUSR2` toggles Runner 2 offline/reconnected. Read safe

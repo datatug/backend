@@ -1,0 +1,7 @@
+wb run: queued go test (position 1 of 1, waiting on: 910214 go test)
+wb run: still queued 10s (position 1 of 1; running: 910214 go test 18s)
+wb run: still queued 20s (position 1 of 1; running: 910214 go test 28s)
+wb run: admitted after 24s
+ok  	github.com/datatug/datatug-cli/pkg/watch	111.304s
+ok  	github.com/datatug/datatug-cli/pkg/watchdaemon	9.643s
+wb run: done in 3m20s (exit 0)
