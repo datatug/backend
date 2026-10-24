@@ -144,7 +144,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 			t.Errorf("missing qualified asset read route %s", path)
 		}
 	}
-	// Watch adds 33 protocol resources, each with GET, POST and OPTIONS.
+	// Watch adds 35 protocol resources, each with GET, POST and OPTIONS.
 	if len(routes) != 103+35*3 {
 		t.Fatalf("routes %+v", routes)
 	}
