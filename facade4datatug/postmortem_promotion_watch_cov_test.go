@@ -110,7 +110,7 @@ func TestPostmortemCoveragePromotionIntentWriteServiceFailure(t *testing.T) {
 	}
 	s := &PostmortemService{Work: f.s}
 	e := s.beginPromotion(f.ctx, "actor", m.PostmortemAction{SpaceID: f.space, ProjectID: f.project, ItemID: "bogus-item", ExpectedVersion: 1, OperationID: "verify-failure"}, m.PostmortemRecommendation{}, "promote-op")
-	if e == nil || errors.Is(e, ErrWorkNotFound) || !(errors.Is(e, ErrSharedProjectUnauthorized) || errors.Is(e, ErrPlanEffectUnproved)) {
+	if e == nil || errors.Is(e, ErrWorkNotFound) || (!errors.Is(e, ErrSharedProjectUnauthorized) && !errors.Is(e, ErrPlanEffectUnproved)) {
 		t.Fatalf("write-service verification failure not surfaced: %v", e)
 	}
 }
