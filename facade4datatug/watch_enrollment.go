@@ -181,6 +181,9 @@ func (s *CloudWatchService) ChangeEnrollment(ctx context.Context, user string, s
 			return watch.ErrConflict
 		}
 		if !revoke {
+			if stored.OwnerID != user {
+				return watch.ErrForbidden
+			}
 			if err := s.authorizeEnrollmentSources(ctx, tx, user, scope, stored.SourceIDs); err != nil {
 				return err
 			}
