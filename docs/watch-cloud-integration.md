@@ -53,8 +53,9 @@ Each definition/consent/retry/result mutation stages one bounded metadata event
 inside its state transaction. Cloud Tasks is a wakeup layer: consumers reread
 current Firestore state. Duplicate/reordered tasks are safe; one durable scope
 registry coalesces future ticks. Periodic authenticated catchup repairs pending
-and published-but-unconsumed work. Only terminal event history receives the
-seven-day TTL. Accepted continuous results wake delivery immediately, without
+and published-but-unconsumed work. Only terminal wakeup/change metadata events in `datatugWatchChanges` receive
+the seven-day TTL. Accepted Work events in `dt_watch_events` are distinct and
+remain retained beyond runtime pruning. Accepted continuous results wake delivery immediately, without
 waiting for the next evaluation interval.
 
 Source edits revalidate bounded pages, persist continuation, block affected
