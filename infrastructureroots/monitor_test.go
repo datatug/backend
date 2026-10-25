@@ -265,3 +265,95 @@ func TestByteBudgetsAndArtifactChange(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+func TestFreshnessRequiresExpectedEvaluatedIdentity(t *testing.T) {
+	for _, field := range []string{"registry", "catalog", "revision"} {
+		t.Run(field, func(t *testing.T) {
+			f := setup(t)
+			f.run(t)
+			success := f.state(t).LastSuccess
+			switch field {
+			case "registry":
+				f.m.digest = "new-registry"
+			case "catalog":
+				f.m.o.CatalogDigest = "new-catalog"
+			case "revision":
+				f.m.o.CatalogRevision = strings.Repeat("b", 40)
+			}
+			ctx := context.Background()
+			if e := f.m.CheckFreshness(ctx); e != nil {
+				t.Fatal(e)
+			}
+			if e := f.m.CheckFreshness(ctx); e != nil {
+				t.Fatal(e)
+			}
+			s := f.state(t)
+			if !s.Stale || len(s.Pending) != 1 || s.Pending[0].Kind != "config-mismatch" || s.LastSuccess != success {
+				t.Fatalf("%+v", s)
+			}
+			// A continually successful obsolete scanner cannot clear the observer alert.
+			s.LastSuccess = f.now.Add(time.Minute)
+			f.put(t, s)
+			if e := f.m.CheckFreshness(ctx); e != nil {
+				t.Fatal(e)
+			}
+			if len(f.state(t).Pending) != 1 {
+				t.Fatal("unchanged mismatch duplicated")
+			}
+			// Only an evaluated identity matching all operator pins permits recovery.
+			s = f.state(t)
+			s.RegistryDigest = f.m.digest
+			s.CatalogDigest = f.m.o.CatalogDigest
+			s.CatalogRevision = f.m.o.CatalogRevision
+			s.SuccessRegistryDigest = f.m.digest
+			s.SuccessCatalogDigest = f.m.o.CatalogDigest
+			s.SuccessCatalogRevision = f.m.o.CatalogRevision
+			f.put(t, s)
+			if e := f.m.CheckFreshness(ctx); e != nil {
+				t.Fatal(e)
+			}
+			s = f.state(t)
+			if s.Stale || len(s.Pending) != 2 || s.Pending[1].Kind != "freshness-recovered" {
+				t.Fatalf("%+v", s)
+			}
+		})
+	}
+}
+
+func TestFailedNewArtifactCannotReuseOldSuccessfulIdentity(t *testing.T) {
+	f := setup(t)
+	f.run(t)
+	lastSuccess := f.state(t).LastSuccess
+	f.m.o.CatalogRevision = strings.Repeat("c", 40)
+	f.sourceErr = errors.New("source unavailable")
+	if _, e := f.m.RunDue(context.Background()); e == nil {
+		t.Fatal("expected source failure")
+	}
+	if e := f.m.CheckFreshness(context.Background()); e != nil {
+		t.Fatal(e)
+	}
+	s := f.state(t)
+	if !s.Stale || s.LastSuccess != lastSuccess || s.Pending[len(s.Pending)-1].Kind != "config-mismatch" {
+		t.Fatalf("%+v", s)
+	}
+}
+func TestFreshnessMigratesOnlySuccessfulLegacyState(t *testing.T) {
+	for _, status := range []string{"healthy", "source-failure"} {
+		t.Run(status, func(t *testing.T) {
+			f := setup(t)
+			f.run(t)
+			s := f.state(t)
+			s.Status = status
+			s.SuccessRegistryDigest = ""
+			s.SuccessCatalogDigest = ""
+			s.SuccessCatalogRevision = ""
+			f.put(t, s)
+			if e := f.m.CheckFreshness(context.Background()); e != nil {
+				t.Fatal(e)
+			}
+			s = f.state(t)
+			if s.Stale != (status == "source-failure") {
+				t.Fatal(s)
+			}
+		})
+	}
+}

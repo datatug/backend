@@ -67,21 +67,25 @@ type Alert struct {
 	Unexpected      []string
 }
 type State struct {
-	RegistryDigest     string
-	CatalogDigest      string
-	CatalogRevision    string
-	Fence              uint64
-	LeaseUntil         time.Time
-	NextRun            time.Time
-	LastAttempt        time.Time
-	LastSuccess        time.Time
-	Status             string
-	Signature          string
-	Stale              bool
-	Sequence           uint64
-	Pending            []Alert
-	DeliveryFence      uint64
-	DeliveryLeaseUntil time.Time
+	SuccessRegistryDigest  string
+	SuccessCatalogDigest   string
+	SuccessCatalogRevision string
+	RegistryDigest         string
+	CatalogDigest          string
+	CatalogRevision        string
+	Fence                  uint64
+	LeaseUntil             time.Time
+	NextRun                time.Time
+	LastAttempt            time.Time
+	LastSuccess            time.Time
+	Status                 string
+	Signature              string
+	Stale                  bool
+	FreshnessSignature     string
+	Sequence               uint64
+	Pending                []Alert
+	DeliveryFence          uint64
+	DeliveryLeaseUntil     time.Time
 }
 type Evidence struct {
 	At              time.Time
@@ -250,6 +254,9 @@ func (m *Monitor) RunDue(ctx context.Context) (bool, error) {
 		s.NextRun = now.Add(24 * time.Hour)
 		if sourceErr == nil {
 			s.LastSuccess = now
+			s.SuccessRegistryDigest = m.digest
+			s.SuccessCatalogDigest = m.o.CatalogDigest
+			s.SuccessCatalogRevision = m.o.CatalogRevision
 		} else {
 			s.NextRun = now.Add(15 * time.Minute)
 		}
@@ -274,18 +281,30 @@ func (m *Monitor) CheckFreshness(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		stale := s.LastSuccess.IsZero() || !now.Before(s.LastSuccess.Add(30*time.Hour))
-		if stale == s.Stale {
-			return nil
+		registryDigest, catalogDigest, catalogRevision := s.SuccessRegistryDigest, s.SuccessCatalogDigest, s.SuccessCatalogRevision
+		// Older state can be migrated only when its last attempt was successful.
+		if registryDigest == "" && (s.Status == "healthy" || s.Status == "unexpected-roots") {
+			registryDigest, catalogDigest, catalogRevision = s.RegistryDigest, s.CatalogDigest, s.CatalogRevision
 		}
+		samePins := registryDigest == m.digest && catalogDigest == m.o.CatalogDigest && catalogRevision == m.o.CatalogRevision
+		stale := s.LastSuccess.IsZero() || !now.Before(s.LastSuccess.Add(30*time.Hour)) || !samePins
 		kind := "freshness-recovered"
 		if stale {
 			kind = "stale"
 		}
+		if !s.LastSuccess.IsZero() && !samePins {
+			kind = "config-mismatch"
+		}
+		signature := hash([]string{kind, m.digest, m.o.CatalogDigest, m.o.CatalogRevision, registryDigest, catalogDigest, catalogRevision})
+		if signature == s.FreshnessSignature || s.FreshnessSignature == "" && !stale && !s.Stale {
+			return nil
+		}
+
 		if err = m.enqueue(&s, kind, now, nil); err != nil {
 			return err
 		}
 		s.Stale = stale
+		s.FreshnessSignature = signature
 		return saveState(ctx, tx, &s)
 	})
 }
