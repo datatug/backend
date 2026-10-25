@@ -162,7 +162,7 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
 	if err != nil {
 		f.t.Error("completion fixture could not read bounded request")
-		http.Error(w, "fixture unavailable", 503)
+		http.Error(w, "fixture unavailable", http.StatusServiceUnavailable)
 		return true
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))

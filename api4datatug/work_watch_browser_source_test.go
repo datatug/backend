@@ -62,13 +62,13 @@ func workWatchAtomicFile(path string, bytes []byte) error {
 		return e
 	}
 	name := file.Name()
-	defer os.Remove(name)
+	defer func() { _ = os.Remove(name) }()
 	if _, e = file.Write(bytes); e != nil {
-		file.Close()
+		_ = file.Close()
 		return e
 	}
 	if e = file.Sync(); e != nil {
-		file.Close()
+		_ = file.Close()
 		return e
 	}
 	if e = file.Close(); e != nil {

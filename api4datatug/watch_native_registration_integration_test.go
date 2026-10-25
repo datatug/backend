@@ -127,7 +127,7 @@ func (f *watchNativeFixture) observeRegistration(w http.ResponseWriter, r *http.
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
 	if err != nil {
 		f.t.Error("registration fixture could not read bounded request")
-		http.Error(w, "fixture unavailable", 503)
+		http.Error(w, "fixture unavailable", http.StatusServiceUnavailable)
 		return true
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -592,7 +592,7 @@ func TestWatchNativeRegistrationProofRejectsUncorrelatedEvidence(t *testing.T) {
 		mutate func(*watchNativeRegistrationEvidence)
 	}{
 		{"missing", func(e *watchNativeRegistrationEvidence) { e.Attempts = e.Attempts[:1] }},
-		{"wrongscope", func(e *watchNativeRegistrationEvidence) { e.Runner.Scope.Namespace = "other-space" }},
+		{"wrongscope", func(e *watchNativeRegistrationEvidence) { e.Runner.Namespace = "other-space" }},
 		{"wrongcapabilities", func(e *watchNativeRegistrationEvidence) { e.Runner.Capabilities = []string{"shell"} }},
 		{"wrongprocess", func(e *watchNativeRegistrationEvidence) {
 			e.Processes = append(e.Processes, watchNativeProcessLog{Path: "/private/tmp/bob/runner-2.log", Entries: append([]watchNativeProcessEntry(nil), e.Processes[0].Entries[2:]...)})

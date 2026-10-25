@@ -29,11 +29,17 @@ func workWatchFirestoreProvider(t *testing.T, f *workFirestoreFixture) *httptest
 		}
 		switch r.URL.Path {
 		case "/v1/watch/identity":
-			json.NewEncoder(w).Encode(map[string]string{"id": actor, "namespace": "native", "project": "project", "environment": "uat"})
+			if err := json.NewEncoder(w).Encode(map[string]string{"id": actor, "namespace": "native", "project": "project", "environment": "uat"}); err != nil {
+				t.Errorf("encode synthetic provider fixture: %v", err)
+			}
 		case "/v1/watch/definition":
-			json.NewEncoder(w).Encode(map[string]any{"definition": definition})
+			if err := json.NewEncoder(w).Encode(map[string]any{"definition": definition}); err != nil {
+				t.Errorf("encode synthetic provider fixture: %v", err)
+			}
 		case "/v1/watch/event":
-			json.NewEncoder(w).Encode(map[string]any{"event": event})
+			if err := json.NewEncoder(w).Encode(map[string]any{"event": event}); err != nil {
+				t.Errorf("encode synthetic provider fixture: %v", err)
+			}
 		default:
 			w.WriteHeader(404)
 		}
