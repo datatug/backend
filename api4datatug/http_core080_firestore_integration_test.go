@@ -133,12 +133,16 @@ func core080Check(t *testing.T, db dal.DB, ref models4datatug.SharedProjectRef, 
 }
 
 func TestCore080FirestoreDatedNativeHTTPPinAndExecution(t *testing.T) {
-	for _, tc := range []struct{ name, createdAt string }{{"dated", core080CreatedAt}, {"legacy-undated", ""}} {
-		t.Run(tc.name, func(t *testing.T) { testCore080FirestoreNativeHTTPPinAndExecution(t, tc.createdAt) })
+	for _, summariesEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("summaries-enabled=%t", summariesEnabled), func(t *testing.T) {
+			for _, tc := range []struct{ name, createdAt string }{{"dated", core080CreatedAt}, {"legacy-undated", ""}} {
+				t.Run(tc.name, func(t *testing.T) { testCore080FirestoreNativeHTTPPinAndExecution(t, tc.createdAt, summariesEnabled) })
+			}
+		})
 	}
 }
 
-func testCore080FirestoreNativeHTTPPinAndExecution(t *testing.T, createdAt string) {
+func testCore080FirestoreNativeHTTPPinAndExecution(t *testing.T, createdAt string, summariesEnabled bool) {
 	db := core080Firestore(t)
 	_, ctx, project, service, ref, active := shippingNativeFixture(t, db)
 	mount := shippingNativeMount{db}
@@ -146,7 +150,7 @@ func testCore080FirestoreNativeHTTPPinAndExecution(t *testing.T, createdAt strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	httpClient := newCore080HTTP(t, core080Register(api4datatug.RouteOptions{SessionContext: options, Detective: api4datatug.DetectiveRouteOptions{Service: service}}))
+	httpClient := newCore080HTTP(t, core080Register(api4datatug.RouteOptions{SessionContext: options, Detective: api4datatug.DetectiveRouteOptions{Service: service}, CheckSummaries: api4datatug.CheckSummaryRouteOptions{Enabled: summariesEnabled}}))
 	// The root and both nested dependencies travel through the real save DTO,
 	// native JSON document, typed catalog read, private pin and SQLite evaluator.
 	for _, id := range []string{"validate-invoice", "validate-invoice-lines", "validate-crm-customer"} {
@@ -255,12 +259,20 @@ func testCore080FirestoreNativeHTTPPinAndExecution(t *testing.T, createdAt strin
 	httpClient.call("POST", "/v0/datatug/session-context/detective/reconcile?"+selectors.Encode(), map[string]string{"operationId": request.OpID}, 200, &reopened)
 	request.CheckID = "validate-invoice-lines"
 	httpClient.call("POST", "/v0/datatug/session-context/detective?"+selectors.Encode(), request, 409, nil)
-	t.Logf("CORE080_NATIVE digest=%s authenticatedHTTP=%d rootDatePreserved=true dependencyDatesPreserved=true actualSQLite=true", digest, httpClient.calls)
+	t.Logf("CORE080_NATIVE summariesEnabled=%t digest=%s authenticatedHTTP=%d rootDatePreserved=true dependencyDatesPreserved=true actualSQLite=true", summariesEnabled, digest, httpClient.calls)
 }
 
 func TestCore080FirestoreDatedCriterionHTTPClosure(t *testing.T) {
+	for _, summariesEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("summaries-enabled=%t", summariesEnabled), func(t *testing.T) {
+			testCore080FirestoreDatedCriterionHTTPClosure(t, summariesEnabled)
+		})
+	}
+}
+
+func testCore080FirestoreDatedCriterionHTTPClosure(t *testing.T, summariesEnabled bool) {
 	db := core080Firestore(t)
-	testShippingNativeContextSelection(t, func(ctx context.Context, service *facade4datatug.DetectiveService, ref models4datatug.SharedProjectRef, evidence *models4datatug.ShippingEvidenceRequest, handlers map[string]http.HandlerFunc) {
+	testShippingNativeContextSelectionWithRouteOptions(t, func(ctx context.Context, service *facade4datatug.DetectiveService, ref models4datatug.SharedProjectRef, evidence *models4datatug.ShippingEvidenceRequest, handlers map[string]http.HandlerFunc) {
 		client := newCore080HTTP(t, handlers)
 		// Reuse the installed Shipping component and its admitted query/executor.
 		component, err := service.ReadShippingComponent(ctx, projectActorTestID, ref.SpaceID, ref.ProjectID, models4datatug.ShippingSourceID, "demo")
@@ -390,6 +402,8 @@ func TestCore080FirestoreDatedCriterionHTTPClosure(t *testing.T) {
 		}
 		resolve.HumanNote += " changed"
 		client.call("POST", "/v0/datatug/detective/incident_action", resolve, 409, nil)
-		t.Logf("CORE080_CRITERION digest=%s authenticatedHTTP=%d sameDatedClosure=true actualSQLite=true", definitionDigest, client.calls)
+		t.Logf("CORE080_CRITERION summariesEnabled=%t digest=%s authenticatedHTTP=%d sameDatedClosure=true actualSQLite=true", summariesEnabled, definitionDigest, client.calls)
+	}, func(options *api4datatug.RouteOptions) {
+		options.CheckSummaries.Enabled = summariesEnabled
 	}, db)
 }

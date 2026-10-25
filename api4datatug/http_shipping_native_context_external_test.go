@@ -132,6 +132,11 @@ func testShippingNativeContextActualHTTPAuthoringAndRestart(t *testing.T, databa
 	testShippingNativeContextSelection(t, nil, databases...)
 }
 func testShippingNativeContextSelection(t *testing.T, selectedEvidence func(context.Context, *facade4datatug.DetectiveService, models4datatug.SharedProjectRef, *models4datatug.ShippingEvidenceRequest, map[string]http.HandlerFunc), databases ...dal.DB) {
+	testShippingNativeContextSelectionWithRouteOptions(t, selectedEvidence, nil, databases...)
+}
+
+// Configure the actual registrar while keeping existing fixture callers on defaults.
+func testShippingNativeContextSelectionWithRouteOptions(t *testing.T, selectedEvidence func(context.Context, *facade4datatug.DetectiveService, models4datatug.SharedProjectRef, *models4datatug.ShippingEvidenceRequest, map[string]http.HandlerFunc), configure func(*api4datatug.RouteOptions), databases ...dal.DB) {
 	db, ctx, project, detective, ref, checker := shippingNativeFixture(t, databases...)
 	previous := apicore.GetAuthTokenFromHttpRequest
 	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = previous })
@@ -192,7 +197,11 @@ func testShippingNativeContextSelection(t *testing.T, selectedEvidence func(cont
 	}
 	handlers := map[string]http.HandlerFunc{}
 	register := func(options api4datatug.SessionContextRouteOptions) {
-		api4datatug.RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { handlers[method+" "+path] = h }, nil, api4datatug.RouteOptions{NativeSemantic: api4datatug.NativeSemanticRouteOptions{Service: detective}, SessionContext: options, Detective: api4datatug.DetectiveRouteOptions{Service: detective}, Shipping: api4datatug.ShippingRouteOptions{Service: detective}})
+		routes := api4datatug.RouteOptions{NativeSemantic: api4datatug.NativeSemanticRouteOptions{Service: detective}, SessionContext: options, Detective: api4datatug.DetectiveRouteOptions{Service: detective}, Shipping: api4datatug.ShippingRouteOptions{Service: detective}}
+		if configure != nil {
+			configure(&routes)
+		}
+		api4datatug.RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { handlers[method+" "+path] = h }, nil, routes)
 	}
 	register(options)
 	query := url.Values{"storage": {"firestore"}, "spaceID": {ref.SpaceID}, "project": {ref.ProjectID}}
