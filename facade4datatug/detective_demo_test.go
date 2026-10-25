@@ -700,3 +700,72 @@ func TestDetectiveDemoCreateDatabaseFaults(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedDemoResumesProjectSeededFromOlderTemplate(t *testing.T) {
+	db, project := sharedProjectQueryServiceFixture(t)
+	service, err := NewDetectiveService(project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ConfigureDemo(detectiveDemoSpace{id: "space"}, &sharedAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	request := DetectiveDemoProjectRequest{OperationID: "old-template-1"}
+	ref, err := service.CreateOrResumeDemo(ctx, "actor", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutateAdmission := func(change func(*models4datatug.DetectiveDemoAdmission)) {
+		t.Helper()
+		if err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			r, admission := models4datatug.NewDetectiveDemoAdmissionRecord(ref.SpaceID, ref.ProjectID)
+			if err := tx.Get(txCtx, r); err != nil {
+				return err
+			}
+			change(admission)
+			return tx.Set(txCtx, r)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readAdmission := func() models4datatug.DetectiveDemoAdmission {
+		t.Helper()
+		var got models4datatug.DetectiveDemoAdmission
+		if err := db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+			r, admission := models4datatug.NewDetectiveDemoAdmissionRecord(ref.SpaceID, ref.ProjectID)
+			if err := tx.Get(txCtx, r); err != nil {
+				return err
+			}
+			got = *admission
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// Simulate a demo seeded before the template was refreshed.
+	mutateAdmission(func(a *models4datatug.DetectiveDemoAdmission) {
+		a.TemplateCommit = "0000000000000000000000000000000000000001"
+		a.CreatedAt = a.CreatedAt.Add(-time.Hour)
+	})
+	before := readAdmission()
+	resumed, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "old-template-2"})
+	if err != nil || resumed != ref {
+		t.Fatalf("older-template demo must resume with the same ref: %+v %v", resumed, err)
+	}
+	if replay, err := service.CreateOrResumeDemo(ctx, "actor", request); err != nil || replay != ref {
+		t.Fatalf("older-template receipt replay: %+v %v", replay, err)
+	}
+	if after := readAdmission(); after.TemplateCommit != before.TemplateCommit || !after.CreatedAt.Equal(before.CreatedAt) {
+		t.Fatalf("resume must not re-seed or rewrite the admission: %+v -> %+v", before, after)
+	}
+	// Genuine mismatches still conflict.
+	mutateAdmission(func(a *models4datatug.DetectiveDemoAdmission) { a.ActorID = "someone-else" })
+	if _, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "old-template-3"}); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("foreign admission on resume: %v", err)
+	}
+	if _, err := service.CreateOrResumeDemo(ctx, "actor", request); !errors.Is(err, ErrDetectiveConflict) {
+		t.Fatalf("foreign admission on receipt replay: %v", err)
+	}
+}

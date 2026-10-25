@@ -88,7 +88,7 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			return err
 		}
 		if receiptRecord.Exists() {
-			if receipt.Version != 1 || receipt.ActorID != actor || receipt.SpaceID != space || receipt.ProjectID != projectID || receipt.OperationID != request.OperationID || receipt.RequestDigest != digest || !projectRecord.Exists() || !admissionRecord.Exists() || admission.ActorID != actor || admission.TemplateCommit != template4datatug.DemoProjectCommit {
+			if receipt.Version != 1 || receipt.ActorID != actor || receipt.SpaceID != space || receipt.ProjectID != projectID || receipt.OperationID != request.OperationID || receipt.RequestDigest != digest || !projectRecord.Exists() || !admissionRecord.Exists() || admission.ActorID != actor {
 				return ErrDetectiveConflict
 			}
 			if s.demoActivation != nil {
@@ -99,7 +99,10 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			return nil
 		}
 		if projectRecord.Exists() {
-			if !admissionRecord.Exists() || admission.Version != 1 || admission.ActorID != actor || admission.SpaceID != space || admission.ProjectID != projectID || admission.TemplateCommit != template4datatug.DemoProjectCommit || linked.Created == nil || !linked.Created.At.Equal(admission.CreatedAt) {
+			// Resume by ownership, not by template provenance: the stored admission
+			// pins the commit the project was seeded from, and later template
+			// refreshes must never lock out (or re-seed) an existing private demo.
+			if !admissionRecord.Exists() || admission.Version != 1 || admission.ActorID != actor || admission.SpaceID != space || admission.ProjectID != projectID {
 				return ErrDetectiveConflict
 			}
 			if s.demoActivation != nil {
