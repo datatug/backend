@@ -6,82 +6,213 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 // Test-only timing observes the actual DALGO/SDK calls without changing their
 // contexts, options, ordering, results or transaction attempts. Keys, values,
 // predicates, provider messages and record counts never enter the trace.
+const (
+	watchNativeTraceStageLimit   = 16
+	watchNativeTraceAttemptLimit = 8
+	watchNativeTraceDetailLimit  = 256
+	watchNativeTraceFrameLimit   = 32
+)
+
 type watchNativeTxMetrics struct {
-	publications *watchNativePublications
-	transactions atomic.Int64
-	attempts     atomic.Int64
-	stages       atomic.Int64
-	errors       atomic.Int64
-	maxStageMS   atomic.Int64
+	publications      *watchNativePublications
+	transactions      atomic.Int64 // Also the fixture-local transaction sequence.
+	attempts          atomic.Int64
+	stages            atomic.Int64
+	errors            atomic.Int64
+	maxStageMS        atomic.Int64
+	classifications   atomic.Int64
+	details           atomic.Int64
+	suppressed        atomic.Int64
+	stagesTruncated   atomic.Int64
+	attemptsTruncated atomic.Int64
 }
 
 func (m *watchNativeTxMetrics) report(t *testing.T) {
-	t.Logf("WATCH_NATIVE_TX_SUMMARY transactions=%d attempts=%d stages=%d errors=%d maxStageMS=%d", m.transactions.Load(), m.attempts.Load(), m.stages.Load(), m.errors.Load(), m.maxStageMS.Load())
+	t.Logf("WATCH_NATIVE_TX_SUMMARY transactions=%d attempts=%d stages=%d errors=%d maxStageMS=%d classifications=%d details=%d suppressed=%d stagesTruncated=%d attemptsTruncated=%d", m.transactions.Load(), m.attempts.Load(), m.stages.Load(), m.errors.Load(), m.maxStageMS.Load(), m.classifications.Load(), m.details.Load(), m.suppressed.Load(), m.stagesTruncated.Load(), m.attemptsTruncated.Load())
+}
+
+func (m *watchNativeTxMetrics) detail() bool {
+	for {
+		n := m.details.Load()
+		if n >= watchNativeTraceDetailLimit {
+			m.suppressed.Add(1)
+			return false
+		}
+		if m.details.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+type watchNativeAttemptTiming struct {
+	Attempt, SDKGapBeforeMS, CallbackMS int64
+	Code                                codes.Code
 }
 
 type watchNativeTxTrace struct {
-	publication *watchNativePublicationAttempt
-	db          watchNativeObservedDB
-	mode        string
-	started     time.Time
-	attempt     int
-	phase       string
-	stages      []string
+	publication                                    *watchNativePublicationAttempt
+	db                                             watchNativeObservedDB
+	id                                             int64
+	completion, registration                       string
+	mode                                           string
+	clock                                          func() time.Time
+	started, callbackStarted, callbackEnd          time.Time
+	attempt                                        int
+	phase                                          string // Existing proof-boundary input; diagnostics never change it.
+	stages                                         []string
+	stagesTruncated, attemptsTruncated             int
+	timings                                        [watchNativeTraceAttemptLimit]watchNativeAttemptTiming
+	sdkBeforeFirstMS, sdkBetweenMS, sdkAfterLastMS int64
 }
 
-func newWatchNativeTxTrace(db watchNativeObservedDB, mode string) *watchNativeTxTrace {
-	db.metrics.transactions.Add(1)
-	return &watchNativeTxTrace{db: db, mode: mode, started: time.Now(), phase: "sdk_begin"}
+func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode string) *watchNativeTxTrace {
+	started := time.Now()
+	trace := &watchNativeTxTrace{db: db, id: db.metrics.transactions.Add(1), mode: mode, clock: time.Now, started: started, callbackEnd: started, phase: "sdk_begin", completion: "none", registration: "none"}
+	// Only trusted fixture contexts contribute hashes; no new transport input or
+	// proof classifier is consulted, and no proof state is written here.
+	if a, ok := ctx.Value(watchNativeCompletionContext{}).(*watchNativeCompletionAttempt); ok && a != nil {
+		trace.completion = watchNativeTraceHash(a.correlation)
+	}
+	if a, ok := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt); ok && a != nil {
+		trace.registration = watchNativeTraceHash(a.correlation)
+	}
+	return trace
+}
+
+func watchNativeTraceHash(value string) string {
+	if len(value) != 64 {
+		return "none"
+	}
+	for _, c := range value {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "none"
+		}
+	}
+	return value
 }
 
 func (trace *watchNativeTxTrace) beginAttempt() {
+	now := trace.clock()
+	gap := now.Sub(trace.callbackEnd).Milliseconds()
+	if trace.attempt == 0 {
+		trace.sdkBeforeFirstMS = gap
+	} else {
+		trace.sdkBetweenMS += gap
+	}
 	trace.attempt++
 	trace.db.metrics.attempts.Add(1)
+	trace.callbackStarted = now
+	if trace.attempt <= len(trace.timings) {
+		trace.timings[trace.attempt-1] = watchNativeAttemptTiming{Attempt: int64(trace.attempt), SDKGapBeforeMS: gap}
+	} else {
+		trace.attemptsTruncated++
+		trace.db.metrics.attemptsTruncated.Add(1)
+	}
 	trace.phase = "callback"
 }
 
 func (trace *watchNativeTxTrace) endAttempt(err error) {
+	trace.callbackEnd = trace.clock()
+	if trace.attempt <= len(trace.timings) {
+		v := &trace.timings[trace.attempt-1]
+		v.CallbackMS = trace.callbackEnd.Sub(trace.callbackStarted).Milliseconds()
+		v.Code = status.Code(err)
+	}
 	trace.phase = "sdk_commit_or_retry"
 	if err != nil {
 		trace.phase = "sdk_after_callback_error"
 	}
 }
 
+// The nearest semantic admission role wins by fixed precedence, independently
+// of unknown frame names: recipient > runner admission > source > runner auth.
+func watchNativeTraceCallerNames(names []string) string {
+	rank := 0
+	for _, name := range names[:min(len(names), watchNativeTraceFrameLimit)] {
+		switch name {
+		case "github.com/datatug/backend/facade4datatug.(*CloudWatchService).runnerInTx":
+			rank = max(rank, 1)
+		case "github.com/datatug/backend/facade4datatug.(*CloudWatchService).admitWatchDefinition", "github.com/datatug/backend/facade4datatug.(*CloudWatchService).bundleInTx":
+			rank = max(rank, 2)
+		case "github.com/datatug/backend/facade4datatug.(*CloudWatchService).admittedRunner":
+			rank = max(rank, 3)
+		case "github.com/datatug/backend/facade4datatug.(*CloudWatchService).admitWatchRecipient":
+			rank = 4
+		}
+	}
+	return [...]string{"unknown", "runner_authorize", "source_admission", "runner_admission", "recipient_admission"}[rank]
+}
+
+func (trace *watchNativeTxTrace) caller() string {
+	trace.db.metrics.classifications.Add(1)
+	var pcs [watchNativeTraceFrameLimit]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	var names [watchNativeTraceFrameLimit]string
+	count := 0
+	for count < len(names) {
+		frame, more := frames.Next()
+		names[count] = frame.Function
+		count++
+		if !more {
+			break
+		}
+	}
+	return watchNativeTraceCallerNames(names[:count])
+}
+
+func watchNativeTraceOperation(operation string) string {
+	switch operation {
+	case "get", "get_multi", "exists", "query", "query_next":
+		return operation
+	default:
+		return "unknown"
+	}
+}
+
 func (trace *watchNativeTxTrace) step(operation, table string, fn func() error) error {
-	started := time.Now()
+	started := trace.clock()
 	err := fn()
-	elapsed := time.Since(started).Milliseconds()
+	elapsed := trace.clock().Sub(started).Milliseconds()
 	trace.db.metrics.stages.Add(1)
 	for old := trace.db.metrics.maxStageMS.Load(); elapsed > old; old = trace.db.metrics.maxStageMS.Load() {
 		if trace.db.metrics.maxStageMS.CompareAndSwap(old, elapsed) {
 			break
 		}
 	}
-	table = watchNativeTraceTable(table)
-	stage := fmt.Sprintf("%d:%s:%s:%dms:%s", trace.attempt, operation, table, elapsed, status.Code(err))
-	// Retain only the last 16 scalar diagnostics per transaction. Slow and
-	// failing operations are also printed when they complete, before eviction.
-	if len(trace.stages) == 16 {
-		copy(trace.stages, trace.stages[1:])
-		trace.stages = trace.stages[:15]
-	}
-	trace.stages = append(trace.stages, stage)
+	operation, table = watchNativeTraceOperation(operation), watchNativeTraceTable(table)
+	caller := "unknown"
 	unexpected := err != nil && !errors.Is(err, dal.ErrNoMoreRecords) && !record.IsNotFound(err)
 	if unexpected || elapsed >= 1000 {
-		trace.db.t.Logf("WATCH_NATIVE_TX_STAGE mode=%s attempt=%d operation=%s table=%s durationMS=%d grpc=%s", trace.mode, trace.attempt, operation, table, elapsed, status.Code(err))
+		// Fast successful reads never walk caller frames, including when their
+		// transaction later retries. Suppressed details need no stack either.
+		if trace.db.metrics.detail() {
+			caller = trace.caller()
+			trace.db.t.Logf("WATCH_NATIVE_TX_STAGE tx=%d completion=%s registration=%s mode=%s attempt=%d operation=%s table=%s durationMS=%d grpc=%s caller=%s", trace.id, trace.completion, trace.registration, trace.mode, trace.attempt, operation, table, elapsed, status.Code(err), caller)
+		}
 	}
+	stage := fmt.Sprintf("%d:%s:%s:%dms:%s:%s", trace.attempt, operation, table, elapsed, status.Code(err), caller)
+	if len(trace.stages) == watchNativeTraceStageLimit {
+		copy(trace.stages, trace.stages[1:])
+		trace.stages = trace.stages[:watchNativeTraceStageLimit-1]
+		trace.stagesTruncated++
+		trace.db.metrics.stagesTruncated.Add(1)
+	}
+	trace.stages = append(trace.stages, stage)
 	return err
 }
 
@@ -89,9 +220,18 @@ func (trace *watchNativeTxTrace) finish(err error) {
 	if err != nil {
 		trace.db.metrics.errors.Add(1)
 	}
-	elapsed := time.Since(trace.started).Milliseconds()
+	now := trace.clock()
+	elapsed := now.Sub(trace.started).Milliseconds()
+	trace.sdkAfterLastMS = now.Sub(trace.callbackEnd).Milliseconds()
+	if trace.attempt == 0 {
+		trace.sdkBeforeFirstMS, trace.sdkAfterLastMS = elapsed, 0
+	}
 	if err != nil || elapsed >= 1000 {
-		trace.db.t.Logf("WATCH_NATIVE_TX_TIMING mode=%s phase=%s durationMS=%d attempts=%d grpc=%s stages=%v", trace.mode, trace.phase, elapsed, trace.attempt, status.Code(err), trace.stages)
+		if trace.db.metrics.detail() {
+			// Gaps include SDK begin/commit/rollback/retry/backoff overhead; they
+			// are deliberately not described as isolated commit latency.
+			trace.db.t.Logf("WATCH_NATIVE_TX_TIMING tx=%d completion=%s registration=%s mode=%s phase=%s durationMS=%d attempts=%d grpc=%s sdkBeforeFirstMS=%d sdkBetweenMS=%d sdkAfterLastMS=%d attemptFields=attempt/gapBeforeMS/callbackMS/grpc callbackTimings=%v attemptsTruncated=%d stagesTruncated=%d stages=%v", trace.id, trace.completion, trace.registration, trace.mode, trace.phase, elapsed, trace.attempt, status.Code(err), trace.sdkBeforeFirstMS, trace.sdkBetweenMS, trace.sdkAfterLastMS, trace.timings[:min(trace.attempt, len(trace.timings))], trace.attemptsTruncated, trace.stagesTruncated, trace.stages)
+		}
 	}
 }
 

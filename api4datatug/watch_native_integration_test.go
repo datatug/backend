@@ -104,7 +104,7 @@ type watchNativeObservedDB struct {
 type watchNativeSubscriptionFaultKey struct{}
 
 func (db watchNativeObservedDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
-	trace := newWatchNativeTxTrace(db, "readonly")
+	trace := newWatchNativeTxTrace(ctx, db, "readonly")
 	err := db.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		trace.beginAttempt()
 		err := worker(ctx, watchNativeTraceRead{ReadTransaction: tx, trace: trace})
@@ -112,15 +112,15 @@ func (db watchNativeObservedDB) RunReadonlyTransaction(ctx context.Context, work
 		return err
 	}, options...)
 	trace.finish(err)
-	db.observe(ctx, err)
+	db.observe(ctx, err, trace.id)
 	return err
 }
 func (db watchNativeObservedDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
 	if fault, ok := ctx.Value(watchNativeSubscriptionFaultKey{}).(*atomic.Bool); ok && fault.CompareAndSwap(false, true) {
-		db.observe(ctx, context.DeadlineExceeded)
+		db.observe(ctx, context.DeadlineExceeded, 0)
 		return context.DeadlineExceeded
 	}
-	trace := newWatchNativeTxTrace(db, "readwrite")
+	trace := newWatchNativeTxTrace(ctx, db, "readwrite")
 	trace.publication = watchNativePublicationAttemptFor(ctx, db.metrics.publications)
 	completion, _ := ctx.Value(watchNativeCompletionContext{}).(*watchNativeCompletionAttempt)
 	registration, _ := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt)
@@ -145,10 +145,10 @@ func (db watchNativeObservedDB) RunReadwriteTransaction(ctx context.Context, wor
 		registration.commitBoundary.Store(true)
 	}
 	publication := trace.publication.finish(err, trace.phase)
-	db.observe(ctx, err, publication)
+	db.observe(ctx, err, trace.id, publication)
 	return err
 }
-func (db watchNativeObservedDB) observe(ctx context.Context, err error, publication ...string) {
+func (db watchNativeObservedDB) observe(ctx context.Context, err error, txID int64, publication ...string) {
 	if err == nil {
 		return
 	}
@@ -181,7 +181,7 @@ func (db watchNativeObservedDB) observe(ctx context.Context, err error, publicat
 	if len(publication) == 1 && publication[0] != "" {
 		published = publication[0]
 	}
-	db.t.Logf("WATCH_NATIVE_TRANSACTION_ERROR grpc=%s class=%s type=%T completion=%s finishRun=%t registration=%s registerRun=%t publication=%s bestEffortPublisher=%t functions=%v", status.Code(err), kind, err, correlation, finish, registrationCorrelation, registerRun, published, published != "none", functions)
+	db.t.Logf("WATCH_NATIVE_TRANSACTION_ERROR tx=%d grpc=%s class=%s type=%T completion=%s finishRun=%t registration=%s registerRun=%t publication=%s bestEffortPublisher=%t functions=%v", txID, status.Code(err), kind, err, correlation, finish, registrationCorrelation, registerRun, published, published != "none", functions)
 }
 
 func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watchNativeFixture {
