@@ -166,7 +166,7 @@ func TestWatchAuthorityTelegramIssuerScopeIntegrityAndCurrentProof(t *testing.T)
 	}
 	identity.TelegramBotUsername = "AliceWatchBot"
 	var original watchTelegramIssuer
-	key := record.NewKeyWithParentAndID(record.NewKeyWithID("datatugWatchControl", "telegram"), "botIssuers", watchHash(botID))
+	key := record.NewKeyWithParentAndID(watchGlobalControlKey("telegram"), "botIssuers", watchHash(botID))
 	if err = f.s.db.Get(ctx, record.NewRecordWithData(key, &original)); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestWatchAuthorityTelegramIssuerFailureRollsBackReservation(t *testing.T) {
 				t.Fatal("failed reservation returned authority", result)
 			}
 			f.s.db = raw
-			key := record.NewKeyWithParentAndID(record.NewKeyWithID("datatugWatchControl", "telegram"), "botIssuers", watchHash(request.TelegramBotID))
+			key := record.NewKeyWithParentAndID(watchGlobalControlKey("telegram"), "botIssuers", watchHash(request.TelegramBotID))
 			var issuer watchTelegramIssuer
 			if err = raw.Get(ctx, record.NewRecordWithData(key, &issuer)); !record.IsNotFound(err) {
 				t.Fatal("failed enrollment retained issuer reservation", err)
