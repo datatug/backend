@@ -12,7 +12,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/datatug-core/pkg/detective"
-	firebase "github.com/sneat-co/sneat-firebase"
+	firebase "github.com/sneat-co/sneat-go-core/firestorepolicy"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
@@ -214,5 +214,54 @@ func TestInvalidMetadataAndLegacySeparation(t *testing.T) {
 	}
 	if len(e.Legacy) != 1 || len(e.Unexpected) != 0 || e.Run == nil || e.Run.Outcome != "pass" {
 		t.Fatalf("%+v", e)
+	}
+}
+
+func TestCanceledEvaluationIsNeverSuccessfulObservation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	check, _ := (catalogReader{}).defaultCheck()
+	catalog, e := detective.LoadCatalog(context.Background(), checkID, "", catalogReader{check: check})
+	if e != nil {
+		t.Fatal(e)
+	}
+	run, err := evaluateCatalog(ctx, catalog, "canceled", nil)
+	if err == nil || run.ExecutionStatus != "error" {
+		t.Fatal(run, err)
+	}
+}
+func TestByteBudgetsAndArtifactChange(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.run(t)
+	f.m.o.CatalogRevision = strings.Repeat("b", 40)
+	f.run(t)
+	if s := f.state(t); s.CatalogRevision != f.m.o.CatalogRevision || s.Fence != 2 {
+		t.Fatal(s)
+	}
+	large := []string{strings.Repeat("x", 1500)}
+	s := State{}
+	for i := 0; i < 100; i++ {
+		e := f.m.enqueue(&s, "test", f.now, large)
+		if errors.Is(e, ErrOutboxFull) {
+			if len(s.Pending) >= maxPending {
+				t.Fatal("hit count before bytes")
+			}
+			break
+		}
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	f = setup(t)
+	f.names = make([]string, 100)
+	for i := range f.names {
+		f.names[i] = strings.Repeat("n", 1000)
+	}
+	if _, e := f.m.RunDue(ctx); e == nil {
+		t.Fatal("oversized source accepted")
+	}
+	if s := f.state(t); s.Status != "source-failure" || !s.LastSuccess.IsZero() {
+		t.Fatal(s)
 	}
 }

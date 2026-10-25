@@ -18,13 +18,15 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/datatug-core/pkg/detective"
-	firebase "github.com/sneat-co/sneat-firebase"
+	firebase "github.com/sneat-co/sneat-go-core/firestorepolicy"
 )
 
 const Project = "sneat-eur3-1"
 const Database = "(default)"
 const leaseDuration = 5 * time.Minute
 const maxPending = 128
+const maxSourceBytes = 32768
+const maxPendingBytes = 131072
 
 var ErrFenced = errors.New("infrastructure monitor lease superseded")
 var ErrOutboxFull = errors.New("infrastructure monitor outbox full")
@@ -65,6 +67,9 @@ type Alert struct {
 	Unexpected      []string
 }
 type State struct {
+	RegistryDigest     string
+	CatalogDigest      string
+	CatalogRevision    string
 	Fence              uint64
 	LeaseUntil         time.Time
 	NextRun            time.Time
@@ -107,7 +112,7 @@ func newObserver(o Options, r firebase.RootRegistry, digest string, err error) (
 	if err != nil {
 		return nil, err
 	}
-	if o.DB == nil || o.AuthorizeDelivery == nil || o.SendAlert == nil || o.RegistryDigest != digest || r.Project != Project || r.Database != Database || len(r.ApprovedRoots) != 6 || len(r.LegacyRoots) != 48 {
+	if o.DB == nil || o.AuthorizeDelivery == nil || o.SendAlert == nil || o.RegistryDigest != digest || r.Project != Project || r.Database != Database {
 		return nil, errors.New("invalid operator root monitor configuration")
 	}
 	if len(o.CatalogArtifact) > 65536 {
@@ -157,7 +162,13 @@ func (m *Monitor) enqueue(s *State, kind string, at time.Time, names []string) e
 		return ErrOutboxFull
 	}
 	s.Sequence++
-	s.Pending = append(s.Pending, Alert{ID: fmt.Sprintf("roots-alert-%d", s.Sequence), Kind: kind, At: at, Project: Project, Database: Database, RegistryDigest: m.digest, CatalogDigest: m.o.CatalogDigest, CatalogRevision: m.o.CatalogRevision, Unexpected: append([]string(nil), names...)})
+	pending := append(append([]Alert(nil), s.Pending...), Alert{ID: fmt.Sprintf("roots-alert-%d", s.Sequence), Kind: kind, At: at, Project: Project, Database: Database, RegistryDigest: m.digest, CatalogDigest: m.o.CatalogDigest, CatalogRevision: m.o.CatalogRevision, Unexpected: append([]string(nil), names...)})
+	encoded, _ := json.Marshal(pending)
+	if len(encoded) > maxPendingBytes {
+		s.Sequence--
+		return ErrOutboxFull
+	}
+	s.Pending = pending
 	return nil
 }
 
@@ -175,7 +186,8 @@ func (m *Monitor) RunDue(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
-		if now.Before(s.NextRun) || now.Before(s.LeaseUntil) {
+		samePin := s.RegistryDigest == m.digest && s.CatalogDigest == m.o.CatalogDigest && s.CatalogRevision == m.o.CatalogRevision
+		if (samePin && now.Before(s.NextRun)) || now.Before(s.LeaseUntil) {
 			return nil
 		}
 		if len(s.Pending) >= maxPending {
@@ -193,7 +205,8 @@ func (m *Monitor) RunDue(ctx context.Context) (bool, error) {
 	workCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	names, sourceErr := m.o.ListRoots(workCtx, Project, Database)
-	if len(names) > 1000 {
+	encodedNames, _ := json.Marshal(names)
+	if len(names) > 1000 || len(encodedNames) > maxSourceBytes {
 		sourceErr = errors.New("root enumeration exceeds limit")
 	}
 	for _, name := range names {
@@ -225,12 +238,13 @@ func (m *Monitor) RunDue(ctx context.Context) (bool, error) {
 		if s.Fence != fence || !m.o.Now().Before(s.LeaseUntil) {
 			return ErrFenced
 		}
-		signature := evidence.Status + ":" + hash(evidence.Unexpected)
+		signature := evidence.Status + ":" + hash([]any{evidence.Unexpected, m.digest, m.o.CatalogDigest, m.o.CatalogRevision})
 		if signature != s.Signature && (evidence.Status != "healthy" || s.Signature != "") {
 			if err := m.enqueue(&s, evidence.Status, now, evidence.Unexpected); err != nil {
 				return err
 			}
 		}
+		s.RegistryDigest, s.CatalogDigest, s.CatalogRevision = m.digest, m.o.CatalogDigest, m.o.CatalogRevision
 		s.Status, s.Signature = evidence.Status, signature
 		s.LeaseUntil = time.Time{}
 		s.NextRun = now.Add(24 * time.Hour)

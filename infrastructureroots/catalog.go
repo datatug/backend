@@ -4,6 +4,7 @@ package infrastructureroots
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/detective"
@@ -42,11 +43,18 @@ func evaluate(ctx context.Context, check detective.Check, id string, names []str
 	if err != nil {
 		return detective.CheckRun{}, err
 	}
-	return detective.EvaluateCheck(ctx, detective.RunRequest{ID: id, CheckID: checkID, Environment: "sneat-eur3-1", Actor: "infrastructure-root-monitor"}, catalog, func(context.Context, string, string, map[string]apicontract.TypedValueOrSet) (apicontract.Result, error) {
+	return evaluateCatalog(ctx, catalog, id, names)
+}
+func evaluateCatalog(ctx context.Context, catalog detective.Catalog, id string, names []string) (detective.CheckRun, error) {
+	run, err := detective.EvaluateCheck(ctx, detective.RunRequest{ID: id, CheckID: checkID, Environment: "sneat-eur3-1", Actor: "infrastructure-root-monitor"}, catalog, func(context.Context, string, string, map[string]apicontract.TypedValueOrSet) (apicontract.Result, error) {
 		rows := make([][]apicontract.TypedValue, len(names))
 		for i, name := range names {
 			rows[i] = []apicontract.TypedValue{apicontract.NewStringValue(name)}
 		}
 		return apicontract.Result{Recordset: apicontract.Recordset{Columns: []apicontract.Column{{Name: "root", Type: "string"}}, Rows: rows}}, nil
 	}, nil)
+	if err == nil && (run.ExecutionStatus != "completed" || (run.Outcome != "pass" && run.Outcome != "fail")) {
+		return run, errors.New("root check execution incomplete")
+	}
+	return run, err
 }

@@ -7,6 +7,8 @@ require (
 	cloud.google.com/go/firestore v1.26.0
 	cloud.google.com/go/kms v1.33.0
 	firebase.google.com/go/v4 v4.22.0
+	github.com/bots-go-framework/bots-api-telegram v0.15.25
+	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
 	github.com/dal-go/dalgo v0.95.3
 	github.com/dal-go/dalgo2firestore v0.10.40
@@ -22,13 +24,12 @@ require (
 	github.com/sneat-co/paymentus/backend v0.56.6
 	github.com/sneat-co/sneat-core-modules v0.98.3
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
-	github.com/sneat-co/sneat-firebase v0.0.2-0.20261025213650-b2434c0b989e
-	github.com/sneat-co/sneat-go-core v0.71.8
+	github.com/sneat-co/sneat-go-core v0.71.12-0.20261025214652-ce7b9b5224b8
 	github.com/sneat-co/sneat-go-host v0.7.0
 	github.com/sneat-dev/wb v0.171.0
 	github.com/strongo/aichat v0.15.0
-	github.com/strongo/logus v0.4.7
-	github.com/strongo/strongoapp v0.31.70
+	github.com/strongo/logus v0.4.8
+	github.com/strongo/strongoapp v0.31.71
 	github.com/strongo/validation v0.0.17
 	golang.org/x/text v0.43.0
 	golang.org/x/time v0.16.0
@@ -57,7 +58,7 @@ require (
 	github.com/RoaringBitmap/roaring/v2 v2.30.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
-	github.com/bots-go-framework/bots-fw-store v0.14.2 // indirect
+	github.com/bots-go-framework/bots-go-core v0.3.6 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/dal-go/dalgo2http v0.4.0 // indirect
@@ -107,11 +108,12 @@ require (
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/strongo/analytics v0.2.10 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
-	github.com/strongo/delaying v0.2.9 // indirect
+	github.com/strongo/delaying v0.2.10 // indirect
 	github.com/strongo/gotwilio v0.0.0-20160123000810-f024bbefe80f // indirect
 	github.com/strongo/i18n v0.8.24 // indirect
 	github.com/strongo/random v0.0.3 // indirect
-	github.com/strongo/slice v0.3.13 // indirect
+	github.com/strongo/slice v0.3.14 // indirect
+	github.com/technoweenie/multipartstreamer v1.0.1 // indirect
 	github.com/tuigoff/tuigoff v0.8.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/detectors/gcp v1.44.0 // indirect
