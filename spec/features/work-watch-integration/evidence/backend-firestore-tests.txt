@@ -1,0 +1,10 @@
+wb run: queued go test (position 1 of 1, waiting on: 939630 go test)
+wb run: still queued 10s (position 1 of 1; running: 939630 go test 11s)
+wb run: admitted after 11s
+=== RUN   TestWorkWatchFirestoreConcurrentActorsCommitOneHandoff
+--- PASS: TestWorkWatchFirestoreConcurrentActorsCommitOneHandoff (4.59s)
+=== RUN   TestWorkWatchFirestoreMissingSourceRollsBackEntireHandoff
+--- PASS: TestWorkWatchFirestoreMissingSourceRollsBackEntireHandoff (0.20s)
+PASS
+ok  	github.com/datatug/backend/api4datatug	4.826s
+wb run: done in 19s (exit 0)

@@ -1,0 +1,174 @@
+"""Execute the workflow credential helper with synthetic tokens, never live keys."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/backend-ci.yml"
+SECURITY_WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/security.yml"
+
+
+def helper_source(workflow_path=WORKFLOW):
+    workflow = workflow_path.read_text()
+    return textwrap.dedent(workflow.split("<<'CREDENTIAL_HELPER'\n", 1)[1].split("          CREDENTIAL_HELPER", 1)[0])
+
+
+class CredentialScopeTests(unittest.TestCase):
+    def invoke(self, path, protocol="https", host="github.com", operation="get", tokens=True,
+               workflow_path=WORKFLOW):
+        env = os.environ.copy()
+        env.pop("PRIVATE_MODULE_READ_TOKEN", None)
+        env.pop("DATATUG_MODULE_READ_TOKEN", None)
+        if tokens:
+            env.update(PRIVATE_MODULE_READ_TOKEN="synthetic-sneat", DATATUG_MODULE_READ_TOKEN="synthetic-datatug")
+        return subprocess.run(["bash", "-c", helper_source(workflow_path), "helper", operation],
+                              input=f"protocol={protocol}\nhost={host}\npath={path}\n\n",
+                              text=True, capture_output=True, env=env, check=False)
+
+    def test_exact_repositories_select_only_their_installation_token(self):
+        for path, token in [("sneat-co/sneat-core-modules", "synthetic-sneat"),
+                            ("sneat-co/paymentus", "synthetic-sneat"),
+                            ("sneat-co/sneat-go-host", "synthetic-sneat"),
+                            ("sneat-co/contactus", "synthetic-sneat"),
+                            ("datatug/datatug-core", "synthetic-datatug"), ("datatug/datatug-cli", "synthetic-datatug")]:
+            for suffix in ("", ".git"):
+                with self.subTest(path=path + suffix):
+                    result = self.invoke(path + suffix)
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, f"username=x-access-token\npassword={token}\n")
+
+    def test_foreign_and_prefix_aliases_never_receive_credentials(self):
+        for path in ("datatug/backend", "datatug/go-models", "datatug/project-validator",
+                     "datatug/datatug-core-extra", "datatug/datatug-cli-extra", "datatug/datatug-cli/", "datatug/datatug-core/", "DataTug/datatug-core",
+                     "sneat-co/paymentus/child", "sneat-co/sneat-go-host/child", "sneat-co/contactus-extra", "other/datatug-core", "", "../datatug/datatug-core"):
+            with self.subTest(path=path):
+                result = self.invoke(path, tokens=False)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_protocol_host_and_non_get_operations_fail_closed(self):
+        for kwargs in ({"protocol": "http"}, {"host": "github.com.evil"}, {"operation": "store"}, {"operation": "erase"}):
+            with self.subTest(kwargs=kwargs):
+                result = self.invoke("datatug/datatug-core", **kwargs)
+                self.assertEqual((result.returncode, result.stdout), (0, ""))
+
+    def test_missing_selected_token_fails_instead_of_using_other_installation(self):
+        for path in ("datatug/datatug-core", "datatug/datatug-cli", "sneat-co/paymentus"):
+            result = self.invoke(path, tokens=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+    def test_authentication_proof_is_mandatory_and_propagates_failures(self):
+        workflow = WORKFLOW.read_text()
+        block = workflow.split("      - name: Prove Core and CLI installation and authenticated Git access\n", 1)[1]
+        script = textwrap.dedent(block.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
+        self.assertNotIn("continue-on-error", block.split("      - name:", 1)[0])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Synthetic CLI doubles validate proof ordering, exit propagation,
+            # and header isolation. Real GitHub access is proved only by CI.
+            (root / "gh").write_text('#!/bin/bash\ncase "$FAKE_INSTALLATION" in\n  yes) printf \'datatug/datatug-core\\ndatatug/datatug-cli\\n\' ;;\n  extra) printf \'datatug/datatug-core\\ndatatug/datatug-cli\\ndatatug/backend\\n\' ;;\n  duplicate) printf \'datatug/datatug-core\\ndatatug/datatug-core\\n\' ;;\n  *) exit 1 ;;\nesac\n')
+            (root / "git").write_text('''#!/bin/bash
+if [ "$FAKE_GIT" = core-only ]; then
+  for arg in "$@"; do [[ "$arg" != *datatug-cli.git ]] || exit 42; done
+else
+  [ "$FAKE_GIT" = yes ] || exit 42
+fi
+[ "$1" = -C ] && [ "$2" = "$RUNNER_TEMP" ] || exit 43
+[ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ "$GIT_CONFIG_NOSYSTEM" = 1 ] || exit 44
+[ "$GIT_CONFIG_COUNT" = 2 ] && [ "$GIT_CONFIG_KEY_0" = http.https://github.com/.extraheader ] || exit 45
+[ "$GIT_CONFIG_VALUE_0" = "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46c3ludGhldGlj" ] || exit 46
+[ "$GIT_CONFIG_KEY_1" = credential.helper ] && [ -z "$GIT_CONFIG_VALUE_1" ] || exit 47
+''')
+            for name in ("gh", "git"):
+                (root / name).chmod(0o700)
+            for installation, git, succeeds in (("yes", "yes", True), ("no", "yes", False), ("extra", "yes", False), ("duplicate", "yes", False), ("yes", "no", False), ("yes", "core-only", False)):
+                env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], GH_TOKEN="synthetic",
+                           RUNNER_TEMP=directory, FAKE_INSTALLATION=installation, FAKE_GIT=git)
+                result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                expected_mask = "::add-mask::eC1hY2Nlc3MtdG9rZW46c3ludGhldGlj\n" if installation == "yes" else ""
+                self.assertEqual(result.stdout, expected_mask)
+
+    def test_each_module_download_uses_separate_valid_module_arguments(self):
+        for path in (WORKFLOW, SECURITY_WORKFLOW):
+            source = path.read_text()
+            downloads = [line.strip() for line in source.splitlines() if line.strip().startswith("go mod download ")]
+            self.assertTrue(downloads)
+            for command in downloads:
+                self.assertNotIn(",", command, command)
+            self.assertIn("go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli", source)
+        source = WORKFLOW.read_text()
+        self.assertEqual(source.count("for repository in datatug-core datatug-cli; do"), 2)
+        self.assertNotIn("ls-remote --exit-code https://github.com/datatug/datatug-core.git", source)
+
+    def test_security_workflow_credential_helper_is_exact_repository_scoped(self):
+        for path, token in [("sneat-co/sneat-core-modules", "synthetic-sneat"),
+                            ("sneat-co/paymentus", "synthetic-sneat"),
+                            ("sneat-co/sneat-go-host", "synthetic-sneat"),
+                            ("sneat-co/contactus", "synthetic-sneat"),
+                            ("datatug/datatug-core", "synthetic-datatug"), ("datatug/datatug-cli", "synthetic-datatug")]:
+            for suffix in ("", ".git"):
+                with self.subTest(path=path + suffix):
+                    result = self.invoke(path + suffix, workflow_path=SECURITY_WORKFLOW)
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, f"username=x-access-token\npassword={token}\n")
+        for path in ("datatug/backend", "datatug/datatug-core-extra", "sneat-co/paymentus/child"):
+            with self.subTest(path=path):
+                result = self.invoke(path, tokens=False, workflow_path=SECURITY_WORKFLOW)
+                self.assertEqual((result.returncode, result.stdout), (0, ""))
+
+    def test_security_workflow_skips_go_secrets_for_fork_prs(self):
+        workflow = SECURITY_WORKFLOW.read_text()
+        self.assertIn("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        self.assertIn("workflow-and-secret-security:", workflow)
+        self.assertIn("  pull_request:\n", workflow)
+        self.assertNotIn("pull_request_target:", workflow)
+        untrusted_scan_job = workflow.split("  workflow-and-secret-security:\n", 1)[1]
+        self.assertNotIn("secrets.", untrusted_scan_job)
+        self.assertNotIn("permission-contents: write", untrusted_scan_job)
+
+    def test_gosec_sha1_exception_is_limited_to_git_oid_helper(self):
+        workflow = SECURITY_WORKFLOW.read_text()
+        self.assertIn('os.environ["GITHUB_WORKSPACE"]', workflow)
+        self.assertIn('"^${gosec_exception_path}$:G505"', workflow)
+        workspace = str(Path(__file__).resolve().parents[2])
+        exception = re.escape(str(Path(workspace) / "githubstore4datatug/project_create_repository.go"))
+        self.assertRegex(str(Path(workspace) / "githubstore4datatug/project_create_repository.go"), f"^{exception}$")
+        self.assertNotRegex(
+            str(Path(workspace) / "nested/githubstore4datatug/project_create_repository.go"),
+            f"^{exception}$",
+        )
+        source = (Path(__file__).resolve().parents[2] / "githubstore4datatug/project_create_repository.go").read_text()
+        blocklisted_imports = {
+            '"crypto/md5"', '"crypto/des"', '"crypto/rc4"', '"crypto/sha1"',
+            '"golang.org/x/crypto/md4"', '"golang.org/x/crypto/ripemd160"',
+        }
+        imported_blocklisted = blocklisted_imports.intersection(line.strip() for line in source.splitlines())
+        self.assertEqual(imported_blocklisted, {'"crypto/sha1"'})
+
+    def test_gosec_summary_surfaces_analysis_errors_even_without_findings(self):
+        workflow = SECURITY_WORKFLOW.read_text()
+        step = workflow.split("      - name: Summarize Go scanner findings\n", 1)[1]
+        script = textwrap.dedent(step.split("          python3 - <<'PY'\n", 1)[1].split("          PY\n", 1)[0])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            report_dir = Path(temp_dir) / "reports"
+            report_dir.mkdir()
+            (report_dir / "gosec.json").write_text('{"Issues": [], "Golang errors": {"pkg": ["decoder failure"]}}')
+            summary_path = Path(temp_dir) / "summary.md"
+            env = os.environ.copy()
+            env.update(SECURITY_REPORT_DIR=str(report_dir), GITHUB_STEP_SUMMARY=str(summary_path))
+            result = subprocess.run(["python3", "-c", script], text=True, capture_output=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0 findings, 1 analysis errors", summary_path.read_text())
+
+    def test_backend_ci_runs_for_locked_emulator_and_security_workflow_changes(self):
+        workflow = WORKFLOW.read_text()
+        self.assertEqual(workflow.count("- .github/tools/firestore-emulator/**"), 2)
+        self.assertEqual(workflow.count("- .github/workflows/security.yml"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

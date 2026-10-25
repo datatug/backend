@@ -1,23 +1,38 @@
-// Package datatug is the DataTug backend module.
-//
-// It is composed into the Sneat platform host (sneat-go) as an extension: the
-// host calls Extension() and registers the routes it declares. Domain and
-// persistence logic live in the api4datatug / facade4datatug / dbo4datatug
-// packages; the host only wires and configures.
+// Package datatugext exposes the DataTug extension config for the platform host
+// to compose. The host supplies the adapter for the domain's IDGenerator port,
+// which keeps the domain free of any platform or third-party id library.
 package datatugext
 
 import (
-	"github.com/sneat-co/sneat-go-core/extension"
-
 	"github.com/datatug/backend/api4datatug"
 	"github.com/datatug/backend/const4datatug"
+	"github.com/datatug/backend/facade4datatug"
+	"github.com/sneat-co/sneat-go-core/extension"
 )
 
-// Extension returns the DataTug extension config: its module identity plus the
-// HTTP routes to mount.
-func Extension() extension.Config {
+// Extension returns the DataTug extension config: its module identity, its HTTP
+// routes, and the host-supplied IDGenerator adapter.
+func Extension(ids facade4datatug.IDGenerator) extension.Config {
+	return ExtensionWithPlan(ids, api4datatug.PlanRouteOptions{})
+}
+
+// ExtensionWithPlan binds the host's trusted authentication and plan adapters.
+func ExtensionWithPlan(ids facade4datatug.IDGenerator, plan api4datatug.PlanRouteOptions) extension.Config {
 	return extension.NewExtension(
 		const4datatug.ExtensionID,
-		extension.RegisterRoutes(api4datatug.RegisterHttpRoutes),
+		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
+			api4datatug.RegisterHttpRoutesWithPlan(handle, ids, plan)
+		}),
+	)
+}
+
+// ExtensionWithOptions is a separate, additive composition surface. Existing
+// hosts using ExtensionWithPlan keep shared creation unregistered.
+func ExtensionWithOptions(ids facade4datatug.IDGenerator, options api4datatug.RouteOptions) extension.Config {
+	return extension.NewExtension(
+		const4datatug.ExtensionID,
+		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
+			api4datatug.RegisterHttpRoutesWithOptions(handle, ids, options)
+		}),
 	)
 }

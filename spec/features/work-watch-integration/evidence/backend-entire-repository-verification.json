@@ -1,0 +1,109 @@
+{
+  "formatVersion": 1,
+  "status": "PASS",
+  "sourceBaseCommit": "82c365191f0e9483d6d6175c67f0fd8d47200f40",
+  "repair": {
+    "file": "datatugext/shared_project_extension_test.go",
+    "change": "Expected additive handler count 103+35*3 becomes106+35*3=211 to include the three existing Work\u2013Watch bridge routes.",
+    "scope": "One test expectation line only. All additive route, duplicate route and fail-closed unsupported-port assertions are preserved; production code is unchanged.",
+    "sha256": "26c7c1688d4217026441cd0ae841addaa7f8372118bb088809af3f156775d770"
+  },
+  "focused": {
+    "command": "env GOWORK=off CGO_ENABLED=0 GOMAXPROCS=2 wb run -- go test ./datatugext -run '^TestSharedProjectExtensionOptionsAreAdditive$' -count=1",
+    "seconds": 0.018,
+    "wbElapsed": "5s",
+    "exitCode": 0
+  },
+  "entireRepository": {
+    "command": "env GOWORK=off CGO_ENABLED=0 GOMAXPROCS=2 wb run -- go test ./... -count=1 -coverpkg=./... -coverprofile=/tmp/datatug-work-watch-backend-entire-repo.cover",
+    "scope": "All repository packages selected by ./... under normal build tags and CI CGO_ENABLED=0. Integration-tag suites and browser runtime are separate evidence.",
+    "wbElapsed": "1m49s",
+    "exitCode": 0,
+    "statements": 28900,
+    "positiveBlocks": 20656,
+    "uncoveredStatements": 0,
+    "statementBearingPackages": 13,
+    "packages": {
+      "api4datatug": {
+        "statements": 3927,
+        "positiveBlocks": 2465,
+        "uncoveredStatements": 0
+      },
+      "checkout4datatug": {
+        "statements": 603,
+        "positiveBlocks": 440,
+        "uncoveredStatements": 0
+      },
+      "datatugext": {
+        "statements": 5,
+        "positiveBlocks": 5,
+        "uncoveredStatements": 0
+      },
+      "facade4datatug": {
+        "statements": 17201,
+        "positiveBlocks": 12610,
+        "uncoveredStatements": 0
+      },
+      "githubauth4datatug": {
+        "statements": 1308,
+        "positiveBlocks": 997,
+        "uncoveredStatements": 0
+      },
+      "githubstore4datatug": {
+        "statements": 2133,
+        "positiveBlocks": 1512,
+        "uncoveredStatements": 0
+      },
+      "googlecloudlogs4datatug": {
+        "statements": 973,
+        "positiveBlocks": 733,
+        "uncoveredStatements": 0
+      },
+      "host4datatug": {
+        "statements": 222,
+        "positiveBlocks": 166,
+        "uncoveredStatements": 0
+      },
+      "models4datatug": {
+        "statements": 502,
+        "positiveBlocks": 357,
+        "uncoveredStatements": 0
+      },
+      "personalcloudlogs4datatug": {
+        "statements": 210,
+        "positiveBlocks": 160,
+        "uncoveredStatements": 0
+      },
+      "quicksearch4datatug": {
+        "statements": 1614,
+        "positiveBlocks": 1098,
+        "uncoveredStatements": 0
+      },
+      "template4datatug": {
+        "statements": 115,
+        "positiveBlocks": 86,
+        "uncoveredStatements": 0
+      },
+      "testsupport4datatug": {
+        "statements": 87,
+        "positiveBlocks": 27,
+        "uncoveredStatements": 0
+      }
+    },
+    "aggregation": "Collapse identical file/range blocks across all package-test profile entries, sum hits, then require every positive-statement block to have at least one hit.",
+    "profileSha256": "c0eb7b26e5474acab53b4371e4f1d51f0c83a221dfa117a62783dd0e51da7253",
+    "profileRetained": "Private /tmp artifact; only command, digest and exact counts are versioned."
+  },
+  "lint": {
+    "tool": "Official checksum-verified golangci-lint v2.14.0 matching pinned reusable workflow.",
+    "command": "env GOWORK=off CGO_ENABLED=0 GOMAXPROCS=2 wb run -- /tmp/datatug-work-watch-lint-tool/golangci-lint-2.14.0-linux-amd64/golangci-lint run --timeout=3m --max-issues-per-linter=0 --max-same-issues=0",
+    "scope": "Entire repository; no lint/config/gate exclusions changed.",
+    "issues": 0,
+    "exitCode": 0,
+    "wbElapsed": "1m45s including1m43s queue"
+  },
+  "limits": [
+    "No push, landing, runtime restart, deployment or feature changes performed.",
+    "Accepted browser runtime remains pinned to Backend165ea87; no browser rerun is claimed for this test-only repair."
+  ]
+}

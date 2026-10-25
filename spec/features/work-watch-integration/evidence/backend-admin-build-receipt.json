@@ -1,0 +1,17 @@
+{
+  "format": "datatug-work-watch-host-build/v1",
+  "result": "PASS",
+  "builtAtUTC": "2026-10-24T09:39:00.031728+00:00",
+  "sourceCommit": "e33e6609ff69ea7b6c57b9e14260ad1962467fd7",
+  "sourceArchiveSHA256": "0d72a29acaa65c399a1d37be64542b157cfbeee67a2878ed140e1826dd34762c",
+  "sourceState": "Pristine Git archive; concurrent worktree documentation excluded",
+  "binary": "backend-admin-committed.test",
+  "binarySHA256": "0a590e8a164a155093c80229e15763045a905dd2a2a9d3e3da3ff88a10e8c380",
+  "binaryBytes": 99867148,
+  "command": "CC=<owned Zig compiler> CGO_ENABLED=1 GOWORK=off GOMAXPROCS=2 wb run -- go test -tags=integration -c -o <private-runtime>/backend-admin-committed.test ./api4datatug",
+  "buildLog": "backend-admin-host-build.txt",
+  "activationTests": "backend-watch-coordination-tests.txt",
+  "browserFlowRuntimeCommit": "165ea87",
+  "runtimeReplaced": false,
+  "scope": "Final complete-code compilation plus separately tested activation endpoint; accepted browser/runtime evidence remains on its recorded source revision."
+}

@@ -1,0 +1,54 @@
+{
+  "format": "datatug-work-watch-one-shot-closure/v1",
+  "pass": true,
+  "taskId": "w-2f867460369188e7305b2ccb451bd6d5",
+  "humanTransitions": [
+    "In-progress",
+    "Done"
+  ],
+  "oneShotStillCompleted": true,
+  "eventIdsUnchanged": true,
+  "emailFilesUnchanged": true,
+  "sourceUnchanged": true,
+  "rearm": {
+    "accessibleName": "Monitor next occurrence",
+    "visible": true,
+    "enabled": true,
+    "clicked": false,
+    "bounds": {
+      "x": 388.390625,
+      "y": 459.640625,
+      "width": 261.4375,
+      "height": 36
+    }
+  },
+  "before": {
+    "lifecycle": "completed",
+    "definitionVersion": 2,
+    "eventIds": [
+      "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f"
+    ],
+    "mailHashes": {
+      "2225ecd0ef9978ca479148c446653d58aa5b712b4609ba45da54d44add7f9b69.json": "660ef9c108fb1dc5cf3c80fa722e418f2e390f3bd518d4d396871c253999d7d3",
+      "444269fa645ce5a76712ccf4e6934677d1a7419bb211872b22dfca8c49dd0f26.json": "a2fab9ab914b0cfa699ad0b473f6e2dd299735f517000ef8075d176583828cbb",
+      "6c5c0f50b05b296351702dbbcee41ec0ec7d410cd7874abd63a1322a4001f9b4.json": "30d0ffb18e563c06699ac6efb069dc3206a0a23b9376ba23c4eeadd6707c27b0",
+      "834ecc758dc94671a2b41209903ef8667ca9ffa2d4f7a34d442db26ad1d9d61d.json": "155ae92eed84f50fd3ddbe678b7fd614ec69709e88b9621ad2b0b31ba190d87d",
+      "cf45ae02db877da983f49433701eadeefb32a7ee26ea3fb256d1fae3d19dd88a.json": "a23d35e12527a953c36c39d0c388dcd07c48b42b3c3f0e13469a66c9b80df71f"
+    }
+  },
+  "after": {
+    "lifecycle": "completed",
+    "definitionVersion": 2,
+    "eventIds": [
+      "f2dfc329d7728ca0a088f018150ccddc12e311a2a2c989b5898698e96e30478f"
+    ],
+    "mailHashes": {
+      "2225ecd0ef9978ca479148c446653d58aa5b712b4609ba45da54d44add7f9b69.json": "660ef9c108fb1dc5cf3c80fa722e418f2e390f3bd518d4d396871c253999d7d3",
+      "444269fa645ce5a76712ccf4e6934677d1a7419bb211872b22dfca8c49dd0f26.json": "a2fab9ab914b0cfa699ad0b473f6e2dd299735f517000ef8075d176583828cbb",
+      "6c5c0f50b05b296351702dbbcee41ec0ec7d410cd7874abd63a1322a4001f9b4.json": "30d0ffb18e563c06699ac6efb069dc3206a0a23b9376ba23c4eeadd6707c27b0",
+      "834ecc758dc94671a2b41209903ef8667ca9ffa2d4f7a34d442db26ad1d9d61d.json": "155ae92eed84f50fd3ddbe678b7fd614ec69709e88b9621ad2b0b31ba190d87d",
+      "cf45ae02db877da983f49433701eadeefb32a7ee26ea3fb256d1fae3d19dd88a.json": "a23d35e12527a953c36c39d0c388dcd07c48b42b3c3f0e13469a66c9b80df71f"
+    }
+  },
+  "pageErrors": []
+}
