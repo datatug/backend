@@ -51,6 +51,19 @@ type WorkItem struct {
 	Incident          *WorkIncident   `json:"incident,omitempty"`
 	Case              *WorkCase       `json:"case,omitempty"`
 	Postmortem        *WorkPostmortem `json:"postmortem,omitempty"`
+	// PostmortemRef is the denormalised presence and review state of the one
+	// postmortem attached to this incident or case. It is maintained in the
+	// same transaction as the postmortem item and its report transitions.
+	PostmortemRef *WorkPostmortemRef `json:"postmortemRef,omitempty"`
+}
+
+// WorkPostmortemRef is the parent-side projection of the attached postmortem.
+// State is one of draft, in_review, approved, closed or published.
+type WorkPostmortemRef struct {
+	ID        string    `json:"id"`
+	ParentID  string    `json:"parentId,omitempty"`
+	State     string    `json:"state"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 type WorkClosure struct {
@@ -226,6 +239,16 @@ type WorkPage struct {
 	Members      []WorkMember      `json:"members"`
 	Capabilities WorkCapabilities  `json:"capabilities"`
 	Environments []WorkEnvironment `json:"environments"`
+	// ParentBriefs carries the id, type and title of the parents referenced by
+	// the returned items, so a list can show the parent without a second read.
+	ParentBriefs map[string]WorkParentBrief `json:"parentBriefs,omitempty"`
+}
+
+// WorkParentBrief is a read-only projection of one parent Work item.
+type WorkParentBrief struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Title string `json:"title"`
 }
 
 var workTransitions = map[string]map[string][]string{

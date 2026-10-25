@@ -316,6 +316,10 @@ func (s *PostmortemService) promoteWithMode(ctx context.Context, actor string, r
 		if e = u.put(ctx, m.WorkItemsCollection, w.ID, w.Version, w); e != nil {
 			return e
 		}
+		// Promotion rewrites the approved item back to draft.
+		if e = writePostmortemRef(ctx, u, w); e != nil {
+			return e
+		}
 		return u.flush(ctx)
 	})
 	if e != nil {
