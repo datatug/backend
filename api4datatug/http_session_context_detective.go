@@ -118,7 +118,13 @@ func sessionDetectiveHandler(options SessionContextRouteOptions, mode string) ht
 			sessionDetectiveError(w, facade4datatug.ErrDetectiveUnavailable)
 			return
 		}
-		ctx, err := verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+		requestOptions := verify.NoContentAuthRequired
+		if mode == "dispatch" || mode == "reconcile" {
+			// The strict bounded decoder below owns the body limit, including chunked
+			// requests. Native POSTs carry JSON and cannot use the bodyless GET gate.
+			requestOptions = verify.Request(verify.AuthenticationRequired(true), verify.MaximumContentLength(-1))
+		}
+		ctx, err := verifyAuthenticatedRequest(w, r, requestOptions)
 		if err != nil {
 			return
 		}

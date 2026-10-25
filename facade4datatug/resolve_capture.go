@@ -57,7 +57,8 @@ func (s *DetectiveService) resolveRetainedRun(ctx context.Context, tx dal.ReadTr
 	for _, item := range root.Associations {
 		found = found || item == association
 	}
-	if root.Version != 1 || !found || root.CheckID != run.CheckID || root.Environment != scope.environment || root.Criterion == nil || !reflect.DeepEqual(*root.Criterion, state.Criterion) || root.Source == nil || !reflect.DeepEqual(root.Source, &opened.SourcePin) || root.ManifestRef != opened.Manifest.Ref || !reflect.DeepEqual(root.Inputs, criterionInputs(state.Manifest.Inputs)) || !root.ServerStartedAt.Equal(run.StartedAt) || run.StartedAt.IsZero() {
+	criterion, criterionErr := root.Criterion.Core()
+	if criterionErr != nil || root.Version != 1 || !found || root.CheckID != run.CheckID || root.Environment != scope.environment || root.Criterion == nil || !reflect.DeepEqual(criterion, state.Criterion) || root.Source == nil || !reflect.DeepEqual(root.Source, &opened.SourcePin) || root.ManifestRef != opened.Manifest.Ref || !reflect.DeepEqual(root.Inputs, criterionInputs(state.Manifest.Inputs)) || !root.ServerStartedAt.Equal(run.StartedAt) || run.StartedAt.IsZero() {
 		return opened, acceptance, receipt, fmt.Errorf("resolve root association: %w", ErrDetectiveSnapshot)
 	}
 	rootCanonical, rootDigest, rootErr := sessioncontext.CanonicalDetectiveDefinition(ctx, root.Definition)

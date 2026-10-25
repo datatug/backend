@@ -115,7 +115,8 @@ func TestCriterionResidualFinalRootDocumentCapacityRefusesBeforePublication(t *t
 		root.DefinitionDigest = state.Criterion.DefinitionDigest
 		raw, e := detectiveJSON(root)
 		assetAssert.NoError(t, e)
-		root.Criterion = &state.Criterion
+		root.Criterion, e = models4datatug.NewDetectiveAcceptedCriterion(state.Criterion)
+		assetAssert.NoError(t, e)
 		withCriterion, e := json.Marshal(root)
 		assetAssert.NoError(t, e)
 		if len(raw) > models4datatug.MaxDetectiveRecordBytes || len(withCriterion) <= models4datatug.MaxDetectiveRecordBytes {

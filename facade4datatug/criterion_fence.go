@@ -302,8 +302,11 @@ func (s *DetectiveService) stageCriterionRoot(ctx context.Context, tx dal.ReadTr
 		if current.ResolutionCriterion == nil || !reflect.DeepEqual(*current.ResolutionCriterion, state.Criterion) {
 			return nil, ErrDetectiveConflict
 		}
-		copy := state.Criterion
-		root.Criterion = &copy
+		copy, e := models4datatug.NewDetectiveAcceptedCriterion(state.Criterion)
+		if e != nil {
+			return nil, ErrDetectiveUnavailable
+		}
+		root.Criterion = copy
 		state.Accepted = true
 		w, e := prepareCriterionWrite(ctx, tx, scope, id, state, at)
 		if e != nil {

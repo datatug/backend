@@ -1,9 +1,11 @@
 package models4datatug
 
 import (
+	"fmt"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
+	"math"
 	"time"
 )
 
@@ -28,5 +30,35 @@ type DetectiveRootAcceptance struct {
 	Definition       sessioncontext.DetectiveCheckDefinitionPin `json:"definition" firestore:"definition"`
 	DefinitionDigest string                                     `json:"definitionDigest" firestore:"definitionDigest"`
 	ServerStartedAt  time.Time                                  `json:"serverStartedAt" firestore:"serverStartedAt"`
-	Criterion        *incidents.ResolutionCriterion             `json:"criterion,omitempty" firestore:"criterion"`
+	Criterion        *DetectiveAcceptedCriterion                `json:"criterion,omitempty" firestore:"criterion"`
+}
+
+// DetectiveAcceptedCriterion preserves the Core criterion wire shape while
+// using Firestore's signed integer domain for private retained acceptance.
+// Core uses uint64, which the Firestore SDK cannot encode or decode.
+// Conversion checks prevent wraparound instead of narrowing trusted identity.
+type DetectiveAcceptedCriterion struct {
+	FinalizedAt      *time.Time                `json:"finalizedAt,omitempty"`
+	Version          int64                     `json:"version"`
+	Finalized        bool                      `json:"finalized"`
+	Enforcement      string                    `json:"enforcement"`
+	Scope            incidents.ResolutionScope `json:"scope"`
+	CheckID          string                    `json:"checkID,omitempty"`
+	CheckVersion     int64                     `json:"checkVersion,omitempty"`
+	DefinitionDigest string                    `json:"definitionDigest,omitempty"`
+	MaxAgeSeconds    int64                     `json:"maxAgeSeconds"`
+}
+
+func NewDetectiveAcceptedCriterion(c incidents.ResolutionCriterion) (*DetectiveAcceptedCriterion, error) {
+	if c.Version == 0 || c.CheckVersion == 0 || c.Version > math.MaxInt64 || c.CheckVersion > math.MaxInt64 {
+		return nil, fmt.Errorf("criterion versions exceed the retained signed integer domain")
+	}
+	return &DetectiveAcceptedCriterion{FinalizedAt: c.FinalizedAt, Version: int64(c.Version), Finalized: c.Finalized, Enforcement: c.Enforcement, Scope: c.Scope, CheckID: c.CheckID, CheckVersion: int64(c.CheckVersion), DefinitionDigest: c.DefinitionDigest, MaxAgeSeconds: c.MaxAgeSeconds}, nil
+}
+
+func (c *DetectiveAcceptedCriterion) Core() (incidents.ResolutionCriterion, error) {
+	if c == nil || c.Version < 1 || c.CheckVersion < 1 {
+		return incidents.ResolutionCriterion{}, fmt.Errorf("invalid retained criterion versions")
+	}
+	return incidents.ResolutionCriterion{FinalizedAt: c.FinalizedAt, Version: uint64(c.Version), Finalized: c.Finalized, Enforcement: c.Enforcement, Scope: c.Scope, CheckID: c.CheckID, CheckVersion: uint64(c.CheckVersion), DefinitionDigest: c.DefinitionDigest, MaxAgeSeconds: c.MaxAgeSeconds}, nil
 }
