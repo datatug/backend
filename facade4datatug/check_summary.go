@@ -38,6 +38,11 @@ func checkSummaryReceiptID(actor, operation string) string {
 func (s *DetectiveService) checkSummaryAccess(ctx context.Context, tx dal.ReadTransaction, actor, space, project, environment string, checks []models4datatug.ReportedCheckResult, write bool) error {
 	access, err := s.detectiveAccess(ctx, tx, actor, space, project, write)
 	if err != nil {
+		// Missing and inaccessible scopes have the same public denial. A raw
+		// storage not-found must not disclose project existence through status.
+		if record.IsNotFound(err) {
+			return ErrDetectiveUnauthorized
+		}
 		return err
 	}
 	if !shippingEnvironment(access, environment) {

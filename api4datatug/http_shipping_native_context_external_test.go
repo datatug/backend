@@ -64,15 +64,20 @@ func (shippingNativeFixtureAuthority) ReadProjectEnvironments(context.Context, d
 
 // This fixture explicitly seeds an existing private Demo and account/contact;
 // it is host composition proof, not a recording installer or entitlement grant.
-func shippingNativeOwners(t *testing.T, db dal.DB) (*facade4datatug.SharedProjectService, *facade4datatug.DetectiveService, func(context.Context, string) error) {
+func shippingNativeOwners(t *testing.T, db dal.DB, clocks ...func() time.Time) (*facade4datatug.SharedProjectService, *facade4datatug.DetectiveService, func(context.Context, string) error) {
 	t.Helper()
 	authority := shippingNativeFixtureAuthority{at: time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)}
+	now := func() time.Time { return authority.at }
+	if len(clocks) > 0 {
+		now = clocks[0]
+		authority.at = now().UTC()
+	}
 	links := &facade4datatug.PaidProjectOwnerLinksOptions{Roles: facade4datatug.ProjectRoleCatalog{Version: "native-test-1", Roles: []string{"viewer", "contributor", "owner"}, OwnerRole: "owner"}, Owner: host4datatug.ProjectContacts(), Contacts: host4datatug.ProjectContacts()}
-	project, err := facade4datatug.NewDetectiveSharedProjectService(db, authority, func() time.Time { return authority.at }, links)
+	project, err := facade4datatug.NewDetectiveSharedProjectService(db, authority, now, links)
 	if err != nil {
 		t.Fatal(err)
 	}
-	embedded, err := facade4datatug.NewHostedEmbeddedDemoExecutor(func() time.Time { return authority.at })
+	embedded, err := facade4datatug.NewHostedEmbeddedDemoExecutor(now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +102,11 @@ func shippingNativeOwners(t *testing.T, db dal.DB) (*facade4datatug.SharedProjec
 		t.Fatal(err)
 	}
 	return project, detective, checker
+}
+
+func TestShippingNativeOwnersOptionalClock(t *testing.T) {
+	db, _ := projectContactFixture(t)
+	shippingNativeOwners(t, db, func() time.Time { return time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC) })
 }
 func shippingNativeFixture(t *testing.T, databases ...dal.DB) (dal.DB, context.Context, *facade4datatug.SharedProjectService, *facade4datatug.DetectiveService, models4datatug.SharedProjectRef, func(context.Context, string) error) {
 	t.Helper()

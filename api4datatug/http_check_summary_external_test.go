@@ -1,9 +1,11 @@
 package api4datatug_test
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/api4datatug"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
@@ -21,7 +24,108 @@ import (
 	"github.com/google/uuid"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
+
+// Keep real DAL transactions and current admission; inject only a read failure
+// after the fixture has been seeded, so transport classification is exercised.
+type summaryScopeFailureDB struct {
+	dal.DB
+	failure error
+}
+type summaryScopeFailureRead struct {
+	dal.ReadTransaction
+	db *summaryScopeFailureDB
+}
+type summaryScopeFailureWrite struct {
+	dal.ReadwriteTransaction
+	read summaryScopeFailureRead
+}
+
+func (tx summaryScopeFailureRead) Get(ctx context.Context, r record.Record) error {
+	if tx.db.failure != nil {
+		return tx.db.failure
+	}
+	return tx.ReadTransaction.Get(ctx, r)
+}
+func (tx summaryScopeFailureWrite) Get(ctx context.Context, r record.Record) error {
+	return tx.read.Get(ctx, r)
+}
+func (db *summaryScopeFailureDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return worker(ctx, summaryScopeFailureRead{ReadTransaction: tx, db: db})
+	}, options...)
+}
+func (db *summaryScopeFailureDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, summaryScopeFailureWrite{ReadwriteTransaction: tx, read: summaryScopeFailureRead{ReadTransaction: tx, db: db}})
+	}, options...)
+}
+
+func TestCheckSummaryHTTPMissingAndInaccessibleScopesHaveIdenticalDenials(t *testing.T) {
+	probe := &summaryScopeFailureDB{DB: sneatcoretesting.NewMemoryDB()}
+	_, _, _, service, ref, _ := shippingNativeFixture(t, probe)
+	original := apicore.GetAuthTokenFromHttpRequest
+	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = original })
+	apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
+		return &sneatauth.Token{UID: "existing-inaccessible-actor"}, nil
+	}
+	handlers := map[string]http.HandlerFunc{}
+	api4datatug.RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { handlers[method+" "+path] = h }, nil, api4datatug.RouteOptions{Shipping: api4datatug.ShippingRouteOptions{Service: service}, CheckSummaries: api4datatug.CheckSummaryRouteOptions{Enabled: true}})
+	issued := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+	var operation uuid.UUID
+	binary.BigEndian.PutUint64(operation[:8], uint64(issued.UnixMilli())<<16)
+	operation[6], operation[8] = 0x70, 0x80
+	call := func(method, space, project string) *httptest.ResponseRecorder {
+		t.Helper()
+		path := "/v0/datatug/shipping/check-summary"
+		var raw []byte
+		if method == http.MethodPost {
+			var err error
+			raw, err = json.Marshal(models4datatug.CheckSummaryRequest{SchemaVersion: models4datatug.CheckSummarySchema, SpaceID: space, Project: project, Environment: "demo", OperationID: operation.String(), ExecutedAt: issued, Checks: []models4datatug.ReportedCheckResult{{CheckID: "pass", CheckVersion: 1, ExecutionStatus: "completed", Outcome: "pass"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			query := url.Values{"spaceID": {space}, "project": {project}, "environment": {"demo"}, "summaryId": {strings.Repeat("A", 43)}}
+			path += "?" + query.Encode()
+		}
+		r := httptest.NewRequest(method, path, strings.NewReader(string(raw)))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer verified-test-identity")
+		w := httptest.NewRecorder()
+		handlers[method+" /v0/datatug/shipping/check-summary"](w, r)
+		return w
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			inaccessible := call(method, ref.SpaceID, ref.ProjectID)
+			if inaccessible.Code != http.StatusForbidden || inaccessible.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("existing scope was not denied safely: %d %s", inaccessible.Code, inaccessible.Body)
+			}
+			for _, scope := range [][2]string{{ref.SpaceID, "nonexistent-project"}, {"nonexistent-space", ref.ProjectID}} {
+				missing := call(method, scope[0], scope[1])
+				if missing.Code != inaccessible.Code || missing.Body.String() != inaccessible.Body.String() || missing.Header().Get("Cache-Control") != inaccessible.Header().Get("Cache-Control") {
+					t.Fatalf("missing scope disclosed existence: %d %s versus %d %s", missing.Code, missing.Body, inaccessible.Code, inaccessible.Body)
+				}
+			}
+			for _, failure := range []struct {
+				err    error
+				status int
+			}{{fmt.Errorf("private wrapped scope: %w", record.ErrRecordNotFound), http.StatusForbidden}, {errors.New("private owning storage outage"), http.StatusServiceUnavailable}, {context.Canceled, http.StatusRequestTimeout}, {context.DeadlineExceeded, http.StatusRequestTimeout}} {
+				probe.failure = failure.err
+				response := call(method, ref.SpaceID, ref.ProjectID)
+				probe.failure = nil
+				if response.Code != failure.status || response.Header().Get("Cache-Control") != "no-store" || strings.Contains(response.Body.String(), "private") {
+					t.Fatalf("real store failure classification changed: %d %s", response.Code, response.Body)
+				}
+				if failure.status == http.StatusForbidden && response.Body.String() != inaccessible.Body.String() {
+					t.Fatal("wrapped missing scope changed the safe denial body")
+				}
+			}
+		})
+	}
+}
 
 func TestCheckSummaryActualCheckHTTPReportAndReopen(t *testing.T) {
 	testCheckSummaryActualCheckHTTPReportAndReopen(t)

@@ -13,8 +13,8 @@ import (
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
 	// 106 shared-project routes, 6 Postmortem routes (4 GET + 2 POST) and 35
-	// per environment-mode routes.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 106 + 6 + 35*3})
+	// per environment-mode routes, plus two separately disabled summary routes.
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 106 + 6 + 35*3 + 2})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -33,6 +33,8 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		{method: http.MethodPost, path: "/v0/datatug/shipping/action"},
 		{method: http.MethodGet, path: "/v0/datatug/shipping/revision"},
 		{method: http.MethodGet, path: "/v0/datatug/shipping/publication"},
+		{method: http.MethodGet, path: "/v0/datatug/shipping/check-summary"},
+		{method: http.MethodPost, path: "/v0/datatug/shipping/check-summary"},
 		{method: http.MethodGet, path: "/v0/datatug/boards/all_boards"},
 		{method: http.MethodGet, path: "/v0/datatug/boards/board"},
 		{method: http.MethodGet, path: "/v0/datatug/entities/all_entities"},
