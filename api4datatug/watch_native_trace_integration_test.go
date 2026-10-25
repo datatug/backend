@@ -99,7 +99,7 @@ func (trace *watchNativeTxTrace) finish(err error) {
 // dynamic collection name is reduced to other rather than exposing its text.
 func watchNativeTraceTable(table string) string {
 	switch table {
-	case "dt_watch_definitions", "dt_watch_observations", "dt_watch_runs", "dt_watch_runners", "dt_watch_subscriptions", "dt_watch_inbox", "dt_watch_outbox", "dt_watch_audit", "dt_watch_operations", "dt_watch_events", "dt_watch_quotas", "watchCoordinators", "watchAccountNamespaces", "watchRunnerEnrollments", "datatugWatchChanges", "datatugWatchControl", "users", "spaces", "projects", "detectiveProjects", "detectiveChecks", "detectiveQueries", "queries", "projectMeanings", "environments", "shippingSources", "shippingGenerations", "shippingApplicationBlobs", "shippingRevisions", "none", "multiple":
+	case "dt_watch_definitions", "dt_watch_observations", "dt_watch_runs", "dt_watch_runners", "dt_watch_subscriptions", "dt_watch_inbox", "dt_watch_outbox", "dt_watch_audit", "dt_watch_operations", "dt_watch_events", "dt_watch_quotas", "watchCoordinators", "watchAccountNamespaces", "watchRunnerEnrollments", "watchChanges", "watchScopes", "watchControl", "users", "spaces", "projects", "detectiveProjects", "detectiveChecks", "detectiveQueries", "queries", "projectMeanings", "environments", "shippingSources", "shippingGenerations", "shippingApplicationBlobs", "shippingRevisions", "none", "multiple":
 		return table
 	default:
 		return "other"
@@ -188,9 +188,9 @@ func (tx watchNativeTraceWrite) ExecuteQueryToRecordsReader(ctx context.Context,
 }
 
 func TestWatchNativeTraceTableDoesNotLogDynamicNames(t *testing.T) {
-	for _, name := range []string{"dt_watch_inbox", "watchCoordinators", "users", "other", "dt_watch_private-value", "projects/sensitive-id", "recipient@example.test"} {
+	for _, name := range []string{"dt_watch_inbox", "watchCoordinators", "watchChanges", "watchScopes", "watchControl", "users", "other", "dt_watch_private-value", "projects/sensitive-id", "recipient@example.test"} {
 		got := watchNativeTraceTable(name)
-		if name == "dt_watch_inbox" || name == "watchCoordinators" || name == "users" {
+		if name == "dt_watch_inbox" || name == "watchCoordinators" || name == "watchChanges" || name == "watchScopes" || name == "watchControl" || name == "users" {
 			if got != name {
 				t.Fatal("known table was not classified")
 			}
