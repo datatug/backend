@@ -22,6 +22,7 @@ require (
 	github.com/sneat-co/paymentus/backend v0.56.6
 	github.com/sneat-co/sneat-core-modules v0.98.3
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
+	github.com/sneat-co/sneat-firebase v0.0.2-0.20261025213650-b2434c0b989e
 	github.com/sneat-co/sneat-go-core v0.71.8
 	github.com/sneat-co/sneat-go-host v0.7.0
 	github.com/sneat-dev/wb v0.171.0

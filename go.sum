@@ -226,6 +226,8 @@ github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12 h1:NdMmVsNo3HZ8aYTHgF
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12/go.mod h1:Wz8hTMTrB06/TseQvlplzSS95rIH7Q44uOyQ+VCY6wA=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2 h1:xskxD0M5c3yiA/GPr12he3XJDbYogjOuB7yB0GDc1FI=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2/go.mod h1:h9Oe1tfafplZzHu8JhDNmyHkKKiYSP77qKPH6TAFj9k=
+github.com/sneat-co/sneat-firebase v0.0.2-0.20261025213650-b2434c0b989e h1:Cr5aJ5iCczp1Wo/OD3vx3s5rZyC6sXPvkfDPMUXlehg=
+github.com/sneat-co/sneat-firebase v0.0.2-0.20261025213650-b2434c0b989e/go.mod h1:C99UyiGMHLzbOnSPZ/WOQokkj3/tgW0i56NJKFPLQKk=
 github.com/sneat-co/sneat-go-core v0.71.8 h1:k7rPqFXgp/qAwc7RAT6UnrWfJpFaTTHoKX0hmUTEPpc=
 github.com/sneat-co/sneat-go-core v0.71.8/go.mod h1:6p/rnxYGLf+u31klrrty5uhA80+t/1tipBxUC9dq+hY=
 github.com/sneat-co/sneat-go-host v0.7.0 h1:bGAhViur6XYrFUW2eYV7AooQAW4JziijHDWRgnC8/bA=
