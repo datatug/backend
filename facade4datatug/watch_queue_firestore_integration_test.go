@@ -42,7 +42,7 @@ func watchQueueFixture(t *testing.T) (*CloudWatchService, context.Context, *fire
 			t.Error(e)
 		}
 		for _, root := range []string{watchChangesCollection, watchScopesCollection} {
-			rows, e := client.Collection(root).Where("spaceID", "==", scope.SpaceID).Documents(cleanup).GetAll()
+			rows, e := client.Doc("ext/datatug").Collection(root).Where("spaceID", "==", scope.SpaceID).Documents(cleanup).GetAll()
 			if e != nil {
 				t.Error(e)
 				continue
@@ -90,7 +90,7 @@ func TestWatchQueueCoalescesEditsAndRejectsStaleTickAcknowledgement(t *testing.T
 	if active.Generation != 1 || !active.Enabled {
 		t.Fatalf("100 edits created independent scheduling chains: %+v", active)
 	}
-	rows, err := client.Collection(watchChangesCollection).Where("spaceID", "==", scope.SpaceID).Where("kind", "==", "tick").Documents(ctx).GetAll()
+	rows, err := client.Doc("ext/datatug").Collection(watchChangesCollection).Where("spaceID", "==", scope.SpaceID).Where("kind", "==", "tick").Documents(ctx).GetAll()
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("future logical ticks=%d error=%v", len(rows), err)
 	}
@@ -129,7 +129,7 @@ func TestWatchQueueRecoversPublishedInitialEventWithoutConsumer(t *testing.T) {
 	if len(*queued) != 2 || (*queued)[1] != event.ID {
 		t.Fatalf("lost initial event was not retried with same identity: %v", *queued)
 	}
-	snapshot, err := client.Collection(watchChangesCollection).Doc(event.ID).Get(ctx)
+	snapshot, err := client.Doc("ext/datatug").Collection(watchChangesCollection).Doc(event.ID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestWatchQueueRecoversPublishedInitialEventWithoutConsumer(t *testing.T) {
 	if _, err = s.finishWatchChange(ctx, event, scope, 0, time.Time{}, false, false); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err = client.Collection(watchChangesCollection).Doc(event.ID).Get(ctx)
+	snapshot, err = client.Doc("ext/datatug").Collection(watchChangesCollection).Doc(event.ID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
