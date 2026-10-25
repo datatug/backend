@@ -87,8 +87,20 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 		if err := tx.Get(txCtx, admissionRecord); err != nil && !record.IsNotFound(err) {
 			return err
 		}
+		// A demo seeded from an older template pin is refreshed in place, in this
+		// transaction. The refresh writes, so it runs after every read below
+		// (Firestore forbids reads after writes); every other gate still requires
+		// the stored pin to equal the current template.
+		stale := ownedStaleDemo(projectRecord, linked, admissionRecord, admission, actor, space, projectID)
+		pinned := stale || admission.TemplateCommit == template4datatug.DemoProjectCommit
+		refresh := func() error {
+			if !stale {
+				return nil
+			}
+			return refreshDemoTemplate(txCtx, tx, admissionRecord, admission, seed, space, projectID, actor)
+		}
 		if receiptRecord.Exists() {
-			if receipt.Version != 1 || receipt.ActorID != actor || receipt.SpaceID != space || receipt.ProjectID != projectID || receipt.OperationID != request.OperationID || receipt.RequestDigest != digest || !projectRecord.Exists() || !admissionRecord.Exists() || admission.ActorID != actor {
+			if receipt.Version != 1 || receipt.ActorID != actor || receipt.SpaceID != space || receipt.ProjectID != projectID || receipt.OperationID != request.OperationID || receipt.RequestDigest != digest || !projectRecord.Exists() || !admissionRecord.Exists() || admission.ActorID != actor || !pinned {
 				return ErrDetectiveConflict
 			}
 			if s.demoActivation != nil {
@@ -96,19 +108,19 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 					return ErrDetectiveUnauthorized
 				}
 			}
-			return nil
+			return refresh()
 		}
 		if projectRecord.Exists() {
-			// Resume by ownership, not by template provenance: the stored admission
-			// pins the commit the project was seeded from, and later template
-			// refreshes must never lock out (or re-seed) an existing private demo.
-			if !admissionRecord.Exists() || admission.Version != 1 || admission.ActorID != actor || admission.SpaceID != space || admission.ProjectID != projectID {
+			if !admissionRecord.Exists() || admission.Version != 1 || admission.ActorID != actor || admission.SpaceID != space || admission.ProjectID != projectID || !pinned || linked.Created == nil || !linked.Created.At.Equal(admission.CreatedAt) {
 				return ErrDetectiveConflict
 			}
 			if s.demoActivation != nil {
 				if _, found, err := s.project.readDemoProjectAccess(txCtx, tx, actor, space, projectID, true); err != nil || !found {
 					return ErrDetectiveUnauthorized
 				}
+			}
+			if err := refresh(); err != nil {
+				return err
 			}
 		} else {
 			if admissionRecord.Exists() {
