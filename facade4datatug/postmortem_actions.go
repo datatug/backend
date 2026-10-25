@@ -114,6 +114,10 @@ func (s *PostmortemService) Action(ctx context.Context, actor string, r m.Postmo
 		if e = u.put(ctx, m.WorkItemsCollection, w.ID, w.Version, w); e != nil {
 			return e
 		}
+		// Keep the parent's denormalised presence/state in this transaction.
+		if e = writePostmortemRef(ctx, u, w); e != nil {
+			return e
+		}
 		if e = u.put(ctx, m.WorkActivityCollection, receiptID, 1, m.WorkActivity{ID: receiptID, ItemID: w.ID, Version: w.Version, ActorID: actor, Action: "postmortem-" + r.Action, At: at}); e != nil {
 			return e
 		}

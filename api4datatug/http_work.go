@@ -142,7 +142,7 @@ func workHandler(service WorkRouteService, mode string) http.HandlerFunc {
 						return
 					}
 				}
-				result, e = service.List(ctx, actor, q.Get("spaceID"), q.Get("projectID"), facade4datatug.WorkFilter{Type: q.Get("type"), Owner: q.Get("owner"), Assignee: q.Get("assignee"), Status: q.Get("status"), Priority: q.Get("priority"), Due: q.Get("due"), Search: q.Get("search"), Cursor: q.Get("cursor"), Limit: limit})
+				result, e = service.List(ctx, actor, q.Get("spaceID"), q.Get("projectID"), facade4datatug.WorkFilter{Type: q.Get("type"), Owner: q.Get("owner"), Assignee: q.Get("assignee"), Status: q.Get("status"), Priority: q.Get("priority"), Due: q.Get("due"), Search: q.Get("search"), Parent: q.Get("parent"), Postmortem: q.Get("postmortem"), Cursor: q.Get("cursor"), Limit: limit})
 			case "item":
 				result, e = service.Get(ctx, actor, q.Get("spaceID"), q.Get("projectID"), q.Get("id"))
 			case "artifact-links":
@@ -212,7 +212,7 @@ func workQuery(q url.Values, mode string) bool {
 			if mode != "items" && mode != "activity" {
 				return false
 			}
-		case "type", "owner", "assignee", "status", "priority", "due", "search", "limit":
+		case "type", "owner", "assignee", "status", "priority", "due", "search", "parent", "postmortem", "limit":
 			if mode != "items" {
 				return false
 			}

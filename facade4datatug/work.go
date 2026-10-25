@@ -130,7 +130,12 @@ func (a workAccess) capabilities(actor string, item *m.WorkItem) m.WorkCapabilit
 
 type WorkFilter struct {
 	Type, Owner, Assignee, Status, Priority, Due, Search, Cursor string
-	Limit                                                        int
+	// Parent narrows the list to the direct children of one Work item.
+	Parent string
+	// Postmortem filters incident/case items by their attached postmortem:
+	// none, any, or one of the postmortemRefStates values.
+	Postmortem string
+	Limit      int
 }
 type workCursor struct {
 	Binding, ID string
@@ -149,6 +154,9 @@ func (s *WorkService) List(ctx context.Context, actor, space, project string, f 
 		return out, ErrDetectiveInvalid
 	}
 	if f.Type != "" && !slices.Contains([]string{"incident", "case", "task", "postmortem"}, f.Type) || f.Priority != "" && !slices.Contains([]string{"low", "normal", "high", "urgent"}, f.Priority) {
+		return out, ErrDetectiveInvalid
+	}
+	if f.Postmortem != "" && f.Postmortem != "none" && f.Postmortem != "any" && !slices.Contains(postmortemRefStates, f.Postmortem) || f.Parent != "" && !detectiveID(f.Parent) {
 		return out, ErrDetectiveInvalid
 	}
 	if f.Status != "" {
@@ -201,6 +209,39 @@ func (s *WorkService) List(ctx context.Context, actor, space, project string, f 
 		if len(all) > 5000 {
 			return ErrDetectiveCapacity
 		}
+		refs := map[string]m.WorkPostmortemRef{}
+		if e = listDetectiveDocuments(ctx, tx, space, project, WorkPostmortemRefsCollection, "", 5001, func(raw []byte) error {
+			var ref m.WorkPostmortemRef
+			if json.Unmarshal(raw, &ref) != nil || ref.ID == "" || ref.ParentID == "" {
+				return ErrDetectiveUnavailable
+			}
+			refs[ref.ParentID] = ref
+			return nil
+		}); e != nil {
+			return e
+		}
+		derived := map[string]*m.WorkPostmortemRef{}
+		for _, item := range all {
+			if item.Type != "postmortem" || item.ParentID == "" {
+				continue
+			}
+			if _, ok := refs[item.ParentID]; ok {
+				continue
+			}
+			ref := &m.WorkPostmortemRef{ID: item.ID, ParentID: item.ParentID, State: postmortemState(item), UpdatedAt: item.UpdatedAt}
+			if prior := derived[item.ParentID]; prior == nil || ref.UpdatedAt.After(prior.UpdatedAt) || ref.UpdatedAt.Equal(prior.UpdatedAt) && ref.ID < prior.ID {
+				derived[item.ParentID] = ref
+			}
+		}
+		for i := range all {
+			if ref, ok := refs[all[i].ID]; ok {
+				copied := ref
+				all[i].PostmortemRef = &copied
+			} else if ref := derived[all[i].ID]; ref != nil {
+				copied := *ref
+				all[i].PostmortemRef = &copied
+			}
+		}
 		sort.Slice(all, func(i, j int) bool {
 			if all[i].UpdatedAt.Equal(all[j].UpdatedAt) {
 				return all[i].ID < all[j].ID
@@ -213,7 +254,7 @@ func (s *WorkService) List(ctx context.Context, actor, space, project string, f 
 			if cursor.ID != "" && (item.UpdatedAt.After(cursor.At) || item.UpdatedAt.Equal(cursor.At) && item.ID <= cursor.ID) {
 				continue
 			}
-			if f.Type != "" && item.Type != f.Type || f.Owner != "" && item.OwnerID != f.Owner || f.Assignee != "" && !slices.Contains(item.AssigneeIDs, f.Assignee) || f.Status != "" && item.Status != f.Status || f.Priority != "" && item.Priority != f.Priority || search != "" && !strings.Contains(strings.ToLower(item.Title+" "+item.Description), search) || f.Due == "overdue" && !item.Overdue(now) || f.Due == "none" && item.DueAt != nil || f.Due == "scheduled" && item.DueAt == nil {
+			if f.Type != "" && item.Type != f.Type || f.Owner != "" && item.OwnerID != f.Owner || f.Assignee != "" && !slices.Contains(item.AssigneeIDs, f.Assignee) || f.Status != "" && item.Status != f.Status || f.Priority != "" && item.Priority != f.Priority || search != "" && !strings.Contains(strings.ToLower(item.Title+" "+item.Description), search) || f.Due == "overdue" && !item.Overdue(now) || f.Due == "none" && item.DueAt != nil || f.Due == "scheduled" && item.DueAt == nil || f.Parent != "" && item.ParentID != f.Parent || f.Postmortem != "" && (item.Type != "incident" && item.Type != "case" || !postmortemRefMatches(item.PostmortemRef, f.Postmortem)) {
 				continue
 			}
 			if len(out.Items) == f.Limit {
@@ -227,9 +268,31 @@ func (s *WorkService) List(ctx context.Context, actor, space, project string, f 
 			b, _ := json.Marshal(workCursor{binding, last.ID, last.UpdatedAt})
 			out.NextCursor = base64.RawURLEncoding.EncodeToString(b)
 		}
+		if briefs := workParentBriefs(all, out.Items); len(briefs) > 0 {
+			out.ParentBriefs = briefs
+		}
 		return nil
 	})
 	return out, err
+}
+
+// workParentBriefs resolves the parents referenced by one page from the items
+// already read for the list, so showing a parent never adds a read per row.
+func workParentBriefs(all, page []m.WorkItem) map[string]m.WorkParentBrief {
+	byID := make(map[string]m.WorkItem, len(all))
+	for _, item := range all {
+		byID[item.ID] = item
+	}
+	briefs := map[string]m.WorkParentBrief{}
+	for _, item := range page {
+		if item.ParentID == "" {
+			continue
+		}
+		if parent, ok := byID[item.ParentID]; ok {
+			briefs[parent.ID] = m.WorkParentBrief{ID: parent.ID, Type: parent.Type, Title: parent.Title}
+		}
+	}
+	return briefs
 }
 
 func readWork(ctx context.Context, tx dal.ReadTransaction, space, project, id string) (m.WorkItem, error) {
@@ -307,6 +370,17 @@ func (s *WorkService) Get(ctx context.Context, actor, space, project, id string)
 		if e != nil {
 			return e
 		}
+		ref, e := readPostmortemRef(ctx, tx, space, project, w.ID)
+		if e != nil {
+			return e
+		}
+		if ref == nil && (w.Type == "incident" || w.Type == "case") {
+			// Lazy reconciliation for reports written before the reference index.
+			if ref, e = derivePostmortemRef(ctx, tx, space, project, w.ID); e != nil {
+				return e
+			}
+		}
+		w.PostmortemRef = ref
 		out.Item = w
 		out.Members = a.members
 		s.applyWriteCapability(ctx, tx, &a)
@@ -442,6 +516,16 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 	}
 	digest := workHash(r)
 	receiptID := workHash([]string{actor, r.OperationID})
+	if r.Action == "create" && r.ParentID != "" && r.Draft != nil && r.Draft.Type == "postmortem" {
+		// One postmortem per parent, including reports written before the index.
+		exists, e := legacyPostmortemForParent(ctx, s.project, r.SpaceID, r.ProjectID, r.ParentID)
+		if e != nil {
+			return out, e
+		}
+		if exists {
+			return out, ErrDetectiveConflict
+		}
+	}
 	err = s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		a, e := s.access(ctx, tx, actor, r.SpaceID, r.ProjectID)
 		if e != nil {
@@ -509,6 +593,17 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 				}
 				if parent.Lifecycle == "archived" {
 					return ErrDetectiveConflict
+				}
+				// One postmortem per incident or case. The reference index is read
+				// in this transaction and written below, so a concurrent create loses.
+				if item.Type == "postmortem" {
+					existing, e := readPostmortemRef(ctx, tx, r.SpaceID, r.ProjectID, parent.ID)
+					if e != nil {
+						return e
+					}
+					if existing != nil {
+						return ErrDetectiveConflict
+					}
 				}
 				if r.Inheritance != "snapshot" && r.Inheritance != "follow-parent" {
 					return ErrDetectiveInvalid
@@ -609,6 +704,11 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 		}
 		if e = u.put(ctx, m.WorkItemsCollection, id, item.Version, item); e != nil {
 			return e
+		}
+		if item.Type == "postmortem" {
+			if e = writePostmortemRef(ctx, u, item); e != nil {
+				return e
+			}
 		}
 		event := m.WorkActivity{ID: receiptID, ItemID: id, Version: item.Version, ActorID: actor, Action: r.Action, Fields: fields, At: at}
 		event.Changes = workChanges(previous, item)

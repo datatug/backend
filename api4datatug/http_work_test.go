@@ -81,7 +81,7 @@ func TestWorkHTTPStrictEnvelopeAndVerifiedIdentity(t *testing.T) {
 		mode, path, body string
 		want             int
 	}{
-		{"items", "/?spaceID=s&projectID=p&type=case&owner=lead&assignee=dev&status=active&priority=high&due=overdue&search=shipment&cursor=cursor&limit=17", "", 200},
+		{"items", "/?spaceID=s&projectID=p&type=case&owner=lead&assignee=dev&status=active&priority=high&due=overdue&search=shipment&parent=w-1&postmortem=none&cursor=cursor&limit=17", "", 200},
 		{"item", "/?spaceID=s&projectID=p&id=item", "", 200},
 		{"context", "/?spaceID=s&projectID=p&id=item", "", 200},
 		{"actions", "/", `{"spaceID":"s","projectID":"p","operationId":"op","action":"comment","itemId":"item","expectedVersion":3,"comment":"Evidence reviewed"}`, 200},
@@ -112,7 +112,7 @@ func TestWorkHTTPStrictEnvelopeAndVerifiedIdentity(t *testing.T) {
 			t.Fatal("invalid envelope reached service")
 		}
 	}
-	want := facade4datatug.WorkFilter{Type: "case", Owner: "lead", Assignee: "dev", Status: "active", Priority: "high", Due: "overdue", Search: "shipment", Cursor: "cursor", Limit: 17}
+	want := facade4datatug.WorkFilter{Type: "case", Owner: "lead", Assignee: "dev", Status: "active", Priority: "high", Due: "overdue", Search: "shipment", Parent: "w-1", Postmortem: "none", Cursor: "cursor", Limit: 17}
 	if f.actor != "verified-actor" || f.space != "s" || f.project != "p" || f.id != "item" || f.filter != want || f.action.ExpectedVersion != 3 || f.action.Comment != "Evidence reviewed" {
 		t.Fatalf("lost or forged contract: %+v", f)
 	}

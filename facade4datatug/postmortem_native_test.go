@@ -133,7 +133,9 @@ func TestPostmortemReusesExistingNativeArtifactsWithoutCopies(t *testing.T) {
 	}
 	d = postmortemCommand(t, f, s, d, "reuse-setup-promote-watch", m.PostmortemAction{Action: "promote", ProposalID: "watch-proposal"})
 	targets := d.Report.Draft.Recommendations
-	parent := f.get(d.Work.Item.ParentID)
+	// One postmortem per parent: the reuse report needs its own closed case.
+	parent := f.create("case")
+	parent = f.action(m.WorkAction{Action: "transition", ItemID: parent.Item.ID, ExpectedVersion: parent.Item.Version, Status: "closed", Summary: "Closed"})
 	work := f.action(m.WorkAction{Action: "create", ParentID: parent.Item.ID, ParentVersion: parent.Item.Version, Inheritance: "snapshot", Draft: &m.WorkDraft{Type: "postmortem", Title: "Reuse report", Priority: "normal"}})
 	second, e := s.Get(f.ctx, "actor", f.space, f.project, work.Item.ID)
 	if e != nil {

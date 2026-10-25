@@ -280,7 +280,9 @@ func TestPostmortemCoverageNativeGuardRejections(t *testing.T) {
 	}
 
 	// Capacity is refreshed from the current report revision inside the guard.
-	parent := f.get(item.ParentID)
+	// One postmortem per parent: the capacity report needs its own closed case.
+	parent := f.create("case")
+	parent = f.action(m.WorkAction{Action: "transition", ItemID: parent.Item.ID, ExpectedVersion: parent.Item.Version, Status: "closed", Summary: "Closed"})
 	created := f.action(m.WorkAction{Action: "create", ParentID: parent.Item.ID, ParentVersion: parent.Item.Version, Inheritance: "snapshot", Draft: &m.WorkDraft{Type: "postmortem", Title: "Coverage capacity report", Priority: "normal"}})
 	detail, e := s.Get(f.ctx, "actor", f.space, f.project, created.Item.ID)
 	if e != nil {
