@@ -1,0 +1,41 @@
+{
+  "request": {
+    "schemaVersion": "datatug.check-summary/v1",
+    "spaceID": "space",
+    "project": "project",
+    "environment": "demo",
+    "operationId": "01a172ee-9200-7000-8000-000000000001",
+    "executedAt": "2026-10-25T12:00:00Z",
+    "checks": [
+      {
+        "checkId": "shipping-request-received",
+        "checkVersion": 1,
+        "executionStatus": "completed",
+        "outcome": "pass",
+        "severity": "",
+        "durationMs": 123
+      }
+    ]
+  },
+  "response": {
+    "schemaVersion": "datatug.check-summary/v1",
+    "spaceID": "space",
+    "project": "project",
+    "environment": "demo",
+    "executedAt": "2026-10-25T12:00:00Z",
+    "checks": [
+      {
+        "checkId": "shipping-request-received",
+        "checkVersion": 1,
+        "executionStatus": "completed",
+        "outcome": "pass",
+        "severity": "",
+        "durationMs": 123
+      }
+    ],
+    "summaryId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "createdAt": "2026-10-25T12:00:00Z",
+    "expiresAt": "2026-11-01T12:00:00Z",
+    "provenance": "client-reported"
+  }
+}

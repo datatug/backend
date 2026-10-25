@@ -39,6 +39,7 @@ type RouteOptions struct {
 	Environments          EnvironmentRouteOptions
 	QuickSearch           QuickSearchRouteOptions
 	Shipping              ShippingRouteOptions
+	CheckSummaries        CheckSummaryRouteOptions
 	Plan                  PlanRouteOptions
 	SharedProjects        SharedProjectRouteOptions
 	SharedProjectAssets   SharedProjectAssetRouteOptions
@@ -79,6 +80,8 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/shipping/check-run", httpGetShippingRetained(options.Shipping, true))
 	handle(http.MethodGet, "/v0/datatug/shipping/execution", httpGetShippingRetained(options.Shipping, false))
 	handle(http.MethodGet, "/v0/datatug/shipping/revision", httpGetShippingRevision(options.Shipping))
+	handle(http.MethodPost, "/v0/datatug/shipping/check-summary", httpCheckSummary(options.Shipping, options.CheckSummaries, true))
+	handle(http.MethodGet, "/v0/datatug/shipping/check-summary", httpCheckSummary(options.Shipping, options.CheckSummaries, false))
 	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects)
 	handle(http.MethodGet, "/v0/datatug/projects/create_project/status", httpGetGitHubProjectCreateStatus(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/github/projects/pending-setups", httpGetPendingGitHubProjectSetups(options.GitHubProjects))
