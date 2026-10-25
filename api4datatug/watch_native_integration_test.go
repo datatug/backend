@@ -74,7 +74,7 @@ type watchNativeFixture struct {
 	tokens        map[string]string
 	dir           string
 	smtp          *watchNativeSMTP
-	tasks         chan string
+	deliveries    *watchNativeDeliveries
 	processes     []*exec.Cmd
 	logs          []*os.File
 	exits         map[string]int
@@ -267,7 +267,12 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &watchNativeFixture{t: t, ctx: ctx, db: db, client: client, auth: auth, detective: service, tokens: map[string]string{}, dir: dir, tasks: make(chan string, 512), publications: metrics.publications}
+	f := &watchNativeFixture{t: t, ctx: ctx, db: db, client: client, auth: auth, detective: service, tokens: map[string]string{}, dir: dir, publications: metrics.publications}
+	f.deliveries = newWatchNativeDeliveries(ctx, watchNativeDeliveryPolicy{capacity: 512, concurrency: 2, maxFailures: 5, retryDelay: 100 * time.Millisecond}, f.publications.processed, func(err error) { t.Errorf("WATCH_NATIVE_DELIVERY_FAILURE %v", err) })
+	t.Cleanup(func() {
+		f.deliveries.close()
+		t.Logf("WATCH_NATIVE_DELIVERY_SUMMARY %+v", f.deliveries.snapshot())
+	})
 	for _, id := range []string{"alice", "bob", "carol"} {
 		if _, err = auth.GetUser(ctx, id); firebaseauth.IsUserNotFound(err) {
 			_, err = auth.CreateUser(ctx, (&firebaseauth.UserToCreate{}).UID(id).Email(id+"@watch.example.test").Password("watch-emulator-only-2026").EmailVerified(true))
@@ -315,13 +320,10 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 		}, DB: db, Detective: service, Identity: identity, AllowedOrigins: []string{"http://127.0.0.1:18848", "http://localhost:18848"}, Email: watchdaemon.SMTPSender{Config: watchdaemon.SMTPConfig{Address: f.smtp.listener.Addr().String(), From: "DataTug <noreply@example.test>", AllowLoopbackPlaintext: true}}, ProjectUIBase: func(facade4datatug.WatchCloudScope) string {
 			return "https://datatug.app/space/space/store/firestore/project/project"
 		}, Enqueue: func(_ context.Context, id string, delay time.Duration) error {
-			time.AfterFunc(delay, func() {
-				select {
-				case f.tasks <- id:
-					f.publications.enqueued(id)
-				case <-ctx.Done():
-				}
-			})
+			if err := f.deliveries.enqueue(id, delay); err != nil {
+				return err
+			}
+			f.publications.enqueued(id)
 			return nil
 		}})
 	}
@@ -797,6 +799,16 @@ func (f *watchNativeFixture) completedAfter(user, id string, after time.Time, ou
 
 func (f *watchNativeFixture) startWorker() func() {
 	ctx, cancel := context.WithCancel(f.ctx)
+	f.mu.Lock()
+	cloud := f.cloud
+	f.mu.Unlock()
+	stopDeliveries := f.deliveries.start(ctx, func(ctx context.Context, _ uint64, id string) error {
+		_, err := cloud.ProcessChange(ctx, id)
+		if err != nil && ctx.Err() == nil {
+			f.t.Logf("WATCH_NATIVE_QUEUE_ERROR grpc=%s type=%T", status.Code(err), err)
+		}
+		return err
+	})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -808,20 +820,14 @@ func (f *watchNativeFixture) startWorker() func() {
 			select {
 			case <-ctx.Done():
 				return
-			case id := <-f.tasks:
-				if _, err := f.cloud.ProcessChange(ctx, id); err != nil && ctx.Err() == nil {
-					f.t.Logf("WATCH_NATIVE_QUEUE_ERROR grpc=%s type=%T", status.Code(err), err)
-				} else if err == nil {
-					f.publications.processed(id)
-				}
 			case <-ticker.C:
-				if _, err := f.cloud.CatchUp(ctx); err != nil && ctx.Err() == nil {
+				if _, err := cloud.CatchUp(ctx); err != nil && ctx.Err() == nil {
 					f.t.Logf("WATCH_NATIVE_CATCHUP_ERROR grpc=%s type=%T", status.Code(err), err)
 				}
 			}
 		}
 	}()
-	return func() { cancel(); <-done }
+	return func() { cancel(); stopDeliveries(); <-done }
 }
 
 func (f *watchNativeFixture) lifecycle(user, id, lifecycle, operation string) {
@@ -1116,9 +1122,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	}
 	_ = bytes
 	if backlog.ID != "" {
-		f.wait("correction creates actionable backlog but no assignment", func() bool {
-			return f.completedAfter("bob", backlog.ID, correctedAt, "fail") && f.completedAfter("bob", bob.ID, correctedAt, "fail")
-		})
+		f.waitCorrection(backlog.ID, bob.ID, correctedAt)
 	}
 	replayedAt := time.Now().UTC()
 	replay := correction
@@ -1313,4 +1317,33 @@ func (f *watchNativeFixture) seedPublicDiscovery() {
 			_, _ = target.Delete(cleanup)
 		})
 	}
+}
+
+// Read both bounded diagnostic snapshots once at this gate's exit, including
+// fatal timeout (Goexit runs defers). Normal polls retain the original predicate
+// and short-circuit behavior; diagnostics add no per-poll Firestore reads.
+func (f *watchNativeFixture) waitCorrection(backlogID, assignmentID string, correctedAt time.Time) {
+	f.t.Helper()
+	defer func() {
+		for _, entry := range []struct{ name, id string }{{"backlog", backlogID}, {"assignment", assignmentID}} {
+			runs := f.runs("bob", entry.id)
+			var newest watch.Run
+			matched := false
+			for _, run := range runs {
+				if run.DueAt.After(newest.DueAt) || newest.ID == "" {
+					newest = run
+				}
+				if run.ExecutionStatus == "completed" && run.Outcome == "fail" && run.FinishedAt.After(correctedAt) {
+					matched = true
+				}
+			}
+			watchHash := sha256.Sum256([]byte(entry.id))
+			runHash := sha256.Sum256([]byte(newest.ID))
+			runnerHash := sha256.Sum256([]byte(newest.RunnerID))
+			f.t.Logf("WATCH_NATIVE_CORRECTION correctedAt=%s operand=%s matched=%t watchHash=%x newestRunHash=%x runnerHash=%x state=%s status=%s outcome=%s dueAt=%s finishedAt=%s", correctedAt.Format(time.RFC3339Nano), entry.name, matched, watchHash, runHash, runnerHash, newest.State, newest.ExecutionStatus, newest.Outcome, newest.DueAt.Format(time.RFC3339Nano), newest.FinishedAt.Format(time.RFC3339Nano))
+		}
+	}()
+	f.wait("correction creates actionable backlog but no assignment", func() bool {
+		return f.completedAfter("bob", backlogID, correctedAt, "fail") && f.completedAfter("bob", assignmentID, correctedAt, "fail")
+	})
 }
