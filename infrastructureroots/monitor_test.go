@@ -28,6 +28,11 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
+	return setupWithDB(t, sneatcoretesting.NewMemoryDB())
+}
+
+func setupWithDB(t *testing.T, db dal.DB) *fixture {
+	t.Helper()
 	f := &fixture{now: time.Date(2026, 10, 25, 10, 0, 0, 0, time.UTC), names: []string{"ext"}}
 	_, d, e := firebase.DefaultRootRegistry()
 	if e != nil {
@@ -35,7 +40,7 @@ func setup(t *testing.T) *fixture {
 	}
 	artifact := DefaultCatalogArtifact()
 	sum := digestBytes(artifact)
-	f.m, e = New(Options{DB: sneatcoretesting.NewMemoryDB(), RegistryDigest: d, CatalogArtifact: artifact, CatalogDigest: sum, CatalogRevision: strings.Repeat("a", 40), Now: func() time.Time { return f.now }, ListRoots: func(_ context.Context, p, d string) ([]string, error) {
+	f.m, e = New(Options{DB: db, RegistryDigest: d, CatalogArtifact: artifact, CatalogDigest: sum, CatalogRevision: strings.Repeat("a", 40), Now: func() time.Time { return f.now }, ListRoots: func(_ context.Context, p, d string) ([]string, error) {
 		if p != Project || d != Database {
 			t.Fatal("wrong target")
 		}
