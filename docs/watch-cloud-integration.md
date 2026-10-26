@@ -45,7 +45,8 @@ Recipient connection still requires the short-lived private-chat nonce.
 
 Physical Watch records remain under the server-only `detectiveProjects` subtree;
 canonical project keys separately establish authority. `ext/datatug/watchChanges`,
-`ext/datatug/watchScopes` and `ext/datatug/watchControl` are server-only extension collections. Global
+`ext/datatug/watchScopes` and `ext/datatug/watchControl` are server-only extension
+collections, never root collections. Global
 account/channel quotas use the fixed deployment namespace across Spaces.
 The borrowed DALGO Firestore client stays owned by the host.
 
