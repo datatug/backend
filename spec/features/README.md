@@ -18,6 +18,7 @@ Feature specifications for this project.
 | [Shipping working-copy durability](shipping-working-copy/README.md) | Draft | Bounded Space-owned immutable SQLite application revisions and trusted fixture actions; source publication and execution remain separate. |
 | [Hosted shipping SQL and pinned evidence](shipping-sql-evidence/README.md) | Draft | Fixed-source authorized SQL execution and durable project-shared Incident evidence using immutable native shipping revisions. |
 | [Shared cloud Watch coordinator](cloud-watch-coordinator/README.md) | Draft | Shared authenticated Watch coordination over the project Firestore database, with transactional DALGO leases and durable queue wakeups. |
+| [GitHub training copy contract (P1)](training-copy-github/README.md) | Draft | Draft native backend contract for GitHub training copies: closed wire, canonical identity, version-3 create expectation, authoritative admission, durable snapshot/index/issuance storage and observable refusal and concurrency behaviour. This stage creates no runtime behaviour; it fixes the decisions an implementer would otherwise invent, so a later Plan and implementation can be reviewed against testable requirements. |
 
 ## Open Questions
 

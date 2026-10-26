@@ -1,0 +1,19 @@
+{
+  "canonical_encoding": "compact UTF-8 JSON with Go encoding/json semantics; no insignificant whitespace",
+  "contract": "training-copy-digest-vectors/1",
+  "derivedKeys": {
+    "actorHash": "9af1de611752ad5fa5dff679659435dc627d6b2e9e9d744cf69d40166350b78e",
+    "destinationKey": "302f7533274acf51c0963f35ab47dcf8f34a7d85becca8835b28e403df37f637",
+    "originKey": "82a801ab591c92230270f56aec1a514b9833b82886ebba6888a2e629f5df94a2",
+    "receiptRef": "87523718f9a4e4dcce0226dfff96a40d3ee9e4d5fb1cbb14dff424b4e9b66714"
+  },
+  "expectationAbsent": "[\"training-copy-source-expectation/1\",\"github.com\",\"backend@datatug@datatug\",4,null,null,\"main\"]",
+  "expectationCloud": "[\"training-copy-source-expectation/1\",\"github.com\",\"backend@datatug@datatug\",6,null,\"cloud\",\"main\"]",
+  "expectationDigestAbsent": "b82c0b5e8e1a50dfb265f3bbeb8f28e5cf1a2379bfb99c4158903de5eba4f91c",
+  "expectationDigestCloud": "989d49300b0e0e879580d7d8a2d8711e5274570929386fb0dc364217c3ad17eb",
+  "note": "Recompute these with the unchanged version-2 digest function and the version-3 construction in the Feature. A version-2 request without the expectation must reproduce v2Digest byte-for-byte.",
+  "v2Canonical": "{\"kind\":\"github-shared-project-create/1\",\"actorID\":\"firebase-uid-1\",\"spaceID\":\"space1\",\"commandID\":\"op-1\",\"title\":\"Training copy\",\"payer\":\"space1\",\"mode\":\"live\",\"product\":\"datatug\",\"source\":{\"project\":{\"kind\":\"github-project\",\"repositoryID\":424242,\"owner\":\"datatug\",\"name\":\"backend\",\"folder\":\"datatug\",\"branch\":\"main\",\"commit\":\"1111111111111111111111111111111111111111\",\"tree\":\"2222222222222222222222222222222222222222\"},\"binding\":{\"repositoryID\":424242,\"owner\":\"datatug\",\"name\":\"backend\",\"folder\":\"datatug\",\"branch\":\"main\"},\"expectedHead\":\"1111111111111111111111111111111111111111\",\"templateID\":\"github-project\",\"templateCommit\":\"1111111111111111111111111111111111111111\"}}",
+  "v2Digest": "2e4776791947629e4bc98d1e9698a5553b8558d476188b40de80a2e9faf459e5",
+  "v3DigestAbsent": "a7a533196e0792816b3d8f69a64621834d57769baf1363f4eeab380c54b13ff7",
+  "v3DigestCloud": "4768154fad1a55360f5886edd7ef3b69f92ce4326dc81e2a4c0e21fb8eb26cd4"
+}

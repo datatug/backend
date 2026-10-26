@@ -1,0 +1,149 @@
+{
+  "contract": "training-copy-project-ref/1",
+  "note": "Closed examples for TrainingCopyProjectRef and the version-1 create expectation. Absent optional fields are omitted. A null value is invalid in a request body even where this file shows it as an adversarial input.",
+  "valid": [
+    {
+      "name": "declaring-github-absent-transport",
+      "ref": {
+        "storeId": "github.com",
+        "projectId": "backend@datatug@datatug",
+        "branch": "main"
+      }
+    },
+    {
+      "name": "declaring-github-cloud-transport",
+      "ref": {
+        "storeId": "github.com",
+        "projectId": "backend@datatug@datatug",
+        "projectApi": "cloud",
+        "branch": "main"
+      }
+    },
+    {
+      "name": "destination-github-space-owned",
+      "ref": {
+        "storeId": "github.com",
+        "projectId": "backend@datatug@datatug",
+        "spaceID": "space1",
+        "projectApi": "cloud",
+        "branch": "main"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "null-optional",
+      "code": "invalid",
+      "ref": {
+        "storeId": "github.com",
+        "projectId": "backend@datatug@datatug",
+        "projectApi": null,
+        "branch": "main"
+      }
+    },
+    {
+      "name": "space-on-declaring-github",
+      "code": "unsupported_store",
+      "ref": {
+        "storeId": "github.com",
+        "projectId": "backend@datatug@datatug",
+        "spaceID": "space1",
+        "branch": "main"
+      }
+    },
+    {
+      "name": "space-transport",
+      "code": "unsupported_source",
+      "ref": {
+        "storeId": "github.com",
+        "projectId": "backend@datatug@datatug",
+        "projectApi": "space",
+        "branch": "main"
+      }
+    },
+    {
+      "name": "project-id-not-three-segments",
+      "code": "invalid",
+      "ref": {
+        "storeId": "github.com",
+        "projectId": "backend@datatug",
+        "branch": "main"
+      }
+    },
+    {
+      "name": "unknown-field",
+      "code": "invalid",
+      "ref": {
+        "storeId": "github.com",
+        "projectId": "backend@datatug@datatug",
+        "branch": "main",
+        "title": "not part of the ref"
+      }
+    }
+  ],
+  "createExpectation": {
+    "valid": [
+      {
+        "name": "absent-transport",
+        "value": {
+          "schemaVersion": 1,
+          "declaringProject": {
+            "storeId": "github.com",
+            "projectId": "backend@datatug@datatug",
+            "branch": "main"
+          }
+        }
+      },
+      {
+        "name": "cloud-transport",
+        "value": {
+          "schemaVersion": 1,
+          "declaringProject": {
+            "storeId": "github.com",
+            "projectId": "backend@datatug@datatug",
+            "projectApi": "cloud",
+            "branch": "main"
+          }
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "wrong-schema-version",
+        "code": "invalid",
+        "value": {
+          "schemaVersion": 2,
+          "declaringProject": {
+            "storeId": "github.com",
+            "projectId": "backend@datatug@datatug",
+            "branch": "main"
+          }
+        }
+      },
+      {
+        "name": "space-selection",
+        "code": "unsupported_source",
+        "value": {
+          "schemaVersion": 1,
+          "declaringProject": {
+            "storeId": "github.com",
+            "projectId": "backend@datatug@datatug",
+            "spaceID": "space1",
+            "branch": "main"
+          }
+        }
+      },
+      {
+        "name": "omitted-branch",
+        "code": "conflict",
+        "value": {
+          "schemaVersion": 1,
+          "declaringProject": {
+            "storeId": "github.com",
+            "projectId": "backend@datatug@datatug"
+          }
+        }
+      }
+    ]
+  }
+}
