@@ -122,7 +122,7 @@ func (p *watchNativePublicationAttempt) readKey(key *record.Key) {
 	}
 	id, ok := key.ID.(string)
 	decoded, err := hex.DecodeString(id)
-	if key.Collection() != "datatugWatchChanges" || !ok || err != nil || len(decoded) != 32 || p.id != "" && p.id != id {
+	if key.Collection() != "watchChanges" || !record.EqualKeys(key.Parent(), record.NewKeyWithID("ext", "datatug")) || !ok || err != nil || len(decoded) != 32 || p.id != "" && p.id != id {
 		p.invalid = true
 		return
 	}
@@ -157,7 +157,7 @@ func (f *watchNativeFixture) verifyPublicationRecoveries() []watchNativePublicat
 			if event.enqueues == 0 || event.processed == 0 {
 				return false
 			}
-			snapshot, err := f.client.Collection("datatugWatchChanges").Doc(id).Get(f.ctx)
+			snapshot, err := f.client.Doc("ext/datatug").Collection("watchChanges").Doc(id).Get(f.ctx)
 			if err != nil {
 				return false
 			}
@@ -182,11 +182,20 @@ func (f *watchNativeFixture) verifyPublicationRecoveries() []watchNativePublicat
 
 func TestWatchNativePublicationProofRejectsUnknownStagesAndIDs(t *testing.T) {
 	id := strings.Repeat("a", 64)
-	for _, mode := range []string{"known-commit", "callback-deadline", "wrong-table", "changed-id"} {
+	key := func(id string) *record.Key {
+		return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "datatug"), "watchChanges", id)
+	}
+	for _, mode := range []string{"known-commit", "callback-deadline", "wrong-table", "changed-id", "legacy-root", "foreign-extension"} {
 		t.Run(mode, func(t *testing.T) {
 			s := newWatchNativePublications()
 			p := &watchNativePublicationAttempt{state: s}
-			p.readKey(record.NewKeyWithID("datatugWatchChanges", id))
+			first := key(id)
+			if mode == "legacy-root" {
+				first = record.NewKeyWithID("datatugWatchChanges", id)
+			} else if mode == "foreign-extension" {
+				first = record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "foreign"), "watchChanges", id)
+			}
+			p.readKey(first)
 			phase := "sdk_commit_or_retry"
 			switch mode {
 			case "callback-deadline":
@@ -194,7 +203,7 @@ func TestWatchNativePublicationProofRejectsUnknownStagesAndIDs(t *testing.T) {
 			case "wrong-table":
 				p.readKey(record.NewKeyWithID("users", id))
 			case "changed-id":
-				p.readKey(record.NewKeyWithID("datatugWatchChanges", strings.Repeat("b", 64)))
+				p.readKey(key(strings.Repeat("b", 64)))
 			}
 			got := p.finish(status.Error(codes.DeadlineExceeded, "fixture"), phase)
 			if (got == id) != (mode == "known-commit") {

@@ -44,7 +44,7 @@ func newWatchEventsFixture(t *testing.T) watchEventsFixture {
 func eventsClear(t *testing.T, s *CloudWatchService) {
 	t.Helper()
 	e := s.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		q := dal.From(dal.NewRootCollectionRef(watchChangesCollection, "")).NewQuery().SelectIntoRecord(func() record.Record {
+		q := dal.From(dal.NewCollectionRef(watchChangesCollection, "", watchGlobalRoot())).NewQuery().SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithIncompleteKey(watchChangesCollection, reflect.String, new(WatchChange))
 		})
 		reader, e := tx.ExecuteQueryToRecordsReader(ctx, q)

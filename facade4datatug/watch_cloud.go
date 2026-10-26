@@ -83,7 +83,7 @@ func watchStorageRoot(scope WatchCloudScope) *record.Key {
 	return models4datatug.NewDetectiveDocumentKey(scope.SpaceID, scope.ProjectID, "checks", "watch-root").Parent()
 }
 func watchAccountRoot(space string) *record.Key {
-	return record.NewKeyWithID("datatugWatchControl", "accounts")
+	return watchGlobalControlKey("accounts")
 }
 func (s *CloudWatchService) currentUser(ctx context.Context, tx dal.ReadTransaction, user string, scope WatchCloudScope, write bool) (watch.RecipientAuthority, sharedProjectQueryAccess, error) {
 	var zero sharedProjectQueryAccess

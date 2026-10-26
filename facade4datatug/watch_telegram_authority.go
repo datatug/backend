@@ -27,7 +27,7 @@ func (s *CloudWatchService) telegramIssuer(ctx context.Context, tx dal.ReadTrans
 		return nil, nil
 	}
 	var issuer watchTelegramIssuer
-	key := record.NewKeyWithParentAndID(record.NewKeyWithID("datatugWatchControl", "telegram"), "botIssuers", watchHash(botID))
+	key := record.NewKeyWithParentAndID(watchGlobalControlKey("telegram"), "botIssuers", watchHash(botID))
 	row := record.NewRecordWithData(key, &issuer)
 	if err := tx.Get(ctx, row); err != nil {
 		if !record.IsNotFound(err) {
