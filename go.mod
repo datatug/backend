@@ -14,7 +14,7 @@ require (
 	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-cli v0.122.1-0.20261026094005-0b76f32620d9
+	github.com/datatug/datatug-cli v0.122.1-0.20261026200245-30cce8c84131
 	github.com/datatug/datatug-core v0.80.0
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/julienschmidt/httprouter v1.3.0
@@ -24,7 +24,7 @@ require (
 	github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc
 	github.com/sneat-co/sneat-core-modules v0.103.1-0.20261026115450-4503d12adee4
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
-	github.com/sneat-co/sneat-go-core v0.71.15-0.20261026104501-72cfa7e94db6
+	github.com/sneat-co/sneat-go-core v0.71.16
 	github.com/sneat-co/sneat-go-host v0.10.1-0.20261026111041-0968a9268a0f
 	github.com/sneat-dev/wb v0.171.0
 	github.com/strongo/aichat v0.15.1
