@@ -808,7 +808,7 @@ func TestGitHubProjectCreate_RemainingBranches(t *testing.T) {
 	cmdLocErr.Source.Binding.Folder = "folder-loc-err"
 	sLocErr := *service
 	sLocErr.db = ghHookDB{DB: db, onGet: func(k *record.Key) error {
-		if k.Collection() == "datatugGithubProjectLocators" {
+		if k.Collection() == "githubProjectLocators" {
 			return errors.New("locator get err")
 		}
 		return nil
@@ -986,7 +986,7 @@ func TestGitHubProjectCreate_RemainingBranches(t *testing.T) {
 	// 11. queryOperationRecord tx.Get error (line 323)
 	sQueryGetErr := *service
 	sQueryGetErr.db = ghHookDB{DB: db, onGet: func(k *record.Key) error {
-		if k.Collection() == "datatugGithubQueryOperations" {
+		if k.Collection() == "githubQueryOperations" {
 			return errors.New("query op get fault")
 		}
 		return nil
@@ -1174,7 +1174,7 @@ func TestFinishGitHubCreate_RemainingBranches(t *testing.T) {
 	// 5. tx.Update error on locatorRecord (line 538)
 	sLocUpErr := *service
 	sLocUpErr.db = ghHookDB{DB: db, onUpdate: func(k *record.Key) error {
-		if k.Collection() == "datatugGithubProjectLocators" {
+		if k.Collection() == "githubProjectLocators" {
 			return errors.New("locator update err")
 		}
 		return nil

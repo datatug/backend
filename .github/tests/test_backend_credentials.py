@@ -130,6 +130,69 @@ fi
         self.assertNotIn("secrets.", untrusted_scan_job)
         self.assertNotIn("permission-contents: write", untrusted_scan_job)
 
+    def test_security_scanners_keep_exact_private_module_context_until_cleanup(self):
+        workflow = SECURITY_WORKFLOW.read_text()
+        job = workflow.split("  go-security:\n", 1)[1].split("  workflow-and-secret-security:\n", 1)[0]
+        setup = job.split("    steps:\n", 1)[0]
+        expected = ("github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,"
+                    "github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,"
+                    "github.com/datatug/datatug-core,github.com/datatug/datatug-cli")
+        self.assertIn("GOPRIVATE: " + expected, setup)
+        names = ("Scan reachable Go vulnerabilities", "Save structured Go vulnerability report",
+                 "Scan Go source security patterns")
+        for name in names:
+            with self.subTest(scanner=name):
+                step = job.split("      - name: " + name + "\n", 1)[1].split("      - name:", 1)[0]
+                self.assertIn("PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}", step)
+                self.assertIn("DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}", step)
+                self.assertNotIn("continue-on-error", step)
+        # A failed download still runs the structured report; its lazy Go loads
+        # need the same auth context, and cleanup must not remove its helper.
+        structured = job.split("      - name: Save structured Go vulnerability report\n", 1)[1]
+        self.assertIn("        if: always()", structured.split("      - name:", 1)[0])
+        self.assertNotIn("Remove module credentials before running scanners", job)
+        cleanup = job.index("      - name: Remove ephemeral module credential configuration")
+        self.assertGreater(cleanup, max(job.index("      - name: " + name) for name in names))
+        self.assertIn("        if: always()", job[cleanup:])
+
+    def test_custom_jobs_scope_git_maintenance_to_temporary_credential_config(self):
+        for workflow_path, expected_steps in ((WORKFLOW, 2), (SECURITY_WORKFLOW, 1)):
+            blocks = workflow_path.read_text().split("      - name: Configure ephemeral exact-repository credential helper\n")[1:]
+            self.assertEqual(len(blocks), expected_steps)
+            for index, block in enumerate(blocks):
+                with self.subTest(workflow=workflow_path.name, helper=index):
+                    step = re.split(r"(?m)^      - ", block, maxsplit=1)[0]
+                    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        exported = root / "job-env"
+                        environment = dict(os.environ, RUNNER_TEMP=directory, GITHUB_RUN_ID="maintenance-test",
+                                           GITHUB_JOB=f"job{index}", GITHUB_ENV=str(exported), GIT_CONFIG_NOSYSTEM="1",
+                                           GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_PARAMETERS="", GIT_TERMINAL_PROMPT="0",
+                                           GIT_ASKPASS="false", SSH_ASKPASS="false", GIT_CONFIG_COUNT="2",
+                                           GIT_CONFIG_KEY_0="credential.username", GIT_CONFIG_VALUE_0="inherited-user",
+                                           GIT_CONFIG_KEY_1="http.https://github.com/.extraheader", GIT_CONFIG_VALUE_1="inherited-header",
+                                           PRIVATE_MODULE_READ_TOKEN="synthetic-sneat", DATATUG_MODULE_READ_TOKEN="synthetic-datatug")
+                        result = subprocess.run(["bash", "-c", script], cwd=directory, env=environment,
+                                                text=True, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        environment.update(dict(line.split("=", 1) for line in exported.read_text().splitlines()))
+                        config = Path(environment["GIT_CONFIG_GLOBAL"])
+                        self.assertEqual(config.parent, root)
+                        self.assertEqual(environment["GIT_CONFIG_COUNT"], "2")
+                        for key, expected in (("maintenance.auto", "false"), ("gc.auto", "0"),
+                                              ("credential.username", "inherited-user"),
+                                              ("http.https://github.com/.extraheader", "inherited-header")):
+                            query = subprocess.run(["git", "config", "--get", key], cwd=directory, env=environment,
+                                                   text=True, capture_output=True)
+                            self.assertEqual((query.returncode, query.stdout.strip()), (0, expected), query.stderr)
+                        filled = subprocess.run(["git", "credential", "fill"], cwd=directory, env=environment,
+                                                input="protocol=https\nhost=github.com\npath=sneat-co/sneat-go-host.git\n\n",
+                                                text=True, capture_output=True)
+                        self.assertEqual(filled.returncode, 0, filled.stderr)
+                        self.assertIn("password=synthetic-sneat\n", filled.stdout)
+                        self.assertNotIn("synthetic", config.read_text())
+
     def test_gosec_sha1_exception_is_limited_to_git_oid_helper(self):
         workflow = SECURITY_WORKFLOW.read_text()
         self.assertIn('os.environ["GITHUB_WORKSPACE"]', workflow)

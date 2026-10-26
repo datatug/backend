@@ -268,7 +268,7 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 		t.Fatal(err)
 	}
 	f := &watchNativeFixture{t: t, ctx: ctx, db: db, client: client, auth: auth, detective: service, tokens: map[string]string{}, dir: dir, publications: metrics.publications}
-	f.deliveries = newWatchNativeDeliveries(ctx, watchNativeDeliveryPolicy{capacity: 512, concurrency: 2, maxFailures: 5, retryDelay: 100 * time.Millisecond}, f.publications.processed, func(err error) { t.Errorf("WATCH_NATIVE_DELIVERY_FAILURE %v", err) })
+	f.deliveries = newWatchNativeDeliveries(ctx, watchNativeDeliveryPolicy{capacity: 512, concurrency: 2, maxFailures: 5, retryDelay: 100 * time.Millisecond, failureRetryDelay: watchNativeRedeliveryDelay}, f.publications.processed, func(err error) { t.Errorf("WATCH_NATIVE_DELIVERY_FAILURE %v", err) })
 	t.Cleanup(func() {
 		f.deliveries.close()
 		t.Logf("WATCH_NATIVE_DELIVERY_SUMMARY %+v", f.deliveries.snapshot())
@@ -830,6 +830,16 @@ func (f *watchNativeFixture) startWorker() func() {
 	return func() { cancel(); stopDeliveries(); <-done }
 }
 
+// Cloud Tasks retries a failed delivery with exponential backoff; the fixture
+// queue keeps that contract instead of silently dropping the task until the
+// two-minute catchup lease, which only repairs lost publications.
+func watchNativeRedeliveryDelay(failures int) time.Duration {
+	delay := 500 * time.Millisecond
+	for i := 1; i < failures && delay < 8*time.Second; i++ {
+		delay *= 2
+	}
+	return min(delay, 8*time.Second)
+}
 func (f *watchNativeFixture) lifecycle(user, id, lifecycle, operation string) {
 	f.t.Helper()
 	var current struct {
@@ -1356,4 +1366,12 @@ func (f *watchNativeFixture) waitCorrection(backlogID, assignmentID string, corr
 	f.wait("correction creates actionable backlog but no assignment", func() bool {
 		return f.completedAfter("bob", backlogID, correctedAt, "fail") && f.completedAfter("bob", assignmentID, correctedAt, "fail")
 	})
+}
+
+func TestWatchNativeRedeliveryDelayBacksOffAndCaps(t *testing.T) {
+	for failures, want := range map[int]time.Duration{1: 500 * time.Millisecond, 2: time.Second, 3: 2 * time.Second, 5: 8 * time.Second, 50: 8 * time.Second} {
+		if got := watchNativeRedeliveryDelay(failures); got != want {
+			t.Fatalf("failures=%d delay=%s want %s", failures, got, want)
+		}
+	}
 }

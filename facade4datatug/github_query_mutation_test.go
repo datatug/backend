@@ -569,7 +569,7 @@ func TestSaveGitHubQuery_EdgeCases(t *testing.T) {
 		},
 	}
 	serviceFault := *service
-	serviceFault.db = queryFailingGetDB{DB: db, failKeyPrefix: "datatugGithubQueryOperations"}
+	serviceFault.db = queryFailingGetDB{DB: db, failKeyPrefix: "ext/datatug/githubQueryOperations"}
 	if _, err := serviceFault.SaveGitHubQuery(ctx, "actor", 123, "owner", "repo", "datatug", querySaveRequest(), repo); err == nil {
 		t.Fatal("expected error on previousRecord get failure, got nil")
 	}

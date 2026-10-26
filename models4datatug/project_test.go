@@ -7,8 +7,8 @@ import (
 
 func TestProjectKeyAndRecord(t *testing.T) {
 	record, project := NewProjectRecord("proj1234")
-	if got := record.Key().String(); got != ProjectsCollection+"/proj1234" {
-		t.Errorf("project key = %q, want %q", got, ProjectsCollection+"/proj1234")
+	if got := record.Key().String(); got != "ext/datatug/"+ProjectsCollection+"/proj1234" {
+		t.Errorf("project key = %q, want %q", got, "ext/datatug/"+ProjectsCollection+"/proj1234")
 	}
 	if record.Data() != project {
 		t.Error("NewProjectRecord must return the DBO it wrapped in the record")

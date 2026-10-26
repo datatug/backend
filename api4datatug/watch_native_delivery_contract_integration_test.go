@@ -22,6 +22,9 @@ import (
 type watchNativeDeliveryPolicy struct {
 	capacity, concurrency, maxFailures int
 	retryDelay                         time.Duration
+	// Optional pure backoff for receiver failures. Cancellation retains the fixed
+	// retryDelay and does not consume a failure; fixture bounds remain unchanged.
+	failureRetryDelay func(failures int) time.Duration
 }
 type watchNativeDeliveryStats struct {
 	Attempts, Acks, Failures, Exhaustions, CapacityFailures, Cancellations, Pending, HighWater int
@@ -231,7 +234,11 @@ func (q *watchNativeDeliveries) deliver(epoch *watchNativeDeliveryEpoch, d *watc
 			q.stats.Exhaustions++
 			exhausted = true
 		} else {
-			d.due = time.Now().Add(q.policy.retryDelay)
+			delay := q.policy.retryDelay
+			if q.policy.failureRetryDelay != nil {
+				delay = q.policy.failureRetryDelay(d.failures)
+			}
+			d.due = time.Now().Add(delay)
 		}
 	}
 	q.mu.Unlock()
@@ -344,6 +351,37 @@ func TestWatchNativeDeliveryCancelRestartAndJoin(t *testing.T) {
 	})
 	defer stop()
 	watchNativeDeliveryAwait(t, q, func(s watchNativeDeliveryStats) bool { return s.Acks == 1 })
+}
+
+func TestWatchNativeDeliveryFailureRetryPolicyUsesConsecutiveFailures(t *testing.T) {
+	q := watchNativeDeliveryTestQueue(t, 8, 3, nil, func(err error) { t.Error(err) })
+	var attempts []time.Time
+	var failures []int
+	q.policy.failureRetryDelay = func(count int) time.Duration {
+		failures = append(failures, count)
+		return time.Duration(count) * 20 * time.Millisecond
+	}
+	stop := q.start(t.Context(), func(context.Context, uint64, string) error {
+		attempts = append(attempts, time.Now())
+		if len(attempts) <= 2 {
+			return errors.New("retryable receiver failure")
+		}
+		return nil
+	})
+	defer stop()
+	if err := q.enqueue("backoff", 0); err != nil {
+		t.Fatal(err)
+	}
+	watchNativeDeliveryAwait(t, q, func(s watchNativeDeliveryStats) bool { return s.Acks == 1 })
+	stop()
+	if len(failures) != 2 || failures[0] != 1 || failures[1] != 2 || len(attempts) != 3 || q.snapshot().Failures != 2 {
+		t.Fatalf("retry policy lost failure accounting: failures=%v attempts=%d stats=%+v", failures, len(attempts), q.snapshot())
+	}
+	for i, count := range failures {
+		if elapsed := attempts[i+1].Sub(attempts[i]); elapsed < time.Duration(count)*20*time.Millisecond {
+			t.Fatalf("failure %d retried before its policy delay: %s", count, elapsed)
+		}
+	}
 }
 func TestWatchNativeDeliveryCapacityExhaustionAndEnqueueDuringProcessing(t *testing.T) {
 	var reported atomic.Int32

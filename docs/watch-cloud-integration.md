@@ -44,8 +44,9 @@ Recipient connection still requires the short-lived private-chat nonce.
 ## Storage and wakeups
 
 Physical Watch records remain under the server-only `detectiveProjects` subtree;
-canonical project keys separately establish authority. `datatugWatchChanges`,
-`datatugWatchScopes` and `datatugWatchControl` are server-only roots. Global
+canonical project keys separately establish authority. `ext/datatug/watchChanges`,
+`ext/datatug/watchScopes` and `ext/datatug/watchControl` are server-only extension
+collections, never root collections. Global
 account/channel quotas use the fixed deployment namespace across Spaces.
 The borrowed DALGO Firestore client stays owned by the host.
 
@@ -53,7 +54,7 @@ Each definition/consent/retry/result mutation stages one bounded metadata event
 inside its state transaction. Cloud Tasks is a wakeup layer: consumers reread
 current Firestore state. Duplicate/reordered tasks are safe; one durable scope
 registry coalesces future ticks. Periodic authenticated catchup repairs pending
-and published-but-unconsumed work. Only terminal wakeup/change metadata events in `datatugWatchChanges` receive
+and published-but-unconsumed work. Only terminal wakeup/change metadata events in `ext/datatug/watchChanges` receive
 the seven-day TTL. Accepted Work events in `dt_watch_events` are distinct and
 remain retained beyond runtime pruning. Accepted continuous results wake delivery immediately, without
 waiting for the next evaluation interval.
