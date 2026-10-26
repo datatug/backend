@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"regexp"
 	"strings"
@@ -30,6 +31,7 @@ const maxPendingBytes = 131072
 
 var ErrFenced = errors.New("infrastructure monitor lease superseded")
 var ErrOutboxFull = errors.New("infrastructure monitor outbox full")
+var ErrInvalidState = errors.New("infrastructure monitor counter invalid or exhausted")
 
 // Options are operator-only dependencies. ListRoots must enumerate all roots
 // or fail, including partial batches. It must never read collection documents.
@@ -73,7 +75,7 @@ type State struct {
 	RegistryDigest         string
 	CatalogDigest          string
 	CatalogRevision        string
-	Fence                  uint64
+	Fence                  int64 // Firestore stores signed integers only.
 	LeaseUntil             time.Time
 	NextRun                time.Time
 	LastAttempt            time.Time
@@ -82,9 +84,9 @@ type State struct {
 	Signature              string
 	Stale                  bool
 	FreshnessSignature     string
-	Sequence               uint64
+	Sequence               int64
 	Pending                []Alert
-	DeliveryFence          uint64
+	DeliveryFence          int64
 	DeliveryLeaseUntil     time.Time
 }
 type Evidence struct {
@@ -151,8 +153,22 @@ func readState(ctx context.Context, tx dal.ReadTransaction) (State, error) {
 	if record.IsNotFound(err) {
 		err = nil
 	}
+	if err == nil && (s.Fence < 0 || s.Sequence < 0 || s.DeliveryFence < 0) {
+		err = ErrInvalidState
+	}
 	return s, err
 }
+
+// Increment only after checking the persisted range: zero remains the local
+// sentinel for no lease, and a fence/event ID is never reused through wraparound.
+func advanceCounter(counter *int64) error {
+	if *counter == math.MaxInt64 {
+		return ErrInvalidState
+	}
+	*counter += 1
+	return nil
+}
+
 func saveState(ctx context.Context, tx dal.ReadwriteTransaction, s *State) error {
 	return tx.Set(ctx, record.NewRecordWithData(stateKey(), s))
 }
@@ -165,7 +181,9 @@ func (m *Monitor) enqueue(s *State, kind string, at time.Time, names []string) e
 	if len(s.Pending) >= maxPending {
 		return ErrOutboxFull
 	}
-	s.Sequence++
+	if err := advanceCounter(&s.Sequence); err != nil {
+		return err
+	}
 	pending := append(append([]Alert(nil), s.Pending...), Alert{ID: fmt.Sprintf("roots-alert-%d", s.Sequence), Kind: kind, At: at, Project: Project, Database: Database, RegistryDigest: m.digest, CatalogDigest: m.o.CatalogDigest, CatalogRevision: m.o.CatalogRevision, Unexpected: append([]string(nil), names...)})
 	encoded, _ := json.Marshal(pending)
 	if len(encoded) > maxPendingBytes {
@@ -183,7 +201,7 @@ func (m *Monitor) RunDue(ctx context.Context) (bool, error) {
 		return false, errors.New("observer cannot enumerate roots")
 	}
 	now := m.o.Now().UTC()
-	var fence uint64
+	var fence int64
 	err := m.o.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		fence = 0
 		s, err := readState(ctx, tx)
@@ -197,7 +215,9 @@ func (m *Monitor) RunDue(ctx context.Context) (bool, error) {
 		if len(s.Pending) >= maxPending {
 			return ErrOutboxFull
 		}
-		s.Fence++
+		if err := advanceCounter(&s.Fence); err != nil {
+			return err
+		}
 		fence = s.Fence
 		s.LeaseUntil = now.Add(leaseDuration)
 		s.LastAttempt = now
@@ -314,7 +334,7 @@ func (m *Monitor) CheckFreshness(ctx context.Context) error {
 func (m *Monitor) DeliverPending(ctx context.Context) (bool, error) {
 	now := m.o.Now().UTC()
 	var alert Alert
-	var fence uint64
+	var fence int64
 	err := m.o.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		fence = 0
 		s, err := readState(ctx, tx)
@@ -324,7 +344,9 @@ func (m *Monitor) DeliverPending(ctx context.Context) (bool, error) {
 		if len(s.Pending) == 0 || now.Before(s.DeliveryLeaseUntil) {
 			return nil
 		}
-		s.DeliveryFence++
+		if err := advanceCounter(&s.DeliveryFence); err != nil {
+			return err
+		}
 		fence = s.DeliveryFence
 		s.DeliveryLeaseUntil = now.Add(leaseDuration)
 		alert = s.Pending[0]
