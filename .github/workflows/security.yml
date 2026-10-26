@@ -28,6 +28,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    # Scanner package loading may fetch lazily, including always() reports.
+    env:
+      GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,7 +107,6 @@ jobs:
           GOBIN="$tool_dir" go install github.com/securego/gosec/v2/cmd/gosec@v2.29.1-0.20261009120814-7b1b5cebe007
       - name: Download exact reviewed private module dependencies
         env:
-          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
           PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
           DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
@@ -114,21 +116,25 @@ jobs:
           go mod download github.com/sneat-co/contactus/backend
           go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli
           go mod download
-      - name: Remove module credentials before running scanners
-        shell: bash
-        run: |
-          rm -f -- "${RUNNER_TEMP}/datatug-security-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
-            "${RUNNER_TEMP}/datatug-security-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
       - name: Scan reachable Go vulnerabilities
+        env:
+          PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
+          DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
           mkdir -p "${RUNNER_TEMP}/backend-security-reports"
           "${GOBIN}/govulncheck" ./... > "${RUNNER_TEMP}/backend-security-reports/govulncheck.txt"
       - name: Save structured Go vulnerability report
         if: always()
+        env:
+          PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
+          DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
           mkdir -p "${RUNNER_TEMP}/backend-security-reports"
           "${GOBIN}/govulncheck" -json ./... > "${RUNNER_TEMP}/backend-security-reports/govulncheck.json"
       - name: Scan Go source security patterns
+        env:
+          PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
+          DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
         run: |
           mkdir -p "${RUNNER_TEMP}/backend-security-reports"
           # G505's import-level blocklist cannot honor #nosec on the import spec.

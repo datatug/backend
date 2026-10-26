@@ -130,6 +130,31 @@ fi
         self.assertNotIn("secrets.", untrusted_scan_job)
         self.assertNotIn("permission-contents: write", untrusted_scan_job)
 
+    def test_security_scanners_keep_exact_private_module_context_until_cleanup(self):
+        workflow = SECURITY_WORKFLOW.read_text()
+        job = workflow.split("  go-security:\n", 1)[1].split("  workflow-and-secret-security:\n", 1)[0]
+        setup = job.split("    steps:\n", 1)[0]
+        expected = ("github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,"
+                    "github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,"
+                    "github.com/datatug/datatug-core,github.com/datatug/datatug-cli")
+        self.assertIn("GOPRIVATE: " + expected, setup)
+        names = ("Scan reachable Go vulnerabilities", "Save structured Go vulnerability report",
+                 "Scan Go source security patterns")
+        for name in names:
+            with self.subTest(scanner=name):
+                step = job.split("      - name: " + name + "\n", 1)[1].split("      - name:", 1)[0]
+                self.assertIn("PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}", step)
+                self.assertIn("DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}", step)
+                self.assertNotIn("continue-on-error", step)
+        # A failed download still runs the structured report; its lazy Go loads
+        # need the same auth context, and cleanup must not remove its helper.
+        structured = job.split("      - name: Save structured Go vulnerability report\n", 1)[1]
+        self.assertIn("        if: always()", structured.split("      - name:", 1)[0])
+        self.assertNotIn("Remove module credentials before running scanners", job)
+        cleanup = job.index("      - name: Remove ephemeral module credential configuration")
+        self.assertGreater(cleanup, max(job.index("      - name: " + name) for name in names))
+        self.assertIn("        if: always()", job[cleanup:])
+
     def test_gosec_sha1_exception_is_limited_to_git_oid_helper(self):
         workflow = SECURITY_WORKFLOW.read_text()
         self.assertIn('os.environ["GITHUB_WORKSPACE"]', workflow)
