@@ -14,6 +14,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -328,5 +329,231 @@ func TestWatchNativeTraceWrappersPreserveContractAndRetryErrors(t *testing.T) {
 				t.Fatal("Close error changed")
 			}
 		})
+	}
+}
+
+func TestWatchNativeKeyDiagnosticsKeepHashedIntervalsAcrossFinishOrder(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprint(reverse), func(t *testing.T) {
+			m := &watchNativeTxMetrics{}
+			m.fixturePhase.Store(3)
+			db := watchNativeObservedDB{t: t, metrics: m}
+			registration := &watchNativeRegistrationAttempt{correlation: strings.Repeat("a", 64)}
+			completion := &watchNativeCompletionAttempt{correlation: strings.Repeat("b", 64)}
+			a := newWatchNativeTxTrace(context.WithValue(context.Background(), watchNativeRegistrationContext{}, registration), db, "readwrite")
+			b := newWatchNativeTxTrace(context.WithValue(context.Background(), watchNativeCompletionContext{}, completion), db, "readwrite")
+			start := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
+			a.started, b.started = start, start.Add(time.Second)
+			a.clock = func() time.Time { return start.Add(4 * time.Second) }
+			b.clock = func() time.Time { return start.Add(3 * time.Second) }
+			key := record.NewKeyWithID("dt_watch_runners", "PRIVATE-token-SQL-row")
+			a.footprint(key, 1)
+			b.footprint(key, 1)
+			if a.keyTrace.keys[0] != b.keyTrace.keys[0] || a.keyTrace.keys[0].Access != 1 {
+				t.Fatal("read/read observations changed identity or gained write credit")
+			}
+			b.footprint(key, 2)
+			if b.keyTrace.keys[0].Access != 3 || a.keyTrace.keys[0].KeyHash != b.keyTrace.keys[0].KeyHash || len(a.keyTrace.keys[0].KeyHash) != 64 {
+				t.Fatal("shared hashed key/access did not survive overlapping traces")
+			}
+			a.footprint(record.NewKeyWithID("PRIVATE-collection", "PRIVATE-path"), 1)
+			lineA, lineB := a.keyDiagnostic(start.Add(4*time.Second)), b.keyDiagnostic(start.Add(3*time.Second))
+			for _, line := range []string{lineA, lineB} {
+				for _, secret := range []string{"PRIVATE", "token", "SQL", "PRIVATE-path"} {
+					if strings.Contains(line, secret) {
+						t.Fatal("raw key material entered diagnostic output")
+					}
+				}
+				if !strings.Contains(line, "fixturePhase=replay") || !strings.Contains(line, "startUnixNS=") || !strings.Contains(line, "endUnixNS=") {
+					t.Fatal("fixed phase or interval missing")
+				}
+			}
+			if a.keyTrace.keys[1].Table != "other" {
+				t.Fatal("dynamic collection name retained")
+			}
+			first, second := a, b
+			if reverse {
+				first, second = b, a
+			}
+			first.finish(nil)
+			if second.keyTrace == nil || m.keyTraces != 1 {
+				t.Fatal("one finish discarded another active interval")
+			}
+			second.finish(nil)
+			if m.keyTraces != 0 || m.diagnosticEvents != 2 || registration.commitBoundary.Load() || completion.finishBoundary.Load() || registration.deadline.Load() != 0 || completion.deadline.Load() != 0 {
+				t.Fatal("diagnostics leaked slots or altered recovery proof")
+			}
+		})
+	}
+}
+
+func TestWatchNativeKeyDiagnosticLoggingCannotExtendSDKInterval(t *testing.T) {
+	m := &watchNativeTxMetrics{}
+	m.fixturePhase.Store(3)
+	trace := newWatchNativeTxTrace(context.Background(), watchNativeObservedDB{t: t, metrics: m}, "readwrite")
+	start := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
+	sdkReturned := start.Add(time.Second)
+	trace.started, trace.callbackEnd = start, start
+	trace.footprint(record.NewKeyWithID("dt_watch_runs", "private-key"), 2)
+	calls := 0
+	trace.clock = func() time.Time {
+		calls++
+		if calls == 1 {
+			return sdkReturned
+		}
+		// Model time advancing while the pre-existing timing log is written.
+		return sdkReturned.Add(5 * time.Second)
+	}
+	formatter := *trace
+	trace.finish(context.DeadlineExceeded)
+	line := formatter.keyDiagnostic(sdkReturned)
+	if !strings.Contains(line, fmt.Sprintf("endUnixNS=%d ", sdkReturned.UnixNano())) || strings.Contains(line, fmt.Sprint(sdkReturned.Add(5*time.Second).UnixNano())) || trace.sdkBeforeFirstMS != 1000 {
+		t.Fatal("formatting extended the endpoint beyond the timing record's SDK return")
+	}
+	if calls != 1 {
+		t.Fatalf("diagnostic logging resampled the SDK endpoint: clock calls=%d", calls)
+	}
+	if m.keyTraces != 0 || m.diagnosticEvents != 1 {
+		t.Fatal("endpoint control changed diagnostic cleanup or emission")
+	}
+}
+
+func TestWatchNativeKeyDiagnosticsHaveGlobalMemoryAndByteBudgets(t *testing.T) {
+	m := &watchNativeTxMetrics{}
+	m.fixturePhase.Store(1)
+	db := watchNativeObservedDB{t: t, metrics: m}
+	traces := make([]*watchNativeTxTrace, watchNativeKeyTraceLimit+1)
+	for i := range traces {
+		traces[i] = newWatchNativeTxTrace(context.Background(), db, "readwrite")
+	}
+	if traces[len(traces)-1].keyTrace != nil || m.keyTraces != watchNativeKeyTraceLimit {
+		t.Fatal("global retained footprint budget exceeded")
+	}
+	for i := 0; i < watchNativeKeyLimit+1; i++ {
+		traces[0].footprint(record.NewKeyWithID("users", fmt.Sprint(i)), 1)
+	}
+	if traces[0].keyTrace.used != watchNativeKeyLimit || !traces[0].keyTrace.truncated || m.diagnosticTruncated.Load() != 2 {
+		t.Fatal("key/active truncation was not bounded and recorded")
+	}
+	for _, trace := range traces {
+		trace.finish(nil)
+	}
+	if m.keyTraces != 0 {
+		t.Fatal("global key slots were not released")
+	}
+	line := strings.Repeat("x", 1024)
+	var wg sync.WaitGroup
+	for i := range 128 {
+		wg.Go(func() { m.takeDiagnostic(uint8(min(i%4, 2)), line) })
+	}
+	wg.Wait()
+	if m.diagnosticBytes != watchNativeDiagnosticByteLimit || m.diagnosticEvents != 64 || m.takeDiagnostic(2, "x") {
+		t.Fatal("global byte budget exceeded or not accounted")
+	}
+	n := &watchNativeTxMetrics{}
+	for i := range watchNativeDiagnosticEventLimit {
+		if !n.takeDiagnostic(uint8(min(i%4, 2)), "x") {
+			t.Fatal("event budget ended early")
+		}
+	}
+	if n.takeDiagnostic(2, "x") || n.diagnosticEvents != watchNativeDiagnosticEventLimit || n.diagnosticTruncated.Load() != 1 {
+		t.Fatal("global event truncation was not recorded")
+	}
+	if watchNativeFixturePhase(99) != "other" || watchNativeGate("PRIVATE-gate") != "other" || watchNativeGate("real replay accepted by all owners") != "replay_acceptance" {
+		t.Fatal("dynamic phase/gate entered diagnostics")
+	}
+}
+
+type nativeTraceWriteContractTX struct {
+	nativeTraceContractTX
+	insertOption dal.InsertOption
+	updates      []update.Update
+	conditions   []dal.Precondition
+}
+
+func (s *nativeTraceWriteContractTX) rowCall(ctx context.Context, name string, row record.Record) error {
+	s.check(ctx, name)
+	if row != s.row {
+		panic("record identity changed")
+	}
+	return s.err
+}
+func (s *nativeTraceWriteContractTX) keyCall(ctx context.Context, name string, key *record.Key) error {
+	s.check(ctx, name)
+	if key != s.row.Key() {
+		panic("key identity changed")
+	}
+	return s.err
+}
+func (s *nativeTraceWriteContractTX) Set(ctx context.Context, row record.Record) error {
+	return s.rowCall(ctx, "set", row)
+}
+func (s *nativeTraceWriteContractTX) Insert(ctx context.Context, row record.Record, opts ...dal.InsertOption) error {
+	if len(opts) != 1 || reflect.ValueOf(opts[0]).Pointer() != reflect.ValueOf(s.insertOption).Pointer() {
+		panic("insert options changed")
+	}
+	return s.rowCall(ctx, "insert", row)
+}
+func (s *nativeTraceWriteContractTX) Delete(ctx context.Context, key *record.Key) error {
+	return s.keyCall(ctx, "delete", key)
+}
+func (s *nativeTraceWriteContractTX) Update(ctx context.Context, key *record.Key, values []update.Update, pre ...dal.Precondition) error {
+	if !reflect.DeepEqual(values, s.updates) || !reflect.DeepEqual(pre, s.conditions) {
+		panic("updates/preconditions changed")
+	}
+	return s.keyCall(ctx, "update", key)
+}
+func (s *nativeTraceWriteContractTX) UpdateRecord(ctx context.Context, row record.Record, values []update.Update, pre ...dal.Precondition) error {
+	if !reflect.DeepEqual(values, s.updates) || !reflect.DeepEqual(pre, s.conditions) {
+		panic("record updates changed")
+	}
+	return s.rowCall(ctx, "update_record", row)
+}
+func (s *nativeTraceWriteContractTX) SetMulti(ctx context.Context, rows []record.Record) error {
+	if len(rows) != 1 {
+		panic("rows changed")
+	}
+	return s.rowCall(ctx, "set_multi", rows[0])
+}
+func (s *nativeTraceWriteContractTX) InsertMulti(ctx context.Context, rows []record.Record, opts ...dal.InsertOption) error {
+	if len(rows) != 1 || len(opts) != 1 || reflect.ValueOf(opts[0]).Pointer() != reflect.ValueOf(s.insertOption).Pointer() {
+		panic("multi insert arguments changed")
+	}
+	return s.rowCall(ctx, "insert_multi", rows[0])
+}
+func (s *nativeTraceWriteContractTX) DeleteMulti(ctx context.Context, keys []*record.Key) error {
+	if len(keys) != 1 {
+		panic("keys changed")
+	}
+	return s.keyCall(ctx, "delete_multi", keys[0])
+}
+func (s *nativeTraceWriteContractTX) UpdateMulti(ctx context.Context, keys []*record.Key, values []update.Update, pre ...dal.Precondition) error {
+	if len(keys) != 1 || !reflect.DeepEqual(values, s.updates) || !reflect.DeepEqual(pre, s.conditions) {
+		panic("multi updates changed")
+	}
+	return s.keyCall(ctx, "update_multi", keys[0])
+}
+
+func TestWatchNativeKeyWriteWrappersPreserveEveryArgumentAndError(t *testing.T) {
+	ctx := context.WithValue(context.Background(), watchNativeRegistrationContext{}, &watchNativeRegistrationAttempt{})
+	row := record.NewRecordWithData(record.NewKeyWithID("users", "PRIVATE-token"), map[string]any{"private": "SQL and rows"})
+	want := errors.New("exact write failure")
+	raw := &nativeTraceWriteContractTX{nativeTraceContractTX: nativeTraceContractTX{ctx: ctx, row: row, err: want}, insertOption: dal.WithAdapterGeneratedID(), updates: []update.Update{update.ByFieldName("private", "SQL")}, conditions: []dal.Precondition{dal.WithExistsPrecondition()}}
+	metrics := &watchNativeTxMetrics{}
+	metrics.fixturePhase.Store(1)
+	trace := newWatchNativeTxTrace(context.Background(), watchNativeObservedDB{t: t, metrics: metrics}, "readwrite")
+	defer trace.finish(nil)
+	tx := watchNativeTraceWrite{ReadwriteTransaction: raw, read: watchNativeTraceRead{trace: trace}}
+	for _, call := range []func() error{
+		func() error { return tx.Set(ctx, row) }, func() error { return tx.Insert(ctx, row, raw.insertOption) }, func() error { return tx.Delete(ctx, row.Key()) },
+		func() error { return tx.Update(ctx, row.Key(), raw.updates, raw.conditions...) }, func() error { return tx.UpdateRecord(ctx, row, raw.updates, raw.conditions...) }, func() error { return tx.SetMulti(ctx, []record.Record{row}) },
+		func() error { return tx.InsertMulti(ctx, []record.Record{row}, raw.insertOption) }, func() error { return tx.DeleteMulti(ctx, []*record.Key{row.Key()}) }, func() error { return tx.UpdateMulti(ctx, []*record.Key{row.Key()}, raw.updates, raw.conditions...) },
+	} {
+		if call() != want {
+			t.Fatal("write error identity changed")
+		}
+	}
+	if !reflect.DeepEqual(raw.calls, []string{"set", "insert", "delete", "update", "update_record", "set_multi", "insert_multi", "delete_multi", "update_multi"}) || trace.keyTrace.used != 1 || trace.keyTrace.keys[0].Access != 2 {
+		t.Fatal("write order or bounded access metadata changed")
 	}
 }

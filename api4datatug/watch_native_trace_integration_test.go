@@ -4,45 +4,195 @@ package api4datatug
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 // Test-only timing observes the actual DALGO/SDK calls without changing their
-// contexts, options, ordering, results or transaction attempts. Keys, values,
+// contexts, options, ordering, results or transaction attempts. Raw keys, values,
 // predicates, provider messages and record counts never enter the trace.
 const (
-	watchNativeTraceStageLimit   = 16
-	watchNativeTraceAttemptLimit = 8
-	watchNativeTraceDetailLimit  = 256
-	watchNativeTraceFrameLimit   = 32
+	watchNativeTraceStageLimit      = 16
+	watchNativeTraceAttemptLimit    = 8
+	watchNativeTraceDetailLimit     = 256
+	watchNativeTraceFrameLimit      = 32
+	watchNativeKeyTraceLimit        = 16
+	watchNativeKeyLimit             = 24
+	watchNativeDiagnosticByteLimit  = 65536
+	watchNativeDiagnosticEventLimit = 128
 )
 
 type watchNativeTxMetrics struct {
-	publications      *watchNativePublications
-	transactions      atomic.Int64 // Also the fixture-local transaction sequence.
-	attempts          atomic.Int64
-	stages            atomic.Int64
-	errors            atomic.Int64
-	maxStageMS        atomic.Int64
-	classifications   atomic.Int64
-	details           atomic.Int64
-	suppressed        atomic.Int64
-	stagesTruncated   atomic.Int64
-	attemptsTruncated atomic.Int64
+	publications                                 *watchNativePublications
+	transactions                                 atomic.Int64 // Also the fixture-local transaction sequence.
+	attempts                                     atomic.Int64
+	stages                                       atomic.Int64
+	errors                                       atomic.Int64
+	maxStageMS                                   atomic.Int64
+	classifications                              atomic.Int64
+	details                                      atomic.Int64
+	suppressed                                   atomic.Int64
+	stagesTruncated                              atomic.Int64
+	attemptsTruncated                            atomic.Int64
+	diagnosticMu                                 sync.Mutex
+	keyTraces, diagnosticBytes, diagnosticEvents int
+	diagnosticClassBytes, diagnosticClassEvents  [3]int
+	diagnosticTruncated                          atomic.Int64
+	diagnosticOverheadNS                         atomic.Int64
+	fixturePhase                                 atomic.Uint32
 }
 
 func (m *watchNativeTxMetrics) report(t *testing.T) {
 	t.Logf("WATCH_NATIVE_TX_SUMMARY transactions=%d attempts=%d stages=%d errors=%d maxStageMS=%d classifications=%d details=%d suppressed=%d stagesTruncated=%d attemptsTruncated=%d", m.transactions.Load(), m.attempts.Load(), m.stages.Load(), m.errors.Load(), m.maxStageMS.Load(), m.classifications.Load(), m.details.Load(), m.suppressed.Load(), m.stagesTruncated.Load(), m.attemptsTruncated.Load())
+	m.diagnosticMu.Lock()
+	defer m.diagnosticMu.Unlock()
+	t.Logf("WATCH_NATIVE_DIAGNOSTIC_SUMMARY bytes=%d events=%d activeKeyTraces=%d truncated=%d overheadNS=%d", m.diagnosticBytes, m.diagnosticEvents, m.keyTraces, m.diagnosticTruncated.Load(), m.diagnosticOverheadNS.Load())
+}
+
+// Globally bounded diagnostic additions only; the final fixed-size summary is
+// outside this budget. Go's fixed per-event log prefix is bounded by event count.
+func (m *watchNativeTxMetrics) takeDiagnostic(class uint8, line string) bool {
+	m.diagnosticMu.Lock()
+	defer m.diagnosticMu.Unlock()
+	// Reserve half for failures/gates and a quarter for trusted registration/
+	// completion successes; fast unrelated writes cannot consume those slots.
+	class = min(class, 2)
+	byteLimit, eventLimit := [3]int{16384, 16384, 32768}[class], [3]int{32, 32, 64}[class]
+	if m.diagnosticEvents >= watchNativeDiagnosticEventLimit || len(line) > watchNativeDiagnosticByteLimit-m.diagnosticBytes || m.diagnosticClassEvents[class] >= eventLimit || len(line) > byteLimit-m.diagnosticClassBytes[class] {
+		m.diagnosticTruncated.Add(1)
+		return false
+	}
+	m.diagnosticEvents++
+	m.diagnosticBytes += len(line)
+	m.diagnosticClassEvents[class]++
+	m.diagnosticClassBytes[class] += len(line)
+	return true
+}
+
+func watchNativeFixturePhase(id uint32) string {
+	if id > 4 {
+		return "other"
+	}
+	return [...]string{"setup", "startup", "correction", "replay", "recovery"}[id]
+}
+
+func (f *watchNativeFixture) diagnosticPhase(id uint32) {
+	if db, ok := f.db.(watchNativeObservedDB); ok {
+		db.metrics.fixturePhase.Store(id)
+	}
+}
+
+func watchNativeGate(label string) string {
+	switch label {
+	case "real replay accepted by all owners":
+		return "replay_acceptance"
+	case "correction creates actionable backlog but no assignment":
+		return "correction"
+	case "exact same-process registration recovery within the existing fixture wait":
+		return "registration_recovery"
+	default:
+		return "other"
+	}
+}
+
+type watchNativeKeyTouch struct {
+	Table, KeyHash string
+	Access         uint8
+}
+type watchNativeKeyTrace struct {
+	keys         [watchNativeKeyLimit]watchNativeKeyTouch
+	used         int
+	truncated    bool
+	fixturePhase uint32
+}
+
+func (trace *watchNativeTxTrace) footprintRecord(row record.Record, access uint8) {
+	if row != nil {
+		trace.footprint(row.Key(), access)
+	}
+}
+
+func (trace *watchNativeTxTrace) footprint(key *record.Key, access uint8) {
+	if trace.keyTrace == nil {
+		return
+	}
+	started := time.Now()
+	defer func() { trace.db.metrics.diagnosticOverheadNS.Add(time.Since(started).Nanoseconds()) }()
+	if key == nil || key.Validate() != nil {
+		return
+	}
+	// Hash the serialized key before retaining anything. No values, updates,
+	// predicates, tokens, SQL, provider messages or raw key paths are retained.
+	digest := sha256.Sum256([]byte(key.String()))
+	table, hash := watchNativeTraceTable(key.Collection()), fmt.Sprintf("%x", digest)
+	m := trace.db.metrics
+	m.diagnosticMu.Lock()
+	defer m.diagnosticMu.Unlock()
+	k := trace.keyTrace
+	for i := 0; i < k.used; i++ {
+		if k.keys[i].Table == table && k.keys[i].KeyHash == hash {
+			k.keys[i].Access |= access
+			return
+		}
+	}
+	if k.used == len(k.keys) {
+		k.truncated = true
+		m.diagnosticTruncated.Add(1)
+		return
+	}
+	k.keys[k.used] = watchNativeKeyTouch{table, hash, access}
+	k.used++
+}
+
+func (trace *watchNativeTxTrace) keyDiagnostic(ended time.Time) string {
+	role := "other"
+	if trace.registration != "none" {
+		role = "registration"
+	} else if trace.completion != "none" {
+		role = "completion"
+	}
+	k := trace.keyTrace
+	return fmt.Sprintf("WATCH_NATIVE_TX_KEYS tx=%d role=%s fixturePhase=%s registration=%s completion=%s startUnixNS=%d endUnixNS=%d truncated=%t accessBits=1:read_attempt/2:write_attempt keys=%v", trace.id, role, watchNativeFixturePhase(k.fixturePhase), trace.registration, trace.completion, trace.started.UnixNano(), ended.UnixNano(), k.truncated, k.keys[:k.used])
+}
+
+func (trace *watchNativeTxTrace) finishKeys(err error, ended time.Time) {
+	if trace.keyTrace == nil {
+		return
+	}
+	m := trace.db.metrics
+	defer func() { m.diagnosticMu.Lock(); trace.keyTrace = nil; m.keyTraces--; m.diagnosticMu.Unlock() }()
+	// These are attempted reads/buffered writes in a transaction interval, not
+	// committed effects or proved SDK conflicts. Query ranges/phantoms can overlap
+	// without matching document hashes; truncation prevents absence conclusions.
+	write := false
+	for _, key := range trace.keyTrace.keys[:trace.keyTrace.used] {
+		write = write || key.Access&2 != 0
+	}
+	if trace.keyTrace.fixturePhase != 0 && (write || trace.registration != "none" || trace.completion != "none") {
+		line := trace.keyDiagnostic(ended)
+		class := uint8(0)
+		if trace.registration != "none" || trace.completion != "none" {
+			class = 1
+		}
+		if err != nil {
+			class = 2
+		}
+		if m.takeDiagnostic(class, line) {
+			trace.db.t.Logf("%s", line)
+		}
+	}
 }
 
 func (m *watchNativeTxMetrics) detail() bool {
@@ -77,6 +227,7 @@ type watchNativeTxTrace struct {
 	stagesTruncated, attemptsTruncated             int
 	timings                                        [watchNativeTraceAttemptLimit]watchNativeAttemptTiming
 	sdkBeforeFirstMS, sdkBetweenMS, sdkAfterLastMS int64
+	keyTrace                                       *watchNativeKeyTrace
 }
 
 func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode string) *watchNativeTxTrace {
@@ -90,6 +241,14 @@ func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode s
 	if a, ok := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt); ok && a != nil {
 		trace.registration = watchNativeTraceHash(a.correlation)
 	}
+	db.metrics.diagnosticMu.Lock()
+	if db.metrics.fixturePhase.Load() != 0 && db.metrics.keyTraces < watchNativeKeyTraceLimit && db.metrics.diagnosticBytes < watchNativeDiagnosticByteLimit && db.metrics.diagnosticEvents < watchNativeDiagnosticEventLimit {
+		trace.keyTrace = &watchNativeKeyTrace{fixturePhase: db.metrics.fixturePhase.Load()}
+		db.metrics.keyTraces++
+	} else if db.metrics.fixturePhase.Load() != 0 {
+		db.metrics.diagnosticTruncated.Add(1)
+	}
+	db.metrics.diagnosticMu.Unlock()
 	return trace
 }
 
@@ -221,6 +380,8 @@ func (trace *watchNativeTxTrace) finish(err error) {
 		trace.db.metrics.errors.Add(1)
 	}
 	now := trace.clock()
+	// Freeze the SDK-return endpoint before either diagnostic can block logging.
+	defer trace.finishKeys(err, now)
 	elapsed := now.Sub(trace.started).Milliseconds()
 	trace.sdkAfterLastMS = now.Sub(trace.callbackEnd).Milliseconds()
 	if trace.attempt == 0 {
@@ -252,11 +413,15 @@ type watchNativeTraceRead struct {
 }
 
 func (tx watchNativeTraceRead) Get(ctx context.Context, row record.Record) error {
+	tx.trace.footprintRecord(row, 1)
 	tx.trace.publication.readKey(row.Key())
 	return tx.trace.step("get", row.Key().Collection(), func() error { return tx.ReadTransaction.Get(ctx, row) })
 }
 
 func (tx watchNativeTraceRead) GetMulti(ctx context.Context, rows []record.Record) error {
+	for _, row := range rows {
+		tx.trace.footprintRecord(row, 1)
+	}
 	if tx.trace.publication != nil {
 		tx.trace.publication.invalid = true
 	}
@@ -264,6 +429,7 @@ func (tx watchNativeTraceRead) GetMulti(ctx context.Context, rows []record.Recor
 }
 
 func (tx watchNativeTraceRead) Exists(ctx context.Context, key *record.Key) (exists bool, err error) {
+	tx.trace.footprint(key, 1)
 	if tx.trace.publication != nil {
 		tx.trace.publication.invalid = true
 	}
@@ -306,6 +472,9 @@ func (reader watchNativeTraceReader) Next() (row record.Record, err error) {
 		row, callErr = reader.RecordsReader.Next()
 		return callErr
 	})
+	if row != nil {
+		reader.trace.footprintRecord(row, 1)
+	}
 	return
 }
 
@@ -325,6 +494,51 @@ func (tx watchNativeTraceWrite) Exists(ctx context.Context, key *record.Key) (bo
 }
 func (tx watchNativeTraceWrite) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
 	return tx.read.ExecuteQueryToRecordsReader(ctx, query)
+}
+
+func (tx watchNativeTraceWrite) Set(ctx context.Context, row record.Record) error {
+	tx.read.trace.footprintRecord(row, 2)
+	return tx.ReadwriteTransaction.Set(ctx, row)
+}
+func (tx watchNativeTraceWrite) Insert(ctx context.Context, row record.Record, opts ...dal.InsertOption) error {
+	tx.read.trace.footprintRecord(row, 2)
+	return tx.ReadwriteTransaction.Insert(ctx, row, opts...)
+}
+func (tx watchNativeTraceWrite) Delete(ctx context.Context, key *record.Key) error {
+	tx.read.trace.footprint(key, 2)
+	return tx.ReadwriteTransaction.Delete(ctx, key)
+}
+func (tx watchNativeTraceWrite) Update(ctx context.Context, key *record.Key, updates []update.Update, conditions ...dal.Precondition) error {
+	tx.read.trace.footprint(key, 2)
+	return tx.ReadwriteTransaction.Update(ctx, key, updates, conditions...)
+}
+func (tx watchNativeTraceWrite) UpdateRecord(ctx context.Context, row record.Record, updates []update.Update, conditions ...dal.Precondition) error {
+	tx.read.trace.footprintRecord(row, 2)
+	return tx.ReadwriteTransaction.UpdateRecord(ctx, row, updates, conditions...)
+}
+func (tx watchNativeTraceWrite) SetMulti(ctx context.Context, rows []record.Record) error {
+	for _, row := range rows {
+		tx.read.trace.footprintRecord(row, 2)
+	}
+	return tx.ReadwriteTransaction.SetMulti(ctx, rows)
+}
+func (tx watchNativeTraceWrite) InsertMulti(ctx context.Context, rows []record.Record, opts ...dal.InsertOption) error {
+	for _, row := range rows {
+		tx.read.trace.footprintRecord(row, 2)
+	}
+	return tx.ReadwriteTransaction.InsertMulti(ctx, rows, opts...)
+}
+func (tx watchNativeTraceWrite) DeleteMulti(ctx context.Context, keys []*record.Key) error {
+	for _, key := range keys {
+		tx.read.trace.footprint(key, 2)
+	}
+	return tx.ReadwriteTransaction.DeleteMulti(ctx, keys)
+}
+func (tx watchNativeTraceWrite) UpdateMulti(ctx context.Context, keys []*record.Key, updates []update.Update, conditions ...dal.Precondition) error {
+	for _, key := range keys {
+		tx.read.trace.footprint(key, 2)
+	}
+	return tx.ReadwriteTransaction.UpdateMulti(ctx, keys, updates, conditions...)
 }
 
 func TestWatchNativeTraceTableDoesNotLogDynamicNames(t *testing.T) {

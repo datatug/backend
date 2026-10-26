@@ -760,16 +760,27 @@ func (f *watchNativeFixture) blockNextBundle(token string) *watchNativeBundleGat
 }
 func (f *watchNativeFixture) wait(label string, condition func() bool) {
 	f.t.Helper()
+	started, outcome := time.Now(), "interrupted"
+	defer func() {
+		if db, ok := f.db.(watchNativeObservedDB); ok {
+			line := fmt.Sprintf("WATCH_NATIVE_GATE gate=%s fixturePhase=%s outcome=%s durationMS=%d", watchNativeGate(label), watchNativeFixturePhase(db.metrics.fixturePhase.Load()), outcome, time.Since(started).Milliseconds())
+			if db.metrics.takeDiagnostic(2, line) {
+				f.t.Logf("%s", line)
+			}
+		}
+	}()
 	timeout := time.NewTimer(50 * time.Second)
 	defer timeout.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		if condition() {
+			outcome = "ready"
 			return
 		}
 		select {
 		case <-timeout.C:
+			outcome = "timeout"
 			for _, item := range []struct{ user, id string }{{"alice", "alice-assignment"}, {"bob", "shared-assignment"}, {"carol", "carol-assignment"}} {
 				f.t.Logf("latest %s runs: %+v", item.user, f.runs(item.user, item.id))
 			}
@@ -1113,6 +1124,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 			t.Fatal("the extra backlog Check must stay paused until the three runner baselines are proved")
 		}
 	}
+	f.diagnosticPhase(1) // startup; diagnostics never gate runner scheduling.
 	for _, user := range []string{"alice", "bob", "carol"} {
 		f.startRunner(binary, user, grants[user], sourceID)
 	}
@@ -1130,6 +1142,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.diagnosticPhase(2) // correction
 	correctedAt := time.Now().UTC()
 	correction := m.ShippingAction{SpaceID: "space", ProjectID: "project", SourceID: m.ShippingSourceID, OperationID: "native-correct", Action: "correct", Expected: &meta.ShippingPointer}
 	corrected, err := f.detective.ShippingAction(ctx, "alice", correction)
@@ -1144,6 +1157,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	if backlog.ID != "" {
 		f.waitCorrection(backlog.ID, bob.ID, correctedAt)
 	}
+	f.diagnosticPhase(3) // replay
 	replayedAt := time.Now().UTC()
 	replay := correction
 	replay.OperationID, replay.Action, replay.OrderID, replay.Expected = "native-replay", "replay", 11045, &corrected.Current
@@ -1258,6 +1272,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	f.tokenRequest(f.tokens["alice"], "wrong-environment", "GET", "event?id="+personalEvents.Events[0].ID, nil, 403, nil)
 
 	if backlog.ID != "" {
+		f.diagnosticPhase(4) // existing crash/reclaim/recreation recovery assertions.
 		f.exerciseFailures(binary, sourceID, grants, backlog.ID, &stopWorker)
 		f.request("alice", "GET", "inbox", nil, 200, &readInbox)
 		if len(readInbox.Notifications) != 1 || readInbox.Notifications[0].ReadAt.IsZero() {
