@@ -364,13 +364,6 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 			case *datatug.Entity:
 				receipt.Entity = &dto.SaveEntityResponse{Entity: *value, Revision: revision, Receipt: condition.OperationID}
 			case *datatug.Card:
-				// Core preserves a stored creation date and stamps an undated write.
-				// Resolve it before sealing the receipt/revision; the request digest
-				// above continues to describe the caller's original retry intent.
-				datatug.StampCardCreatedAt(value, current.card, at)
-				if _, revision, err = projectAssetJSON(kind, value); err != nil {
-					return err
-				}
 				receipt.Card = &dto.SaveCardResponse{Card: *value, Revision: revision, Receipt: condition.OperationID}
 			}
 			encoded, err := detectiveJSON(receipt)
