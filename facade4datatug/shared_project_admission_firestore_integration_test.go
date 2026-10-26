@@ -18,6 +18,7 @@ import (
 	"cloud.google.com/go/firestore/apiv1/firestorepb"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
