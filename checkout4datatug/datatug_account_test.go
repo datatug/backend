@@ -127,10 +127,10 @@ func TestCheckoutPersonalAccountRejectsUnprovedContextAndReaderFault(t *testing.
 	if _, err := resolver.ResolveCheckoutAccountForMode(ctx, subscriptions.ModeTest, "buyer", product); !errors.Is(err, subscriptions.ErrAccountNotAdmin) {
 		t.Fatalf("missing verified Firebase user: %v", err)
 	}
-	// A verified user with a mismatched auth-account fails the core resolver's
-	// fresh provider check; no personal space is created on this path.
+	// A verified principal without a canonical linked account cannot bootstrap
+	// a personal space. A provider UID is sufficient; this fixture has none.
 	sneatauth.GetUserInfo = func(context.Context, string) (*sneatauth.AuthUserInfo, error) {
-		return &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: "buyer"}, ProviderUserInfo: []*sneatauth.AuthProviderUserInfo{{UID: "google-buyer", ProviderID: "google.com"}}}, nil
+		return &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: "buyer"}, ProviderUserInfo: []*sneatauth.AuthProviderUserInfo{{ProviderID: "google.com"}}}, nil
 	}
 	if _, err := resolver.ResolveCheckoutAccountForMode(ctx, subscriptions.ModeTest, "buyer", product); !errors.Is(err, subscriptions.ErrAccountNotAdmin) {
 		t.Fatalf("incomplete bootstrap was accepted: %v", err)
@@ -175,5 +175,37 @@ func TestVerifiedBootstrapRejectsAmbiguousAndIncompleteFirebaseIdentities(t *tes
 		if got, err := verifiedBootstrap(ctx, "buyer"); err != nil || got.AuthAccount.ID == "" {
 			t.Fatalf("single provider identity %+v: %+v %v", provider, got, err)
 		}
+	}
+}
+
+func TestCheckoutPersonalAccountVerifiedProviderUIDAuthority(t *testing.T) {
+	registerContactusForPersonalAccountTests()
+	previous := sneatauth.GetUserInfo
+	t.Cleanup(func() { sneatauth.GetUserInfo = previous })
+	for _, tc := range []struct {
+		name, actor, provider string
+		admitted              bool
+	}{
+		{"verified UID without email", "buyer", "google.com", true},
+		{"wrong principal", "other", "google.com", false},
+		{"unknown provider", "buyer", "unknown-provider", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sneatauth.GetUserInfo = func(context.Context, string) (*sneatauth.AuthUserInfo, error) {
+				return &sneatauth.AuthUserInfo{
+					AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: tc.actor},
+					ProviderUserInfo:     []*sneatauth.AuthProviderUserInfo{{ProviderID: tc.provider, UID: "verified-provider-id"}},
+				}, nil
+			}
+			resolver := checkoutAccountResolver{db: sneatcoretesting.NewMemoryDB(), activity: &fakeLiveSubscription{}}
+			account, err := resolver.ResolveCheckoutAccountForMode(checkoutRequestContext(), subscriptions.ModeTest, "buyer", subscriptions.ProductSpec{Family: "datatug", AccountKind: subscriptions.AccountKindPersonal})
+			if tc.admitted {
+				if err != nil || account.ID == "" {
+					t.Fatalf("verified provider UID rejected: %+v %v", account, err)
+				}
+			} else if !errors.Is(err, subscriptions.ErrAccountNotAdmin) {
+				t.Fatalf("unproved account admitted: %+v %v", account, err)
+			}
+		})
 	}
 }
