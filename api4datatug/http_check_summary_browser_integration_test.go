@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,69 @@ import (
 const summaryBrowserRoot = "/private/tmp/datatug-everywhere-summary-01a17328"
 const summaryBrowserOrigin = "http://localhost:18491"
 const summaryBrowserAPI = "http://127.0.0.1:18492/v0/"
+
+// Test-only configuration keeps the browser/extension fixture isolated from
+// production and from previous private acceptance artifacts.
+type summaryBrowserConfig struct{ Root, API, Address, Auth string }
+
+func summaryBrowserConfiguration(root, api, project, auth, firestore string) (summaryBrowserConfig, error) {
+	var c summaryBrowserConfig
+	if root == "" {
+		root = summaryBrowserRoot
+	}
+	if api == "" {
+		api = summaryBrowserAPI
+	}
+	if !strings.HasPrefix(root, "/private/tmp/datatug-") || filepath.Clean(root) != root {
+		return c, errors.New("private owned fixture root required")
+	}
+	loopback := func(address string) bool {
+		host, port, err := net.SplitHostPort(address)
+		value, numberErr := strconv.Atoi(port)
+		return err == nil && numberErr == nil && host == "127.0.0.1" && value > 0 && value <= 65535
+	}
+	u, err := url.Parse(api)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "/v0/" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !loopback(u.Host) || !loopback(auth) || !loopback(firestore) {
+		return c, errors.New("owned literal loopback fixture endpoints required")
+	}
+	if !strings.HasPrefix(project, "demo-") || len(project) <= 5 {
+		return c, errors.New("disposable demo project required")
+	}
+	for _, ch := range project {
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '-' {
+			return c, errors.New("disposable demo project required")
+		}
+	}
+	return summaryBrowserConfig{Root: root, API: api, Address: u.Host, Auth: "http://" + auth}, nil
+}
+
+type summaryBrowserEvent struct {
+	Method    string `json:"method"`
+	Status    int    `json:"status"`
+	TokenHash string `json:"tokenHash"`
+}
+type summaryBrowserLedger struct {
+	sync.Mutex
+	Events    []summaryBrowserEvent
+	Truncated bool
+}
+type summaryBrowserStatus struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *summaryBrowserStatus) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+func (w *summaryBrowserStatus) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(data)
+}
 
 type summaryBrowserReady struct {
 	APIBase        string `json:"apiBase"`
@@ -124,14 +188,20 @@ func TestCheckSummaryBrowserHost(t *testing.T) {
 	if os.Getenv("DATATUG_CHECK_SUMMARY_BROWSER_HOST") != "1" {
 		t.Skip("explicitly owned browser host only")
 	}
-	if os.Getenv("GCLOUD_PROJECT") != "demo-datatug-everywhere-summary" || os.Getenv("FIREBASE_AUTH_EMULATOR_HOST") != "127.0.0.1:18490" {
-		t.Fatal("owned summary demo project/Auth emulator required")
+	config, err := summaryBrowserConfiguration(os.Getenv("DATATUG_SUMMARY_BROWSER_ROOT"), os.Getenv("DATATUG_SUMMARY_BROWSER_API"), os.Getenv("GCLOUD_PROJECT"), os.Getenv("FIREBASE_AUTH_EMULATOR_HOST"), os.Getenv("FIRESTORE_EMULATOR_HOST"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	host, _, err := net.SplitHostPort(os.Getenv("FIRESTORE_EMULATOR_HOST"))
-	if err != nil || host != "127.0.0.1" {
-		t.Fatal("owned loopback Firestore emulator required")
+	if err = os.MkdirAll(config.Root, 0700); err != nil {
+		t.Fatal(err)
 	}
-	if _, err = os.Stat(filepath.Join(summaryBrowserRoot, "stop")); err == nil {
+	if real, e := filepath.EvalSymlinks(config.Root); e != nil || real != config.Root {
+		t.Fatal("fixture root must be physical and owned")
+	}
+	if err = os.Chmod(config.Root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(config.Root, "stop")); err == nil {
 		t.Fatal("outer owner must remove the previous stop marker before starting")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
@@ -167,6 +237,7 @@ func TestCheckSummaryBrowserHost(t *testing.T) {
 	api4datatug.RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { handlers[method+" "+path] = h }, nil, api4datatug.RouteOptions{Shipping: api4datatug.ShippingRouteOptions{Service: service}, CheckSummaries: api4datatug.CheckSummaryRouteOptions{Enabled: true}})
 	var ready atomic.Bool
 	hold := new(summaryBrowserHold)
+	ledger := new(summaryBrowserLedger)
 	defer hold.release()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -185,9 +256,20 @@ func TestCheckSummaryBrowserHost(t *testing.T) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		handler(w, r)
+		observed := &summaryBrowserStatus{ResponseWriter: w}
+		handler(observed, r)
+		// Only fixed method/status and a hash of the emulator credential are
+		// recorded. No bodies, actor IDs, SQL or credential values enter this ledger.
+		tokenHash := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
+		ledger.Lock()
+		if len(ledger.Events) < 128 {
+			ledger.Events = append(ledger.Events, summaryBrowserEvent{Method: r.Method, Status: observed.status, TokenHash: hex.EncodeToString(tokenHash[:])})
+		} else {
+			ledger.Truncated = true
+		}
+		ledger.Unlock()
 	})
-	for _, control := range []string{"revoke", "restore", "expire", "delay-next-read", "hold", "release", "hold-state", "reset"} {
+	for _, control := range []string{"revoke", "restore", "expire", "delay-next-read", "hold", "release", "hold-state", "reset", "events", "reset-events"} {
 		control := control
 		mux.HandleFunc("/test/"+control, func(w http.ResponseWriter, r *http.Request) {
 			if !summaryBrowserControlRequest(r) {
@@ -195,6 +277,16 @@ func TestCheckSummaryBrowserHost(t *testing.T) {
 				return
 			}
 			switch control {
+			case "events":
+				ledger.Lock()
+				defer ledger.Unlock()
+				summaryBrowserJSON(w, ledger)
+				return
+			case "reset-events":
+				ledger.Lock()
+				ledger.Events = nil
+				ledger.Truncated = false
+				ledger.Unlock()
 			case "revoke", "restore", "reset":
 				status := dbmodels.StatusActive
 				if control == "revoke" {
@@ -224,7 +316,7 @@ func TestCheckSummaryBrowserHost(t *testing.T) {
 			summaryBrowserJSON(w, map[string]bool{"ok": true})
 		})
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:18492")
+	listener, err := net.Listen("tcp", config.Address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,15 +329,15 @@ func TestCheckSummaryBrowserHost(t *testing.T) {
 		if !filepath.IsAbs(cliBinary) {
 			t.Fatal("explicit absolute CLI binary required")
 		}
-		initial = summaryBrowserCLIAcceptance(t, ctx, cliBinary, source, ref, tokens["verified"])
+		initial = summaryBrowserCLIAcceptance(t, ctx, cliBinary, source, ref, tokens["verified"], config.API)
 	} else {
-		initial = summaryBrowserInitialReport(t, ctx, ref, tokens["verified"])
+		initial = summaryBrowserInitialReport(t, ctx, ref, tokens["verified"], config.API)
 	}
 	if after := summaryBrowserSourceHash(t, source); after != before {
 		t.Fatal("synthetic source project changed")
 	}
-	receipt := summaryBrowserReady{APIBase: summaryBrowserAPI, AuthEmulator: "http://127.0.0.1:18490", ProjectID: os.Getenv("GCLOUD_PROJECT"), SpaceID: ref.SpaceID, Project: ref.ProjectID, Environment: "demo", SummaryID: initial, UserEmail: projectActorTestID + "@summary.example.test", Password: "summary-emulator-only-2026", ForeignEmail: "summary-outsider@summary.example.test", FrontendOrigin: summaryBrowserOrigin, CLIAcceptance: cliBinary != ""}
-	summaryBrowserWriteReady(t, receipt)
+	receipt := summaryBrowserReady{APIBase: config.API, AuthEmulator: config.Auth, ProjectID: os.Getenv("GCLOUD_PROJECT"), SpaceID: ref.SpaceID, Project: ref.ProjectID, Environment: "demo", SummaryID: initial, UserEmail: projectActorTestID + "@summary.example.test", Password: "summary-emulator-only-2026", ForeignEmail: "summary-outsider@summary.example.test", FrontendOrigin: summaryBrowserOrigin, CLIAcceptance: cliBinary != ""}
+	summaryBrowserWriteReady(t, config.Root, receipt)
 	ready.Store(true)
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -254,7 +346,7 @@ func TestCheckSummaryBrowserHost(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("owned browser host maximum lifetime reached")
 		case <-ticker.C:
-			if _, err = os.Stat(filepath.Join(summaryBrowserRoot, "stop")); err == nil {
+			if _, err = os.Stat(filepath.Join(config.Root, "stop")); err == nil {
 				return
 			}
 		}
@@ -366,19 +458,19 @@ func summaryBrowserSourceHash(t *testing.T, root string) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-func summaryBrowserWriteReady(t *testing.T, value summaryBrowserReady) {
+func summaryBrowserWriteReady(t *testing.T, root string, value summaryBrowserReady) {
 	t.Helper()
-	if err := os.MkdirAll(summaryBrowserRoot, 0700); err != nil {
+	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(summaryBrowserRoot, 0700); err != nil {
+	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.CreateTemp(summaryBrowserRoot, ".browser-ready-*")
+	file, err := os.CreateTemp(root, ".browser-ready-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,12 +483,12 @@ func summaryBrowserWriteReady(t *testing.T, value summaryBrowserReady) {
 	if err = file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Rename(name, filepath.Join(summaryBrowserRoot, "browser-ready.json")); err != nil {
+	if err = os.Rename(name, filepath.Join(root, "browser-ready.json")); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func summaryBrowserInitialReport(t *testing.T, ctx context.Context, ref models4datatug.SharedProjectRef, token string) string {
+func summaryBrowserInitialReport(t *testing.T, ctx context.Context, ref models4datatug.SharedProjectRef, token, api string) string {
 	t.Helper()
 	operation, err := uuid.NewV7()
 	if err != nil {
@@ -407,7 +499,7 @@ func summaryBrowserInitialReport(t *testing.T, ctx context.Context, ref models4d
 	if err != nil {
 		t.Fatal(err)
 	}
-	summary := summaryBrowserHTTP(t, ctx, http.MethodPost, summaryBrowserAPI+"datatug/shipping/check-summary", token, raw)
+	summary := summaryBrowserHTTP(t, ctx, http.MethodPost, api+"datatug/shipping/check-summary", token, raw)
 	return summary.SummaryID
 }
 
@@ -436,7 +528,7 @@ func summaryBrowserHTTP(t *testing.T, ctx context.Context, method, address, toke
 	return summary
 }
 
-func summaryBrowserCLIAcceptance(t *testing.T, ctx context.Context, binary, source string, ref models4datatug.SharedProjectRef, token string) string {
+func summaryBrowserCLIAcceptance(t *testing.T, ctx context.Context, binary, source string, ref models4datatug.SharedProjectRef, token, api string) string {
 	t.Helper()
 	project := filepath.Join(t.TempDir(), "project")
 	if err := os.CopyFS(project, os.DirFS(source)); err != nil {
@@ -492,7 +584,7 @@ func summaryBrowserCLIAcceptance(t *testing.T, ctx context.Context, binary, sour
 		}
 		policies := t.TempDir()
 		runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		command := exec.CommandContext(runCtx, binary, "checks", "run", "--project", project, "--env", "demo", "--check", check, "--local-owner", "--evidence-dir", private, "--timeout", "20s", "--publish-summary", "--summary-space", ref.SpaceID, "--summary-token-env", "DATATUG_TEST_SUMMARY_TOKEN", "--summary-api-url", summaryBrowserAPI)
+		command := exec.CommandContext(runCtx, binary, "checks", "run", "--project", project, "--env", "demo", "--check", check, "--local-owner", "--evidence-dir", private, "--timeout", "20s", "--publish-summary", "--summary-space", ref.SpaceID, "--summary-token-env", "DATATUG_TEST_SUMMARY_TOKEN", "--summary-api-url", api)
 		command.Env = append(os.Environ(), "DATATUG_TEST_SUMMARY_TOKEN="+token, "DATATUG_POLICIES_DIR="+policies, "DATATUG_NO_BROWSER_AUTH=1", "DATATUG_TELEMETRY=off", "DO_NOT_TRACK=1", "NO_COLOR=1", "TERM=dumb")
 		stdout, stderr := summaryBrowserOutput{limit: models4datatug.CheckSummaryMaxBytes}, summaryBrowserOutput{limit: 4096}
 		command.Stdout = &stdout
@@ -557,7 +649,7 @@ func summaryBrowserCLIAcceptance(t *testing.T, ctx context.Context, binary, sour
 			t.Fatal("actual CLI returned invalid summary reference")
 		}
 		query := url.Values{"spaceID": {ref.SpaceID}, "project": {ref.ProjectID}, "environment": {"demo"}, "summaryId": {reference.SummaryID}}
-		opened := summaryBrowserHTTP(t, ctx, http.MethodGet, summaryBrowserAPI+"datatug/shipping/check-summary?"+query.Encode(), token, nil)
+		opened := summaryBrowserHTTP(t, ctx, http.MethodGet, api+"datatug/shipping/check-summary?"+query.Encode(), token, nil)
 		if len(opened.Checks) != 1 || opened.Checks[0].CheckID != check || opened.Checks[0].CheckVersion != 1 || opened.Checks[0].Outcome != check || opened.Provenance != "client-reported" {
 			t.Fatal("actual CLI report did not reopen through real backend")
 		}
@@ -628,5 +720,35 @@ func TestCheckSummaryBrowserControlAndCORSBoundaries(t *testing.T) {
 	hold.release()
 	if hold.waiting.Load() != 0 || !hold.await(context.Background()) {
 		t.Fatal("hold did not reset")
+	}
+}
+
+func TestSummaryBrowserConfigurationKeepsOwnedLoopbackBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		root, api, project, auth, firestore string
+		ok                                  bool
+	}{
+		{"", "", "demo-fixture", "127.0.0.1:18490", "127.0.0.1:8098", true},
+		{"/private/tmp/datatug-vscode-fixture", "http://127.0.0.1:12345/v0/", "demo-vscode", "127.0.0.1:23456", "127.0.0.1:34567", true},
+		{"/tmp/elsewhere", "", "demo-fixture", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"/private/tmp/datatug-fixture/../escape", "", "demo-fixture", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "https://api.sneat.cloud/v0/", "demo-fixture", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "http://localhost:123/v0/", "demo-fixture", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "http://user@127.0.0.1:123/v0/", "demo-fixture", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "http://127.0.0.1:0/v0/", "demo-fixture", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "http://127.0.0.1:123/v0/?token=private", "demo-fixture", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "", "production", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "", "demo-", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "", "demo-BAD", "127.0.0.1:1", "127.0.0.1:2", false},
+		{"", "", "demo-fixture", "localhost:123", "127.0.0.1:2", false},
+		{"", "", "demo-fixture", "127.0.0.1:1", "127.0.0.1:99999", false},
+	} {
+		c, err := summaryBrowserConfiguration(tc.root, tc.api, tc.project, tc.auth, tc.firestore)
+		if (err == nil) != tc.ok {
+			t.Fatal("fixture configuration boundary mismatch")
+		}
+		if tc.ok && (!strings.HasPrefix(c.API, "http://127.0.0.1:") || !strings.HasPrefix(c.Root, "/private/tmp/datatug-")) {
+			t.Fatal("fixture escaped owned namespace")
+		}
 	}
 }

@@ -164,6 +164,56 @@ fi
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("0 findings, 1 analysis errors", summary_path.read_text())
 
+    def test_logging_emulator_gate_uses_existing_headroom_job_without_test_credentials(self):
+        workflow = WORKFLOW.read_text()
+        paid = workflow.split("  paid_shared_project_firestore:\n", 1)[1].split("  new_packages_zero_uncovered:\n", 1)[0]
+        target = workflow.split("  new_packages_zero_uncovered:\n", 1)[1]
+        gate = "      - name: Require zero uncovered statements in Google Cloud Logging storage adapters\n"
+        self.assertEqual(workflow.count(gate), 1)
+        self.assertNotIn(gate, paid)
+        self.assertIn(gate, target)
+        block = target.split(gate, 1)[1].split("      - name:", 1)[0]
+        self.assertIn("GOWORK: 'off'", block)
+        self.assertIn("GCLOUD_PROJECT: demo-personal-cloud-logs", block)
+        self.assertIn("go test -tags=integration -race -count=1 ./googlecloudlogs4datatug -coverprofile=$RUNNER_TEMP/googlecloudlogs.cover", block)
+        self.assertIn("Google Cloud Logging adapters require zero uncovered statements", block)
+        self.assertNotIn("continue-on-error", block)
+        for job in (paid, target):
+            self.assertIn("timeout-minutes: 15", job)
+            self.assertEqual(job.count("permission-contents: read"), 2)
+            self.assertEqual(job.count("skip-token-revoke: false"), 2)
+            self.assertNotIn("permission-contents: write", job)
+            helper = textwrap.dedent(job.split("<<'CREDENTIAL_HELPER'\n", 1)[1].split("          CREDENTIAL_HELPER", 1)[0])
+            self.assertEqual(helper, helper_source())
+            tests = job.index("      - name: Remove module credentials before running repository tests\n")
+            self.assertNotIn("outputs.token", job[tests:])
+            fallback = job.split("      - name: Remove ephemeral module credential configuration\n", 1)[1]
+            self.assertIn("if: always()", fallback)
+            self.assertIn(".gitconfig", fallback)
+            self.assertIn(".credential-helper", fallback)
+        self.assertLess(target.index("Remove module credentials before running repository tests"), target.index(gate))
+        self.assertIn("actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", target)
+        self.assertIn("node-version: '24.21.0'", target)
+        self.assertIn("actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad", target)
+        self.assertIn("java-version: '21'", target)
+        self.assertIn("npm ci --prefix .github/tools/firestore-emulator --ignore-scripts --no-audit --no-fund", target)
+
+    def test_moved_logging_gate_still_rejects_uncovered_blocks_and_emulator_failure(self):
+        workflow = WORKFLOW.read_text()
+        block = workflow.split("      - name: Require zero uncovered statements in Google Cloud Logging storage adapters\n", 1)[1]
+        script = textwrap.dedent(block.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "firebase").write_text("#!/bin/bash\n[ \"${FAKE_EMULATOR_FAILURE:-0}\" = 0 ] || exit 23\n[ \"$1 $2 $3 $4 $5 $6\" = 'emulators:exec --only firestore --project demo-personal-cloud-logs --config' ] || exit 24\n[ \"$7\" = facade4datatug/testdata/firestore-emulator.json ] || exit 25\nbash -c \"$8\"\n")
+            (root / "go").write_text("#!/bin/bash\nif [ \"$1\" = test ]; then printf 'mode: set\nexample.go:1.1,2.1 1 %s\n' \"$FAKE_COVERAGE_HITS\" > \"$RUNNER_TEMP/googlecloudlogs.cover\"; else printf 'coverage report\n'; fi\n")
+            for name in ("firebase", "go"):
+                (root / name).chmod(0o700)
+            for hits, emulator_failure, succeeds in (("1", "0", True), ("0", "0", False), ("1", "1", False)):
+                env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], RUNNER_TEMP=directory,
+                           FAKE_COVERAGE_HITS=hits, FAKE_EMULATOR_FAILURE=emulator_failure)
+                result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+
     def test_backend_ci_runs_for_locked_emulator_and_security_workflow_changes(self):
         workflow = WORKFLOW.read_text()
         self.assertEqual(workflow.count("- .github/tools/firestore-emulator/**"), 2)
