@@ -1082,7 +1082,6 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 		f.request("bob", "POST", "definition", map[string]any{"definition": backlog, "operationId": "create-backlog", "expectedVersion": 0}, 200, &result)
 		backlog = result.Definition
 		f.request("bob", "POST", "subscription", map[string]any{"watchId": backlog.ID, "channels": []string{"in_app", "email"}}, 200, nil)
-		f.request("bob", "POST", "lifecycle", map[string]any{"id": backlog.ID, "lifecycle": "enabled", "operationId": "enable-backlog", "expectedVersion": backlog.Version}, 200, nil)
 	}
 	f.request("carol", "GET", "definition?id="+alice.ID, nil, 404, nil)
 	for _, subscription := range []struct{ user, id string }{{"alice", alice.ID}, {"bob", bob.ID}, {"carol", bob.ID}, {"carol", carol.ID}} {
@@ -1094,6 +1093,16 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	}{{"alice", alice}, {"bob", bob}, {"carol", carol}} {
 		f.request(item.user, "POST", "lifecycle", map[string]any{"id": item.definition.ID, "lifecycle": "enabled", "operationId": "enable-" + item.definition.ID, "expectedVersion": item.definition.Version}, 200, nil)
 	}
+	// Keep the extra scenario out of the three-runner startup baseline phase.
+	if backlog.ID != "" {
+		var state struct {
+			Definition watch.Definition `json:"definition"`
+		}
+		f.request("bob", "GET", "definition?id="+backlog.ID, nil, 200, &state)
+		if state.Definition.Lifecycle != "paused" {
+			t.Fatal("the extra backlog Check must stay paused until the three runner baselines are proved")
+		}
+	}
 	for _, user := range []string{"alice", "bob", "carol"} {
 		f.startRunner(binary, user, grants[user], sourceID)
 	}
@@ -1103,6 +1112,7 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 		{"carol", carol.ID},
 	})
 	if backlog.ID != "" {
+		f.request("bob", "POST", "lifecycle", map[string]any{"id": backlog.ID, "lifecycle": "enabled", "operationId": "enable-backlog", "expectedVersion": backlog.Version}, 200, nil)
 		f.wait("initial healthy actionable backlog", func() bool { return f.completedAfter("bob", backlog.ID, time.Time{}, "pass") })
 	}
 	// Existing governed correction alone does not create a carrier assignment.
