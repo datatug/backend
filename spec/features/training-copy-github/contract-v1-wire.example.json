@@ -1,53 +1,93 @@
 {
   "contract": "training-copy-wire/1",
-  "note": "Illustrative closed bodies for the three future routes. Cursors and handles are examples, not fixtures with authority.",
+  "note": "Illustrative closed bodies for the three future routes. Cursors, handles and receipt references are examples, not fixtures with authority. The declaring project is the pinned source; the destination is a different repository, folder, branch and head admitted independently.",
   "list": {
     "request": {
       "declaringProject": {
         "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
+        "projectId": "backend@datatug@training-source",
         "branch": "main"
       }
     },
     "responses": {
-      "okPartial": {
+      "okPage1": {
         "outcome": "ok",
         "items": [
           {
             "destinationProject": {
               "storeId": "github.com",
-              "projectId": "backend@datatug@training",
-              "spaceID": "space1",
+              "projectId": "training-copy@acme@imported",
               "projectApi": "cloud",
-              "branch": "main"
+              "branch": "copy-main"
             },
             "origin": {
-              "storeId": "github.com",
-              "projectId": "backend@datatug@datatug",
-              "branch": "main"
+              "declaringProject": {
+                "storeId": "github.com",
+                "projectId": "backend@datatug@training-source",
+                "branch": "main"
+              },
+              "sourceRevision": {
+                "kind": "git-commit",
+                "value": "1111111111111111111111111111111111111111"
+              },
+              "sourceReceiptRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
             },
             "readiness": "ready",
             "openedSequence": "12"
           }
         ],
-        "completeness": "partial",
+        "completeness": "complete",
         "nextCursor": "AQEBc25hcHNob3RJZBQAAAABGIoXhwAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
-      "okPartialZeroItems": {
+      "okPage1WithLegacyExclusions": {
+        "outcome": "ok",
+        "items": [
+          {
+            "destinationProject": {
+              "storeId": "github.com",
+              "projectId": "training-copy@acme@imported",
+              "projectApi": "cloud",
+              "branch": "copy-main"
+            },
+            "origin": {
+              "declaringProject": {
+                "storeId": "github.com",
+                "projectId": "backend@datatug@training-source",
+                "branch": "main"
+              },
+              "sourceRevision": {
+                "kind": "git-commit",
+                "value": "1111111111111111111111111111111111111111"
+              },
+              "sourceReceiptRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
+            },
+            "readiness": "ready",
+            "openedSequence": "12"
+          }
+        ],
+        "completeness": "provenance-exclusions",
+        "nextCursor": "AQEBc25hcHNob3RJZBQAAAABGIoXhwAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "okZeroItemsContinuation": {
         "outcome": "ok",
         "items": [],
-        "completeness": "partial",
+        "completeness": "complete",
         "nextCursor": "AQEBc25hcHNob3RJZBQAAAACGIoXhwAAAAAAAAAAAAAAAAAAAAAAAAAA"
       },
-      "okExhausted": {
+      "okFinalZeroAfterResults": {
         "outcome": "ok",
         "items": [],
-        "completeness": "exhausted"
+        "completeness": "complete"
       },
       "empty": {
         "outcome": "empty",
         "items": [],
-        "completeness": "exhausted"
+        "completeness": "complete"
+      },
+      "okEmptyWithExclusions": {
+        "outcome": "ok",
+        "items": [],
+        "completeness": "provenance-exclusions"
       }
     },
     "errors": {
@@ -56,6 +96,14 @@
         "body": {
           "error": {
             "code": "unauthorized"
+          }
+        }
+      },
+      "unsupportedStore": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": "unsupported_store"
           }
         }
       },
@@ -97,31 +145,44 @@
     "request": {
       "destination": {
         "storeId": "github.com",
-        "projectId": "backend@datatug@training",
-        "spaceID": "space1",
+        "projectId": "training-copy@acme@imported",
         "projectApi": "cloud",
-        "branch": "main"
+        "branch": "copy-main"
       },
       "expectedOrigin": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "branch": "main"
-      }
+        "declaringProject": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "branch": "main"
+        },
+        "sourceRevision": {
+          "kind": "git-commit",
+          "value": "1111111111111111111111111111111111111111"
+        },
+        "sourceReceiptRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
+      },
+      "expectedProofRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
     },
     "response": {
       "outcome": "admitted",
       "projection": {
         "destinationProject": {
           "storeId": "github.com",
-          "projectId": "backend@datatug@training",
-          "spaceID": "space1",
+          "projectId": "training-copy@acme@imported",
           "projectApi": "cloud",
-          "branch": "main"
+          "branch": "copy-main"
         },
         "origin": {
-          "storeId": "github.com",
-          "projectId": "backend@datatug@datatug",
-          "branch": "main"
+          "declaringProject": {
+            "storeId": "github.com",
+            "projectId": "backend@datatug@training-source",
+            "branch": "main"
+          },
+          "sourceRevision": {
+            "kind": "git-commit",
+            "value": "1111111111111111111111111111111111111111"
+          },
+          "sourceReceiptRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
         },
         "readiness": "ready",
         "openedSequence": "12"
@@ -134,16 +195,23 @@
       "openOperationId": "3n1w8Xb0kQ7pYc2mR4tV6sZ8aB1dE5fH7jK9lN0qS4u",
       "destination": {
         "storeId": "github.com",
-        "projectId": "backend@datatug@training",
-        "spaceID": "space1",
+        "projectId": "training-copy@acme@imported",
         "projectApi": "cloud",
-        "branch": "main"
+        "branch": "copy-main"
       },
       "expectedOrigin": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "branch": "main"
-      }
+        "declaringProject": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "branch": "main"
+        },
+        "sourceRevision": {
+          "kind": "git-commit",
+          "value": "1111111111111111111111111111111111111111"
+        },
+        "sourceReceiptRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
+      },
+      "expectedProofRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
     },
     "responses": {
       "opened": {
@@ -152,15 +220,21 @@
         "projection": {
           "destinationProject": {
             "storeId": "github.com",
-            "projectId": "backend@datatug@training",
-            "spaceID": "space1",
+            "projectId": "training-copy@acme@imported",
             "projectApi": "cloud",
-            "branch": "main"
+            "branch": "copy-main"
           },
           "origin": {
-            "storeId": "github.com",
-            "projectId": "backend@datatug@datatug",
-            "branch": "main"
+            "declaringProject": {
+              "storeId": "github.com",
+              "projectId": "backend@datatug@training-source",
+              "branch": "main"
+            },
+            "sourceRevision": {
+              "kind": "git-commit",
+              "value": "1111111111111111111111111111111111111111"
+            },
+            "sourceReceiptRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
           },
           "readiness": "ready",
           "openedSequence": "13"
@@ -196,11 +270,35 @@
           }
         }
       },
+      "notEligibleFirstUse": {
+        "status": 409,
+        "body": {
+          "error": {
+            "code": "not_eligible"
+          }
+        }
+      },
       "exhausted": {
         "status": 409,
         "body": {
           "error": {
             "code": "exhausted"
+          }
+        }
+      },
+      "unauthorizedForeignActor": {
+        "status": 403,
+        "body": {
+          "error": {
+            "code": "unauthorized"
+          }
+        }
+      },
+      "transient": {
+        "status": 503,
+        "body": {
+          "error": {
+            "code": "transient"
           }
         }
       }

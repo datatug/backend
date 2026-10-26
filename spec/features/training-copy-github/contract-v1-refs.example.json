@@ -1,106 +1,275 @@
 {
-  "contract": "training-copy-project-ref/1",
-  "note": "Closed examples for TrainingCopyProjectRef and the version-1 create expectation. Absent optional fields are omitted. A null value is invalid in a request body even where this file shows it as an adversarial input.",
-  "valid": [
-    {
-      "name": "declaring-github-absent-transport",
-      "ref": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "branch": "main"
+  "contract": "training-copy-refs/1",
+  "note": "Closed examples for TrainingCopyProjectRef, TrainingCopyOrigin and the version-1 create expectation. Absent optional fields are omitted. A null value is invalid in a request body even where this file shows it as an adversarial input. All digests are illustrative canonical values, not executable fixtures.",
+  "projectRef": {
+    "valid": [
+      {
+        "name": "declaring-github-absent-transport",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "branch": "main"
+        }
+      },
+      {
+        "name": "declaring-github-cloud-transport",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "projectApi": "cloud",
+          "branch": "main"
+        }
+      },
+      {
+        "name": "destination-github-native-address",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "training-copy@acme@imported",
+          "projectApi": "cloud",
+          "branch": "copy-main"
+        }
+      },
+      {
+        "name": "firestore-shared-ref",
+        "ref": {
+          "storeId": "firestore",
+          "projectId": "project-1",
+          "spaceID": "space-1"
+        }
+      },
+      {
+        "name": "local-ref-with-branch",
+        "ref": {
+          "storeId": "local-agent",
+          "projectId": "device-project-1",
+          "projectApi": "local",
+          "branch": "main"
+        }
       }
+    ],
+    "invalid": [
+      {
+        "name": "null-optional",
+        "code": "invalid",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "projectApi": null,
+          "branch": "main"
+        }
+      },
+      {
+        "name": "github-with-space-id",
+        "code": "invalid",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "spaceID": "space-1",
+          "branch": "main"
+        }
+      },
+      {
+        "name": "github-with-space-and-cloud",
+        "code": "invalid",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "spaceID": "space-1",
+          "projectApi": "cloud",
+          "branch": "main"
+        }
+      },
+      {
+        "name": "firestore-space-with-transport",
+        "code": "invalid",
+        "ref": {
+          "storeId": "firestore",
+          "projectId": "project-1",
+          "spaceID": "space-1",
+          "projectApi": "cloud",
+          "branch": "main"
+        }
+      },
+      {
+        "name": "arbitrary-transport",
+        "code": "invalid",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "projectApi": "space",
+          "branch": "main"
+        }
+      },
+      {
+        "name": "local-without-branch",
+        "code": "invalid",
+        "ref": {
+          "storeId": "local-agent",
+          "projectId": "device-project-1",
+          "projectApi": "local"
+        }
+      },
+      {
+        "name": "cloud-on-firestore",
+        "code": "invalid",
+        "ref": {
+          "storeId": "firestore",
+          "projectId": "project-1",
+          "projectApi": "cloud",
+          "branch": "main"
+        }
+      },
+      {
+        "name": "project-id-not-three-segments",
+        "code": "invalid",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug",
+          "branch": "main"
+        }
+      },
+      {
+        "name": "unknown-field",
+        "code": "invalid",
+        "ref": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "branch": "main",
+          "title": "not part of the ref"
+        }
+      }
+    ]
+  },
+  "canonicalAddress": {
+    "note": "projectId is the native repo@org@folder form minted from provider-returned canonical names plus the normalized folder. The mapping key is the immutable repositoryID plus folder, so a later provider rename normalizes to the stored canonical address instead of creating a second origin.",
+    "storeAlias": {
+      "input": "github",
+      "canonical": "github.com",
+      "rule": "Accepted only when the existing native verified store mapping resolves the alias; a conflicting embedded ref or branch is rejected, never repaired."
     },
-    {
-      "name": "declaring-github-cloud-transport",
-      "ref": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "projectApi": "cloud",
-        "branch": "main"
+    "examples": [
+      {
+        "repositoryID": 424242,
+        "folder": "training-source",
+        "providerOwner": "datatug",
+        "providerName": "backend",
+        "canonicalProjectId": "backend@datatug@training-source",
+        "addressKey": "f4e1edf62213dd5e0eed659de986e51d09d1a3907a4ca804f8f45dad4e170e77"
+      },
+      {
+        "repositoryID": 777777,
+        "folder": "imported",
+        "providerOwner": "acme",
+        "providerName": "training-copy",
+        "canonicalProjectId": "training-copy@acme@imported",
+        "addressKey": "16cd800256d7e6477e22acfb2e28168ffe6883b3c7d02653cebb05eafb631be8"
+      },
+      {
+        "repositoryID": 424242,
+        "folder": "training-source",
+        "providerOwner": "datatug",
+        "providerName": "backend-renamed",
+        "note": "Same immutable repositoryID and folder; the new provider name resolves live and normalizes to the stored canonicalProjectId above. An old provider name is accepted only when the owner-published alias mapping records it against the same repositoryID and folder.",
+        "normalizedProjectId": "backend@datatug@training-source"
       }
-    },
-    {
-      "name": "destination-github-space-owned",
-      "ref": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "spaceID": "space1",
-        "projectApi": "cloud",
-        "branch": "main"
-      }
+    ],
+    "renameAlias": {
+      "oldProjectId": "backend@datatug@training-source",
+      "currentProjectId": "backend-renamed@datatug@training-source",
+      "currentOwner": "datatug",
+      "currentName": "backend-renamed",
+      "repositoryID": 424242,
+      "folder": "training-source",
+      "canonicalProjectId": "backend@datatug@training-source",
+      "aliasKey": "c5742eb6c890d349a00936e512e72ab757cfa5018a50a58da01b185c0b956b6e",
+      "rule": "Written only by an owner-run verified rename; honored only when live provider verification of the stored current owner/name confirms the same immutable repositoryID and folder; never caller-provided."
     }
-  ],
-  "invalid": [
-    {
-      "name": "null-optional",
-      "code": "invalid",
-      "ref": {
+  },
+  "origin": {
+    "valueExample": {
+      "declaringProject": {
         "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "projectApi": null,
+        "projectId": "backend@datatug@training-source",
         "branch": "main"
-      }
+      },
+      "sourceRevision": {
+        "kind": "git-commit",
+        "value": "1111111111111111111111111111111111111111"
+      },
+      "sourceReceiptRef": "19a08b49dfa9ea6975fe9dadc1be59d1d3ab90b72f1a6d692e09d0a39f94b580"
     },
-    {
-      "name": "space-on-declaring-github",
-      "code": "unsupported_store",
-      "ref": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "spaceID": "space1",
-        "branch": "main"
+    "equality": [
+      {
+        "name": "absent-versus-cloud-transport",
+        "left": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "branch": "main"
+        },
+        "right": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "projectApi": "cloud",
+          "branch": "main"
+        },
+        "bucketKey": "a786c5b11d61b30351dc1d8393648be22694637bf876ba3153de416041dd9bd6",
+        "leftOriginKey": "6c345c19cdde241c409e44df67aa4af465bb783d6a5a3329a1b8f0bfef4c21bb",
+        "rightOriginKey": "b1e2e329e57519ad9a415506cec07cb5d7b62752e7394a5dd32e1c9914c7e463",
+        "eligible": false
+      },
+      {
+        "name": "different-branch",
+        "left": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "branch": "main"
+        },
+        "right": {
+          "storeId": "github.com",
+          "projectId": "backend@datatug@training-source",
+          "branch": "release"
+        },
+        "leftOriginKey": "6c345c19cdde241c409e44df67aa4af465bb783d6a5a3329a1b8f0bfef4c21bb",
+        "rightOriginKey": "222a55292d54f945d05d6b9d03f2008ecaa54f829f181cda1d20cce6b52b4498",
+        "eligible": false
+      },
+      {
+        "name": "space-presence",
+        "left": {
+          "storeId": "firestore",
+          "projectId": "project-1"
+        },
+        "right": {
+          "storeId": "firestore",
+          "projectId": "project-1",
+          "spaceID": "space-1"
+        },
+        "note": "Presence versus absence is compared as a different origin; a GitHub or local ref never carries spaceID.",
+        "eligible": false
       }
-    },
-    {
-      "name": "space-transport",
-      "code": "unsupported_source",
-      "ref": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "projectApi": "space",
-        "branch": "main"
-      }
-    },
-    {
-      "name": "project-id-not-three-segments",
-      "code": "invalid",
-      "ref": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug",
-        "branch": "main"
-      }
-    },
-    {
-      "name": "unknown-field",
-      "code": "invalid",
-      "ref": {
-        "storeId": "github.com",
-        "projectId": "backend@datatug@datatug",
-        "branch": "main",
-        "title": "not part of the ref"
-      }
-    }
-  ],
+    ]
+  },
   "createExpectation": {
     "valid": [
       {
-        "name": "absent-transport",
+        "name": "cross-repository-absent-transport",
+        "note": "The declaring project is the pinned source; the destination is an independently admitted different repository, folder, branch and head.",
         "value": {
           "schemaVersion": 1,
           "declaringProject": {
             "storeId": "github.com",
-            "projectId": "backend@datatug@datatug",
+            "projectId": "backend@datatug@training-source",
             "branch": "main"
           }
         }
       },
       {
-        "name": "cloud-transport",
+        "name": "cross-repository-cloud-transport",
         "value": {
           "schemaVersion": 1,
           "declaringProject": {
             "storeId": "github.com",
-            "projectId": "backend@datatug@datatug",
+            "projectId": "backend@datatug@training-source",
             "projectApi": "cloud",
             "branch": "main"
           }
@@ -115,21 +284,33 @@
           "schemaVersion": 2,
           "declaringProject": {
             "storeId": "github.com",
-            "projectId": "backend@datatug@datatug",
+            "projectId": "backend@datatug@training-source",
             "branch": "main"
           }
         }
       },
       {
         "name": "space-selection",
-        "code": "unsupported_source",
+        "code": "invalid",
         "value": {
           "schemaVersion": 1,
           "declaringProject": {
             "storeId": "github.com",
-            "projectId": "backend@datatug@datatug",
-            "spaceID": "space1",
+            "projectId": "backend@datatug@training-source",
+            "spaceID": "space-1",
             "branch": "main"
+          }
+        }
+      },
+      {
+        "name": "valid-firestore-source-ref",
+        "code": "unsupported_source",
+        "value": {
+          "schemaVersion": 1,
+          "declaringProject": {
+            "storeId": "firestore",
+            "projectId": "project-1",
+            "spaceID": "space-1"
           }
         }
       },
@@ -140,7 +321,31 @@
           "schemaVersion": 1,
           "declaringProject": {
             "storeId": "github.com",
-            "projectId": "backend@datatug@datatug"
+            "projectId": "backend@datatug@training-source"
+          }
+        }
+      },
+      {
+        "name": "project-id-mismatch",
+        "code": "conflict",
+        "value": {
+          "schemaVersion": 1,
+          "declaringProject": {
+            "storeId": "github.com",
+            "projectId": "other@datatug@training-source",
+            "branch": "main"
+          }
+        }
+      },
+      {
+        "name": "source-branch-mismatch",
+        "code": "conflict",
+        "value": {
+          "schemaVersion": 1,
+          "declaringProject": {
+            "storeId": "github.com",
+            "projectId": "backend@datatug@training-source",
+            "branch": "release"
           }
         }
       }
