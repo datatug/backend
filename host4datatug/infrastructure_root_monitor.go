@@ -88,12 +88,12 @@ func newInfrastructureRootMonitor(db dal.DB, observer bool, listRoots func(conte
 	return monitor, true, nil
 }
 func infrastructureChatKey(chat int64) *record.Key {
-	platform := record.NewKeyWithID("botPlatforms", "telegram")
+	platform := record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "bots"), "platforms", "telegram")
 	bot := record.NewKeyWithParentAndID(platform, "bots", "DataTugBot")
 	return record.NewKeyWithParentAndID(bot, "botChats", strconv.FormatInt(chat, 10))
 }
 func infrastructureBotUserKey(chat int64) *record.Key {
-	return record.NewKeyWithParentAndID(record.NewKeyWithID("botPlatforms", "telegram"), "botUsers", strconv.FormatInt(chat, 10))
+	return record.NewKeyWithParentAndID(record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "bots"), "platforms", "telegram"), "botUsers", strconv.FormatInt(chat, 10))
 }
 func authorizeInfrastructureRecipient(ctx context.Context, db dal.DB, c InfrastructureRootMonitorConfig) error {
 	err := db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {

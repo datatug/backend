@@ -155,6 +155,31 @@ func watchNativeCompletionError(ctx context.Context, err error, functions []stri
 	return a.correlation, finish
 }
 
+// beginCompletionAttempt records control selection only. Actual injection and
+// causal durability flags still come exclusively from the real SDK/HTTP path.
+func (s *watchNativeCompletions) beginCompletionAttempt(a *watchNativeCompletionAttempt) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending, exercised := "", false
+	for _, previous := range s.attempts[a.correlation] {
+		if previous.owner != a.owner || previous.runner != a.runner || previous.requestHash != a.requestHash || !reflect.DeepEqual(previous.request, a.request) {
+			continue
+		}
+		if previous.fault != "" {
+			pending = previous.fault
+		}
+		exercised = exercised || previous.abortUsed.Load() || previous.ackCommitted
+	}
+	// A natural503 before injection must not consume the selected control.
+	// Carry only its exact request; successful exercise is still observed by
+	// the SDK abort or a real200 plus matching durable state and withheldack.
+	if pending != "" && !exercised {
+		a.fault = pending
+	}
+	s.attempts[a.correlation] = append(s.attempts[a.correlation], a)
+	return a.fault == "" && a.request.ExecutionStatus == "completed" && a.request.Outcome == "pass" && (a.owner == "alice" || a.owner == "carol") && !s.faulted[a.owner]
+}
+
 func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Request, handler http.Handler) bool {
 	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/runner/complete") {
 		return false
@@ -185,10 +210,7 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 	// Hash the exact bytes independently of the coordinator's semantic digest.
 	a.requestHash = watchNativeHash(raw)
 	a.correlation = watchNativeHash([]string{a.runner, c.RunID, fmt.Sprint(c.Fence), a.requestHash})
-	s.mu.Lock()
-	s.attempts[a.correlation] = append(s.attempts[a.correlation], a)
-	choose := c.ExecutionStatus == "completed" && c.Outcome == "pass" && (a.owner == "alice" || a.owner == "carol") && !s.faulted[a.owner]
-	s.mu.Unlock()
+	choose := s.beginCompletionAttempt(a)
 	if choose {
 		run, e := f.completionRun(r.Context(), c.RunID)
 		if e != nil {
@@ -634,5 +656,65 @@ func TestWatchNativeRunnerAcknowledgementUsesExactProcessRunFenceAndEnd(t *testi
 	}
 	if _, ok = f.runnerAcknowledgement("alice", "opaque-run", 2, at.Add(time.Second)); ok {
 		t.Fatal("stale acknowledgement satisfied a later request")
+	}
+}
+
+func TestWatchNativeCompletionControlWaitsForActualExercise(t *testing.T) {
+	for _, fault := range []string{"commit_ack_lost", "abort_before_commit"} {
+		t.Run(fault, func(t *testing.T) {
+			state := &watchNativeCompletions{attempts: map[string][]*watchNativeCompletionAttempt{}, faulted: map[string]bool{}}
+			makeAttempt := func(runner, owner, body string, fence int64) *watchNativeCompletionAttempt {
+				a := &watchNativeCompletionAttempt{runner: runner, owner: owner, requestHash: watchNativeHash(body), request: watch.Completion{RunID: "run", Fence: fence, ExecutionStatus: "completed", Outcome: "pass"}}
+				a.correlation = watchNativeHash([]string{a.runner, a.request.RunID, fmt.Sprint(a.request.Fence), a.requestHash})
+				return a
+			}
+			first := makeAttempt("runner", "alice", "exact request bytes", 1)
+			if !state.beginCompletionAttempt(first) {
+				t.Fatal("initial event-producing completion was not eligible")
+			}
+			// Selection happened, but the actual handler returned a natural503
+			// before either controlled fault was exercised. No proof is invented.
+			first.fault, first.status = fault, http.StatusServiceUnavailable
+			state.faulted[first.owner] = true
+			foreignRun := makeAttempt("runner", "alice", "exact request bytes", 1)
+			foreignRun.request.RunID = "foreign-run"
+			foreignRun.correlation = watchNativeHash([]string{foreignRun.runner, foreignRun.request.RunID, fmt.Sprint(foreignRun.request.Fence), foreignRun.requestHash})
+			for _, foreign := range []*watchNativeCompletionAttempt{
+				foreignRun,
+				makeAttempt("runner", "alice", "changed request bytes", 1),
+				makeAttempt("runner", "alice", "exact request bytes", 2),
+				makeAttempt("foreign-runner", "alice", "exact request bytes", 1),
+				makeAttempt("runner", "bob", "exact request bytes", 1),
+			} {
+				isolated := &watchNativeCompletions{attempts: map[string][]*watchNativeCompletionAttempt{first.correlation: {first}}, faulted: map[string]bool{first.owner: true}}
+				isolated.beginCompletionAttempt(foreign)
+				if foreign.fault != "" {
+					t.Fatal("pending control crossed request, fence or identity boundary")
+				}
+			}
+			second := makeAttempt("runner", "alice", "exact request bytes", 1)
+			if state.beginCompletionAttempt(second) || second.fault != fault {
+				t.Fatal("natural503 consumed the pending exact completion control")
+			}
+			if first.ackCommitted || first.abortUsed.Load() || second.ackCommitted || second.abortUsed.Load() {
+				t.Fatal("control selection manufactured causal exercise evidence")
+			}
+			// Model the flags recorded only by the actual native observation:
+			// real200+durable snapshot+withheldack, or actual before-commitabort.
+			second.status = http.StatusServiceUnavailable
+			if fault == "commit_ack_lost" {
+				second.ackCommitted = true
+			} else {
+				second.abortUsed.Store(true)
+			}
+			third := makeAttempt("runner", "alice", "exact request bytes", 1)
+			if state.beginCompletionAttempt(third) || third.fault != "" {
+				t.Fatal("exercised control was injected into the legitimate third retry")
+			}
+			third.status = http.StatusOK
+			if len(state.attempts[first.correlation]) != 3 {
+				t.Fatal("selection changed the existing three-attempt budget")
+			}
+		})
 	}
 }

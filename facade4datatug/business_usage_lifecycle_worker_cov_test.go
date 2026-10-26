@@ -125,7 +125,7 @@ func TestBusinessUsageLifecycleWorker_SaveWorkerCursorFailures(t *testing.T) {
 			return &workerFaultTx{
 				ReadwriteTransaction: tx,
 				failGetRecord: func(r record.Record) error {
-					if strings.Contains(r.Key().String(), "datatugBusinessUsageWorkerStates") {
+					if strings.Contains(r.Key().String(), "businessUsageWorkerStates") {
 						return injectedErr
 					}
 					return nil
@@ -187,7 +187,7 @@ func TestBusinessUsageLifecycleWorker_RunCursorResetFailures(t *testing.T) {
 			return &workerFaultTx{
 				ReadwriteTransaction: tx,
 				failSetRecord: func(r record.Record) error {
-					if strings.Contains(r.Key().String(), "datatugBusinessUsageWorkerStates") {
+					if strings.Contains(r.Key().String(), "businessUsageWorkerStates") {
 						return injectedErr
 					}
 					return nil
@@ -210,7 +210,7 @@ func TestBusinessUsageLifecycleWorker_RunCursorResetFailures(t *testing.T) {
 			return &workerFaultTx{
 				ReadwriteTransaction: tx,
 				failGetRecord: func(r record.Record) error {
-					if strings.Contains(r.Key().String(), "datatugBusinessUsageWorkerStates") {
+					if strings.Contains(r.Key().String(), "businessUsageWorkerStates") {
 						readCount++
 						if readCount == 2 {
 							return getInjectedErr
@@ -255,7 +255,7 @@ func TestBusinessUsageLifecycleWorker_RunCursorResetFailures(t *testing.T) {
 			return &workerFaultTx{
 				ReadwriteTransaction: tx,
 				failSetRecord: func(r record.Record) error {
-					if strings.Contains(r.Key().String(), "datatugBusinessUsageWorkerStates") {
+					if strings.Contains(r.Key().String(), "businessUsageWorkerStates") {
 						return injectedErr
 					}
 					return nil
@@ -416,7 +416,7 @@ func TestBusinessUsageLifecycleWorker_ReadWorkerStateInsertFailure(t *testing.T)
 			return &workerFaultTx{
 				ReadwriteTransaction: tx,
 				failInsert: func(r record.Record) error {
-					if strings.Contains(r.Key().String(), "datatugBusinessUsageWorkerStates") {
+					if strings.Contains(r.Key().String(), "businessUsageWorkerStates") {
 						return injectedErr
 					}
 					return nil

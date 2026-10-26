@@ -47,5 +47,5 @@ func NewGitHubQueryOperationRecord(actorID, operationID string) (record.Record, 
 	data, _ := json.Marshal([3]string{"github-query-operation/1", actorID, operationID})
 	sum := sha256.Sum256(data)
 	value := new(GitHubQueryOperation)
-	return record.NewRecordWithData(record.NewKeyWithID("datatugGithubQueryOperations", hex.EncodeToString(sum[:])), value), value
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(GlobalExtensionKey(), "githubQueryOperations", hex.EncodeToString(sum[:])), value), value
 }
