@@ -18,6 +18,7 @@ import (
 	"cloud.google.com/go/firestore/apiv1/firestorepb"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
@@ -446,6 +447,19 @@ func TestPendingGitHubProjectDiscoveryUsesActorFilteredFirestoreQuery(t *testing
 			if err := tx.Set(txCtx, opRecord); err != nil {
 				return err
 			}
+			// Same operation identity outside the extension must never enter
+			// actor discovery, even if a decoy's actor/status fields match.
+			for _, parent := range []*record.Key{nil, record.NewKeyWithID("ext", "foreign")} {
+				decoy := record.NewKeyWithParentAndID(parent, models4datatug.GitHubProjectCreateOperationsCollection, opRecord.Key().ID)
+				if err := tx.Set(txCtx, record.NewRecordWithData(decoy, operation)); err != nil {
+					return err
+				}
+			}
+			legacy := record.NewKeyWithID("datatugGithubProjectCreateOperations", opRecord.Key().ID)
+			if err := tx.Set(txCtx, record.NewRecordWithData(legacy, operation)); err != nil {
+				return err
+			}
+
 			return tx.Set(txCtx, receiptRecord)
 		}); err != nil {
 			t.Fatalf("seed %s operation: %v", tc.id, err)

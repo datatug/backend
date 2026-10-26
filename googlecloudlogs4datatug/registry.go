@@ -24,14 +24,14 @@ import (
 )
 
 const (
-	pendingCollection       = "datatugPersonalLogPending"
-	completionCollection    = "datatugPersonalLogCompletions"
-	grantCollection         = "datatugPersonalLogGrants"
-	subjectCollection       = "datatugPersonalLogSubjects"
-	userCollection          = "datatugPersonalLogUsers"
-	terminalCollection      = "datatugPersonalLogTerminals"
-	cleanupCollection       = "datatugPersonalLogCleanup"
-	cleanupCursorCollection = "datatugPersonalLogCleanupCursor"
+	pendingCollection       = "personalLogPending"
+	completionCollection    = "personalLogCompletions"
+	grantCollection         = "personalLogGrants"
+	subjectCollection       = "personalLogSubjects"
+	userCollection          = "personalLogUsers"
+	terminalCollection      = "personalLogTerminals"
+	cleanupCollection       = "personalLogCleanup"
+	cleanupCursorCollection = "personalLogCleanupCursor"
 	maxConnections          = 100
 	maxActiveGrants         = 100
 )
@@ -114,7 +114,11 @@ func fromConnection(c logs.Connection) connectionRow {
 func (c connectionRow) value() logs.Connection {
 	return logs.Connection{ID: c.ID, GrantID: c.GrantID, UID: c.UID, Generation: c.Generation, Project: c.Project, View: c.View, Active: c.Active}
 }
-func key(collection, id string) *record.Key { return record.NewKeyWithID(collection, id) }
+func extensionKey() *record.Key { return record.NewKeyWithID("ext", "datatug") }
+
+func key(collection, id string) *record.Key {
+	return record.NewKeyWithParentAndID(extensionKey(), collection, id)
+}
 func digest(parts ...string) string {
 	h := sha256.New()
 	for _, p := range parts {
@@ -563,12 +567,12 @@ func (r *Registry) PendingCleanup(ctx context.Context, limit int) ([]logs.Grant,
 		return nil, err
 	}
 	query := func(after string) ([]record.Record, error) {
-		builder := dal.From(dal.NewRootCollectionRef(cleanupCollection, "")).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).Limit(limit)
+		builder := dal.From(dal.NewCollectionRef(cleanupCollection, "", extensionKey())).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).Limit(limit)
 		if after != "" {
 			builder.StartAfter(dal.Cursor(after))
 		}
 		return dal.ExecuteQueryAndReadAllToRecords(ctx, builder.SelectIntoRecord(func() record.Record {
-			return record.NewRecordWithIncompleteKey(cleanupCollection, reflect.String, new(cleanupRow))
+			return record.NewRecordWithData(record.NewIncompleteKey(cleanupCollection, reflect.String, extensionKey()), new(cleanupRow))
 		}), r.db)
 	}
 	rows, err := query(cursor.LastID)
@@ -659,6 +663,8 @@ func (r *Registry) PurgeExpired(ctx context.Context, now time.Time, limit int) e
 	return nil
 }
 func (r *Registry) query(ctx context.Context, collection, field string, op dal.Operator, value any, limit int, newValue func() any) ([]record.Record, error) {
-	q := dal.From(dal.NewRootCollectionRef(collection, "")).NewQuery().WhereField(field, op, value).Limit(limit).SelectIntoRecord(func() record.Record { return record.NewRecordWithIncompleteKey(collection, reflect.String, newValue()) })
+	q := dal.From(dal.NewCollectionRef(collection, "", extensionKey())).NewQuery().WhereField(field, op, value).Limit(limit).SelectIntoRecord(func() record.Record {
+		return record.NewRecordWithData(record.NewIncompleteKey(collection, reflect.String, extensionKey()), newValue())
+	})
 	return dal.ExecuteQueryAndReadAllToRecords(ctx, q, r.db)
 }

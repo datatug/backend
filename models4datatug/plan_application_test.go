@@ -18,9 +18,9 @@ func TestPrivatePlanKeysAndPayload(t *testing.T) {
 			t.Fatal("private key collision", other)
 		}
 	}
-	if app.Parent() != nil || month.Parent() != nil ||
+	if app.Parent().String() != "ext/datatug" || month.Parent().String() != "ext/datatug" ||
 		app.Collection() != PlanApplicationCollection || month.Collection() != PaidMoneyMonthCollection {
-		t.Fatal("private records must use dedicated root collections", app, month)
+		t.Fatal("private records must use private extension collections", app, month)
 	}
 	for _, v := range []any{
 		PlanApplication{V: 1, Mode: "live", Family: "datatug", AccountID: "space-A"},

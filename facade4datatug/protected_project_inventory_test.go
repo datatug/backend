@@ -237,3 +237,18 @@ func seedInventoryProject(t *testing.T, db dal.DB, space, projectID string, prot
 		t.Fatal(err)
 	}
 }
+
+func TestSharedProjectInventoryExcludesOnlyExactPrivateExtensionProject(t *testing.T) {
+	private := models4datatug.NewProjectKey("same")
+	if _, _, owned, exact := sharedProjectInventoryPath(private, sharedProjectCollection); owned || exact {
+		t.Fatal("private project treated as Space authority")
+	}
+	shared, _ := models4datatug.NewSharedProjectRecord("same", "same")
+	if space, project, owned, exact := sharedProjectInventoryPath(shared.Key(), sharedProjectCollection); !owned || !exact || space != "same" || project != "same" {
+		t.Fatal(space, project, owned, exact)
+	}
+	nested := record.NewKeyWithParentAndID(private, "projects", "same")
+	if _, _, owned, exact := sharedProjectInventoryPath(nested, sharedProjectCollection); !owned || exact {
+		t.Fatal("malformed nested project must remain fail closed")
+	}
+}

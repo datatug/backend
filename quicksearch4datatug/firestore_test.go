@@ -4,6 +4,7 @@ import (
 	"cloud.google.com/go/firestore"
 	pb "cloud.google.com/go/firestore/apiv1/firestorepb"
 	"context"
+	"encoding/json"
 	"errors"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -14,6 +15,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -129,5 +131,51 @@ func TestQuickSearchFirestoreStorePersistsRecoveryStateAndFailsClosed(t *testing
 	}
 	if _, err = decodeState(map[string]any{"state": "wrong-type"}); !errors.Is(err, ErrUnavailable) {
 		t.Fatal(err)
+	}
+}
+
+// Exercise the real SDK transport: only the extension parent may supply state.
+func TestQuickSearchFirestoreExtensionIsolationAndNoLegacyFallback(t *testing.T) {
+	ctx := context.Background()
+	store, server := firestoreFixture(t)
+	prefix := "projects/search-state-test/databases/(default)/documents/"
+	state, _ := json.Marshal(State{Lease: "decoy"})
+	for _, path := range []string{"datatugProjectQuickSearch/same", "projectQuickSearch/same", "ext/foreign/projectQuickSearch/same", "spaces/S1/ext/datatug/projectQuickSearch/same"} {
+		name := prefix + path
+		server.docs[name] = &pb.Document{Name: name, Fields: map[string]*pb.Value{"state": {ValueType: &pb.Value_BytesValue{BytesValue: state}}}}
+	}
+	if got, err := store.Read(ctx, "same"); err != nil || got.Lease != "" {
+		t.Fatal(got, err)
+	}
+	if err := store.UpdateMany(ctx, []string{"same", "second"}, func(states map[string]*State) error {
+		if states["same"].Lease != "" {
+			t.Fatal("transaction read a decoy")
+		}
+		states["same"].Lease = "canonical"
+		states["second"].Generation = 7
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Read(ctx, "same")
+	if err != nil || got.Lease != "canonical" {
+		t.Fatal(got, err)
+	}
+	second, err := store.Read(ctx, "second")
+	if err != nil || second.Generation != 7 {
+		t.Fatal(second, err)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if len(server.docs) != 6 {
+		t.Fatal("unexpected write location", len(server.docs))
+	}
+	for name, doc := range server.docs {
+		if strings.HasPrefix(name, prefix+"ext/datatug/projectQuickSearch/") {
+			continue
+		}
+		if string(doc.Fields["state"].GetBytesValue()) != string(state) {
+			t.Fatal("decoy changed", name)
+		}
 	}
 }

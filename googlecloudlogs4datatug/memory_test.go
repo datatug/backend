@@ -53,7 +53,12 @@ func (d *memoryDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Qu
 	if !ok {
 		return nil, fmt.Errorf("unsupported memory query %T", query)
 	}
-	collection := structured.From().Base().(dal.CollectionRef).Name()
+	source := structured.From().Base().(dal.CollectionRef)
+	collection := source.Name()
+	prefix := collection + "/"
+	if source.Parent() != nil {
+		prefix = source.Parent().String() + "/" + prefix
+	}
 	var comparison dal.Comparison
 	hasWhere := false
 	if structured.Where() != nil {
@@ -72,7 +77,7 @@ func (d *memoryDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Qu
 	defer d.mu.Unlock()
 	keys := make([]string, 0)
 	for key := range d.rows {
-		if strings.HasPrefix(key, collection+"/") {
+		if strings.HasPrefix(key, prefix) {
 			keys = append(keys, key)
 		}
 	}
@@ -83,7 +88,7 @@ func (d *memoryDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Qu
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		id := strings.TrimPrefix(storedKey, collection+"/")
+		id := strings.TrimPrefix(storedKey, prefix)
 		if after != "" && id <= after {
 			continue
 		}
@@ -117,7 +122,7 @@ func (d *memoryDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Qu
 				return nil, fmt.Errorf("unsupported memory comparison operator %v", comparison.Operator)
 			}
 		}
-		results = append(results, record.NewRecordWithData(record.NewKeyWithID(collection, id), data.Interface()))
+		results = append(results, record.NewRecordWithData(record.NewKeyWithParentAndID(source.Parent(), collection, id), data.Interface()))
 		if structured.Limit() > 0 && len(results) >= structured.Limit() {
 			break
 		}

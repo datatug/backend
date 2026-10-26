@@ -12,7 +12,7 @@ func TestEnvironmentOperationUsesServerPrivateDomain(t *testing.T) {
 	c, _ := NewEnvironmentOperationRecord("other", "operation")
 	d, _ := NewEnvironmentOperationRecord("actor", "other")
 	q, _ := NewGitHubQueryOperationRecord("actor", "operation")
-	if !strings.HasPrefix(a.Key().String(), "datatugGithubQueryOperations/") {
+	if !strings.HasPrefix(a.Key().String(), "ext/datatug/githubQueryOperations/") {
 		t.Fatalf("public receipt key: %s", a.Key())
 	}
 	if a.Key().String() != b.Key().String() || a.Key().String() == c.Key().String() || a.Key().String() == d.Key().String() || a.Key().String() == q.Key().String() {

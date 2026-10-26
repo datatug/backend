@@ -4,36 +4,36 @@ go 1.27.3
 
 require (
 	cloud.google.com/go/auth v0.24.1-0.20261001053825-dbc26066f70a
-	cloud.google.com/go/firestore v1.26.0
+	cloud.google.com/go/firestore v1.29.0
 	cloud.google.com/go/kms v1.33.0
 	firebase.google.com/go/v4 v4.22.0
 	github.com/bots-go-framework/bots-api-telegram v0.15.25
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
 	github.com/dal-go/dalgo v0.95.3
-	github.com/dal-go/dalgo2firestore v0.10.40
+	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-cli v0.121.0
-	github.com/datatug/datatug-core v0.79.1-0.20261024001142-c14594e4f0b4
+	github.com/datatug/datatug-cli v0.122.1-0.20261026203021-04959c650f9a
+	github.com/datatug/datatug-core v0.80.0
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.2
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.6.1
-	github.com/sneat-co/paymentus/backend v0.56.6
-	github.com/sneat-co/sneat-core-modules v0.98.3
+	github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc
+	github.com/sneat-co/sneat-core-modules v0.103.1-0.20261026115450-4503d12adee4
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
-	github.com/sneat-co/sneat-go-core v0.71.12-0.20261025214652-ce7b9b5224b8
-	github.com/sneat-co/sneat-go-host v0.7.0
+	github.com/sneat-co/sneat-go-core v0.71.16
+	github.com/sneat-co/sneat-go-host v0.10.1-0.20261026111041-0968a9268a0f
 	github.com/sneat-dev/wb v0.171.0
-	github.com/strongo/aichat v0.15.0
+	github.com/strongo/aichat v0.15.1
 	github.com/strongo/logus v0.4.8
-	github.com/strongo/strongoapp v0.31.71
+	github.com/strongo/strongoapp v0.31.72
 	github.com/strongo/validation v0.0.17
 	golang.org/x/text v0.43.0
 	golang.org/x/time v0.16.0
-	google.golang.org/api v0.304.0
+	google.golang.org/api v0.308.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
@@ -104,13 +104,13 @@ require (
 	github.com/qri-io/jsonschema v0.2.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2 // indirect
-	github.com/sneat-co/sneat-translations v0.10.12 // indirect
+	github.com/sneat-co/sneat-translations v0.10.14 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/strongo/analytics v0.2.10 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
 	github.com/strongo/delaying v0.2.10 // indirect
 	github.com/strongo/gotwilio v0.0.0-20160123000810-f024bbefe80f // indirect
-	github.com/strongo/i18n v0.8.24 // indirect
+	github.com/strongo/i18n v0.8.25 // indirect
 	github.com/strongo/random v0.0.3 // indirect
 	github.com/strongo/slice v0.3.14 // indirect
 	github.com/technoweenie/multipartstreamer v1.0.1 // indirect
@@ -135,7 +135,7 @@ require (
 	google.golang.org/appengine/v2 v2.0.6 // indirect
 	google.golang.org/genproto v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260819154853-08b0e4226688 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261005182115-fad411399dd8 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect
 	modernc.org/libc v1.79.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect

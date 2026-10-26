@@ -20,7 +20,7 @@ Firestore emulator or platform bootstrapping is needed.
 | Package | What it is |
 | --- | --- |
 | `const4datatug` | Extension id (`datatug`) |
-| `models4datatug` | DBOs and dalgo key builders: the project record `datatug_projects/{projectID}` and the user's DataTug index `users/{userID}/ext/datatug` |
+| `models4datatug` | DBOs and dalgo key builders: the project record `ext/datatug/projects/{projectID}` and the user's DataTug index `users/{userID}/ext/datatug` |
 | `facade4datatug` | `Facade` (injected `dal.DB` + ports) and the `CreateProject` command; `ports.go` holds the `IDGenerator` port |
 | `api4datatug` | The HTTP layer: `POST /v0/datatug/projects/create_project` |
 | `datatugext` | `Extension(ids)` — the extension config the host composes |
@@ -40,7 +40,7 @@ DataTug cloud store, in one transaction:
 
 1. reads the user's DataTug index **first** — Firestore requires every read in
    a transaction to happen before the first write;
-2. inserts `datatug_projects/{projectID}` — title, private access, the creating
+2. inserts `ext/datatug/projects/{projectID}` — title, private access, the creating
    user, `created.at`;
 3. registers the project brief in the user's index: inserting
    `users/{userID}/ext/datatug` when the user has none, and otherwise updating

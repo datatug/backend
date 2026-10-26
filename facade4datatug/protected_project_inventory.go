@@ -179,6 +179,12 @@ func sharedProjectInventoryPath(key *record.Key, collection string) (spaceID, pr
 	if key == nil || key.Collection() != collection {
 		return "", "", false, false
 	}
+	// Private cloud projects share the leaf name but have their own authority.
+	// Exclude only the exact global extension parent; malformed Space ancestry
+	// below still fails the completeness proof.
+	if collection == sharedProjectCollection && record.EqualKeys(key.Parent(), models4datatug.GlobalExtensionKey()) {
+		return "", "", false, false
+	}
 	// A collection-group query can also return similarly named collections
 	// outside DataTug. Skip those, but once the ancestry claims the DataTug
 	// extension, malformed or nested paths must fail the completeness proof.
