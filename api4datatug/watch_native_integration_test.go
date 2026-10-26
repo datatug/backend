@@ -85,6 +85,7 @@ type watchNativeFixture struct {
 	completions   *watchNativeCompletions
 	publications  *watchNativePublications
 	registrations *watchNativeRegistrations
+	redeliveries  map[string]int
 }
 
 type watchNativeBundleGate struct {
@@ -809,9 +810,16 @@ func (f *watchNativeFixture) startWorker() func() {
 			case <-ctx.Done():
 				return
 			case id := <-f.tasks:
-				if _, err := f.cloud.ProcessChange(ctx, id); err != nil && ctx.Err() == nil {
-					f.t.Logf("WATCH_NATIVE_QUEUE_ERROR grpc=%s type=%T", status.Code(err), err)
-				} else if err == nil {
+				if _, err := f.cloud.ProcessChange(ctx, id); err != nil {
+					if ctx.Err() == nil {
+						f.t.Logf("WATCH_NATIVE_QUEUE_ERROR grpc=%s type=%T", status.Code(err), err)
+					}
+					// The consumer acknowledges only after durable processing, so
+					// the queue redelivers an unacknowledged task, including one
+					// interrupted by its worker stopping, as Cloud Tasks does.
+					f.redeliver(id)
+				} else {
+					f.acknowledged(id)
 					f.publications.processed(id)
 				}
 			case <-ticker.C:
@@ -822,6 +830,37 @@ func (f *watchNativeFixture) startWorker() func() {
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// Cloud Tasks retries a failed delivery with exponential backoff; the fixture
+// queue keeps that contract instead of silently dropping the task until the
+// two-minute catchup lease, which only repairs lost publications.
+func watchNativeRedeliveryDelay(failures int) time.Duration {
+	delay := 500 * time.Millisecond
+	for i := 1; i < failures && delay < 8*time.Second; i++ {
+		delay *= 2
+	}
+	return min(delay, 8*time.Second)
+}
+func (f *watchNativeFixture) redeliver(id string) {
+	f.mu.Lock()
+	if f.redeliveries == nil {
+		f.redeliveries = map[string]int{}
+	}
+	f.redeliveries[id]++
+	delay := watchNativeRedeliveryDelay(f.redeliveries[id])
+	f.mu.Unlock()
+	time.AfterFunc(delay, func() {
+		select {
+		case f.tasks <- id:
+		case <-f.ctx.Done():
+		}
+	})
+}
+func (f *watchNativeFixture) acknowledged(id string) {
+	f.mu.Lock()
+	delete(f.redeliveries, id)
+	f.mu.Unlock()
 }
 
 func (f *watchNativeFixture) lifecycle(user, id, lifecycle, operation string) {
@@ -1322,5 +1361,13 @@ func (f *watchNativeFixture) seedPublicDiscovery() {
 			defer cancel()
 			_, _ = target.Delete(cleanup)
 		})
+	}
+}
+
+func TestWatchNativeRedeliveryDelayBacksOffAndCaps(t *testing.T) {
+	for failures, want := range map[int]time.Duration{1: 500 * time.Millisecond, 2: time.Second, 3: 2 * time.Second, 5: 8 * time.Second, 50: 8 * time.Second} {
+		if got := watchNativeRedeliveryDelay(failures); got != want {
+			t.Fatalf("failures=%d delay=%s want %s", failures, got, want)
+		}
 	}
 }
