@@ -209,3 +209,44 @@ func TestCheckoutPersonalAccountVerifiedProviderUIDAuthority(t *testing.T) {
 		})
 	}
 }
+
+// The host proof is only a bootstrap candidate. Core must re-read the verified
+// provider before creating records; a changed identity or read fault closes the
+// payable checkout instead of trusting the earlier snapshot.
+func TestCheckoutPersonalAccountRejectsBootstrapRevalidationFailure(t *testing.T) {
+	registerContactusForPersonalAccountTests()
+	previous := sneatauth.GetUserInfo
+	t.Cleanup(func() { sneatauth.GetUserInfo = previous })
+	for _, fault := range []string{"provider identity changed", "Admin read failed"} {
+		t.Run(fault, func(t *testing.T) {
+			reads := 0
+			sneatauth.GetUserInfo = func(context.Context, string) (*sneatauth.AuthUserInfo, error) {
+				reads++
+				providerUID := "original-provider"
+				if reads == 2 {
+					if fault == "Admin read failed" {
+						return nil, errors.New("verified provider temporarily unavailable")
+					}
+					providerUID = "changed-provider"
+				}
+				return &sneatauth.AuthUserInfo{
+					AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: "buyer"},
+					ProviderUserInfo:     []*sneatauth.AuthProviderUserInfo{{ProviderID: "google.com", UID: providerUID}},
+				}, nil
+			}
+			live := &fakeLiveSubscription{}
+			resolver := checkoutAccountResolver{db: sneatcoretesting.NewMemoryDB(), activity: live}
+			product := subscriptions.ProductSpec{Family: "datatug", AccountKind: subscriptions.AccountKindPersonal}
+			account, err := resolver.ResolveCheckoutAccountForMode(checkoutRequestContext(), subscriptions.ModeTest, "buyer", product)
+			if !errors.Is(err, subscriptions.ErrAccountNotAdmin) || account.ID != "" || reads != 2 || live.mode != "" {
+				t.Fatalf("stale bootstrap reached payable account: account=%+v err=%v providerReads=%d activityMode=%q", account, err, reads, live.mode)
+			}
+			// A fresh, matching verified provider can retry normally. The failed
+			// attempt must not create a guessed account or poison owner state.
+			account, err = resolver.ResolveCheckoutAccountForMode(checkoutRequestContext(), subscriptions.ModeTest, "buyer", product)
+			if err != nil || account.ID == "" || reads != 4 || live.mode != subscriptions.ModeTest {
+				t.Fatalf("legitimate bootstrap retry failed: account=%+v err=%v providerReads=%d activityMode=%q", account, err, reads, live.mode)
+			}
+		})
+	}
+}
