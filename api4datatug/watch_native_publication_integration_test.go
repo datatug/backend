@@ -190,9 +190,10 @@ func TestWatchNativePublicationProofRejectsUnknownStagesAndIDs(t *testing.T) {
 			s := newWatchNativePublications()
 			p := &watchNativePublicationAttempt{state: s}
 			first := key(id)
-			if mode == "legacy-root" {
+			switch mode {
+			case "legacy-root":
 				first = record.NewKeyWithID("datatugWatchChanges", id)
-			} else if mode == "foreign-extension" {
+			case "foreign-extension":
 				first = record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "foreign"), "watchChanges", id)
 			}
 			p.readKey(first)
