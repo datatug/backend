@@ -219,6 +219,26 @@ fi
         self.assertEqual(workflow.count("- .github/tools/firestore-emulator/**"), 2)
         self.assertEqual(workflow.count("- .github/workflows/security.yml"), 2)
 
+    def test_selected_integration_gate_runs_every_native_guard_declaration(self):
+        block = WORKFLOW.read_text().split(
+            "      - name: Verify project, session and Work transactions against owned emulators\n", 1)[1]
+        block = block.split("      - name:", 1)[0]
+        command = re.search(r"\bgo test\b[^\n]* -run '([^']+)' ([^\"\n]+)", block)
+        self.assertIsNotNone(command, "mandatory integration gate must expose its actual Go selector")
+        selector = re.compile(command.group(1))
+        repository = WORKFLOW.parents[2]
+        native_guards = set()
+        for package in ("./facade4datatug", "./api4datatug"):
+            self.assertIn(package, command.group(2).split())
+            for source in (repository / package).glob("*_test.go"):
+                native_guards.update(re.findall(
+                    r"^func\s+(TestWatchNative\w*)\s*\(", source.read_text(), re.MULTILINE))
+        self.assertTrue(native_guards, "discover actual Go declarations instead of a copied test-name list")
+        omitted = sorted(name for name in native_guards if selector.search(name) is None)
+        self.assertEqual(omitted, [], "mandatory integration gate omits native guard roots")
+        self.assertIsNone(selector.search("TestWatchCloudNativeJourney"),
+                          "the full native journey belongs to its separate mandatory script")
+
 
 if __name__ == "__main__":
     unittest.main()
