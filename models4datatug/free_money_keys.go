@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	FreeMoneySettingsCollection = "datatugFreeMoneySettings"
-	FreeMoneyMonthCollection    = "datatugFreeMoneyMonths"
+	FreeMoneySettingsCollection = "freeMoneySettings"
+	FreeMoneyMonthCollection    = "freeMoneyMonths"
 )
 
 var ErrInvalidFreeMoneyKey = errors.New("invalid Free money key scope")
@@ -21,7 +21,7 @@ func NewFreeMoneySettingsKey(mode, product string) (*record.Key, error) {
 	if err := validateFreeMoneyScope(mode, product); err != nil {
 		return nil, err
 	}
-	return record.NewKeyWithID(FreeMoneySettingsCollection, privatePlanID("free-settings", mode, product)), nil
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), FreeMoneySettingsCollection, privatePlanID("free-settings", mode, product)), nil
 }
 
 // NewFreeMoneyPersonMonthKey selects a verified person's private UTC-month counter.
@@ -33,7 +33,7 @@ func NewFreeMoneyPersonMonthKey(mode, product, verifiedUserID, periodID string) 
 	if verifiedUserID == "" || strings.TrimSpace(verifiedUserID) != verifiedUserID || !validFreeMoneyPeriod(periodID) {
 		return nil, ErrInvalidFreeMoneyKey
 	}
-	return record.NewKeyWithID(FreeMoneyMonthCollection, privatePlanID("free-person", mode, product, verifiedUserID, periodID)), nil
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), FreeMoneyMonthCollection, privatePlanID("free-person", mode, product, verifiedUserID, periodID)), nil
 }
 
 // NewFreeMoneyGlobalMonthKey selects the shared private UTC-month counter.
@@ -44,7 +44,7 @@ func NewFreeMoneyGlobalMonthKey(mode, product, periodID string) (*record.Key, er
 	if !validFreeMoneyPeriod(periodID) {
 		return nil, ErrInvalidFreeMoneyKey
 	}
-	return record.NewKeyWithID(FreeMoneyMonthCollection, privatePlanID("free-global", mode, product, periodID)), nil
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), FreeMoneyMonthCollection, privatePlanID("free-global", mode, product, periodID)), nil
 }
 
 func validateFreeMoneyScope(mode, product string) error {

@@ -9,12 +9,12 @@ import (
 )
 
 const (
-	PlanApplicationCollection = "datatugPlanApplications"
-	PaidMoneyMonthCollection  = "datatugPaidMoneyMonths"
+	PlanApplicationCollection = "planApplications"
+	PaidMoneyMonthCollection  = "paidMoneyMonths"
 )
 
 // privatePlanID is collision-safe across modes, families, accounts and months.
-// Neither collection is under a member-readable /spaces subtree.
+// Both collections live under the server-only global extension, outside member-readable /spaces subtrees.
 func privatePlanID(parts ...string) string {
 	h := sha256.New()
 	for _, part := range parts {
@@ -27,11 +27,11 @@ func privatePlanID(parts ...string) string {
 }
 
 func NewPlanApplicationKey(mode, family, accountID string) *record.Key {
-	return record.NewKeyWithID(PlanApplicationCollection, privatePlanID(mode, family, accountID))
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), PlanApplicationCollection, privatePlanID(mode, family, accountID))
 }
 
 func NewPaidMoneyMonthKey(mode, family, accountID, periodID string) *record.Key {
-	return record.NewKeyWithID(PaidMoneyMonthCollection, privatePlanID(mode, family, accountID, periodID))
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), PaidMoneyMonthCollection, privatePlanID(mode, family, accountID, periodID))
 }
 
 // PlanApplication is private replay and last-actual-plan-write provenance.

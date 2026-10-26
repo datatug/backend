@@ -12,7 +12,7 @@ import (
 	logs "github.com/datatug/backend/personalcloudlogs4datatug"
 )
 
-const operationsCollection = "datatugPersonalLogOperations"
+const operationsCollection = "personalLogOperations"
 const pollInterval = 100 * time.Millisecond
 const revocationDeadline = 20 * time.Second
 

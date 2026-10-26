@@ -13,7 +13,7 @@ import (
 
 const (
 	// ProjectsCollection stores DataTug projects.
-	ProjectsCollection = "datatug_projects"
+	ProjectsCollection = "projects"
 
 	// UsersCollection is the platform's users collection.
 	UsersCollection = "users"
@@ -53,7 +53,7 @@ const (
 	AccessPrivate = "private"
 )
 
-// Project is the data stored in a datatug_projects/{projectID} record.
+// Project is the data stored in an ext/datatug/projects/{projectID} record.
 type WatchCoordination struct {
 	Endpoint  string `json:"endpoint" firestore:"endpoint"`
 	Namespace string `json:"namespace" firestore:"namespace"`
@@ -84,7 +84,7 @@ type Created struct {
 
 // NewProjectKey builds the dalgo key of a project record.
 func NewProjectKey(projectID string) *record.Key {
-	return record.NewKeyWithID(ProjectsCollection, projectID)
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), ProjectsCollection, projectID)
 }
 
 // NewProjectRecord wraps a fresh Project in its dalgo record, returning both
