@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
+	"github.com/datatug/datatug-core/pkg/storage/dalgostore"
 )
 
 func cardWidget(t *testing.T, wire string) *datatug.BoardWidget {
@@ -390,4 +393,57 @@ func TestSharedCardListPropagatesUnavailable(t *testing.T) {
 	list, err := s.ListProjectCards(ctx, "actor", space, r.ProjectID, "demo")
 	assetAssert.ErrorIs(t, err, ErrDetectiveUnavailable)
 	assetAssert.Nil(t, list)
+}
+
+func TestSharedCardCreatedAtRevisionAndReplayStayAligned(t *testing.T) {
+	s, r, space := cardFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	first, err := s.SaveProjectCard(ctx, "actor", space, r)
+	assetAssert.NoError(t, err)
+	assetAssert.Equal(t, datatug.NewCreatedAt(now), first.Card.CreatedAt)
+	read, err := s.ReadProjectCard(ctx, "actor", space, r.ProjectID, "demo", r.Card.ID)
+	assetAssert.NoError(t, err)
+	assetAssert.Equal(t, first.Revision, read.Revision)
+	now = now.Add(time.Hour)
+	replay, err := s.SaveProjectCard(ctx, "actor", space, r)
+	assetAssert.NoError(t, err)
+	assetAssert.Equal(t, first, replay)
+	update := r
+	update.OperationID = "update-created-card"
+	update.IfNoneMatch = false
+	update.IfMatch = first.Revision
+	update.Card.Title = "Updated"
+	update.Card.CreatedAt = datatug.NewCreatedAt(now)
+	saved, err := s.SaveProjectCard(ctx, "actor", space, update)
+	assetAssert.NoError(t, err)
+	assetAssert.Equal(t, first.Card.CreatedAt, saved.Card.CreatedAt)
+	assetAssert.NotEqual(t, first.Revision, saved.Revision)
+	read, err = s.ReadProjectCard(ctx, "actor", space, r.ProjectID, "demo", r.Card.ID)
+	assetAssert.NoError(t, err)
+	assetAssert.Equal(t, saved.Revision, read.Revision)
+	replay, err = s.SaveProjectCard(ctx, "actor", space, update)
+	assetAssert.NoError(t, err)
+	assetAssert.Equal(t, saved, replay)
+}
+
+func TestSharedCardCreatedAtCapacityFailureLeavesNoCardOrReceipt(t *testing.T) {
+	s, r, space := cardFixture(t)
+	r.Card.Parameters[0].DefaultValue = "x"
+	body, err := json.Marshal(r.Card)
+	assetAssert.NoError(t, err)
+	r.Card.Parameters[0].DefaultValue = strings.Repeat("x", dalgostore.MaxProjectAssetBytes-len(body))
+	body, err = json.Marshal(r.Card)
+	assetAssert.NoError(t, err)
+	assetAssert.Equal(t, dalgostore.MaxProjectAssetBytes-1, len(body))
+	assetAssert.NoError(t, r.Validate())
+	_, err = s.SaveProjectCard(context.Background(), "actor", space, r)
+	assetAssert.ErrorIs(t, err, ErrDetectiveInvalid)
+	_, err = s.ReadProjectCard(context.Background(), "actor", space, r.ProjectID, "demo", r.Card.ID)
+	assetAssert.ErrorIs(t, err, ErrDetectiveUnauthorized)
+	// The same operation ID remains available: no failed-card receipt was written.
+	r.Card.Parameters[0].DefaultValue = nil
+	_, err = s.SaveProjectCard(context.Background(), "actor", space, r)
+	assetAssert.NoError(t, err)
 }
