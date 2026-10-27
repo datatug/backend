@@ -178,11 +178,17 @@ func (db watchNativeObservedDB) observe(ctx context.Context, err error, txID int
 	}
 	correlation, finish := watchNativeCompletionError(ctx, err, functions)
 	registrationCorrelation, registerRun := watchNativeRegistrationError(ctx, err, functions)
+	registrationOutcome := "none"
+	if a, _ := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt); a != nil && watchNativeAdmissionCode(err) == codes.DeadlineExceeded {
+		if nativeRegistrationTerminalObservation(a) {
+			registrationOutcome = a.correlation
+		}
+	}
 	published := "none"
 	if len(publication) == 1 && publication[0] != "" {
 		published = publication[0]
 	}
-	db.t.Logf("WATCH_NATIVE_TRANSACTION_ERROR tx=%d grpc=%s class=%s type=%T completion=%s finishRun=%t registration=%s registerRun=%t publication=%s bestEffortPublisher=%t functions=%v", txID, status.Code(err), kind, err, correlation, finish, registrationCorrelation, registerRun, published, published != "none", functions)
+	db.t.Logf("WATCH_NATIVE_TRANSACTION_ERROR tx=%d grpc=%s class=%s type=%T completion=%s finishRun=%t registration=%s registerRun=%t registrationOutcome=%s publication=%s bestEffortPublisher=%t functions=%v", txID, status.Code(err), kind, err, correlation, finish, registrationCorrelation, registerRun, registrationOutcome, published, published != "none", functions)
 }
 
 func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watchNativeFixture {
@@ -660,7 +666,7 @@ func (f *watchNativeFixture) tokenRequest(token, environment, method, path strin
 }
 func (f *watchNativeFixture) startRunner(binary, user string, grant facade4datatug.WatchEnrollmentResult, sourceID string) {
 	f.t.Helper()
-	f.completionState().register(user, grant.Token, grant.Enrollment.ID, grant.Enrollment.Scope, grant.Enrollment.Capabilities)
+	f.completionState().register(user, grant.Token, grant.Enrollment.ID, grant.Enrollment.Scope, grant.Enrollment.Capabilities, grant.Enrollment)
 	dir := filepath.Join(f.dir, user)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		f.t.Fatal(err)

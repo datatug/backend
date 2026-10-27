@@ -230,8 +230,8 @@ func (trace *watchNativeTxTrace) admissionFailure(operation string, key *record.
 }
 func (trace *watchNativeTxTrace) admissionTaintLocked(flag watchNativeAdmissionFlags) {
 	if trace.admission.Frozen {
-		if trace.admissionRequest != nil {
-			trace.admissionRequest.admission.taint(flag)
+		if request := trace.requestObservation(); request != nil {
+			request.taint(flag)
 		}
 		return
 	}
@@ -246,6 +246,12 @@ func (trace *watchNativeTxTrace) admissionSDKStartLocked(ctx context.Context, op
 	if trace.admissionRequest != nil {
 		a, _ := ctx.Value(watchNativeCompletionContext{}).(*watchNativeCompletionAttempt)
 		if a != trace.admissionRequest {
+			s.Flags |= admissionCrossRequest
+		}
+	}
+	if trace.registrationAttempt != nil {
+		a, _ := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt)
+		if a != trace.registrationAttempt {
 			s.Flags |= admissionCrossRequest
 		}
 	}
@@ -377,8 +383,9 @@ func (trace *watchNativeTxTrace) freezeAdmission(err error) watchNativeAdmission
 		a.reconciliation.terminal = value
 		a.reconciliation.terminalTx = value.TxID
 	}
-	if trace.admissionRequest != nil {
-		trace.admissionRequest.admission.finish(value)
+	trace.freezeRegistration(value)
+	if request := trace.requestObservation(); request != nil {
+		request.finish(value)
 	}
 	return value
 }

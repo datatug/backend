@@ -123,10 +123,16 @@ func (f *watchNativeFixture) completionState() *watchNativeCompletions {
 	}
 	return f.completions
 }
-func (s *watchNativeCompletions) register(owner, token, runner string, scope watch.Scope, capabilities []string) {
+func (s *watchNativeCompletions) register(owner, token, runner string, scope watch.Scope, capabilities []string, enrollment ...facade4datatug.WatchRunnerEnrollment) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.runners[watchNativeHash(token)] = watchNativeRunnerIdentity{Runner: runner, Owner: owner, Scope: scope, Capabilities: append([]string(nil), capabilities...)}
+	value := watchNativeRunnerIdentity{Runner: runner, Owner: owner, Scope: scope, Capabilities: append([]string(nil), capabilities...)}
+	if len(enrollment) == 1 {
+		value.Revision = enrollment[0].Revision
+		value.TelegramBotID = enrollment[0].TelegramBotID
+		value.SourceHash = watchNativeHash(enrollment[0].SourceIDs)
+	}
+	s.runners[watchNativeHash(token)] = value
 }
 
 func watchNativeFinishStack() bool {

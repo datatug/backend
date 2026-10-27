@@ -98,6 +98,21 @@ for p in publication_proofs:
     assert p['verified'] and p['state'] == 'done' and p['enqueues'] > 0 and p['processed'] > 0, 'publication did not recover through the exact queue event'
     assert p['boundMS'] == 120000 and 0 <= p['recoveryMS'] <= p['boundMS'], 'publication recovery exceeded existing queue lease'
 registration_proofs = r['registrationRecoveries']
+# REGISTRATION_KIND_VALIDATOR_BEGIN
+def require_registration_kinds(registration_proofs):
+    registration_sdk = {p['correlation']: p for p in registration_proofs if p['proofKind'] == 'registration_sdk_commit_recovery'}
+    registration_outcomes = {p['correlation']: p for p in registration_proofs if p['proofKind'] == 'registration_outcome_reconciliation'}
+    assert len(registration_sdk) + len(registration_outcomes) == len(registration_proofs), 'unknown registration proof kind'
+    assert sum(p['control'] == 'precommit_quota_positive' for p in registration_outcomes.values()) == 1, 'missing actual registration quota control'
+    for p in registration_outcomes.values():
+        assert p['failedCommitState'] == 'unknown' and p['registrationSDKControlCredit'] == p['finishRunControlCredit'] == 0
+        assert p['freshAdmission'] and p['control'] in ('precommit_quota_positive', 'natural')
+    for p in registration_sdk.values():
+        assert p['registrationSDKControlCredit'] == 1 and p['finishRunControlCredit'] == 0
+        assert not p.get('control') and not p.get('failedCommitState') and not p.get('freshAdmission')
+    return registration_sdk, registration_outcomes
+# REGISTRATION_KIND_VALIDATOR_END
+registration_sdk, registration_outcomes = require_registration_kinds(registration_proofs)
 by_registration = {p['correlation']: p for p in registration_proofs}
 assert len(by_registration) == len(registration_proofs), 'duplicate registration proof'
 for p in registration_proofs:
@@ -115,6 +130,7 @@ for p in registration_proofs:
 deadlines, publications, registrations = collections.Counter(), collections.Counter(), collections.Counter()
 unmatched_deadlines = collections.Counter()
 admission_deadlines = collections.Counter()
+registration_outcome_deadlines = collections.Counter()
 def deadline_diagnostic(line):
     # Only already-redacted method/stage tokens from the log are bucketed.
     method = 'unclassified'
@@ -148,9 +164,14 @@ for line in pathlib.Path(sys.argv[1]).with_name('test.log').read_text().splitlin
         if match and (match.group(1) in admission_by_correlation or match.group(1) == admission_negative['correlation']):
             admission_deadlines[match.group(1)] += 1
             matched = True
+    elif 'registerRun=false' in line and '(*Store).RegisterRunner' in line:
+        match = re.search(r'registrationOutcome=([0-9a-f]{64})\b', line)
+        if match and 'registration=none' in line and 'completion=none' in line and 'publication=none' in line and match.group(1) in registration_outcomes:
+            registration_outcome_deadlines[match.group(1)] += 1
+            matched = True
     elif 'registerRun=true' in line and '(*Store).RegisterRunner' in line:
         match = re.search(r'registration=([0-9a-f]{64})\b', line)
-        if match and 'completion=none' in line and 'publication=none' in line and match.group(1) in by_registration:
+        if match and 'completion=none' in line and 'publication=none' in line and match.group(1) in registration_sdk:
             registrations[match.group(1)] += 1
             matched = True
     elif 'bestEffortPublisher=true' in line and '(*CloudWatchService).PublishChanges' in line and 'httpCloudWatch' in line:
@@ -168,7 +189,8 @@ assert all(p['deadlines'] == deadlines[p['correlation']] for p in proofs), 'dead
 assert all(p['deadlines'] == admission_deadlines[p['correlation']] for p in admission_by_correlation.values()), 'admission deadline/proof correlation mismatch'
 assert admission_negative['deadlines'] == admission_deadlines[admission_negative['correlation']], 'negative admission deadline/proof mismatch'
 assert all(p['deadlines'] == publications[p['eventID']] for p in publication_proofs), 'publisher deadline/event proof mismatch'
-assert all(p['deadlines'] == registrations[p['correlation']] for p in registration_proofs), 'register deadline/proof correlation mismatch'
+assert all(p['deadlines'] == registrations[p['correlation']] for p in registration_sdk.values()), 'register deadline/proof correlation mismatch'
+assert all(p['deadlines'] == registration_outcome_deadlines[p['correlation']] for p in registration_outcomes.values()), 'register outcome deadline/proof correlation mismatch'
 with open(sys.argv[1].replace('receipt.json', 'smtp-accepted.json'), encoding='utf8') as f:
     sink = json.load(f)
 assert sink['acceptedTransactions'] == len(sink['messages']) == 6

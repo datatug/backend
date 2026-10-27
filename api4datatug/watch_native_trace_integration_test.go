@@ -247,24 +247,26 @@ type watchNativeAttemptTiming struct {
 }
 
 type watchNativeTxTrace struct {
-	publication                                    *watchNativePublicationAttempt
-	db                                             watchNativeObservedDB
-	id                                             int64
-	completion, registration                       string
-	mode                                           string
-	clock                                          func() time.Time
-	started, callbackStarted, callbackEnd          time.Time
-	attempt                                        int
-	phase                                          string // Existing proof-boundary input; diagnostics never change it.
-	stages                                         []string
-	stagesTruncated, attemptsTruncated             int
-	timings                                        [watchNativeTraceAttemptLimit]watchNativeAttemptTiming
-	sdkBeforeFirstMS, sdkBetweenMS, sdkAfterLastMS int64
-	keyTrace                                       *watchNativeKeyTrace
-	admission                                      watchNativeAdmissionTxObservation
-	admissionRequest                               *watchNativeCompletionAttempt
-	admissionEpoch                                 uint64
-	reconciliationInitial                          bool
+	publication                                                                                        *watchNativePublicationAttempt
+	db                                                                                                 watchNativeObservedDB
+	id                                                                                                 int64
+	completion, registration                                                                           string
+	mode                                                                                               string
+	clock                                                                                              func() time.Time
+	started, callbackStarted, callbackEnd                                                              time.Time
+	attempt                                                                                            int
+	phase                                                                                              string // Existing proof-boundary input; diagnostics never change it.
+	stages                                                                                             []string
+	stagesTruncated, attemptsTruncated                                                                 int
+	timings                                                                                            [watchNativeTraceAttemptLimit]watchNativeAttemptTiming
+	sdkBeforeFirstMS, sdkBetweenMS, sdkAfterLastMS                                                     int64
+	keyTrace                                                                                           *watchNativeKeyTrace
+	admission                                                                                          watchNativeAdmissionTxObservation
+	admissionRequest                                                                                   *watchNativeCompletionAttempt
+	registrationAttempt                                                                                *watchNativeRegistrationAttempt
+	registrationStore, registrationAuth, registrationCanonical, registrationAbsent, registrationReader bool
+	admissionEpoch                                                                                     uint64
+	reconciliationInitial                                                                              bool
 }
 
 func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode string) *watchNativeTxTrace {
@@ -278,12 +280,17 @@ func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode s
 	}
 	if a, ok := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt); ok && a != nil {
 		trace.registration = watchNativeTraceHash(a.correlation)
+		trace.registrationAttempt = a
+		trace.registrationStore = mode == "readwrite" && nativeRegistrationStack(nativeRegisterMethod)
 	}
 	trace.admission = watchNativeAdmissionTxObservation{RequestHash: watchNativeAdmissionHash(trace.completion), TxID: trace.id, Readonly: mode != "readwrite"}
 	if trace.admission.Readonly {
 		trace.admission.Flags |= admissionReadonlyUnknown
 	}
-	if trace.admissionRequest == nil {
+	if trace.registrationAttempt != nil && trace.admissionRequest == nil {
+		trace.admission.RequestHash = watchNativeAdmissionHash(trace.registration)
+	}
+	if trace.admissionRequest == nil && trace.registrationAttempt == nil {
 		trace.admission.Flags |= admissionUnknown
 	}
 	db.metrics.diagnosticMu.Lock()
@@ -293,7 +300,7 @@ func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode s
 		trace.admission.Flags |= admissionOwnership
 	}
 	// Trusted selected proof capture shares the existing slots, independently of emission.
-	selected := trace.admissionRequest != nil && trace.admissionRequest.reconciliation.baseline != nil
+	selected := trace.admissionRequest != nil && trace.admissionRequest.reconciliation.baseline != nil || trace.registrationAttempt != nil && trace.registrationAttempt.outcome.narrow
 	emissionAvailable := db.metrics.diagnosticBytes < watchNativeDiagnosticByteLimit && db.metrics.diagnosticEvents < watchNativeDiagnosticEventLimit
 	if (selected || db.metrics.fixturePhase.Load() != 0) && db.metrics.keyTraces < watchNativeKeyTraceLimit && (selected || emissionAvailable) {
 		trace.keyTrace = &watchNativeKeyTrace{fixturePhase: db.metrics.fixturePhase.Load()}
@@ -302,8 +309,8 @@ func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode s
 		db.metrics.diagnosticTruncated.Add(1)
 	}
 	db.metrics.diagnosticMu.Unlock()
-	if trace.admissionRequest != nil {
-		trace.admissionRequest.admission.start(trace.admission.RequestHash, db.metrics)
+	if request := trace.requestObservation(); request != nil {
+		request.start(trace.admission.RequestHash, db.metrics)
 	}
 	return trace
 }
@@ -699,6 +706,12 @@ func (trace *watchNativeTxTrace) beginAttempt() {
 		a.reconciliation.freshTx.Store(0)
 		a.reconciliation.freshCallback.Store(0)
 	}
+	if trace.registrationAttempt != nil {
+		trace.registrationAuth = false
+		trace.registrationCanonical = false
+		trace.registrationAbsent = false
+		trace.registrationReader = false
+	}
 	trace.admissionCallbackStartLocked()
 	if trace.db.metrics.sdkOwner && trace.keyTrace != nil {
 		trace.keyTrace.sdk.callback = uint32(trace.attempt)
@@ -864,8 +877,10 @@ type watchNativeTraceRead struct {
 func (tx watchNativeTraceRead) Get(ctx context.Context, row record.Record) error {
 	tx.trace.footprintRecord(row, 1)
 	tx.trace.publication.readKey(row.Key())
-	return tx.trace.reconciliationRead(ctx, row.Key(), func() error {
-		return tx.trace.step("get", row.Key().Collection(), func() error { return tx.ReadTransaction.Get(ctx, row) }, row.Key())
+	return tx.trace.registrationGet(ctx, row, func() error {
+		return tx.trace.reconciliationRead(ctx, row.Key(), func() error {
+			return tx.trace.step("get", row.Key().Collection(), func() error { return tx.ReadTransaction.Get(ctx, row) }, row.Key())
+		})
 	})
 }
 
@@ -900,13 +915,14 @@ func (tx watchNativeTraceRead) ExecuteQueryToRecordsReader(ctx context.Context, 
 	if q, ok := query.(dal.StructuredQuery); ok {
 		table = q.From().Base().Name()
 	}
+	quota := tx.trace.registrationQuery(query)
 	err = tx.trace.step("query", table, func() error {
 		var callErr error
 		reader, callErr = tx.ReadTransaction.ExecuteQueryToRecordsReader(ctx, query)
 		return callErr
 	})
 	if err == nil {
-		reader = watchNativeTraceReader{RecordsReader: reader, trace: tx.trace, table: table}
+		reader = watchNativeTraceReader{RecordsReader: reader, trace: tx.trace, table: table, quota: quota}
 	}
 	return
 }
@@ -915,14 +931,21 @@ type watchNativeTraceReader struct {
 	dal.RecordsReader
 	trace *watchNativeTxTrace
 	table string
+	quota *watchNativeQuotaReader
 }
 
 func (reader watchNativeTraceReader) Next() (row record.Record, err error) {
 	err = reader.trace.step("query_next", reader.table, func() error {
 		var callErr error
-		row, callErr = reader.RecordsReader.Next()
-		return callErr
+		read := func() error { row, callErr = reader.RecordsReader.Next(); return callErr }
+		if reader.quota != nil {
+			return reader.quota.next(read)
+		}
+		return read()
 	})
+	if reader.quota != nil {
+		reader.quota.terminal(err)
+	}
 	if row != nil {
 		reader.trace.footprintRecord(row, 1)
 	}
@@ -1003,4 +1026,13 @@ func TestWatchNativeTraceTableDoesNotLogDynamicNames(t *testing.T) {
 			t.Fatal("dynamic collection text entered diagnostic output")
 		}
 	}
+}
+
+func (reader watchNativeTraceReader) Close() error {
+	if reader.quota != nil {
+		reader.trace.db.metrics.diagnosticMu.Lock()
+		reader.quota.done = true
+		reader.trace.db.metrics.diagnosticMu.Unlock()
+	}
+	return reader.RecordsReader.Close()
 }
