@@ -52,7 +52,7 @@ func (f Facade) CreateProject(
 	return projectID, nil
 }
 
-// createProjectInTx inserts the datatug_projects/{projectID} record and then
+// createProjectInTx inserts the projects/{projectID} record and then
 // adds the project brief to the user's DataTug index: inserting the index
 // record when the user has none yet, and otherwise updating only the new
 // project's field path, so two concurrent creates cannot clobber each other's

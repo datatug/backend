@@ -18,7 +18,7 @@ import (
 func TestWatchTelegramIssuerFirestoreConcurrentReservation(t *testing.T) {
 	s, ctx, _, _, _, scope := watchQueueFixture(t)
 	botID := strconv.FormatInt(time.Now().UnixNano(), 10)
-	key := record.NewKeyWithParentAndID(record.NewKeyWithID("datatugWatchControl", "telegram"), "botIssuers", watchHash(botID))
+	key := record.NewKeyWithParentAndID(watchGlobalControlKey("telegram"), "botIssuers", watchHash(botID))
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

@@ -97,7 +97,7 @@ func (s *DetectiveService) ListProjectBoards(ctx context.Context, actor, space, 
 				if err = s.admitBoard(ctx, tx, actor, space, project, environment, board, access); err != nil {
 					return err
 				}
-				out = append(out, datatug.ProjBoardBrief{ProjItemBrief: board.ProjItemBrief, Parameters: board.Parameters, RequiredParams: board.RequiredParams})
+				out = append(out, datatug.ProjBoardBrief{ProjItemBrief: board.ProjItemBrief, Parameters: board.Parameters, RequiredParams: board.RequiredParams, UpdatedAt: board.UpdatedAt})
 			}
 			return nil
 		})
@@ -346,6 +346,14 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 			at := s.now().UTC()
 			if at.IsZero() {
 				return ErrDetectiveUnavailable
+			}
+			// Card persistence stamps CreatedAt. Finalize it before computing the
+			// response/receipt revision, retaining the original request digest above.
+			if card, ok := asset.(*datatug.Card); ok {
+				datatug.StampCardCreatedAt(card, current.card, at)
+				if _, revision, err = projectAssetJSON(kind, card); err != nil {
+					return err
+				}
 			}
 			// The store's own bounded capacity reads also occur before its only write.
 			// Receipt encoding is completed before that write so no later read is needed.

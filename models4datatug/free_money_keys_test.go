@@ -14,9 +14,9 @@ func TestFreeMoneyKeyGoldenPathsAndScopes(t *testing.T) {
 	person := mustPersonKey(t, "live", "datatug", "uid-123", "2026-10")
 	global := mustGlobalKey(t, "live", "datatug", "2026-10")
 	want := map[string]string{
-		settings.String(): "datatugFreeMoneySettings/v1-9373cefe985421e10166654b6671b80097cb7aac5e92b478841394765edc0bff",
-		person.String():   "datatugFreeMoneyMonths/v1-1168c66f6b75a5f39984f5b7a24115c764fa22605afd94df99b11374c4529475",
-		global.String():   "datatugFreeMoneyMonths/v1-998f9f0155f942ca875dd0b7511ce17d589900e5cbada19ebaa95c3e94bdf702",
+		settings.String(): "ext/datatug/freeMoneySettings/v1-9373cefe985421e10166654b6671b80097cb7aac5e92b478841394765edc0bff",
+		person.String():   "ext/datatug/freeMoneyMonths/v1-1168c66f6b75a5f39984f5b7a24115c764fa22605afd94df99b11374c4529475",
+		global.String():   "ext/datatug/freeMoneyMonths/v1-998f9f0155f942ca875dd0b7511ce17d589900e5cbada19ebaa95c3e94bdf702",
 	}
 	if len(want) != 3 {
 		t.Fatal("settings, person and global keys must be distinct")
@@ -28,8 +28,8 @@ func TestFreeMoneyKeyGoldenPathsAndScopes(t *testing.T) {
 	}
 	for _, key := range []*record.Key{settings, person, global} {
 		id, ok := key.ID.(string)
-		if key.Parent() != nil || !ok || !regexp.MustCompile(`^v1-[a-f0-9]{64}$`).MatchString(id) {
-			t.Fatalf("private key must be a root with an opaque v1 ID: %s", key)
+		if key.Parent().String() != "ext/datatug" || !ok || !regexp.MustCompile(`^v1-[a-f0-9]{64}$`).MatchString(id) {
+			t.Fatalf("private key must belong to ext/datatug with an opaque v1 ID: %s", key)
 		}
 		for _, sensitive := range []string{"uid-123", "2026-10", "live", "datatug"} {
 			if strings.Contains(id, sensitive) {
@@ -38,7 +38,7 @@ func TestFreeMoneyKeyGoldenPathsAndScopes(t *testing.T) {
 		}
 	}
 	if settings.Collection() != FreeMoneySettingsCollection || person.Collection() != FreeMoneyMonthCollection || global.Collection() != FreeMoneyMonthCollection {
-		t.Fatal("unexpected Free money root collection")
+		t.Fatal("unexpected Free money extension collection")
 	}
 	if again := mustSettingsKey(t, "live", "datatug"); again.String() != settings.String() {
 		t.Fatal("settings key changed for identical input")

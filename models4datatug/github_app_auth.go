@@ -8,28 +8,28 @@ import (
 )
 
 const (
-	GithubAppCredentialsCollection      = "datatug_github_app_credentials"       // #nosec G101 -- private record collection name, not a credential value.
-	GithubOAuthAppCredentialsCollection = "datatug_github_oauth_app_credentials" // #nosec G101 -- private record collection name, not a credential value.
-	GithubOAuthStatesCollection         = "datatug_github_oauth_states"
+	GithubAppCredentialsCollection      = "githubAppCredentials"      // #nosec G101 -- private record collection name, not a credential value.
+	GithubOAuthAppCredentialsCollection = "githubOAuthAppCredentials" // #nosec G101 -- private record collection name, not a credential value.
+	GithubOAuthStatesCollection         = "githubOAuthStates"
 )
 
-// NewGithubAppCredentialKey addresses a private root-collection record for one
+// NewGithubAppCredentialKey addresses a private extension record for one
 // Firebase user. It deliberately lives outside users/{uid}, whose recursive
 // client-read rule would otherwise expose even encrypted credential metadata.
 func NewGithubAppCredentialKey(userID string) *record.Key {
-	return record.NewKeyWithID(GithubAppCredentialsCollection, userRecordID(userID))
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), GithubAppCredentialsCollection, userRecordID(userID))
 }
 
 // NewGithubOAuthAppCredentialKey keeps classic OAuth App credentials isolated
 // from legacy GitHub App user credentials.
 func NewGithubOAuthAppCredentialKey(userID string) *record.Key {
-	return record.NewKeyWithID(GithubOAuthAppCredentialsCollection, userRecordID(userID))
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), GithubOAuthAppCredentialsCollection, userRecordID(userID))
 }
 
-// NewGithubOAuthStateKey addresses a single-use state in the private root
+// NewGithubOAuthStateKey addresses a single-use state in the private extension
 // collection. The id contains hashes of both the Firebase UID and OAuth state.
 func NewGithubOAuthStateKey(userID, stateDigest string) *record.Key {
-	return record.NewKeyWithID(GithubOAuthStatesCollection, userRecordID(userID)+"-"+stateDigest)
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), GithubOAuthStatesCollection, userRecordID(userID)+"-"+stateDigest)
 }
 
 func userRecordID(userID string) string {

@@ -15,8 +15,8 @@ import (
 	"github.com/datatug/datatug-cli/pkg/watchdaemon"
 )
 
-const watchChangesCollection = "datatugWatchChanges"
-const watchScopesCollection = "datatugWatchScopes"
+const watchChangesCollection = "watchChanges"
+const watchScopesCollection = "watchScopes"
 const watchQueueBatch = 20
 
 type WatchChange struct {
@@ -49,10 +49,10 @@ type watchActiveScope struct {
 type WatchQueueReport struct{ Published, Processed, Examined int }
 
 func watchChangeRecord(id string, v *WatchChange) record.Record {
-	return record.NewRecordWithData(record.NewKeyWithID(watchChangesCollection, id), v)
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(watchGlobalRoot(), watchChangesCollection, id), v)
 }
 func watchScopeRecord(scope WatchCloudScope, v *watchActiveScope) record.Record {
-	return record.NewRecordWithData(record.NewKeyWithID(watchScopesCollection, watchHash([]string{scope.SpaceID, scope.ProjectID})), v)
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(watchGlobalRoot(), watchScopesCollection, watchHash([]string{scope.SpaceID, scope.ProjectID})), v)
 }
 
 // writeWatchChange performs writes only. Call it after all authorisation/source
@@ -72,8 +72,8 @@ func (s *CloudWatchService) PublishChanges(ctx context.Context, limit int) (Watc
 	if s == nil || s.enqueue == nil || limit < 1 || limit > watchQueueBatch {
 		return result, watch.ErrInvalid
 	}
-	query := dal.From(dal.NewRootCollectionRef(watchChangesCollection, "")).NewQuery().Where(dal.WhereField("state", dal.Equal, "pending")).OrderBy(dal.Ascending(dal.DocumentID())).Limit(limit).SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithIncompleteKey(watchChangesCollection, reflect.String, new(WatchChange))
+	query := dal.From(dal.NewCollectionRef(watchChangesCollection, "", watchGlobalRoot())).NewQuery().Where(dal.WhereField("state", dal.Equal, "pending")).OrderBy(dal.Ascending(dal.DocumentID())).Limit(limit).SelectIntoRecord(func() record.Record {
+		return record.NewRecordWithData(record.NewIncompleteKey(watchChangesCollection, reflect.String, watchGlobalRoot()), new(WatchChange))
 	})
 	reader, err := s.db.ExecuteQueryToRecordsReader(ctx, query)
 	if err != nil {
@@ -323,8 +323,8 @@ func (s *CloudWatchService) CatchUp(ctx context.Context) (WatchQueueReport, erro
 	}
 	// Pending events are the durable initial registry: recover publication that
 	// succeeded but was never consumed, including before the first scope tick.
-	q := dal.From(dal.NewRootCollectionRef(watchChangesCollection, "")).NewQuery().Where(dal.NewGroupCondition(dal.And, dal.WhereField("state", dal.Equal, "queued"), dal.WhereField("retryAt", dal.LessOrEqual, s.now().UTC()))).OrderBy(dal.Ascending(dal.Field("retryAt"))).Limit(watchQueueBatch).SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithIncompleteKey(watchChangesCollection, reflect.String, new(WatchChange))
+	q := dal.From(dal.NewCollectionRef(watchChangesCollection, "", watchGlobalRoot())).NewQuery().Where(dal.NewGroupCondition(dal.And, dal.WhereField("state", dal.Equal, "queued"), dal.WhereField("retryAt", dal.LessOrEqual, s.now().UTC()))).OrderBy(dal.Ascending(dal.Field("retryAt"))).Limit(watchQueueBatch).SelectIntoRecord(func() record.Record {
+		return record.NewRecordWithData(record.NewIncompleteKey(watchChangesCollection, reflect.String, watchGlobalRoot()), new(WatchChange))
 	})
 	r, err := s.db.ExecuteQueryToRecordsReader(ctx, q)
 	if err != nil {
@@ -382,16 +382,16 @@ func (s *CloudWatchService) recoverWatchTicks(ctx context.Context) error {
 		cursor := struct {
 			After string `firestore:"after"`
 		}{}
-		control := record.NewRecordWithData(record.NewKeyWithID("datatugWatchControl", "catchup"), &cursor)
+		control := record.NewRecordWithData(watchGlobalControlKey("catchup"), &cursor)
 		if err := tx.Get(ctx, control); err != nil && !record.IsNotFound(err) {
 			return err
 		}
-		q := dal.From(dal.NewRootCollectionRef(watchScopesCollection, "")).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).Limit(watchQueueBatch)
+		q := dal.From(dal.NewCollectionRef(watchScopesCollection, "", watchGlobalRoot())).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).Limit(watchQueueBatch)
 		if cursor.After != "" {
 			q = q.Where(dal.Comparison{Left: dal.DocumentID(), Operator: dal.GreaterThen, Right: dal.Constant{Value: cursor.After}})
 		}
 		reader, err := tx.ExecuteQueryToRecordsReader(ctx, q.SelectIntoRecord(func() record.Record {
-			return record.NewRecordWithIncompleteKey(watchScopesCollection, reflect.String, new(watchActiveScope))
+			return record.NewRecordWithData(record.NewIncompleteKey(watchScopesCollection, reflect.String, watchGlobalRoot()), new(watchActiveScope))
 		}))
 		if err != nil {
 			return err
@@ -465,4 +465,10 @@ func recordWatchCatalogChange(ctx context.Context, tx dal.ReadwriteTransaction, 
 		return nil
 	}
 	return writeWatchChange(ctx, tx, WatchCloudScope{SpaceID: request.SpaceID, ProjectID: request.Project}, kind, id, strconv.FormatInt(result.Revision, 10), at)
+}
+
+// Global Watch coordination is server-owned extension data, never a root collection.
+func watchGlobalRoot() *record.Key { return record.NewKeyWithID("ext", "datatug") }
+func watchGlobalControlKey(id string) *record.Key {
+	return record.NewKeyWithParentAndID(watchGlobalRoot(), "watchControl", id)
 }

@@ -10,7 +10,7 @@ import (
 
 func TestBusinessUsageWorkerStateRecordsUseOnlyCursorInfrastructureAndSpaceScope(t *testing.T) {
 	stateRecord, state := NewBusinessUsageWorkerStateRecord(contract4paymentus.ModeLive)
-	if state == nil || stateRecord.Key().String() != businessUsageWorkerStateCollection+"/business-usage-lifecycle-live" {
+	if state == nil || stateRecord.Key().String() != "ext/datatug/"+businessUsageWorkerStateCollection+"/business-usage-lifecycle-live" {
 		t.Fatalf("worker cursor record key/data = %v / %p", stateRecord.Key(), state)
 	}
 	testStateRecord, _ := NewBusinessUsageWorkerStateRecord(contract4paymentus.ModeTest)
