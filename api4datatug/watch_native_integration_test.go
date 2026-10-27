@@ -193,7 +193,7 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 		t.Fatal("owned demo project required")
 	}
 	metrics := &watchNativeTxMetrics{publications: newWatchNativePublications()}
-	installWatchNativeSDKObserver(t, metrics)
+	installWatchNativeSDKObserver(t, metrics, dir)
 	databaseID := "cloud-native-" + fmt.Sprint(time.Now().UnixNano())
 	client, err := firestore.NewClientWithDatabase(ctx, projectID, databaseID, option.WithoutAuthentication())
 	if err != nil {

@@ -5,9 +5,13 @@ package api4datatug
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"sync"
@@ -338,7 +342,7 @@ type watchNativeSDKSpan struct {
 	ended    atomic.Bool
 }
 
-func installWatchNativeSDKObserver(t *testing.T, m *watchNativeTxMetrics) {
+func installWatchNativeSDKObserver(t *testing.T, m *watchNativeTxMetrics, dir string) {
 	t.Helper()
 	run := flag.Lookup("test.run")
 	// The existing script runs this exact test in its own process. An unknown
@@ -356,14 +360,113 @@ func installWatchNativeSDKObserver(t *testing.T, m *watchNativeTxMetrics) {
 	// Registered before fixture resources: LIFO cleanup runs this after their
 	// existing joins. Late calls are harmless; no exporter or worker exists.
 	t.Cleanup(func() {
-		m.diagnosticMu.Lock()
-		m.sdkOwner = false
-		begins, commits, active := m.sdkBegins, m.sdkCommits, m.sdkActive
-		m.diagnosticMu.Unlock()
-		if begins == 0 || commits == 0 || active != 0 {
-			t.Errorf("SDK observer attachment/drain failed: begins=%d commits=%d active=%d", begins, commits, active)
-		}
+		finishWatchNativeSDKObserver(t, m, dir, os.Getenv("DATATUG_WATCH_NATIVE_BACKEND_SHA"), os.Getenv("DATATUG_WATCH_NATIVE_SOURCE_SHA"))
 	})
+}
+
+const watchNativeSDKSummaryName = "sdk-observation-summary.json"
+const watchNativeSDKSummaryLimit = 4096
+
+// Diagnostic observations only: neither this file nor its asserted build IDs
+// are a native acceptance receipt. Null distinguishes unavailable from zero.
+type watchNativeSDKSummary struct {
+	Version            int                            `json:"version"`
+	Stage              string                         `json:"stage"`
+	ObservationState   string                         `json:"observationState"`
+	ObserverInstalled  bool                           `json:"observerInstalled"`
+	AssertedBackendSHA *string                        `json:"assertedBackendSHA"`
+	AssertedCLISHA     *string                        `json:"assertedCLISHA"`
+	Counters           *watchNativeSDKSummaryCounters `json:"counters"`
+}
+
+type watchNativeSDKSummaryCounters struct {
+	Begins                 int64 `json:"begins"`
+	Commits                int64 `json:"commits"`
+	Errors                 int64 `json:"errors"`
+	Dropped                int64 `json:"dropped"`
+	BudgetDropped          int64 `json:"budgetDropped"`
+	Active                 int64 `json:"active"`
+	Incomplete             int64 `json:"incomplete"`
+	Late                   int64 `json:"late"`
+	StartCaptureOverheadNS int64 `json:"startCaptureOverheadNS"`
+}
+
+func watchNativeSDKAssertedSHA(value string) *string {
+	if len(value) != 40 {
+		return nil
+	}
+	decoded, err := hex.DecodeString(value)
+	if err != nil {
+		return nil
+	}
+	canonical := hex.EncodeToString(decoded)
+	return &canonical
+}
+
+// Caller holds diagnosticMu; take one scalar snapshot after deactivation.
+func (m *watchNativeTxMetrics) sdkSummaryLocked(installed bool, backendSHA, cliSHA string) watchNativeSDKSummary {
+	summary := watchNativeSDKSummary{Version: 1, Stage: "observer_cleanup_after_joins", ObservationState: "unavailable", ObserverInstalled: installed, AssertedBackendSHA: watchNativeSDKAssertedSHA(backendSHA), AssertedCLISHA: watchNativeSDKAssertedSHA(cliSHA)}
+	if !installed {
+		return summary
+	}
+	summary.Counters = &watchNativeSDKSummaryCounters{m.sdkBegins, m.sdkCommits, m.sdkErrors, m.sdkDropped, m.sdkBudgetDropped, m.sdkActive, m.sdkIncomplete, m.sdkLate, m.sdkOverheadNS}
+	summary.ObservationState = "observed"
+	if m.sdkBegins == 0 || m.sdkCommits == 0 || m.sdkDropped != 0 || m.sdkBudgetDropped != 0 || m.sdkActive != 0 || m.sdkIncomplete != 0 || m.sdkLate != 0 {
+		summary.ObservationState = "partial"
+	}
+	return summary
+}
+
+func finishWatchNativeSDKObserver(t interface{ Errorf(string, ...any) }, m *watchNativeTxMetrics, dir, backendSHA, cliSHA string) {
+	m.diagnosticMu.Lock()
+	m.sdkOwner = false
+	begins, commits, active := m.sdkBegins, m.sdkCommits, m.sdkActive
+	summary := m.sdkSummaryLocked(true, backendSHA, cliSHA)
+	m.diagnosticMu.Unlock()
+	if begins == 0 || commits == 0 || active != 0 {
+		t.Errorf("SDK observer attachment/drain failed: begins=%d commits=%d active=%d", begins, commits, active)
+	}
+	// Persistence cannot abort cleanup or hide an earlier attachment/acceptance
+	// failure. Never report filesystem paths or arbitrary underlying errors.
+	if writeWatchNativeSDKSummary(dir, summary) != nil {
+		t.Errorf("SDK observation summary persistence failed")
+	}
+}
+
+var errWatchNativeSDKSummary = errors.New("SDK observation summary persistence failed")
+
+func writeWatchNativeSDKSummary(dir string, summary watchNativeSDKSummary) error {
+	// Validate all string-bearing fields before encoding. The closed struct and
+	// int64 counters make retained payload size independent of runtime traffic.
+	validSHA := func(value *string) bool {
+		return value == nil || (watchNativeSDKAssertedSHA(*value) != nil && len(*value) == 40)
+	}
+	if summary.Version != 1 || summary.Stage != "observer_cleanup_after_joins" || (summary.ObservationState != "unavailable" && summary.ObservationState != "partial" && summary.ObservationState != "observed") || !validSHA(summary.AssertedBackendSHA) || !validSHA(summary.AssertedCLISHA) || summary.ObserverInstalled != (summary.Counters != nil) || (summary.ObservationState == "unavailable") != !summary.ObserverInstalled {
+		return errWatchNativeSDKSummary
+	}
+	encoded, err := json.Marshal(summary)
+	if err != nil || len(encoded)+1 > watchNativeSDKSummaryLimit {
+		return errWatchNativeSDKSummary
+	}
+	encoded = append(encoded, '\n')
+	file, err := os.CreateTemp(dir, ".sdk-observation-summary-*")
+	if err != nil {
+		return errWatchNativeSDKSummary
+	}
+	defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
+	if file.Chmod(0600) != nil {
+		return errWatchNativeSDKSummary
+	}
+	if _, err = file.Write(encoded); err != nil {
+		return errWatchNativeSDKSummary
+	}
+	if file.Close() != nil {
+		return errWatchNativeSDKSummary
+	}
+	if os.Rename(file.Name(), filepath.Join(dir, watchNativeSDKSummaryName)) != nil {
+		return errWatchNativeSDKSummary
+	}
+	return nil
 }
 
 func watchNativeSDKAdmission(testName, run string, providerType reflect.Type) bool {

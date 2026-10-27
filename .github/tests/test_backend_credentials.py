@@ -11,20 +11,44 @@ WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/backend-ci.yml"
 SECURITY_WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/security.yml"
 
 
-def helper_source(workflow_path=WORKFLOW):
-    workflow = workflow_path.read_text()
+CUSTOM_JOBS = ("paid_shared_project_firestore", "watch_cloud_native_journey", "new_packages_zero_uncovered")
+
+
+def job_source(job_id):
+    return re.split(r"(?m)^  [a-zA-Z0-9_-]+:\n", WORKFLOW.read_text().split(f"  {job_id}:\n", 1)[1], maxsplit=1)[0]
+
+
+def step_source(job, name):
+    return re.split(r"(?m)^      - ", job.split(f"      - name: {name}\n", 1)[1], maxsplit=1)[0]
+
+
+def helper_source(workflow_path=WORKFLOW, job_id=None):
+    workflow = job_source(job_id) if job_id else workflow_path.read_text()
     return textwrap.dedent(workflow.split("<<'CREDENTIAL_HELPER'\n", 1)[1].split("          CREDENTIAL_HELPER", 1)[0])
 
 
 class CredentialScopeTests(unittest.TestCase):
+    def test_native_artifact_upload_is_an_exact_safe_filename_allowlist(self):
+        workflow = WORKFLOW.read_text()
+        step = workflow.split("      - name: Retain sanitized native Watch acceptance evidence\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("        if: always()", step)
+        paths = step.split("          path: |\n", 1)[1].split("          retention-days:", 1)[0]
+        self.assertEqual([line.strip() for line in paths.splitlines()], [
+            "${{ runner.temp }}/watch-native-evidence/receipt.json",
+            "${{ runner.temp }}/watch-native-evidence/smtp-accepted.json",
+            "${{ runner.temp }}/watch-native-evidence/process-events.json",
+            "${{ runner.temp }}/watch-native-evidence/sdk-observation-summary.json",
+        ])
+        self.assertNotIn("continue-on-error", step)
+
     def invoke(self, path, protocol="https", host="github.com", operation="get", tokens=True,
-               workflow_path=WORKFLOW):
+               workflow_path=WORKFLOW, job_id=None):
         env = os.environ.copy()
         env.pop("PRIVATE_MODULE_READ_TOKEN", None)
         env.pop("DATATUG_MODULE_READ_TOKEN", None)
         if tokens:
             env.update(PRIVATE_MODULE_READ_TOKEN="synthetic-sneat", DATATUG_MODULE_READ_TOKEN="synthetic-datatug")
-        return subprocess.run(["bash", "-c", helper_source(workflow_path), "helper", operation],
+        return subprocess.run(["bash", "-c", helper_source(workflow_path, job_id), "helper", operation],
                               input=f"protocol={protocol}\nhost={host}\npath={path}\n\n",
                               text=True, capture_output=True, env=env, check=False)
 
@@ -61,10 +85,15 @@ class CredentialScopeTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
 
     def test_authentication_proof_is_mandatory_and_propagates_failures(self):
-        workflow = WORKFLOW.read_text()
-        block = workflow.split("      - name: Prove Core and CLI installation and authenticated Git access\n", 1)[1]
-        script = textwrap.dedent(block.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
-        self.assertNotIn("continue-on-error", block.split("      - name:", 1)[0])
+        for job_id in CUSTOM_JOBS:
+            with self.subTest(job=job_id):
+                block = step_source(job_source(job_id), "Prove Core and CLI installation and authenticated Git access")
+                self.assertNotIn("continue-on-error", block)
+                self.assertNotIn("        if:", block)
+                script = textwrap.dedent(block.split("        run: |\n", 1)[1])
+                self.check_authentication_script(script)
+
+    def check_authentication_script(self, script):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # Synthetic CLI doubles validate proof ordering, exit propagation,
@@ -92,6 +121,112 @@ fi
                 expected_mask = "::add-mask::eC1hY2Nlc3MtdG9rZW46c3ludGhldGlj\n" if installation == "yes" else ""
                 self.assertEqual(result.stdout, expected_mask)
 
+    def test_every_custom_job_uses_exact_credential_routes(self):
+        routes = (("sneat-co/sneat-core-modules", "synthetic-sneat"),
+                  ("sneat-co/paymentus", "synthetic-sneat"),
+                  ("sneat-co/sneat-go-host", "synthetic-sneat"),
+                  ("sneat-co/contactus", "synthetic-sneat"),
+                  ("datatug/datatug-core", "synthetic-datatug"),
+                  ("datatug/datatug-cli", "synthetic-datatug"))
+        for job_id in CUSTOM_JOBS:
+            for path, token in routes:
+                for suffix in ("", ".git"):
+                    with self.subTest(job=job_id, path=path + suffix):
+                        result = self.invoke(path + suffix, job_id=job_id)
+                        self.assertEqual((result.returncode, result.stdout),
+                                         (0, f"username=x-access-token\npassword={token}\n"))
+                        missing = self.invoke(path + suffix, tokens=False, job_id=job_id)
+                        self.assertNotEqual(missing.returncode, 0)
+                        self.assertEqual(missing.stdout, "")
+            for path in ("datatug/backend", "datatug/go-models", "datatug/project-validator",
+                         "datatug/datatug-core-extra", "datatug/datatug-cli-extra", "datatug/datatug-cli/",
+                         "datatug/datatug-core/", "DataTug/datatug-core", "sneat-co/paymentus/child",
+                         "sneat-co/sneat-go-host/child", "sneat-co/contactus-extra", "other/datatug-core",
+                         "", "../datatug/datatug-core"):
+                with self.subTest(job=job_id, denied=path):
+                    result = self.invoke(path, tokens=False, job_id=job_id)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            for kwargs in ({"protocol": "http"}, {"host": "github.com.evil"},
+                           {"operation": "store"}, {"operation": "erase"}):
+                with self.subTest(job=job_id, denied=kwargs):
+                    result = self.invoke("datatug/datatug-core", job_id=job_id, **kwargs)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_native_journey_is_an_independent_mandatory_job_with_unchanged_setup(self):
+        native = job_source("watch_cloud_native_journey")
+        paid = job_source("paid_shared_project_firestore")
+        setup = native.split("    steps:\n", 1)[0]
+        self.assertIn("    name: Native Watch HTTP and SMTP journey\n", setup)
+        self.assertIn("    runs-on: ubuntu-latest\n", setup)
+        self.assertIn("    timeout-minutes: 15\n", setup)
+        self.assertIn("      contents: read\n", setup)
+        self.assertNotIn("needs:", setup)
+        self.assertNotIn("if:", setup)
+        self.assertNotIn("continue-on-error", native)
+        self.assertEqual(re.findall(r"(?m)^        if: (.+)$", native), ["always()", "always()"])
+        names = ("Install locked Firestore emulator CLI", "Verify exact credential routing and mandatory proof failures",
+                 "Mint read-only Sneat Core, Paymentus, Sneat Go Host and Contactus module token",
+                 "Mint read-only DataTug Core installation token", "Prove Core and CLI installation and authenticated Git access",
+                 "Configure ephemeral exact-repository credential helper", "Download exact reviewed private module dependencies",
+                 "Remove module credentials before running repository tests", "Remove ephemeral module credential configuration")
+        for name in names:
+            with self.subTest(step=name):
+                self.assertEqual(step_source(native, name).rstrip(), step_source(paid, name).rstrip())
+        for action in ("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                       "actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16",
+                       "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+                       "actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad"):
+            self.assertIn(action, native)
+        self.assertIn("persist-credentials: false", native)
+        self.assertIn("node-version: '24.21.0'", native)
+        self.assertIn("java-version: '21'", native)
+        build_name = "Build the exact pinned CLI for the native Watch process journey"
+        self.assertNotIn(build_name, paid)
+        build = step_source(native, build_name)
+        for proof in ("go list -m -f '{{.Version}}' github.com/datatug/datatug-cli",
+                      'go install "github.com/datatug/datatug-cli@${version}"',
+                      '["Origin"]["Hash"]', '[[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]',
+                      "DATATUG_WATCH_NATIVE_BINARY=", "DATATUG_WATCH_NATIVE_SOURCE_SHA="):
+            self.assertIn(proof, build)
+        gate_name = "Require the real three-runner Watch HTTP and SMTP journey"
+        gate = step_source(native, gate_name)
+        self.assertEqual(WORKFLOW.read_text().count("      - name: " + gate_name + "\n"), 1)
+        self.assertNotIn(gate_name, paid)
+        for proof in ("GOWORK: 'off'", "GCLOUD_PROJECT: demo-datatug-watch-native-ci",
+                      "DATATUG_WATCH_NATIVE_OUTPUT: ${{ runner.temp }}/watch-native-evidence",
+                      "DATATUG_WATCH_NATIVE_BACKEND_SHA: ${{ github.sha }}",
+                      "firebase emulators:exec --only auth,firestore --project demo-datatug-watch-native-ci",
+                      "--config facade4datatug/testdata/firestore-emulator.json",
+                      '"bash scripts/check-watch-cloud-native.sh"'):
+            self.assertIn(proof, gate)
+        removed = native.index("      - name: Remove module credentials before running repository tests\n")
+        self.assertLess(native.index("      - name: " + build_name), removed)
+        self.assertLess(removed, native.index("      - name: " + gate_name))
+        self.assertNotIn("outputs.token", native[removed:])
+        self.assertNotIn("PRIVATE_MODULE_READ_TOKEN:", gate)
+        self.assertNotIn("DATATUG_MODULE_READ_TOKEN:", gate)
+        for job_id in CUSTOM_JOBS:
+            job = job_source(job_id)
+            self.assertEqual(job.count("permission-contents: read"), 2)
+            self.assertEqual(job.count("skip-token-revoke: false"), 2)
+            self.assertIn("timeout-minutes: 15", job)
+            self.assertNotIn("permission-contents: write", job)
+            for name, owner, repositories in (
+                ("Mint read-only Sneat Core, Paymentus, Sneat Go Host and Contactus module token", "sneat-co",
+                 "sneat-core-modules,paymentus,sneat-go-host,contactus"),
+                ("Mint read-only DataTug Core installation token", "datatug", "datatug-core,datatug-cli"),
+            ):
+                token = step_source(job, name)
+                self.assertIn("actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1", token)
+                self.assertIn("          owner: " + owner + "\n", token)
+                self.assertIn("          repositories: " + repositories + "\n", token)
+                self.assertIn("          permission-contents: read\n", token)
+                self.assertIn("          skip-token-revoke: false\n", token)
+                self.assertNotIn("        if:", token)
+            job_setup = job.split("    steps:\n", 1)[0]
+            self.assertNotIn("if:", job_setup)
+            self.assertNotIn("continue-on-error", job)
+
     def test_each_module_download_uses_separate_valid_module_arguments(self):
         for path in (WORKFLOW, SECURITY_WORKFLOW):
             source = path.read_text()
@@ -101,7 +236,7 @@ fi
                 self.assertNotIn(",", command, command)
             self.assertIn("go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli", source)
         source = WORKFLOW.read_text()
-        self.assertEqual(source.count("for repository in datatug-core datatug-cli; do"), 2)
+        self.assertEqual(source.count("for repository in datatug-core datatug-cli; do"), len(CUSTOM_JOBS))
         self.assertNotIn("ls-remote --exit-code https://github.com/datatug/datatug-core.git", source)
 
     def test_security_workflow_credential_helper_is_exact_repository_scoped(self):
@@ -156,7 +291,7 @@ fi
         self.assertIn("        if: always()", job[cleanup:])
 
     def test_custom_jobs_scope_git_maintenance_to_temporary_credential_config(self):
-        for workflow_path, expected_steps in ((WORKFLOW, 2), (SECURITY_WORKFLOW, 1)):
+        for workflow_path, expected_steps in ((WORKFLOW, len(CUSTOM_JOBS)), (SECURITY_WORKFLOW, 1)):
             blocks = workflow_path.read_text().split("      - name: Configure ephemeral exact-repository credential helper\n")[1:]
             self.assertEqual(len(blocks), expected_steps)
             for index, block in enumerate(blocks):
@@ -229,7 +364,7 @@ fi
 
     def test_logging_emulator_gate_uses_existing_headroom_job_without_test_credentials(self):
         workflow = WORKFLOW.read_text()
-        paid = workflow.split("  paid_shared_project_firestore:\n", 1)[1].split("  new_packages_zero_uncovered:\n", 1)[0]
+        paid = job_source("paid_shared_project_firestore")
         target = workflow.split("  new_packages_zero_uncovered:\n", 1)[1]
         gate = "      - name: Require zero uncovered statements in Google Cloud Logging storage adapters\n"
         self.assertEqual(workflow.count(gate), 1)

@@ -4,10 +4,13 @@ package api4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -844,4 +847,206 @@ func TestWatchNativeSDKDoesNotFormatUnknownOrWrappedErrors(t *testing.T) {
 			t.Fatalf("safe typed code=%v want=%v", got, tc.want)
 		}
 	}
+}
+
+func TestWatchNativeSDKSummaryClosedSchemaSourcesAndUnavailable(t *testing.T) {
+	m := &watchNativeTxMetrics{}
+	unavailable := m.sdkSummaryLocked(false, "secret-invalid", strings.Repeat("A", 40))
+	zero := m.sdkSummaryLocked(true, "", "")
+	if unavailable.Counters != nil || unavailable.ObserverInstalled || unavailable.ObservationState != "unavailable" || unavailable.AssertedBackendSHA != nil || unavailable.AssertedCLISHA == nil || *unavailable.AssertedCLISHA != strings.Repeat("a", 40) {
+		t.Fatal("unavailable or asserted-source validation changed")
+	}
+	if zero.Counters == nil || zero.Counters.Begins != 0 || zero.ObservationState != "partial" || !zero.ObserverInstalled {
+		t.Fatal("unavailable was collapsed into observed zero attachment")
+	}
+	for _, summary := range []watchNativeSDKSummary{unavailable, zero} {
+		encoded, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(encoded, &fields) != nil {
+			t.Fatal("invalid summary JSON")
+		}
+		want := []string{"version", "stage", "observationState", "observerInstalled", "assertedBackendSHA", "assertedCLISHA", "counters"}
+		if len(fields) != len(want) {
+			t.Fatal("summary schema expanded")
+		}
+		for _, key := range want {
+			if _, ok := fields[key]; !ok {
+				t.Fatal("summary field missing")
+			}
+		}
+		if summary.Counters == nil && string(fields["counters"]) != "null" {
+			t.Fatal("unavailable counters must be explicit null")
+		}
+		if strings.Contains(string(encoded), "secret") || strings.Contains(string(encoded), "nativePASS") {
+			t.Fatal("unsafe input or acceptance claim retained")
+		}
+	}
+}
+
+func TestWatchNativeSDKSummaryBoundedAtomic0600(t *testing.T) {
+	m := &watchNativeTxMetrics{sdkBegins: math.MaxInt64, sdkCommits: math.MaxInt64, sdkErrors: math.MaxInt64, sdkDropped: math.MaxInt64, sdkBudgetDropped: math.MaxInt64, sdkActive: math.MaxInt64, sdkIncomplete: math.MaxInt64, sdkLate: math.MaxInt64, sdkOverheadNS: math.MaxInt64}
+	summary := m.sdkSummaryLocked(true, strings.Repeat("b", 40), strings.Repeat("c", 40))
+	dir := t.TempDir()
+	target := filepath.Join(dir, watchNativeSDKSummaryName)
+	if os.WriteFile(target, []byte("old"), 0644) != nil {
+		t.Fatal("fixture file")
+	}
+	if err := writeWatchNativeSDKSummary(dir, summary); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 || info.Size() > watchNativeSDKSummaryLimit {
+		t.Fatal("summary permissions or bound changed")
+	}
+	encoded, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got watchNativeSDKSummary
+	if json.Unmarshal(encoded, &got) != nil || !reflect.DeepEqual(got, summary) {
+		t.Fatal("atomic summary incomplete or maximal counters changed")
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(encoded, &fields)
+	var counters map[string]json.RawMessage
+	_ = json.Unmarshal(fields["counters"], &counters)
+	want := []string{"begins", "commits", "errors", "dropped", "budgetDropped", "active", "incomplete", "late", "startCaptureOverheadNS"}
+	if len(counters) != len(want) {
+		t.Fatal("counter schema expanded")
+	}
+	for _, key := range want {
+		if _, ok := counters[key]; !ok {
+			t.Fatal("existing counter missing")
+		}
+	}
+	files, _ := os.ReadDir(dir)
+	if len(files) != 1 || files[0].Name() != watchNativeSDKSummaryName {
+		t.Fatal("temporary payload retained")
+	}
+	summary.Stage = strings.Repeat("secret", watchNativeSDKSummaryLimit)
+	if err := writeWatchNativeSDKSummary(dir, summary); err != errWatchNativeSDKSummary {
+		t.Fatal("unbounded forged field accepted")
+	}
+	after, _ := os.ReadFile(target)
+	if !reflect.DeepEqual(after, encoded) {
+		t.Fatal("rejected summary replaced prior atomic file")
+	}
+}
+
+type nativeSDKCleanupReport struct{ messages []string }
+
+func (r *nativeSDKCleanupReport) Errorf(format string, args ...any) {
+	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+}
+
+func TestWatchNativeSDKSummaryFailurePreservesCleanupAssertions(t *testing.T) {
+	for _, persistFails := range []bool{false, true} {
+		t.Run(fmt.Sprint(persistFails), func(t *testing.T) {
+			m := &watchNativeTxMetrics{sdkOwner: true, sdkActive: 1, sdkIncomplete: 2, sdkDropped: 3}
+			reporter := &nativeSDKCleanupReport{}
+			dir := t.TempDir()
+			target := filepath.Join(dir, watchNativeSDKSummaryName)
+			if persistFails {
+				if os.Mkdir(target, 0700) != nil {
+					t.Fatal("rename failure fixture")
+				}
+			}
+			finishWatchNativeSDKObserver(reporter, m, dir, "invalid-secret", strings.Repeat("d", 40))
+			if m.sdkOwner || m.sdkActive != 1 || m.sdkIncomplete != 2 || m.sdkDropped != 3 {
+				t.Fatal("cleanup changed observations or failed to deactivate")
+			}
+			want := 1
+			if persistFails {
+				want = 2
+			}
+			if len(reporter.messages) != want || reporter.messages[0] != "SDK observer attachment/drain failed: begins=0 commits=0 active=1" {
+				t.Fatal("original attachment/drain assertion masked")
+			}
+			if persistFails {
+				if reporter.messages[1] != "SDK observation summary persistence failed" {
+					t.Fatal("persistence exposed underlying error")
+				}
+				files, _ := os.ReadDir(dir)
+				if len(files) != 1 {
+					t.Fatal("failed atomic write retained temp file")
+				}
+			} else {
+				encoded, _ := os.ReadFile(target)
+				var summary watchNativeSDKSummary
+				if json.Unmarshal(encoded, &summary) != nil || summary.ObservationState != "partial" || summary.Counters.Active != 1 || summary.AssertedBackendSHA != nil {
+					t.Fatal("failed/incomplete cleanup evidence lost")
+				}
+			}
+		})
+	}
+	// A successful observer snapshot is still diagnostic evidence only.
+	m := &watchNativeTxMetrics{sdkOwner: true, sdkBegins: 1, sdkCommits: 1}
+	reporter := &nativeSDKCleanupReport{}
+	finishWatchNativeSDKObserver(reporter, m, t.TempDir(), "", "")
+	if len(reporter.messages) != 0 || m.sdkOwner {
+		t.Fatal("valid cleanup failed")
+	}
+}
+
+func TestWatchNativeSDKSummaryAssertionsRemainIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		begins, commits, active int64
+	}{
+		{"missing_begin", 0, 1, 0},
+		{"missing_commit", 1, 0, 0},
+		{"active_span", 1, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &watchNativeTxMetrics{sdkOwner: true, sdkBegins: tc.begins, sdkCommits: tc.commits, sdkActive: tc.active}
+			reporter := &nativeSDKCleanupReport{}
+			finishWatchNativeSDKObserver(reporter, m, t.TempDir(), "", "")
+			if len(reporter.messages) != 1 || m.sdkOwner {
+				t.Fatal("independent positive attachment or drain assertion lost")
+			}
+		})
+	}
+}
+
+func TestWatchNativeSDKSummaryFailureKeepsOriginalFailureAndTeardown(t *testing.T) {
+	const childFlag = "DATATUG_NATIVE_SDK_SUMMARY_FAILURE_CHILD"
+	if os.Getenv(childFlag) != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatchNativeSDKSummaryFailureKeepsOriginalFailureAndTeardown$", "-test.count=1", "-test.v")
+		command.Env = []string{childFlag + "=1"}
+		output, err := command.CombinedOutput()
+		if ctx.Err() != nil || err == nil {
+			t.Fatal("expected completed failing assertion subprocess")
+		}
+		for _, want := range []string{"original native assertion failed", "SDK observer attachment/drain failed: begins=1 commits=1 active=1", "SDK observation summary persistence failed", "owned teardown preserved"} {
+			if !strings.Contains(string(output), want) {
+				t.Fatalf("failure/cleanup output missing fixed assertion %q", want)
+			}
+		}
+		return
+	}
+	// Inert process: model the fixture's existing LIFO join/deactivate ordering
+	// with an actual failed testing.T; no emulator or listener is constructed.
+	m := &watchNativeTxMetrics{sdkOwner: true, sdkBegins: 1, sdkCommits: 1, sdkActive: 1}
+	dir := t.TempDir()
+	if os.Mkdir(filepath.Join(dir, watchNativeSDKSummaryName), 0700) != nil {
+		t.Fatal("rename failure fixture")
+	}
+	joined := false
+	t.Cleanup(func() {
+		if !joined || m.sdkOwner || !t.Failed() {
+			t.Fatal("original failure or owned teardown lost")
+		}
+		t.Log("owned teardown preserved")
+	})
+	t.Cleanup(func() { finishWatchNativeSDKObserver(t, m, dir, "", "") })
+	t.Cleanup(func() { joined = true })
+	t.Error("original native assertion failed")
 }
