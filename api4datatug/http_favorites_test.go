@@ -81,7 +81,7 @@ func TestFavoritesHTTPFailureBoundaries(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(request); err != nil {
 					return nil, err
 				}
-				var db dal.DB = sneatcoretesting.NewMemoryDB()
+				db := sneatcoretesting.NewMemoryDB()
 				if test.failed {
 					db = favoritesFailedDB{db}
 				}
