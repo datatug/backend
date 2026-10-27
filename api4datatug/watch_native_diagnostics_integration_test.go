@@ -345,18 +345,36 @@ func (f *watchNativeFixture) recordExit(command *exec.Cmd, log *os.File) {
 	f.exits[log.Name()] = command.ProcessState.ExitCode()
 }
 
+// watchNativeRegistrationObservationBytes measures the section exactly as the
+// existing artifact encodes it: writeProcessEvents marshals the containing
+// object with json.MarshalIndent, so the subsection sits one level deeper and
+// every line after the first gains two spaces. Measuring compact JSON would
+// understate the written bytes and make the bound unreachable.
+func watchNativeRegistrationObservationBytes(section *watchNativeRegistrationObservationSection) (int, error) {
+	data, err := json.MarshalIndent(section, "", "  ")
+	if err != nil {
+		return 0, err
+	}
+	return len(data) + 2*bytes.Count(data, []byte("\n")), nil
+}
+
 // watchNativeBoundRegistrationObservation enforces the local 96KiB artifact
-// bound by dropping projected entries only. It never drops or alters a request,
-// a proof or the scalar latest failed snapshot, and it reports an error-type
-// label rather than any retained bytes.
+// bound on the section's actual indented representation by dropping projected
+// entries only. It drops the oldest projected entries first so recent diagnostic
+// evidence survives, counts artifact drops separately from live capture drops,
+// never touches the scalar latest failed snapshot, and reports an error-type
+// label rather than any retained bytes. It never drops or alters a request or a
+// proof decision.
 func watchNativeBoundRegistrationObservation(section *watchNativeRegistrationObservationSection) *watchNativeRegistrationObservationSection {
 	if section == nil {
 		return nil
 	}
 	section.Truncated = false
 	section.Reason = ""
+	section.ArtifactDroppedRequests = 0
+	section.ArtifactDroppedFailedProofs = 0
 	for {
-		data, err := json.Marshal(section)
+		size, err := watchNativeRegistrationObservationBytes(section)
 		if err != nil {
 			section.Truncated = true
 			section.Reason = "encode_error"
@@ -366,21 +384,21 @@ func watchNativeBoundRegistrationObservation(section *watchNativeRegistrationObs
 			section.FailedCount = 0
 			return section
 		}
-		if len(data) <= watchNativeObservationArtifactLimit {
+		if size <= watchNativeObservationArtifactLimit {
 			return section
 		}
 		section.Truncated = true
 		section.Reason = "artifact_bound"
 		if len(section.Requests) > 0 {
-			section.Requests = section.Requests[:len(section.Requests)-1]
+			section.Requests = section.Requests[1:]
 			section.RequestCount = len(section.Requests)
-			section.DroppedRequests++
+			section.ArtifactDroppedRequests++
 			continue
 		}
 		if len(section.FailedProofs) > 0 {
-			section.FailedProofs = section.FailedProofs[:len(section.FailedProofs)-1]
+			section.FailedProofs = section.FailedProofs[1:]
 			section.FailedCount = len(section.FailedProofs)
-			section.FailedTruncated++
+			section.ArtifactDroppedFailedProofs++
 			continue
 		}
 		return section
@@ -655,72 +673,124 @@ func joinLines(lines []string) string {
 }
 
 // The optional registration observation subsection must stay inside its local
-// 96KiB bound, disclose truncation without bytes, keep the scalar latest failed
-// proof, and remain a clearly observation-only extension of process-events.
+// 96KiB bound as actually written (indented and nested), disclose truncation
+// without bytes, keep the scalar latest failed proof, prefer recent projected
+// evidence and remain a clearly observation-only extension of process-events.
 func TestWatchNativeRegistrationObservationArtifactStaysBounded(t *testing.T) {
-	section := &watchNativeRegistrationObservationSection{
-		SchemaVersion: 1, ObservationOnly: true,
-		Requests:     make([]watchNativeObservation, 1000),
-		FailedProofs: make([]watchNativeFailedProof, 100),
-		RequestCount: 1000, FailedCount: 100,
+	t.Parallel()
+	f := &watchNativeFixture{t: t, dir: t.TempDir()}
+	state := f.registrationState()
+	state.mu.Lock()
+	state.observation.droppedRequests, state.observation.failedDropped = 7, 3
+	for i := 0; i < watchNativeObservationRequestLimit; i++ {
+		state.observation.requests = append(state.observation.requests, watchNativeObservation{
+			Ordinal: 100000 + i, RunnerOrdinal: watchNativeObservationRunnerSlots,
+			Owner: "carol", Kind: watchNativeObservationRegister,
+			StartMS: int64(900000 + i), EndMS: int64(999999 + i), DurationMS: 99999,
+			Status: http.StatusServiceUnavailable, Deadlines: 999999,
+			DeadlineClass: watchNativeDeadlineRegisterCommit, Claim: watchNativeClaimObject,
+			Truncated: i%2 == 0, ShortWrite: i%3 == 0,
+		})
 	}
-	for i := range section.Requests {
-		section.Requests[i] = watchNativeObservation{
-			Ordinal: i + 1, Owner: "bob", Kind: watchNativeObservationRegister,
-			Status: http.StatusOK, DeadlineClass: watchNativeDeadlineNone,
-		}
+	for i := 0; i < watchNativeObservationFailedLimit; i++ {
+		state.observation.failedProofs = append(state.observation.failedProofs, watchNativeFailedProof{
+			ObservationOnly: true, FailedOrdinal: 500000 + i, RunnerOrdinal: watchNativeObservationRunnerSlots,
+			Owner: "carol", Stage: watchNativeStageReady, Predicate: "no_accepted_same_match_registration",
+			FirstPredicate: "missing_deadline", Rejections: 999999,
+			FailedStatus: http.StatusServiceUnavailable, Deadlines: 999999,
+			Attempts: 999999, AttemptsAvailable: true, FailedStartMS: 111111, FailedEndMS: 222222,
+			SuccessAvailable: true, SuccessOrdinal: 888888, SuccessStartMS: 333333, SuccessEndMS: 444444,
+			SuccessAccepted: true, SuccessForwarded: true, ProcessBound: true, LifetimeKnown: true,
+			LifetimeUnique: true, ClaimAvailable: true, CompletionAvailable: true, ClaimMS: 555555,
+			CompletionMS: 666666, RegisterEndMS: 777777, RecoveryMS: 888888, BoundMS: 50000,
+			RunAvailable: true, RunMatch: true, RunnerAvailable: true, RunnerMatch: true,
+			ScopeAvailable: true, ScopeMatch: true, CapabilityAvailable: true, CapabilityMatch: true,
+		})
 	}
-	for i := range section.FailedProofs {
-		section.FailedProofs[i] = watchNativeFailedProof{FailedOrdinal: i + 1, Owner: "bob", Stage: watchNativeStageNoSuccess, Predicate: "no_accepted_same_match_registration"}
+	latest := watchNativeFailedProof{
+		FailedOrdinal: 999999, Owner: "carol", Stage: watchNativeStageReady,
+		Predicate: "recovery_over_bound", BoundMS: 50000, RecoveryMS: 50001,
 	}
-	latest := watchNativeFailedProof{FailedOrdinal: 1000, Owner: "bob", Stage: watchNativeStageReady, Predicate: "recovery_over_bound", BoundMS: 50000}
-	section.LatestFailedProof = &latest
-	bounded := watchNativeBoundRegistrationObservation(section)
-	data, err := json.Marshal(bounded)
+	state.observation.lastFailed = &latest
+	state.mu.Unlock()
+
+	f.writeProcessEvents()
+	raw, err := os.ReadFile(filepath.Join(f.dir, watchNativeProcessEventsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(data) > watchNativeObservationArtifactLimit {
-		t.Fatalf("registration observation subsection=%d bytes exceeds %d", len(data), watchNativeObservationArtifactLimit)
+	var top map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+	sectionRaw := top["registrationObservation"]
+	if len(sectionRaw) == 0 {
+		t.Fatal("process-events artifact omitted the registration observation subsection")
+	}
+	if len(sectionRaw) > watchNativeObservationArtifactLimit {
+		t.Fatalf("registration observation subsection as written=%d bytes exceeds %d", len(sectionRaw), watchNativeObservationArtifactLimit)
+	}
+	var bounded watchNativeRegistrationObservationSection
+	if err = json.Unmarshal(sectionRaw, &bounded); err != nil {
+		t.Fatal(err)
 	}
 	if !bounded.Truncated || bounded.Reason != "artifact_bound" {
 		t.Fatalf("truncation was not disclosed: truncated=%t reason=%q", bounded.Truncated, bounded.Reason)
 	}
+	if measured, sizeErr := watchNativeRegistrationObservationBytes(&bounded); sizeErr != nil || measured != len(sectionRaw) {
+		t.Fatalf("bound measurement=%d written=%d err=%v", measured, len(sectionRaw), sizeErr)
+	}
 	if bounded.RequestCount != len(bounded.Requests) || bounded.FailedCount != len(bounded.FailedProofs) {
 		t.Fatalf("retained counters do not match retained entries: %d/%d", bounded.RequestCount, bounded.FailedCount)
 	}
-	if bounded.DroppedRequests == 0 && bounded.FailedTruncated == 0 {
-		t.Fatal("dropped evidence was not counted")
+	if bounded.ArtifactDroppedRequests == 0 {
+		t.Fatal("artifact request drops were not counted")
+	}
+	if bounded.DroppedRequests != 7 || bounded.FailedDropped != 3 {
+		t.Fatalf("session capture counters changed: dropped=%d failed=%d", bounded.DroppedRequests, bounded.FailedDropped)
+	}
+	if len(bounded.Requests) == 0 || bounded.Requests[len(bounded.Requests)-1].Ordinal != 100000+watchNativeObservationRequestLimit-1 {
+		t.Fatal("artifact bound did not retain the newest projected request")
+	}
+	if bounded.Requests[0].Ordinal == 100000 {
+		t.Fatal("artifact bound retained the oldest projected request instead of dropping it")
 	}
 	if bounded.LatestFailedProof == nil || bounded.LatestFailedProof.Predicate != "recovery_over_bound" {
 		t.Fatalf("scalar latest failed proof was dropped: %+v", bounded.LatestFailedProof)
 	}
-	events := watchNativeProcessEvents{
-		Version: watchNativeProcessEventsVersion, GeneratedAt: time.Now().UTC(),
-		Owners: []string{}, Processes: []watchNativeProcessLogEvidence{},
-		RegistrationObservation: bounded,
+	if info, statErr := os.Stat(filepath.Join(f.dir, watchNativeProcessEventsFile)); statErr != nil {
+		t.Fatalf("process-events stat: %v", statErr)
+	} else if info.Mode().Perm() != 0600 {
+		t.Fatalf("process-events mode=%v want 0600", info.Mode().Perm())
 	}
-	raw, err := json.Marshal(events)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"registrationObservation":`) || !strings.Contains(string(raw), `"observationOnly":true`) {
+	if !strings.Contains(string(raw), `"registrationObservation"`) || !strings.Contains(string(raw), `"observationOnly": true`) {
 		t.Fatal("process-events artifact did not carry the observation-only subsection")
 	}
 }
 
 // writeProcessEvents must include the optional subsection through the existing
-// always-uploaded process-events.json route and must not create a receipt.
+// always-uploaded process-events.json route, write it 0600 and must not create a
+// receipt. The journeyFailed cleanup-log branch is observed only by the real CI
+// journey; it is not faked here through a synthetic failed test lifecycle.
 func TestWatchNativeRegistrationObservationProcessEventsRoute(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	f := &watchNativeFixture{t: t, dir: dir}
 	state := f.registrationState()
 	state.mu.Lock()
-	token := state.observation.begin(watchNativeObservationClaim, "bob", "runner-canary", time.Now())
-	state.observation.finish(token, http.StatusOK, true, true, 0, watchNativeDeadlineNone, watchNativeClaimEmpty, time.Now(), false)
+	token := state.observation.begin(watchNativeObservationClaim, "bob", "fixture-runner-bob-one", time.Now())
+	state.observation.finish(token, http.StatusOK, true, true, 0, watchNativeDeadlineNone, watchNativeClaimNull, time.Now(), false, false)
 	state.mu.Unlock()
 	f.writeProcessEvents()
-	raw, err := os.ReadFile(filepath.Join(dir, watchNativeProcessEventsFile))
+	path := filepath.Join(dir, watchNativeProcessEventsFile)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("process-events mode=%v want 0600", info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
