@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
+	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/datatug-cli/pkg/watch"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -35,6 +36,8 @@ import (
 type watchNativeCompletionContext struct{}
 type watchNativeCompletionAttempt struct {
 	admission                                      watchNativeAdmissionRequestObservation
+	reconciliation                                 watchNativeReconciliationAttempt
+	recorded                                       atomic.Bool
 	correlation, requestHash, runner, owner, fault string
 	request                                        watch.Completion
 	started                                        time.Time
@@ -49,18 +52,26 @@ type watchNativeCompletionAttempt struct {
 	forwarded                                      bool
 }
 type watchNativeCompletions struct {
-	mu       sync.Mutex
-	runners  map[string]watchNativeRunnerIdentity
-	attempts map[string][]*watchNativeCompletionAttempt
-	faulted  map[string]bool
+	mu                     sync.Mutex
+	runners                map[string]watchNativeRunnerIdentity
+	attempts               map[string][]*watchNativeCompletionAttempt
+	faulted                map[string]bool
+	reconciled             map[string]int
+	reconciliationSelected int
+	admissionControl       *watchNativeReconciliationControl
+	negativeProof          map[string]any
 }
 type watchNativeCompletionSnapshot struct {
-	run         watch.Run
-	observation watch.Observation
-	audits      []watch.AuditEvent
-	events      []watch.Event
-	outbox      []watch.Delivery
-	inbox       []watch.Notification
+	run            watch.Run
+	observation    watch.Observation
+	audits         []watch.AuditEvent
+	events         []watch.Event
+	outbox         []watch.Delivery
+	inbox          []watch.Notification
+	definition     watch.Definition
+	gate, complete bool
+	producers      []facade4datatug.WatchChange
+	subscriptions  []watch.Subscription
 }
 type watchNativeRecoveryProof struct {
 	Correlation          string `json:"correlation"`
@@ -108,7 +119,7 @@ func (f *watchNativeFixture) completionState() *watchNativeCompletions {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.completions == nil {
-		f.completions = &watchNativeCompletions{runners: map[string]watchNativeRunnerIdentity{}, attempts: map[string][]*watchNativeCompletionAttempt{}, faulted: map[string]bool{}}
+		f.completions = &watchNativeCompletions{runners: map[string]watchNativeRunnerIdentity{}, attempts: map[string][]*watchNativeCompletionAttempt{}, faulted: map[string]bool{}, reconciled: map[string]int{}}
 	}
 	return f.completions
 }
@@ -208,6 +219,7 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 		return true
 	}
 	a := &watchNativeCompletionAttempt{runner: issuer.Runner, owner: issuer.Owner, request: c, started: time.Now()}
+	a.reconciliation.generationStart = f.reconciliationConfig.current()
 	// Hash the exact bytes independently of the coordinator's semantic digest.
 	a.requestHash = watchNativeHash(raw)
 	a.correlation = watchNativeHash([]string{a.runner, c.RunID, fmt.Sprint(c.Fence), a.requestHash})
@@ -228,10 +240,12 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 			s.mu.Unlock()
 		}
 	}
+	f.prepareReconciliation(a, r.Context(), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	r = r.WithContext(context.WithValue(r.Context(), watchNativeCompletionContext{}, a))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, r)
-	a.admission.close() // Passive closure only; never consulted by the acceptance guard.
+	a.admission.close() // Scoped observations; generic CoverageAudited remains false.
+	f.revokeAdmissionControl(r.Context(), a)
 	if response.Code >= 400 {
 		a.admission.emit(f.t)
 	}
@@ -248,7 +262,7 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 	}
 	s.mu.Unlock()
 	var snapshot *watchNativeCompletionSnapshot
-	if needed && (response.Code == 200 || a.abortUsed.Load()) {
+	if (needed && (response.Code == 200 || a.abortUsed.Load())) || (a.reconciliation.baseline != nil && (response.Code == 200 || (a.reconciliation.control == nativeAdmissionNegative && response.Code == 403))) {
 		snapshot, err = f.completionSnapshot(r.Context(), c.RunID)
 		if err != nil {
 			f.t.Error("completion fixture could not verify durable state")
@@ -285,6 +299,8 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 	s.mu.Lock()
 	a.status, a.run, a.snapshot, a.rollback, a.ackCommitted = code, accepted.Run, snapshot, rollback, committed
 	a.responseEnded, a.forwarded = time.Now(), forwarded
+	a.reconciliation.generationEnd = f.reconciliationConfig.current()
+	a.recorded.Store(true)
 	attempts := len(s.attempts[a.correlation])
 	s.mu.Unlock()
 	if needed {
@@ -366,8 +382,38 @@ func (f *watchNativeFixture) completionSnapshot(ctx context.Context, id string) 
 			return errors.New("non-unique completion run")
 		}
 		state.run = runs[0]
+		if rows[0].Ref.Parent.Parent == nil {
+			return errors.New("missing coordinator ancestor")
+		}
+		gate, e := tx.Get(rows[0].Ref.Parent.Parent)
+		if e != nil || !gate.Exists() {
+			return errors.New("coordinator gate unavailable")
+		}
+		revision, ok := gate.Data()["revision"].(int64)
+		state.gate = ok && revision >= 0
 		get := func(table, watchID string) ([]*firestore.DocumentSnapshot, error) {
-			return tx.Documents(f.client.CollectionGroup(table).Where("watch", "==", watchID).Limit(101)).GetAll()
+			rows, err := tx.Documents(f.client.CollectionGroup(table).Where("watch", "==", watchID).Limit(101)).GetAll()
+			if err != nil || len(rows) >= 101 {
+				return nil, errors.New("native proof query incomplete")
+			}
+			return rows, nil
+		}
+		rows, e = get("dt_watch_definitions", state.run.WatchID)
+		if e != nil {
+			return e
+		}
+		definitions, e := nativePayload[watch.Definition](rows)
+		if e != nil || len(definitions) != 1 {
+			return errors.New("native definition proof not unique")
+		}
+		state.definition = definitions[0]
+		rows, e = get("dt_watch_subscriptions", state.run.WatchID)
+		if e != nil {
+			return e
+		}
+		state.subscriptions, e = nativePayload[watch.Subscription](rows)
+		if e != nil {
+			return e
 		}
 		rows, e = get("dt_watch_observations", state.run.WatchID)
 		if e != nil {
@@ -430,6 +476,20 @@ func (f *watchNativeFixture) completionSnapshot(ctx context.Context, id string) 
 				state.inbox = append(state.inbox, v)
 			}
 		}
+
+		workID := watchNativeHash([]string{"outbox", state.run.Namespace, state.run.Project, state.run.Environment, state.run.ID})
+		rows, e = tx.Documents(f.client.CollectionGroup("watchChanges").Where("resourceId", "==", watchNativeHash(workID)).Limit(2)).GetAll()
+		if e != nil || len(rows) > 1 {
+			return errors.New("producer proof is unavailable or duplicated")
+		}
+		for _, row := range rows {
+			var change facade4datatug.WatchChange
+			if row.DataTo(&change) != nil {
+				return errors.New("producer proof invalid")
+			}
+			state.producers = append(state.producers, change)
+		}
+		state.complete = true
 		return nil
 	}, firestore.ReadOnly, firestore.MaxAttempts(1))
 	if err != nil {
@@ -447,7 +507,10 @@ func (f *watchNativeFixture) verifyCompletionRecoveries() []watchNativeRecoveryP
 		if len(s.faulted) != 2 {
 			return false
 		}
-		for _, group := range s.attempts {
+		for correlation, group := range s.attempts {
+			if s.reconciled[correlation] > 0 && s.reconciled[correlation] == len(group) {
+				continue
+			}
 			needed, accepted := false, false
 			for _, a := range group {
 				needed = needed || a.fault != "" || a.deadline.Load() != 0
@@ -466,6 +529,9 @@ func (f *watchNativeFixture) verifyCompletionRecoveries() []watchNativeRecoveryP
 	defer s.mu.Unlock()
 	proofs := []watchNativeRecoveryProof{}
 	for correlation, group := range s.attempts {
+		if s.reconciled[correlation] > 0 && s.reconciled[correlation] == len(group) {
+			continue
+		}
 		needed := false
 		for _, a := range group {
 			needed = needed || a.fault != "" || a.deadline.Load() != 0
@@ -499,90 +565,110 @@ func (f *watchNativeFixture) verifyCompletionRecoveries() []watchNativeRecoveryP
 				f.t.Fatal("completion replay changed canonical semantics")
 			}
 		}
-		if accepted == nil || len(group) < 2 || len(group) > 3 {
-			f.t.Fatal("completion recovery exceeded existing exact retry budget")
-		}
-		ack, acknowledged := f.runnerAcknowledgement(accepted.owner, accepted.request.RunID, accepted.request.Fence, first.started)
-		p.RunnerAcknowledged = acknowledged
-		p.RunnerAckAt = ack.UTC().Format(time.RFC3339Nano)
-		p.RecoveryMS = ack.Sub(first.started).Milliseconds()
-		p.ResponseEndMS = accepted.responseEnded.Sub(first.started).Milliseconds()
-		if !p.RunnerAcknowledged || p.RecoveryMS < 0 || p.ResponseEndMS < 0 || p.ResponseEndMS > (3*15*time.Second+6*time.Second).Milliseconds() {
-			f.t.Fatal("completion response was not acknowledged by its actual OS runner within the existing bound")
-		}
-		if p.RecoveryMS > (3*15*time.Second + 6*time.Second).Milliseconds() {
-			f.t.Fatal("completion recovery exceeded existing transport/retry bound")
-		}
-		state, run := accepted.snapshot, accepted.run
-		c := first.request
-		p.ExactReplay = run.ID == c.RunID && c.ClaimID == c.RunID && run.RunnerID == first.runner && run.Fence == c.Fence && run.CompletionHash == p.CompletionHash && reflect.DeepEqual(run, state.run) && run.State == "completed" && run.ExecutionStatus == c.ExecutionStatus && run.Outcome == c.Outcome && run.DurationMS == c.DurationMS && run.CheckRunRef == c.CheckRunRef && run.FailureCode == c.FailureCode && run.Severity == c.Severity
-		if committed != nil && (!reflect.DeepEqual(committed.run, run) || !reflect.DeepEqual(committed.audits, state.audits) || !reflect.DeepEqual(committed.events, state.events)) {
-			f.t.Fatal("acknowledgement replay created another durable completion")
-		}
-		value := "false"
-		if run.Outcome == "pass" {
-			value = "true"
-		}
-		p.ObservationMatches = state.observation.WatchID == run.WatchID && state.observation.LastRunID == run.ID && state.observation.Value == value && state.observation.SourceFingerprint == c.SourceFingerprint
-		p.AuditCount, p.EventCount, p.OutboxCount, p.InboxCount = len(state.audits), len(state.events), len(state.outbox), len(state.inbox)
-		if !p.ExactReplay || !p.ObservationMatches || p.AuditCount != 1 {
-			f.t.Fatal("completion recovery did not match durable run, digest, audit and observation")
-		}
-		if state.audits[0].Actor != first.runner || state.audits[0].ResourceID != run.ID {
-			f.t.Fatal("completion audit does not match its accepted runner and run")
-		}
-		expectedEvents, expectedRecipients := 0, 0
-		if run.EventID != "" {
-			expectedEvents, expectedRecipients = 1, 1
-			if run.WatchID == "shared-assignment" {
-				expectedRecipients = 2
-			}
-		}
-		if p.Fault != "" && expectedEvents != 1 {
-			f.t.Fatal("controlled completion fault did not exercise an event-producing completion")
-		}
-		if p.EventCount != expectedEvents || p.OutboxCount != expectedRecipients*2 || p.InboxCount != expectedRecipients {
-			f.t.Fatal("completion recovery duplicated or lost durable event/delivery effects")
-		}
-		for _, event := range state.events {
-			if event.ID != run.EventID || event.RunID != run.ID || event.WatchID != run.WatchID || event.Scope != run.Scope || event.DefinitionVersion != run.DefinitionVersion || event.Outcome != run.Outcome || event.CheckRunRef != run.CheckRunRef {
-				f.t.Fatal("canonical event does not match accepted completion")
-			}
-		}
-		seen := map[string]bool{}
-		f.smtp.mu.Lock()
-		for _, delivery := range state.outbox {
-			identity := delivery.UserID + ":" + delivery.Channel
-			if seen[identity] || delivery.EventID != run.EventID || delivery.RunID != run.ID || delivery.Scope != run.Scope || delivery.WatchID != run.WatchID || delivery.Channel != "email" && delivery.Channel != "in_app" {
-				f.t.Error("completion recovery duplicated or mismatched channel effect")
-			}
-			seen[identity] = true
-			if delivery.Channel == "email" {
-				count := f.smtp.attempts["<"+delivery.ID+"@datatug-watch>"]
-				if count != 1 {
-					f.t.Error("completion email was not submitted exactly once")
-				}
-				p.SMTPCount += count
-			}
-		}
-		f.smtp.mu.Unlock()
-		inboxUsers := map[string]bool{}
-		for _, notification := range state.inbox {
-			if inboxUsers[notification.UserID] || !seen[notification.UserID+":in_app"] || notification.EventID != run.EventID || notification.RunID != run.ID || notification.Scope != run.Scope || notification.WatchID != run.WatchID {
-				f.t.Fatal("completion inbox did not match its exact canonical event and in-app delivery")
-			}
-			inboxUsers[notification.UserID] = true
-		}
-		if p.SMTPCount != expectedRecipients {
-			f.t.Fatal("completion recovery SMTP effects do not match its exact deliveries")
-		}
-		if p.Fault == "abort_before_commit" && !p.RollbackBeforeCommit || p.Fault == "commit_ack_lost" && !p.CommitBeforeAckLoss {
-			f.t.Fatal("controlled completion fault lacked its causal durability proof")
-		}
-		p.Verified = true
+		p = f.verifyCanonicalCompletion(group, first, accepted, committed, p)
 		proofs = append(proofs, p)
 	}
 	return proofs
+}
+
+func (f *watchNativeFixture) verifyCanonicalCompletion(group []*watchNativeCompletionAttempt, first, accepted *watchNativeCompletionAttempt, committed *watchNativeCompletionSnapshot, p watchNativeRecoveryProof) watchNativeRecoveryProof {
+	if accepted == nil || len(group) < 2 || len(group) > 3 {
+		f.t.Fatal("completion recovery exceeded existing exact retry budget")
+	}
+	ack, acknowledged := f.runnerAcknowledgement(accepted.owner, accepted.request.RunID, accepted.request.Fence, first.started)
+	p.RunnerAcknowledged = acknowledged
+	p.RunnerAckAt = ack.UTC().Format(time.RFC3339Nano)
+	p.RecoveryMS = ack.Sub(first.started).Milliseconds()
+	p.ResponseEndMS = accepted.responseEnded.Sub(first.started).Milliseconds()
+	if !p.RunnerAcknowledged || p.RecoveryMS < 0 || p.ResponseEndMS < 0 || p.ResponseEndMS > (3*15*time.Second+6*time.Second).Milliseconds() {
+		f.t.Fatal("completion response was not acknowledged by its actual OS runner within the existing bound")
+	}
+	if p.RecoveryMS > (3*15*time.Second + 6*time.Second).Milliseconds() {
+		f.t.Fatal("completion recovery exceeded existing transport/retry bound")
+	}
+	state, run := accepted.snapshot, accepted.run
+	c := first.request
+	p.ExactReplay = run.ID == c.RunID && c.ClaimID == c.RunID && run.RunnerID == first.runner && run.Fence == c.Fence && run.CompletionHash == p.CompletionHash && reflect.DeepEqual(run, state.run) && run.State == "completed" && run.ExecutionStatus == c.ExecutionStatus && run.Outcome == c.Outcome && run.DurationMS == c.DurationMS && run.CheckRunRef == c.CheckRunRef && run.FailureCode == c.FailureCode && run.Severity == c.Severity
+	if committed != nil && (!reflect.DeepEqual(committed.run, run) || !reflect.DeepEqual(committed.audits, state.audits) || !reflect.DeepEqual(committed.events, state.events)) {
+		f.t.Fatal("acknowledgement replay created another durable completion")
+	}
+	value := "false"
+	if run.Outcome == "pass" {
+		value = "true"
+	}
+	p.ObservationMatches = state.observation.WatchID == run.WatchID && state.observation.LastRunID == run.ID && state.observation.Value == value && state.observation.SourceFingerprint == c.SourceFingerprint
+	p.AuditCount, p.EventCount, p.OutboxCount, p.InboxCount = len(state.audits), len(state.events), len(state.outbox), len(state.inbox)
+	if !p.ExactReplay || !p.ObservationMatches || p.AuditCount != 1 {
+		f.t.Fatal("completion recovery did not match durable run, digest, audit and observation")
+	}
+	if state.audits[0].Actor != first.runner || state.audits[0].ResourceID != run.ID {
+		f.t.Fatal("completion audit does not match its accepted runner and run")
+	}
+	expectedEvents, expectedRecipients := 0, 0
+	if run.EventID != "" {
+		expectedEvents, expectedRecipients = 1, 1
+		if run.WatchID == "shared-assignment" {
+			expectedRecipients = 2
+		}
+	}
+	expectedOutbox, expectedInbox, expectedSMTP := expectedRecipients*2, expectedRecipients, expectedRecipients
+	if first.reconciliation.baseline != nil && p.Fault == "" {
+		exp, ok := nativeExpectedOutcome(first.reconciliation.baseline, c, run.FinishedAt)
+		if !ok || !nativeMatchExpectedOutcome(first.reconciliation.baseline, state, c) {
+			f.t.Fatal("independently expected canonical effects mismatch")
+		}
+		expectedEvents = 0
+		if exp.kind != "" {
+			expectedEvents = 1
+		}
+		expectedOutbox = len(exp.deliveries)
+		expectedInbox = exp.inbox
+		expectedSMTP = exp.email
+	}
+	if p.Fault != "" && expectedEvents != 1 {
+		f.t.Fatal("controlled completion fault did not exercise an event-producing completion")
+	}
+	if p.EventCount != expectedEvents || p.OutboxCount != expectedOutbox || p.InboxCount != expectedInbox {
+		f.t.Fatal("completion recovery duplicated or lost durable event/delivery effects")
+	}
+	for _, event := range state.events {
+		if event.ID != run.EventID || event.RunID != run.ID || event.WatchID != run.WatchID || event.Scope != run.Scope || event.DefinitionVersion != run.DefinitionVersion || event.Outcome != run.Outcome || event.CheckRunRef != run.CheckRunRef {
+			f.t.Fatal("canonical event does not match accepted completion")
+		}
+	}
+	seen := map[string]bool{}
+	f.smtp.mu.Lock()
+	for _, delivery := range state.outbox {
+		identity := delivery.UserID + ":" + delivery.Channel
+		if seen[identity] || delivery.EventID != run.EventID || delivery.RunID != run.ID || delivery.Scope != run.Scope || delivery.WatchID != run.WatchID || delivery.Channel != "email" && delivery.Channel != "in_app" {
+			f.t.Error("completion recovery duplicated or mismatched channel effect")
+		}
+		seen[identity] = true
+		if delivery.Channel == "email" {
+			count := f.smtp.attempts["<"+delivery.ID+"@datatug-watch>"]
+			if count != 1 {
+				f.t.Error("completion email was not submitted exactly once")
+			}
+			p.SMTPCount += count
+		}
+	}
+	f.smtp.mu.Unlock()
+	inboxUsers := map[string]bool{}
+	for _, notification := range state.inbox {
+		if inboxUsers[notification.UserID] || !seen[notification.UserID+":in_app"] || notification.EventID != run.EventID || notification.RunID != run.ID || notification.Scope != run.Scope || notification.WatchID != run.WatchID {
+			f.t.Fatal("completion inbox did not match its exact canonical event and in-app delivery")
+		}
+		inboxUsers[notification.UserID] = true
+	}
+	if p.SMTPCount != expectedSMTP {
+		f.t.Fatal("completion recovery SMTP effects do not match its exact deliveries")
+	}
+	if p.Fault == "abort_before_commit" && !p.RollbackBeforeCommit || p.Fault == "commit_ack_lost" && !p.CommitBeforeAckLoss {
+		f.t.Fatal("controlled completion fault lacked its causal durability proof")
+	}
+	p.Verified = true
+	f.verifyCanonicalProducerEffects(accepted.snapshot, p)
+	return p
 }
 
 func TestWatchNativeCompletionCorrelationKeepsBytesAndSemanticsIndependent(t *testing.T) {

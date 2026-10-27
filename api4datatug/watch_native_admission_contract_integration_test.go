@@ -358,6 +358,25 @@ func (trace *watchNativeTxTrace) freezeAdmission(err error) watchNativeAdmission
 	s.ReturnCode = watchNativeAdmissionCode(err)
 	s.Frozen = true
 	value := *s
+	if a := trace.admissionRequest; a != nil && !value.Readonly {
+		a.reconciliation.freshTx.Store(0)
+		a.reconciliation.freshCallback.Store(0)
+		if err == nil && value.Callbacks > 0 && value.Callbacks <= watchNativeTraceAttemptLimit && value.Callbacks == value.EndedCallbacks && value.CallbackCodes[value.Callbacks-1] == codes.OK {
+			a.reconciliation.freshTx.Store(value.TxID)
+			a.reconciliation.freshCallback.Store(value.Callbacks)
+		} else {
+			a.reconciliation.authorizer.Store(false)
+			a.reconciliation.runnerAdmission.Store(false)
+		}
+	}
+	if a := trace.admissionRequest; a != nil && value.Readonly && value.ReturnCode == codes.OK && trace.reconciliationInitial {
+		a.reconciliation.initial.Store(true)
+		a.reconciliation.initialTx.Store(value.TxID)
+	}
+	if a := trace.admissionRequest; a != nil && value.Terminal.Present && !value.Readonly {
+		a.reconciliation.terminal = value
+		a.reconciliation.terminalTx = value.TxID
+	}
 	if trace.admissionRequest != nil {
 		trace.admissionRequest.admission.finish(value)
 	}

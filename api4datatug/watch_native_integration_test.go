@@ -63,28 +63,29 @@ import (
 // have separate ordinary tests (importing host4datatug here creates a cycle).
 // No test provider, evaluator or query-result substitution is used.
 type watchNativeFixture struct {
-	t             *testing.T
-	ctx           context.Context
-	db            dal.DB
-	client        *firestore.Client
-	auth          *firebaseauth.Client
-	detective     *facade4datatug.DetectiveService
-	cloud         *facade4datatug.CloudWatchService
-	server        *httptest.Server
-	tokens        map[string]string
-	dir           string
-	smtp          *watchNativeSMTP
-	deliveries    *watchNativeDeliveries
-	processes     []*exec.Cmd
-	logs          []*os.File
-	exits         map[string]int
-	users         []string
-	mu            sync.Mutex
-	gate          *watchNativeBundleGate
-	newCloud      func() (*facade4datatug.CloudWatchService, error)
-	completions   *watchNativeCompletions
-	publications  *watchNativePublications
-	registrations *watchNativeRegistrations
+	reconciliationConfig watchNativeConfiguration
+	t                    *testing.T
+	ctx                  context.Context
+	db                   dal.DB
+	client               *firestore.Client
+	auth                 *firebaseauth.Client
+	detective            *facade4datatug.DetectiveService
+	cloud                *facade4datatug.CloudWatchService
+	server               *httptest.Server
+	tokens               map[string]string
+	dir                  string
+	smtp                 *watchNativeSMTP
+	deliveries           *watchNativeDeliveries
+	processes            []*exec.Cmd
+	logs                 []*os.File
+	exits                map[string]int
+	users                []string
+	mu                   sync.Mutex
+	gate                 *watchNativeBundleGate
+	newCloud             func() (*facade4datatug.CloudWatchService, error)
+	completions          *watchNativeCompletions
+	publications         *watchNativePublications
+	registrations        *watchNativeRegistrations
 }
 
 type watchNativeBundleGate struct {
@@ -316,6 +317,9 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 	}
 	f.smtp = newWatchNativeSMTP(t)
 	f.newCloud = func() (*facade4datatug.CloudWatchService, error) {
+		// All adapter/identity/source/callback options are pinned in this factory.
+		// Both initial construction and the known recreation path advance generation.
+		f.reconciliationConfig.bump(time.Now())
 		return facade4datatug.NewCloudWatchService(facade4datatug.CloudWatchOptions{CoordinatorEndpoint: func(scope facade4datatug.WatchCloudScope) string {
 			return f.server.URL + "/v0/datatug/watch/" + scope.SpaceID + "/" + scope.ProjectID + "/" + scope.Environment
 		}, DB: db, Detective: service, Identity: identity, AllowedOrigins: []string{"http://127.0.0.1:18848", "http://localhost:18848"}, Email: watchdaemon.SMTPSender{Config: watchdaemon.SMTPConfig{Address: f.smtp.listener.Addr().String(), From: "DataTug <noreply@example.test>", AllowLoopbackPlaintext: true}}, ProjectUIBase: func(facade4datatug.WatchCloudScope) string {
@@ -1282,6 +1286,15 @@ func TestWatchCloudNativeJourney(t *testing.T) {
 	}
 
 	receipt := map[string]any{"host": f.server.URL, "runnerCount": 3, "owners": []string{"alice", "bob", "carol"}, "sharedSubscribers": []string{"bob", "carol"}, "smtpLogicalMessages": messages, "smtpAcceptedTransactions": acceptedSMTP, "privateInboxReadState": true, "personalSharedEventPrivacy": true, "personalRunnerOwnership": true, "fixtureCheckCreated": true, "checkID": "shipping-carrier-assignment", "queryID": "shipping/assignment", "shippingFixtureCommit": m.ShippingFixtureCommit, "sourceBuiltBinary": binary, "sourceGitSHA": sourceSHA, "cliSourceGitSHA": sourceSHA, "backendSourceGitSHA": os.Getenv("DATATUG_WATCH_NATIVE_BACKEND_SHA"), "binarySHA256": hex.EncodeToString(binaryHash.Sum(nil)), "condition": "existing carrier assignment for 11045", "continuousFailureRecovery": backlog.ID != "", "crashedRunnerLeaseReclaim": backlog.ID != "", "coordinatorRecreated": backlog.ID != "", "identityBoundary": "actual Firebase token verifier and current native owner port; production host adapter separately tested", "at": time.Now().UTC()}
+
+	// Establish all original controls/full journey before their owned runners stop.
+	f.verifyAdmissionReconciliations(false)
+	f.verifyCompletionRecoveries()
+	f.exerciseAdmissionControls(binary, sourceID, grants["bob"])
+	receipt["admissionReconciliations"] = f.verifyAdmissionReconciliations(true)
+	f.completionState().mu.Lock()
+	receipt["admissionRevocationControl"] = f.completionState().negativeProof
+	f.completionState().mu.Unlock()
 	receipt["completionRecoveries"] = f.verifyCompletionRecoveries()
 	receipt["publicationRecoveries"] = f.verifyPublicationRecoveries()
 	receipt["registrationRecoveries"] = f.verifyRegistrationRecoveries()

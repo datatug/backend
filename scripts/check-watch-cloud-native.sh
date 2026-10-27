@@ -57,6 +57,39 @@ for p in proofs:
         assert p['eventCount'] == p['inboxCount'] == p['smtpCount'] == 1, 'controlled fault lacked per-run event/delivery proof'
 assert faults['abort_before_commit']['rollbackBeforeCommit'], 'before-commit abort had durable effects'
 assert faults['commit_ack_lost']['commitBeforeAckLoss'], 'ack loss did not follow actual commit'
+# ADMISSION_RECONCILIATION_VALIDATOR_BEGIN
+def require_admission_proofs(receipt):
+    proofs = receipt['admissionReconciliations']
+    assert proofs and len({p['correlation'] for p in proofs}) == len(proofs), 'missing/duplicate admission reconciliation'
+    assert sum(p['control'] == 'precommit_positive' for p in proofs) == 1, 'missing actual positive admission control'
+    original = {p['correlation'] for p in receipt['completionRecoveries']}
+    for p in proofs:
+        assert p['proofKind'] == 'admission_outcome_reconciliation' and p['failedCommitState'] == 'unknown'
+        assert p['finishRunControlCredit'] == 0 and p['correlation'] not in original
+        for key in ('correlation', 'requestHash', 'completionHash'):
+            assert re.fullmatch('[0-9a-f]{64}', p[key]), key
+        assert p['verified'] and p['freshAdmission'] and p['exactReplay'] and p['observationMatches'] and p['runnerAcknowledged']
+        assert 2 <= p['attempts'] <= 3 and 0 <= p['recoveryMS'] <= 51000 and 0 <= p['responseEndMS'] <= 51000
+        assert p['deadlines'] >= 1 and p['auditCount'] == 1 and p['eventCount'] in (0, 1)
+        assert p['eventCount'] == p['expectedEventCount'] and p['outboxCount'] == p['expectedOutboxCount']
+        assert p['inboxCount'] == p['expectedInboxCount'] and p['smtpCount'] == p['expectedSMTPCount']
+        assert p['producerCount'] == (1 if p['outboxCount'] else 0)
+        if p['control'] == 'precommit_positive':
+            assert p['eventCount'] == p['outboxCount'] == p['inboxCount'] == p['smtpCount'] == p['producerCount'] == 0
+        else:
+            assert p['control'] == 'natural'
+    negative = receipt['admissionRevocationControl']
+    assert negative['proofKind'] == 'precommit_admission_revocation' and negative['verified']
+    assert negative['finishRunControlCredit'] == 0 and negative['attempts'] == 2
+    assert negative['firstStatus'] == 503 and negative['retryStatus'] == 403
+    assert negative['processBound'] and negative['sameProcessRetry'] and negative['revokedBeforeRetry'] and negative['zeroCommit'] and negative['noCompletionEffects']
+    for key in ('correlation', 'requestHash', 'completionHash'):
+        assert re.fullmatch('[0-9a-f]{64}', negative[key]), key
+    assert negative['correlation'] not in original and negative['correlation'] not in {p['correlation'] for p in proofs}
+    assert negative['runID'] not in {p['runID'] for p in proofs}
+    return {p['correlation']: p for p in proofs}, negative
+# ADMISSION_RECONCILIATION_VALIDATOR_END
+admission_by_correlation, admission_negative = require_admission_proofs(r)
 publication_proofs = r['publicationRecoveries']
 by_event = {p['eventID']: p for p in publication_proofs}
 assert len(by_event) == len(publication_proofs), 'duplicate publication proof'
@@ -81,6 +114,7 @@ for p in registration_proofs:
     assert p['verified'] is True, 'registration recovery was not verified'
 deadlines, publications, registrations = collections.Counter(), collections.Counter(), collections.Counter()
 unmatched_deadlines = collections.Counter()
+admission_deadlines = collections.Counter()
 def deadline_diagnostic(line):
     # Only already-redacted method/stage tokens from the log are bucketed.
     method = 'unclassified'
@@ -103,10 +137,16 @@ for line in pathlib.Path(sys.argv[1]).with_name('test.log').read_text().splitlin
     if 'WATCH_NATIVE_TRANSACTION_ERROR ' not in line or not ('grpc=DeadlineExceeded' in line or 'class=deadline' in line):
         continue
     matched = False
+    admission_match = re.search(r'completion=([0-9a-f]{64})\b', line)
     if 'finishRun=true' in line and '(*Store).FinishRun' in line:
         match = re.search(r'completion=([0-9a-f]{64})\b', line)
         if match and match.group(1) in by_correlation:
             deadlines[match.group(1)] += 1
+            matched = True
+    elif 'finishRun=false' in line and admission_match and (admission_match.group(1) in admission_by_correlation or admission_match.group(1) == admission_negative['correlation']):
+        match = re.search(r'completion=([0-9a-f]{64})\b', line)
+        if match and (match.group(1) in admission_by_correlation or match.group(1) == admission_negative['correlation']):
+            admission_deadlines[match.group(1)] += 1
             matched = True
     elif 'registerRun=true' in line and '(*Store).RegisterRunner' in line:
         match = re.search(r'registration=([0-9a-f]{64})\b', line)
@@ -125,6 +165,8 @@ for line in pathlib.Path(sys.argv[1]).with_name('test.log').read_text().splitlin
 detail = ' '.join(f'{key}={count}' for key, count in sorted(unmatched_deadlines.items())) or 'none'
 print(f'DIAGNOSTIC unmatched_raw_deadlines={sum(unmatched_deadlines.values())} {detail}', file=sys.stderr)
 assert all(p['deadlines'] == deadlines[p['correlation']] for p in proofs), 'deadline/proof correlation mismatch'
+assert all(p['deadlines'] == admission_deadlines[p['correlation']] for p in admission_by_correlation.values()), 'admission deadline/proof correlation mismatch'
+assert admission_negative['deadlines'] == admission_deadlines[admission_negative['correlation']], 'negative admission deadline/proof mismatch'
 assert all(p['deadlines'] == publications[p['eventID']] for p in publication_proofs), 'publisher deadline/event proof mismatch'
 assert all(p['deadlines'] == registrations[p['correlation']] for p in registration_proofs), 'register deadline/proof correlation mismatch'
 with open(sys.argv[1].replace('receipt.json', 'smtp-accepted.json'), encoding='utf8') as f:

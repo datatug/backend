@@ -264,6 +264,7 @@ type watchNativeTxTrace struct {
 	admission                                      watchNativeAdmissionTxObservation
 	admissionRequest                               *watchNativeCompletionAttempt
 	admissionEpoch                                 uint64
+	reconciliationInitial                          bool
 }
 
 func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode string) *watchNativeTxTrace {
@@ -291,7 +292,10 @@ func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode s
 	if !db.metrics.sdkOwner {
 		trace.admission.Flags |= admissionOwnership
 	}
-	if db.metrics.fixturePhase.Load() != 0 && db.metrics.keyTraces < watchNativeKeyTraceLimit && db.metrics.diagnosticBytes < watchNativeDiagnosticByteLimit && db.metrics.diagnosticEvents < watchNativeDiagnosticEventLimit {
+	// Trusted selected proof capture shares the existing slots, independently of emission.
+	selected := trace.admissionRequest != nil && trace.admissionRequest.reconciliation.baseline != nil
+	emissionAvailable := db.metrics.diagnosticBytes < watchNativeDiagnosticByteLimit && db.metrics.diagnosticEvents < watchNativeDiagnosticEventLimit
+	if (selected || db.metrics.fixturePhase.Load() != 0) && db.metrics.keyTraces < watchNativeKeyTraceLimit && (selected || emissionAvailable) {
 		trace.keyTrace = &watchNativeKeyTrace{fixturePhase: db.metrics.fixturePhase.Load()}
 		db.metrics.keyTraces++
 	} else if db.metrics.fixturePhase.Load() != 0 {
@@ -687,6 +691,14 @@ func (trace *watchNativeTxTrace) beginAttempt() {
 	}
 	trace.attempt++
 	trace.db.metrics.diagnosticMu.Lock()
+	if a := trace.admissionRequest; a != nil && trace.mode == "readwrite" {
+		a.reconciliation.callbackAuthorizer = false
+		a.reconciliation.callbackRunner = false
+		a.reconciliation.authorizer.Store(false)
+		a.reconciliation.runnerAdmission.Store(false)
+		a.reconciliation.freshTx.Store(0)
+		a.reconciliation.freshCallback.Store(0)
+	}
 	trace.admissionCallbackStartLocked()
 	if trace.db.metrics.sdkOwner && trace.keyTrace != nil {
 		trace.keyTrace.sdk.callback = uint32(trace.attempt)
@@ -707,6 +719,11 @@ func (trace *watchNativeTxTrace) endAttempt(err error) {
 	ended := trace.clock() // Endpoint precedes observer locks and classification.
 	trace.db.metrics.diagnosticMu.Lock()
 	trace.admissionCallbackEndLocked(err)
+	if a := trace.admissionRequest; a != nil && trace.mode == "readwrite" {
+		// Replace callback evidence; an earlier aborted callback cannot donate it.
+		a.reconciliation.authorizer.Store(err == nil && a.reconciliation.callbackAuthorizer)
+		a.reconciliation.runnerAdmission.Store(err == nil && a.reconciliation.callbackRunner)
+	}
 	trace.db.metrics.diagnosticMu.Unlock()
 	trace.callbackEnd = ended
 	if trace.attempt <= len(trace.timings) {
@@ -847,7 +864,9 @@ type watchNativeTraceRead struct {
 func (tx watchNativeTraceRead) Get(ctx context.Context, row record.Record) error {
 	tx.trace.footprintRecord(row, 1)
 	tx.trace.publication.readKey(row.Key())
-	return tx.trace.step("get", row.Key().Collection(), func() error { return tx.ReadTransaction.Get(ctx, row) }, row.Key())
+	return tx.trace.reconciliationRead(ctx, row.Key(), func() error {
+		return tx.trace.step("get", row.Key().Collection(), func() error { return tx.ReadTransaction.Get(ctx, row) }, row.Key())
+	})
 }
 
 func (tx watchNativeTraceRead) GetMulti(ctx context.Context, rows []record.Record) error {
