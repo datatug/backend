@@ -381,6 +381,9 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 		if f.observeRegistration(w, r, mux) {
 			return
 		}
+		if f.observeClaim(w, r, mux) {
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/runner/bundle") {
 			body, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
 			if err != nil {
