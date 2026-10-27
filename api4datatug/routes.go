@@ -25,6 +25,8 @@ func RegisterHttpRoutesWithPlan(handle extension.HTTPHandleFunc, ids facade4data
 }
 
 func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, plan PlanRouteOptions, github GitHubProjectRouteOptions) {
+	handle(http.MethodPost, "/v0/datatug/favorites/list", httpFavorites(false))
+	handle(http.MethodPost, "/v0/datatug/favorites/set", httpFavorites(true))
 	handle(http.MethodPost, "/v0/datatug/projects/create_project", httpPostCreateProjectByStore(ids, github))
 	handle(http.MethodPost, "/v0/datatug/projects/register_github_project", httpPostRegisterGithubProject(ids))
 	handle(http.MethodGet, "/v0/datatug/plan", httpGetPlan(plan))
