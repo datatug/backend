@@ -125,3 +125,24 @@ func TestFavoritesRejectInvalidReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestFavoritesAddsToAnExistingNullItemCollection(t *testing.T) {
+	ctx := context.Background()
+	db := sneatcoretesting.NewMemoryDB()
+	p := m.FavoriteProject{StoreID: "github.com", ProjectID: "legacy"}
+	r, data := m.NewFavoritesRecord("alice", p)
+	data.Items = nil
+	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, r) }); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFacade(db, nil)
+	item := m.Favorite{Type: "board", ID: "northwind"}
+	items, err := f.SetFavorite(ctx, "alice", p, item, true)
+	if err != nil || len(items) != 1 || items[0].ID != item.ID {
+		t.Fatalf("add to null collection: %v %v", items, err)
+	}
+	items, err = f.ReadFavorites(ctx, "alice", p)
+	if err != nil || len(items) != 1 || items[0].Type != "board" || items[0].CreatedAt.IsZero() {
+		t.Fatalf("persisted null collection repair: %v %v", items, err)
+	}
+}
