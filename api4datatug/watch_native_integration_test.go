@@ -105,7 +105,7 @@ type watchNativeSubscriptionFaultKey struct{}
 
 func (db watchNativeObservedDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
 	trace := newWatchNativeTxTrace(ctx, db, "readonly")
-	err := db.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+	err := db.DB.RunReadonlyTransaction(trace.sdkContext(ctx), func(ctx context.Context, tx dal.ReadTransaction) error {
 		trace.beginAttempt()
 		err := worker(ctx, watchNativeTraceRead{ReadTransaction: tx, trace: trace})
 		trace.endAttempt(err)
@@ -125,7 +125,7 @@ func (db watchNativeObservedDB) RunReadwriteTransaction(ctx context.Context, wor
 	completion, _ := ctx.Value(watchNativeCompletionContext{}).(*watchNativeCompletionAttempt)
 	registration, _ := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt)
 	finishCall := completion != nil && watchNativeFinishStack()
-	err := db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	err := db.DB.RunReadwriteTransaction(trace.sdkContext(ctx), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		trace.beginAttempt()
 		err := worker(ctx, watchNativeTraceWrite{ReadwriteTransaction: tx, read: watchNativeTraceRead{ReadTransaction: tx, trace: trace}})
 		if err == nil && finishCall && completion.fault == "abort_before_commit" && completion.abortUsed.CompareAndSwap(false, true) {
@@ -192,13 +192,14 @@ func newWatchNativeFixture(t *testing.T, ctx context.Context, dir string) *watch
 	if !strings.HasPrefix(projectID, "demo-") {
 		t.Fatal("owned demo project required")
 	}
+	metrics := &watchNativeTxMetrics{publications: newWatchNativePublications()}
+	installWatchNativeSDKObserver(t, metrics)
 	databaseID := "cloud-native-" + fmt.Sprint(time.Now().UnixNano())
 	client, err := firestore.NewClientWithDatabase(ctx, projectID, databaseID, option.WithoutAuthentication())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	metrics := &watchNativeTxMetrics{publications: newWatchNativePublications()}
 	t.Cleanup(func() { metrics.report(t) })
 	var db dal.DB = watchNativeObservedDB{DB: dalgo2firestore.NewDatabase("sneat", client), t: t, metrics: metrics}
 	now := time.Now().UTC()

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"sync"
@@ -15,6 +17,11 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	oteltrace "go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -555,5 +562,286 @@ func TestWatchNativeKeyWriteWrappersPreserveEveryArgumentAndError(t *testing.T) 
 	}
 	if !reflect.DeepEqual(raw.calls, []string{"set", "insert", "delete", "update", "update_record", "set_multi", "insert_multi", "delete_multi", "update_multi"}) || trace.keyTrace.used != 1 || trace.keyTrace.keys[0].Access != 2 {
 		t.Fatal("write order or bounded access metadata changed")
+	}
+}
+
+func nativeSDKFixture(t *testing.T) (*watchNativeSDKProvider, *watchNativeTxTrace, context.Context) {
+	t.Helper()
+	m := &watchNativeTxMetrics{sdkOwner: true}
+	m.fixturePhase.Store(1)
+	tx := newWatchNativeTxTrace(context.Background(), watchNativeObservedDB{t: t, metrics: m}, "readwrite")
+	return &watchNativeSDKProvider{metrics: m, clock: time.Now}, tx, context.WithValue(context.Background(), watchNativeSDKContext{}, tx)
+}
+
+func TestWatchNativeSDKTypedCodesOrdinalsAndEndpoint(t *testing.T) {
+	p, tx, ctx := nativeSDKFixture(t)
+	tr := p.Tracer("cloud.google.com/go")
+	now := time.Date(2026, 10, 27, 0, 0, 0, 0, time.UTC)
+	p.clock = func() time.Time { return now }
+	// Failed Begin did not enter a callback; a later Begin is independent.
+	endedParent, begin := tr.Start(ctx, "cloud.google.com/go/firestore.Client.BeginTransaction")
+	begin.RecordError(context.DeadlineExceeded)
+	now = now.Add(4 * time.Millisecond)
+	begin.End()
+	end := now.UnixNano()
+	now = now.Add(5 * time.Second)
+	begin.End(oteltrace.WithTimestamp(now))
+	_, retry := tr.Start(endedParent, "cloud.google.com/go/firestore.Client.BeginTransaction")
+	retry.End()
+	tx.beginAttempt()
+	tx.endAttempt(nil)
+	_, commit := tr.Start(ctx, "cloud.google.com/go/firestore.Client.Commit")
+	commit.RecordError(status.Error(codes.Aborted, "secret-row SQL token"))
+	commit.End()
+	got := tx.keyTrace.sdk.records
+	if got[0].Begin != 1 || got[0].Callbacks != 0 || got[0].Code != codes.DeadlineExceeded || got[0].EndNS != end || got[1].Begin != 2 || got[1].Callbacks != 0 || got[2].Callbacks != 1 || got[2].Code != codes.Aborted {
+		t.Fatalf("SDK independent ordinals or endpoint changed: %v", got[:3])
+	}
+	if tx.phase != "sdk_commit_or_retry" || tx.attempt != 1 || tx.db.metrics.sdkActive != 0 || tx.db.metrics.sdkErrors != 2 {
+		t.Fatal("observation changed proof state or active accounting")
+	}
+}
+
+func TestWatchNativeSDKFiltersMaskParentAndPreserveContext(t *testing.T) {
+	p, tx, ctx := nativeSDKFixture(t)
+	type privateValue struct{}
+	ctx = context.WithValue(ctx, privateValue{}, "preserved")
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	sc := oteltrace.NewSpanContext(oteltrace.SpanContextConfig{TraceID: oteltrace.TraceID{1}, SpanID: oteltrace.SpanID{2}})
+	ctx = oteltrace.ContextWithSpanContext(ctx, sc)
+	parentCtx, parent := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.BeginTransaction")
+	// Active capture reports recording, but discards every non-allowlisted field.
+	if !parent.IsRecording() {
+		t.Fatal("active admitted span must record")
+	}
+	for _, tc := range []struct {
+		scope, name string
+		ctx         context.Context
+	}{
+		{"foreign-secret-scope", "cloud.google.com/go/firestore.Client.Commit", parentCtx},
+		{"cloud.google.com/go", "unmatched-secret-name", parentCtx},
+		{"cloud.google.com/go", "cloud.google.com/go/firestore.Client.Commit", context.Background()},
+		{"cloud.google.com/go", "cloud.google.com/go/firestore.Client.Commit", context.WithValue(parentCtx, watchNativeSDKContext{}, &watchNativeTxTrace{})},
+	} {
+		nested, span := p.Tracer(tc.scope).Start(tc.ctx, tc.name, oteltrace.WithAttributes(attribute.String("token", "secret")))
+		if span == parent || oteltrace.SpanFromContext(nested) == parent {
+			t.Fatal("unmatched span reused parent capture")
+		}
+		if !span.SpanContext().Equal(oteltrace.SpanContextFromContext(tc.ctx)) {
+			t.Fatal("incoming span context changed")
+		}
+		span.RecordError(errors.New("secret"))
+		span.End()
+	}
+	if tx.keyTrace.sdk.used != 1 || tx.keyTrace.sdk.records[0].Failed || tx.keyTrace.sdk.records[0].EndNS != 0 {
+		t.Fatal("nested/unmatched error or End reached parent")
+	}
+	if parentCtx.Value(privateValue{}) != "preserved" {
+		t.Fatal("caller value lost")
+	}
+	if got, _ := parentCtx.Deadline(); got != deadline {
+		t.Fatal("deadline changed")
+	}
+	cancel()
+	if parentCtx.Err() != context.Canceled {
+		t.Fatal("cancellation lost")
+	}
+	parent.End()
+	if parent.IsRecording() {
+		t.Fatal("ended span still recording")
+	}
+	nested, inert := p.Tracer("cloud.google.com/go").Start(parentCtx, "unmatched-after-end")
+	if inert == parent || oteltrace.SpanFromContext(nested) == parent {
+		t.Fatal("ended parent capture reused by noop forwarding")
+	}
+	inert.RecordError(context.Canceled)
+	inert.End()
+}
+
+func TestWatchNativeSDKPrivacyInactiveAndLateCalls(t *testing.T) {
+	p, tx, ctx := nativeSDKFixture(t)
+	_, span := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.BeginTransaction")
+	span.SetStatus(otelcodes.Error, "secret-description")
+	span.SetAttributes(attribute.String("SQL", "SELECT private"))
+	span.AddEvent("secret-event", oteltrace.WithAttributes(attribute.String("token", "secret")))
+	span.SetName("secret-name")
+	span.RecordError(fmt.Errorf("secret-wrapper: %w", status.Error(codes.PermissionDenied, "secret-row")))
+	span.End()
+	before := tx.keyTrace.sdk.records[0]
+	span.RecordError(context.Canceled)
+	if got := tx.keyTrace.sdk.records[0]; got != before || got.Code != codes.PermissionDenied || strings.Contains(fmt.Sprint(got), "secret") {
+		t.Fatal("raw input retained or ended record modified")
+	}
+	_, late := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.Commit")
+	p.metrics.diagnosticMu.Lock()
+	p.metrics.sdkOwner = false
+	p.metrics.diagnosticMu.Unlock()
+	if late.IsRecording() {
+		t.Fatal("inactive capture still recording")
+	}
+	late.RecordError(context.DeadlineExceeded)
+	late.End()
+	late.End()
+	_, inactive := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.Commit")
+	inactive.RecordError(errors.New("secret"))
+	inactive.End()
+	if p.metrics.sdkActive != 0 || p.metrics.sdkLate != 1 || p.metrics.sdkDropped != 1 || tx.keyTrace.sdk.used != 2 || tx.keyTrace.sdk.records[1].EndNS != 0 {
+		t.Fatal("inactive/late/double End accounting changed")
+	}
+}
+
+func TestWatchNativeSDKConcurrentBoundsBudgetAndShutdown(t *testing.T) {
+	p, tx, ctx := nativeSDKFixture(t)
+	var wg sync.WaitGroup
+	for range 128 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, span := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.BeginTransaction")
+			span.RecordError(context.Canceled)
+			span.End()
+		}()
+	}
+	wg.Wait()
+	if tx.keyTrace.sdk.used != watchNativeSDKLimit || p.metrics.sdkActive != 0 || p.metrics.sdkDropped != 128-watchNativeSDKLimit {
+		t.Fatal("retention bounds/accounting changed")
+	}
+	// A full shared error quota must suppress this stream and count records.
+	p.metrics.diagnosticClassEvents[2] = 64
+	tx.finishSDK()
+	if p.metrics.sdkBudgetDropped != watchNativeSDKLimit || p.metrics.diagnosticEvents != 0 {
+		t.Fatal("SDK bypassed shared reserved quota")
+	}
+	_, closed := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.Commit")
+	closed.End()
+	if tx.keyTrace.sdk.used != watchNativeSDKLimit {
+		t.Fatal("closed transaction retained new span")
+	}
+	// Close while captured hooks run: no post-close data or unbounded map.
+	p, tx, ctx = nativeSDKFixture(t)
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, span := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.Commit")
+			span.RecordError(context.Canceled)
+			span.End()
+		}()
+	}
+	p.metrics.diagnosticMu.Lock()
+	p.metrics.sdkOwner = false
+	p.metrics.diagnosticMu.Unlock()
+	wg.Wait()
+	if p.metrics.sdkActive != 0 || tx.keyTrace.sdk.used > watchNativeSDKLimit {
+		t.Fatal("shutdown leaked active spans")
+	}
+}
+
+func TestWatchNativeSDKIncompleteReleaseAndUnavailableCodes(t *testing.T) {
+	p, tx, ctx := nativeSDKFixture(t)
+	cases := []struct {
+		err  error
+		want codes.Code
+	}{{context.Canceled, codes.Canceled}, {errors.New("secret-unknown"), codes.Unknown}, {nil, codes.OK}}
+	for _, tc := range cases {
+		_, span := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.BeginTransaction")
+		span.RecordError(tc.err)
+		span.End()
+		if got := tx.keyTrace.sdk.records[tx.keyTrace.sdk.used-1].Code; got != tc.want {
+			t.Fatalf("typed code=%v want=%v", got, tc.want)
+		}
+	}
+	_, late := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.Commit")
+	tx.finishKeys(nil, time.Now())
+	if tx.keyTrace != nil || p.metrics.keyTraces != 0 || p.metrics.sdkIncomplete != 1 {
+		t.Fatal("retained transaction state not released or incomplete missing")
+	}
+	late.RecordError(context.Canceled)
+	late.End()
+	if p.metrics.sdkActive != 0 || p.metrics.sdkLate != 1 {
+		t.Fatal("post-release hook changed closed records or leaked active count")
+	}
+}
+
+func TestWatchNativeSDKProviderLifecycle(t *testing.T) {
+	const childFlag = "DATATUG_NATIVE_SDK_INERT_CHILD"
+	if os.Getenv(childFlag) != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatchNativeSDKProviderLifecycle$", "-test.count=1")
+		command.Env = []string{childFlag + "=1"}
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("inert provider lifecycle child: %v %s", err, output)
+		}
+		return
+	}
+	// Only this inert subprocess changes a global provider; no SDK client,
+	// emulator, listener, exporter or fixture service is constructed.
+	prior := otel.GetTracerProvider()
+	typ := reflect.TypeOf(prior)
+	if !watchNativeSDKAdmission("TestWatchCloudNativeJourney", "^TestWatchCloudNativeJourney$", typ) {
+		t.Fatal("pinned proxy type admission failed")
+	}
+	for _, tc := range []struct {
+		name, run string
+		typ       reflect.Type
+	}{
+		{"other", "^TestWatchCloudNativeJourney$", typ},
+		{"TestWatchCloudNativeJourney", "TestWatch", typ},
+		{"TestWatchCloudNativeJourney", "^TestWatchCloudNativeJourney$", reflect.TypeOf(noop.NewTracerProvider())},
+		{"TestWatchCloudNativeJourney", "^TestWatchCloudNativeJourney$", nil},
+	} {
+		if watchNativeSDKAdmission(tc.name, tc.run, tc.typ) {
+			t.Fatal("ownership guard accepted nonexclusive or concrete provider")
+		}
+	}
+	p, tx, ctx := nativeSDKFixture(t)
+	// A tracer obtained before first Set delegates to the installed observer.
+	tracer := prior.Tracer("cloud.google.com/go")
+	otel.SetTracerProvider(p)
+	_, span := tracer.Start(ctx, "cloud.google.com/go/firestore.Client.BeginTransaction")
+	span.End()
+	if tx.keyTrace.sdk.used != 1 {
+		t.Fatal("pinned proxy did not attach to public wrapper")
+	}
+	if watchNativeSDKAdmission("TestWatchCloudNativeJourney", "^TestWatchCloudNativeJourney$", reflect.TypeOf(otel.GetTracerProvider())) {
+		t.Fatal("owned concrete provider was admitted as pinned proxy type")
+	}
+	p.metrics.diagnosticMu.Lock()
+	p.metrics.sdkOwner = false
+	p.metrics.diagnosticMu.Unlock()
+	_, span = tracer.Start(ctx, "cloud.google.com/go/firestore.Client.Commit")
+	span.RecordError(context.Canceled)
+	span.End()
+	if tx.keyTrace.sdk.used != 1 || p.metrics.sdkActive != 0 {
+		t.Fatal("inactive process-lifetime provider captured late input")
+	}
+	// Leave the wrapper inert, never Set(prior): the default proxy now delegates
+	// to p permanently, so restoring the saved pointer is not restoration.
+}
+
+type nativeSDKPanicError struct{ cause error }
+
+func (e nativeSDKPanicError) Error() string { panic("privacy control: Error must never run") }
+func (e nativeSDKPanicError) Unwrap() error { return e.cause }
+
+func TestWatchNativeSDKDoesNotFormatUnknownOrWrappedErrors(t *testing.T) {
+	p, tx, ctx := nativeSDKFixture(t)
+	for _, tc := range []struct {
+		err  error
+		want codes.Code
+	}{
+		{nativeSDKPanicError{}, codes.Unknown},
+		{nativeSDKPanicError{status.Error(codes.Aborted, "secret-provider-message")}, codes.Aborted},
+		{nativeSDKPanicError{context.DeadlineExceeded}, codes.DeadlineExceeded},
+	} {
+		_, span := p.Tracer("cloud.google.com/go").Start(ctx, "cloud.google.com/go/firestore.Client.BeginTransaction")
+		span.RecordError(tc.err)
+		span.End()
+		if got := tx.keyTrace.sdk.records[tx.keyTrace.sdk.used-1].Code; got != tc.want {
+			t.Fatalf("safe typed code=%v want=%v", got, tc.want)
+		}
 	}
 }

@@ -6,7 +6,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"flag"
 	"fmt"
+	"reflect"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,9 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"go.opentelemetry.io/otel"
+	oteltrace "go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -52,12 +57,23 @@ type watchNativeTxMetrics struct {
 	diagnosticTruncated                          atomic.Int64
 	diagnosticOverheadNS                         atomic.Int64
 	fixturePhase                                 atomic.Uint32
+	sdkOwner                                     bool
+	sdkBegins                                    int64
+	sdkCommits                                   int64
+	sdkErrors                                    int64
+	sdkDropped                                   int64
+	sdkBudgetDropped                             int64
+	sdkActive                                    int64
+	sdkIncomplete                                int64
+	sdkLate                                      int64
+	sdkOverheadNS                                int64
 }
 
 func (m *watchNativeTxMetrics) report(t *testing.T) {
 	t.Logf("WATCH_NATIVE_TX_SUMMARY transactions=%d attempts=%d stages=%d errors=%d maxStageMS=%d classifications=%d details=%d suppressed=%d stagesTruncated=%d attemptsTruncated=%d", m.transactions.Load(), m.attempts.Load(), m.stages.Load(), m.errors.Load(), m.maxStageMS.Load(), m.classifications.Load(), m.details.Load(), m.suppressed.Load(), m.stagesTruncated.Load(), m.attemptsTruncated.Load())
 	m.diagnosticMu.Lock()
 	defer m.diagnosticMu.Unlock()
+	t.Logf("WATCH_NATIVE_SDK_SUMMARY begins=%d commits=%d errors=%d dropped=%d budgetDropped=%d active=%d incomplete=%d late=%d startCaptureOverheadNS=%d coverage=SDK_Begin_Commit_including_GAPIC_retries unsupported=Rollback_wire_attempts_lock_owner_causal_writer", m.sdkBegins, m.sdkCommits, m.sdkErrors, m.sdkDropped, m.sdkBudgetDropped, m.sdkActive, m.sdkIncomplete, m.sdkLate, m.sdkOverheadNS)
 	t.Logf("WATCH_NATIVE_DIAGNOSTIC_SUMMARY bytes=%d events=%d activeKeyTraces=%d truncated=%d overheadNS=%d", m.diagnosticBytes, m.diagnosticEvents, m.keyTraces, m.diagnosticTruncated.Load(), m.diagnosticOverheadNS.Load())
 }
 
@@ -116,6 +132,7 @@ type watchNativeKeyTrace struct {
 	used         int
 	truncated    bool
 	fixturePhase uint32
+	sdk          watchNativeSDKTrace
 }
 
 func (trace *watchNativeTxTrace) footprintRecord(row record.Record, access uint8) {
@@ -172,6 +189,7 @@ func (trace *watchNativeTxTrace) finishKeys(err error, ended time.Time) {
 		return
 	}
 	m := trace.db.metrics
+	trace.finishSDK()
 	defer func() { m.diagnosticMu.Lock(); trace.keyTrace = nil; m.keyTraces--; m.diagnosticMu.Unlock() }()
 	// These are attempted reads/buffered writes in a transaction interval, not
 	// committed effects or proved SDK conflicts. Query ranges/phantoms can overlap
@@ -264,6 +282,246 @@ func watchNativeTraceHash(value string) string {
 	return value
 }
 
+// This observer owns only the isolated exact-native-test process. It never
+// restores the default global proxy: its first delegation is not reversible.
+var watchNativeSDKInstalled atomic.Bool
+
+type watchNativeSDKContext struct{}
+
+func (trace *watchNativeTxTrace) sdkContext(ctx context.Context) context.Context {
+	m := trace.db.metrics
+	m.diagnosticMu.Lock()
+	enabled := m.sdkOwner
+	m.diagnosticMu.Unlock()
+	if enabled {
+		return context.WithValue(ctx, watchNativeSDKContext{}, trace)
+	}
+	return ctx
+}
+
+const watchNativeSDKLimit = 32
+
+type watchNativeSDKRecord struct {
+	Sequence, Begin, Callbacks uint32
+	Operation                  uint8 // 1 BeginTransaction, 2 Commit; never arbitrary names.
+	Code                       codes.Code
+	Failed                     bool
+	StartNS, EndNS             int64
+}
+
+type watchNativeSDKTrace struct {
+	records  [watchNativeSDKLimit]watchNativeSDKRecord
+	used     int
+	begins   uint32
+	callback uint32
+	closed   bool
+}
+
+type watchNativeSDKProvider struct {
+	noop.TracerProvider
+	metrics *watchNativeTxMetrics
+	clock   func() time.Time
+}
+
+type watchNativeSDKTracer struct {
+	noop.Tracer
+	provider *watchNativeSDKProvider
+	allowed  bool
+}
+
+type watchNativeSDKSpan struct {
+	noop.Span
+	sc       oteltrace.SpanContext
+	provider *watchNativeSDKProvider
+	trace    *watchNativeTxTrace
+	index    int
+	ended    atomic.Bool
+}
+
+func installWatchNativeSDKObserver(t *testing.T, m *watchNativeTxMetrics) {
+	t.Helper()
+	run := flag.Lookup("test.run")
+	// The existing script runs this exact test in its own process. An unknown
+	// concrete provider is not ours to replace. Type identity alone cannot prove
+	// a proxy is undelegated; the isolated process/exclusive initialization contract
+	// is the ownership basis. Inspect type identity only;
+	// no private fields, reflection writes, unsafe access or saved-proxy delegate.
+	providerType := reflect.TypeOf(otel.GetTracerProvider())
+	if run == nil || !watchNativeSDKAdmission(t.Name(), run.Value.String(), providerType) || !watchNativeSDKInstalled.CompareAndSwap(false, true) {
+		t.Fatal("SDK observer requires its isolated exact native-test process and pinned proxy type")
+	}
+	m.sdkOwner = true
+	p := &watchNativeSDKProvider{metrics: m, clock: time.Now}
+	otel.SetTracerProvider(p)
+	// Registered before fixture resources: LIFO cleanup runs this after their
+	// existing joins. Late calls are harmless; no exporter or worker exists.
+	t.Cleanup(func() {
+		m.diagnosticMu.Lock()
+		m.sdkOwner = false
+		begins, commits, active := m.sdkBegins, m.sdkCommits, m.sdkActive
+		m.diagnosticMu.Unlock()
+		if begins == 0 || commits == 0 || active != 0 {
+			t.Errorf("SDK observer attachment/drain failed: begins=%d commits=%d active=%d", begins, commits, active)
+		}
+	})
+}
+
+func watchNativeSDKAdmission(testName, run string, providerType reflect.Type) bool {
+	return testName == "TestWatchCloudNativeJourney" && run == "^TestWatchCloudNativeJourney$" && providerType != nil && providerType.Kind() == reflect.Pointer && providerType.Elem().PkgPath() == "go.opentelemetry.io/otel/internal/global" && providerType.Elem().Name() == "tracerProvider"
+}
+
+func (p *watchNativeSDKProvider) Tracer(scope string, _ ...oteltrace.TracerOption) oteltrace.Tracer {
+	return watchNativeSDKTracer{provider: p, allowed: scope == "cloud.google.com/go"}
+}
+
+// Always mask a parent capture span, including a zero-context/non-recording
+// parent. noop.Start may return that parent instance; ContextWithSpanContext
+// explicitly constructs a fresh non-recording public span instead.
+func watchNativeSDKNoop(ctx context.Context) (context.Context, oteltrace.Span) {
+	ctx = oteltrace.ContextWithSpanContext(ctx, oteltrace.SpanContextFromContext(ctx))
+	return ctx, oteltrace.SpanFromContext(ctx)
+}
+
+func (tr watchNativeSDKTracer) Start(ctx context.Context, name string, _ ...oteltrace.SpanStartOption) (context.Context, oteltrace.Span) {
+	operation := uint8(0)
+	if tr.allowed {
+		switch name {
+		case "cloud.google.com/go/firestore.Client.BeginTransaction":
+			operation = 1
+		case "cloud.google.com/go/firestore.Client.Commit":
+			operation = 2
+		}
+	}
+	tx, _ := ctx.Value(watchNativeSDKContext{}).(*watchNativeTxTrace)
+	p := tr.provider
+	if operation == 0 || tx == nil || tx.db.metrics != p.metrics {
+		return watchNativeSDKNoop(ctx)
+	}
+	started := p.clock()
+	overheadStarted := time.Now()
+	m := p.metrics
+	m.diagnosticMu.Lock()
+	defer m.diagnosticMu.Unlock()
+	defer func() { m.sdkOverheadNS += time.Since(overheadStarted).Nanoseconds() }()
+	if !m.sdkOwner || tx.keyTrace == nil || tx.keyTrace.sdk.closed {
+		m.sdkDropped++
+		return watchNativeSDKNoop(ctx)
+	}
+	state := &tx.keyTrace.sdk
+	if operation == 1 {
+		state.begins++
+	}
+	if state.used == len(state.records) {
+		m.sdkDropped++
+		return watchNativeSDKNoop(ctx)
+	}
+	index := state.used
+	state.used++
+	state.records[index] = watchNativeSDKRecord{Sequence: uint32(index + 1), Begin: state.begins, Callbacks: state.callback, Operation: operation, StartNS: started.UnixNano()}
+	if operation == 1 {
+		m.sdkBegins++
+	} else {
+		m.sdkCommits++
+	}
+	m.sdkActive++
+	span := &watchNativeSDKSpan{sc: oteltrace.SpanContextFromContext(ctx), provider: p, trace: tx, index: index}
+	return oteltrace.ContextWithSpan(ctx, span), span
+}
+
+func (s *watchNativeSDKSpan) SpanContext() oteltrace.SpanContext { return s.sc }
+
+func (s *watchNativeSDKSpan) IsRecording() bool {
+	m := s.provider.metrics
+	m.diagnosticMu.Lock()
+	defer m.diagnosticMu.Unlock()
+	return !s.ended.Load() && m.sdkOwner && s.trace.keyTrace != nil && !s.trace.keyTrace.sdk.closed
+}
+
+func (s *watchNativeSDKSpan) RecordError(err error, _ ...oteltrace.EventOption) {
+	if err == nil || s.ended.Load() {
+		return
+	}
+	// Extract only a typed status code. Never format, retain or forward an error,
+	// description, event, options, attributes, metadata or provider message.
+	code := codes.Unknown
+	var grpcError interface{ GRPCStatus() *status.Status }
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		code = codes.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		code = codes.Canceled
+	case errors.As(err, &grpcError):
+		if v := grpcError.GRPCStatus(); v != nil {
+			code = v.Code()
+		}
+	}
+	m := s.provider.metrics
+	m.diagnosticMu.Lock()
+	defer m.diagnosticMu.Unlock()
+	if s.ended.Load() || !m.sdkOwner || s.trace.keyTrace == nil || s.trace.keyTrace.sdk.closed {
+		return
+	}
+	record := &s.trace.keyTrace.sdk.records[s.index]
+	if code > codes.Unauthenticated {
+		code = codes.Unknown
+	}
+	record.Code, record.Failed = code, true
+}
+
+func (s *watchNativeSDKSpan) End(_ ...oteltrace.SpanEndOption) {
+	ended := s.provider.clock() // Endpoint precedes locks, formatting and logging.
+	if !s.ended.CompareAndSwap(false, true) {
+		return
+	}
+	m := s.provider.metrics
+	m.diagnosticMu.Lock()
+	defer m.diagnosticMu.Unlock()
+	m.sdkActive--
+	if !m.sdkOwner || s.trace.keyTrace == nil || s.trace.keyTrace.sdk.closed {
+		m.sdkLate++
+		return
+	}
+	record := &s.trace.keyTrace.sdk.records[s.index]
+	record.EndNS = ended.UnixNano()
+	if record.Failed {
+		m.sdkErrors++
+	}
+}
+
+func (trace *watchNativeTxTrace) finishSDK() {
+	m := trace.db.metrics
+	m.diagnosticMu.Lock()
+	state := &trace.keyTrace.sdk
+	state.closed = true
+	records, used := state.records, state.used // Fixed-size scalar snapshot only.
+	for _, record := range records[:used] {
+		if record.EndNS == 0 {
+			m.sdkIncomplete++
+		}
+	}
+	m.diagnosticMu.Unlock()
+	if used == 0 {
+		return
+	}
+	class := uint8(0)
+	if trace.registration != "none" || trace.completion != "none" {
+		class = 1
+	}
+	for _, record := range records[:used] {
+		if record.Failed {
+			class = 2
+		}
+	}
+	line := fmt.Sprintf("WATCH_NATIVE_SDK tx=%d fixturePhase=%s fields=sequence/begin_ordinal/callbacks_before_span/operation_1Begin_2Commit/grpc/failed/startUnixNS/endUnixNS records=%v", trace.id, watchNativeFixturePhase(trace.keyTrace.fixturePhase), records[:used])
+	if m.takeDiagnostic(class, line) {
+		trace.db.t.Logf("%s", line)
+	} else {
+		m.diagnosticMu.Lock()
+		m.sdkBudgetDropped += int64(used)
+		m.diagnosticMu.Unlock()
+	}
+}
+
 func (trace *watchNativeTxTrace) beginAttempt() {
 	now := trace.clock()
 	gap := now.Sub(trace.callbackEnd).Milliseconds()
@@ -273,6 +531,11 @@ func (trace *watchNativeTxTrace) beginAttempt() {
 		trace.sdkBetweenMS += gap
 	}
 	trace.attempt++
+	trace.db.metrics.diagnosticMu.Lock()
+	if trace.db.metrics.sdkOwner && trace.keyTrace != nil {
+		trace.keyTrace.sdk.callback = uint32(trace.attempt)
+	}
+	trace.db.metrics.diagnosticMu.Unlock()
 	trace.db.metrics.attempts.Add(1)
 	trace.callbackStarted = now
 	if trace.attempt <= len(trace.timings) {
