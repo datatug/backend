@@ -90,6 +90,8 @@ github.com/datatug/datatug-cli v0.122.1-0.20261026203021-04959c650f9a h1:eJsKSaV
 github.com/datatug/datatug-cli v0.122.1-0.20261026203021-04959c650f9a/go.mod h1:Ko0r0WztjPml0vKlWIx9ruzT6x+0CaAUfv2cnxZxMK0=
 github.com/datatug/datatug-core v0.80.0 h1:AK8MaS/rPtGaZs6OvG/YRwoMdA28FFa0QthU5PVnoik=
 github.com/datatug/datatug-core v0.80.0/go.mod h1:V92o0v0gXOAvqr+1WXXErnfKbvabksEkkwxVCVoF/kY=
+github.com/datatug/datatug-core v0.123.1-0.20261027171727-eb71af666e04 h1:m/QsoOCoqABB1bNiWUctIr26SjUTf4wTZhIstoe24KI=
+github.com/datatug/datatug-core v0.123.1-0.20261027171727-eb71af666e04/go.mod h1:V92o0v0gXOAvqr+1WXXErnfKbvabksEkkwxVCVoF/kY=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
