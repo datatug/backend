@@ -62,6 +62,7 @@ type watchNativeTxMetrics struct {
 	diagnosticOverheadNS                         atomic.Int64
 	fixturePhase                                 atomic.Uint32
 	sdkOwner                                     bool
+	sdkOwnerEpoch                                uint64
 	sdkBegins                                    int64
 	sdkCommits                                   int64
 	sdkErrors                                    int64
@@ -185,11 +186,19 @@ func (trace *watchNativeTxTrace) keyDiagnostic(ended time.Time) string {
 		role = "completion"
 	}
 	k := trace.keyTrace
-	return fmt.Sprintf("WATCH_NATIVE_TX_KEYS tx=%d role=%s fixturePhase=%s registration=%s completion=%s startUnixNS=%d endUnixNS=%d truncated=%t accessBits=1:read_attempt/2:write_attempt keys=%v", trace.id, role, watchNativeFixturePhase(k.fixturePhase), trace.registration, trace.completion, trace.started.UnixNano(), ended.UnixNano(), k.truncated, k.keys[:k.used])
+	return fmt.Sprintf("WATCH_NATIVE_TX_KEYS tx=%d role=%s fixturePhase=%s registration=%s completion=%s startUnixNS=%d endUnixNS=%d truncated=%t accessBits=1:read_attempt/2:write_attempt keys=%v", trace.id, role, watchNativeFixturePhase(k.fixturePhase), trace.registration, trace.completion, trace.started.UnixNano(), ended.UnixNano(), k.truncated, k.keys[:k.used]) + trace.admissionDiagnostic()
 }
 
 func (trace *watchNativeTxTrace) finishKeys(err error, ended time.Time) {
 	if trace.keyTrace == nil {
+		if err != nil && trace.admissionRequest != nil {
+			line := fmt.Sprintf("WATCH_NATIVE_ADMISSION_UNAVAILABLE tx=%d", trace.id) + trace.admissionDiagnostic()
+			if trace.db.metrics.takeDiagnostic(2, line) {
+				trace.db.t.Logf("%s", line)
+			} else {
+				trace.admissionRequest.admission.taint(admissionDropped)
+			}
+		}
 		return
 	}
 	m := trace.db.metrics
@@ -213,6 +222,8 @@ func (trace *watchNativeTxTrace) finishKeys(err error, ended time.Time) {
 		}
 		if m.takeDiagnostic(class, line) {
 			trace.db.t.Logf("%s", line)
+		} else if trace.admissionRequest != nil {
+			trace.admissionRequest.admission.taint(admissionDropped)
 		}
 	}
 }
@@ -250,6 +261,9 @@ type watchNativeTxTrace struct {
 	timings                                        [watchNativeTraceAttemptLimit]watchNativeAttemptTiming
 	sdkBeforeFirstMS, sdkBetweenMS, sdkAfterLastMS int64
 	keyTrace                                       *watchNativeKeyTrace
+	admission                                      watchNativeAdmissionTxObservation
+	admissionRequest                               *watchNativeCompletionAttempt
+	admissionEpoch                                 uint64
 }
 
 func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode string) *watchNativeTxTrace {
@@ -259,11 +273,24 @@ func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode s
 	// proof classifier is consulted, and no proof state is written here.
 	if a, ok := ctx.Value(watchNativeCompletionContext{}).(*watchNativeCompletionAttempt); ok && a != nil {
 		trace.completion = watchNativeTraceHash(a.correlation)
+		trace.admissionRequest = a
 	}
 	if a, ok := ctx.Value(watchNativeRegistrationContext{}).(*watchNativeRegistrationAttempt); ok && a != nil {
 		trace.registration = watchNativeTraceHash(a.correlation)
 	}
+	trace.admission = watchNativeAdmissionTxObservation{RequestHash: watchNativeAdmissionHash(trace.completion), TxID: trace.id, Readonly: mode != "readwrite"}
+	if trace.admission.Readonly {
+		trace.admission.Flags |= admissionReadonlyUnknown
+	}
+	if trace.admissionRequest == nil {
+		trace.admission.Flags |= admissionUnknown
+	}
 	db.metrics.diagnosticMu.Lock()
+	trace.admission.OwnedAtStart = db.metrics.sdkOwner
+	trace.admissionEpoch = db.metrics.sdkOwnerEpoch
+	if !db.metrics.sdkOwner {
+		trace.admission.Flags |= admissionOwnership
+	}
 	if db.metrics.fixturePhase.Load() != 0 && db.metrics.keyTraces < watchNativeKeyTraceLimit && db.metrics.diagnosticBytes < watchNativeDiagnosticByteLimit && db.metrics.diagnosticEvents < watchNativeDiagnosticEventLimit {
 		trace.keyTrace = &watchNativeKeyTrace{fixturePhase: db.metrics.fixturePhase.Load()}
 		db.metrics.keyTraces++
@@ -271,6 +298,9 @@ func newWatchNativeTxTrace(ctx context.Context, db watchNativeObservedDB, mode s
 		db.metrics.diagnosticTruncated.Add(1)
 	}
 	db.metrics.diagnosticMu.Unlock()
+	if trace.admissionRequest != nil {
+		trace.admissionRequest.admission.start(trace.admission.RequestHash, db.metrics)
+	}
 	return trace
 }
 
@@ -355,6 +385,7 @@ func installWatchNativeSDKObserver(t *testing.T, m *watchNativeTxMetrics, dir st
 		t.Fatal("SDK observer requires its isolated exact native-test process and pinned proxy type")
 	}
 	m.sdkOwner = true
+	m.sdkOwnerEpoch++
 	p := &watchNativeSDKProvider{metrics: m, clock: time.Now}
 	otel.SetTracerProvider(p)
 	// Registered before fixture resources: LIFO cleanup runs this after their
@@ -420,6 +451,7 @@ func (m *watchNativeTxMetrics) sdkSummaryLocked(installed bool, backendSHA, cliS
 func finishWatchNativeSDKObserver(t interface{ Errorf(string, ...any) }, m *watchNativeTxMetrics, dir, backendSHA, cliSHA string) {
 	m.diagnosticMu.Lock()
 	m.sdkOwner = false
+	m.sdkOwnerEpoch++
 	begins, commits, active := m.sdkBegins, m.sdkCommits, m.sdkActive
 	summary := m.sdkSummaryLocked(true, backendSHA, cliSHA)
 	m.diagnosticMu.Unlock()
@@ -508,6 +540,7 @@ func (tr watchNativeSDKTracer) Start(ctx context.Context, name string, _ ...otel
 	defer func() { m.sdkOverheadNS += time.Since(overheadStarted).Nanoseconds() }()
 	if !m.sdkOwner || tx.keyTrace == nil || tx.keyTrace.sdk.closed {
 		m.sdkDropped++
+		tx.admissionTaintLocked(admissionDropped)
 		return watchNativeSDKNoop(ctx)
 	}
 	state := &tx.keyTrace.sdk
@@ -515,9 +548,12 @@ func (tr watchNativeSDKTracer) Start(ctx context.Context, name string, _ ...otel
 		state.begins++
 	}
 	if state.used == len(state.records) {
+		tx.admissionTaintLocked(admissionOverflow)
 		m.sdkDropped++
+		tx.admissionTaintLocked(admissionDropped)
 		return watchNativeSDKNoop(ctx)
 	}
+	tx.admissionSDKStartLocked(ctx, operation)
 	index := state.used
 	state.used++
 	state.records[index] = watchNativeSDKRecord{Sequence: uint32(index + 1), Begin: state.begins, Callbacks: state.callback, Operation: operation, StartNS: started.UnixNano()}
@@ -541,7 +577,14 @@ func (s *watchNativeSDKSpan) IsRecording() bool {
 }
 
 func (s *watchNativeSDKSpan) RecordError(err error, _ ...oteltrace.EventOption) {
-	if err == nil || s.ended.Load() {
+	if err == nil {
+		return
+	}
+	if s.ended.Load() {
+		m := s.provider.metrics
+		m.diagnosticMu.Lock()
+		s.trace.admissionTaintLocked(admissionLate)
+		m.diagnosticMu.Unlock()
 		return
 	}
 	// Extract only a typed status code. Never format, retain or forward an error,
@@ -562,11 +605,15 @@ func (s *watchNativeSDKSpan) RecordError(err error, _ ...oteltrace.EventOption) 
 	m.diagnosticMu.Lock()
 	defer m.diagnosticMu.Unlock()
 	if s.ended.Load() || !m.sdkOwner || s.trace.keyTrace == nil || s.trace.keyTrace.sdk.closed {
+		s.trace.admissionTaintLocked(admissionLate)
 		return
 	}
 	record := &s.trace.keyTrace.sdk.records[s.index]
 	if code > codes.Unauthenticated {
 		code = codes.Unknown
+	}
+	if code == codes.Unknown || (record.Failed && record.Code != code) {
+		s.trace.admissionTaintLocked(admissionUnknown)
 	}
 	record.Code, record.Failed = code, true
 }
@@ -582,10 +629,12 @@ func (s *watchNativeSDKSpan) End(_ ...oteltrace.SpanEndOption) {
 	m.sdkActive--
 	if !m.sdkOwner || s.trace.keyTrace == nil || s.trace.keyTrace.sdk.closed {
 		m.sdkLate++
+		s.trace.admissionTaintLocked(admissionLate)
 		return
 	}
 	record := &s.trace.keyTrace.sdk.records[s.index]
 	record.EndNS = ended.UnixNano()
+	s.trace.admissionSDKEndLocked(record.Operation, record.Code, record.Failed)
 	if record.Failed {
 		m.sdkErrors++
 	}
@@ -622,6 +671,9 @@ func (trace *watchNativeTxTrace) finishSDK() {
 		m.diagnosticMu.Lock()
 		m.sdkBudgetDropped += int64(used)
 		m.diagnosticMu.Unlock()
+		if trace.admissionRequest != nil {
+			trace.admissionRequest.admission.taint(admissionDropped)
+		}
 	}
 }
 
@@ -635,6 +687,7 @@ func (trace *watchNativeTxTrace) beginAttempt() {
 	}
 	trace.attempt++
 	trace.db.metrics.diagnosticMu.Lock()
+	trace.admissionCallbackStartLocked()
 	if trace.db.metrics.sdkOwner && trace.keyTrace != nil {
 		trace.keyTrace.sdk.callback = uint32(trace.attempt)
 	}
@@ -651,7 +704,11 @@ func (trace *watchNativeTxTrace) beginAttempt() {
 }
 
 func (trace *watchNativeTxTrace) endAttempt(err error) {
-	trace.callbackEnd = trace.clock()
+	ended := trace.clock() // Endpoint precedes observer locks and classification.
+	trace.db.metrics.diagnosticMu.Lock()
+	trace.admissionCallbackEndLocked(err)
+	trace.db.metrics.diagnosticMu.Unlock()
+	trace.callbackEnd = ended
 	if trace.attempt <= len(trace.timings) {
 		v := &trace.timings[trace.attempt-1]
 		v.CallbackMS = trace.callbackEnd.Sub(trace.callbackStarted).Milliseconds()
@@ -709,10 +766,18 @@ func watchNativeTraceOperation(operation string) string {
 	}
 }
 
-func (trace *watchNativeTxTrace) step(operation, table string, fn func() error) error {
+func (trace *watchNativeTxTrace) step(operation, table string, fn func() error, keys ...*record.Key) error {
 	started := trace.clock()
 	err := fn()
-	elapsed := trace.clock().Sub(started).Milliseconds()
+	ended := trace.clock() // Endpoint precedes classification, stack walking and hashing.
+	if err != nil {
+		var key *record.Key
+		if len(keys) == 1 {
+			key = keys[0]
+		}
+		trace.admissionFailure(operation, key, err)
+	}
+	elapsed := ended.Sub(started).Milliseconds()
 	trace.db.metrics.stages.Add(1)
 	for old := trace.db.metrics.maxStageMS.Load(); elapsed > old; old = trace.db.metrics.maxStageMS.Load() {
 		if trace.db.metrics.maxStageMS.CompareAndSwap(old, elapsed) {
@@ -746,6 +811,7 @@ func (trace *watchNativeTxTrace) finish(err error) {
 		trace.db.metrics.errors.Add(1)
 	}
 	now := trace.clock()
+	trace.freezeAdmission(err)
 	// Freeze the SDK-return endpoint before either diagnostic can block logging.
 	defer trace.finishKeys(err, now)
 	elapsed := now.Sub(trace.started).Milliseconds()
@@ -781,7 +847,7 @@ type watchNativeTraceRead struct {
 func (tx watchNativeTraceRead) Get(ctx context.Context, row record.Record) error {
 	tx.trace.footprintRecord(row, 1)
 	tx.trace.publication.readKey(row.Key())
-	return tx.trace.step("get", row.Key().Collection(), func() error { return tx.ReadTransaction.Get(ctx, row) })
+	return tx.trace.step("get", row.Key().Collection(), func() error { return tx.ReadTransaction.Get(ctx, row) }, row.Key())
 }
 
 func (tx watchNativeTraceRead) GetMulti(ctx context.Context, rows []record.Record) error {
@@ -803,7 +869,7 @@ func (tx watchNativeTraceRead) Exists(ctx context.Context, key *record.Key) (exi
 		var callErr error
 		exists, callErr = tx.ReadTransaction.Exists(ctx, key)
 		return callErr
-	})
+	}, key)
 	return
 }
 

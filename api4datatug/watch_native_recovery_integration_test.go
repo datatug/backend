@@ -34,6 +34,7 @@ import (
 // Bodies and credentials stay in memory; receipts contain hashes and opaque IDs.
 type watchNativeCompletionContext struct{}
 type watchNativeCompletionAttempt struct {
+	admission                                      watchNativeAdmissionRequestObservation
 	correlation, requestHash, runner, owner, fault string
 	request                                        watch.Completion
 	started                                        time.Time
@@ -230,6 +231,10 @@ func (f *watchNativeFixture) observeCompletion(w http.ResponseWriter, r *http.Re
 	r = r.WithContext(context.WithValue(r.Context(), watchNativeCompletionContext{}, a))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, r)
+	a.admission.close() // Passive closure only; never consulted by the acceptance guard.
+	if response.Code >= 400 {
+		a.admission.emit(f.t)
+	}
 	var accepted struct {
 		Run watch.Run `json:"run"`
 	}
