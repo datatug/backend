@@ -842,15 +842,32 @@ func watchNativeRegistrationProofFor(e watchNativeRegistrationEvidence) (watchNa
 }
 
 func (f *watchNativeFixture) registrationProcessLogs(owner string) []watchNativeProcessLog {
-	paths, _ := filepath.Glob(filepath.Join(f.dir, owner, "runner-*.log"))
+	paths, globErr := filepath.Glob(filepath.Join(f.dir, owner, "runner-*.log"))
+	if globErr != nil {
+		return nil
+	}
+	if len(paths) > 32 {
+		return nil
+	}
 	logs := make([]watchNativeProcessLog, 0, len(paths))
 	for _, path := range paths {
 		file, err := os.Open(path)
 		if err != nil {
-			continue
+			return nil
+		}
+		info, statErr := file.Stat()
+		if statErr != nil || info.Size() > 1<<20 {
+			_ = file.Close()
+			return nil
+		}
+		data, readErr := nativeRegistrationLogBytes(file)
+		after, afterErr := file.Stat()
+		closeErr := file.Close()
+		if readErr != nil || afterErr != nil || closeErr != nil || after.Size() != info.Size() || int64(len(data)) != info.Size() {
+			return nil
 		}
 		log := watchNativeProcessLog{Path: path}
-		scanner := bufio.NewScanner(io.LimitReader(file, 1<<20))
+		scanner := bufio.NewScanner(bytes.NewReader(data))
 		for scanner.Scan() {
 			var entry struct {
 				Time    string `json:"time"`
@@ -860,18 +877,18 @@ func (f *watchNativeFixture) registrationProcessLogs(owner string) []watchNative
 				Fence   int64  `json:"fence"`
 			}
 			if json.Unmarshal(scanner.Bytes(), &entry) != nil {
-				continue
+				return nil
 			}
 			at, err := time.Parse(time.RFC3339Nano, entry.Time)
 			if err != nil {
-				continue
+				return nil
 			}
 			log.Entries = append(log.Entries, watchNativeProcessEntry{At: at, Message: entry.Message, Code: entry.Code, Run: entry.Run, Fence: entry.Fence})
 		}
-		_ = file.Close()
-		if scanner.Err() == nil {
-			logs = append(logs, log)
+		if scanner.Err() != nil {
+			return nil
 		}
+		logs = append(logs, log)
 	}
 	return logs
 }
@@ -2017,4 +2034,79 @@ func TestWatchNativeRegistrationObservationBoundsAndFailureTuple(t *testing.T) {
 			t.Fatalf("saturated request buffer changed: %d", section.RequestCount)
 		}
 	})
+}
+
+func nativeRegistrationLogBytes(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, (1<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 1<<20 {
+		return nil, errors.New("registration process log exceeds bounded read")
+	}
+	return data, nil
+}
+func TestWatchNativeRegistrationLogSetFailsClosed(t *testing.T) {
+	t.Run("complete", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "bob"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "bob", "runner-1.log")
+		if err := os.WriteFile(path, []byte(`{"time":"2026-10-24T15:10:15Z","msg":"watch_run_claimed","run":"run-1","fence":7}`+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f := &watchNativeFixture{dir: dir}
+		logs := f.registrationProcessLogs("bob")
+		if len(logs) != 1 || logs[0].Path != path || len(logs[0].Entries) != 1 {
+			t.Fatal("complete process evidence lost")
+		}
+		entry := logs[0].Entries[0]
+		if entry.Message != "watch_run_claimed" || entry.Run != "run-1" || entry.Fence != 7 || !entry.At.Equal(time.Date(2026, 10, 24, 15, 10, 15, 0, time.UTC)) {
+			t.Fatal("process evidence changed")
+		}
+	})
+	for _, kind := range []string{"oversized", "scanner", "unreadable", "malformed", "timestamp", "too_many"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "bob"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			first := `{"time":"2026-10-24T15:10:15Z","msg":"watch_coordinator_unavailable","code":"REGISTRATION_UNAVAILABLE"}` + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "bob", "runner-1.log"), []byte(first), 0600); err != nil {
+				t.Fatal(err)
+			}
+			other := filepath.Join(dir, "bob", "runner-2.log")
+			var err error
+			switch kind {
+			case "oversized":
+				err = os.WriteFile(other, bytes.Repeat([]byte("x"), (1<<20)+1), 0600)
+			case "scanner":
+				err = os.WriteFile(other, bytes.Repeat([]byte("x"), 128<<10), 0600)
+			case "malformed":
+				err = os.WriteFile(other, []byte("not-json\n"), 0600)
+			case "timestamp":
+				err = os.WriteFile(other, []byte(`{"time":"invalid","msg":"watch_run_claimed"}`+"\n"), 0600)
+			case "too_many":
+				for i := 2; i <= 33; i++ {
+					err = os.WriteFile(filepath.Join(dir, "bob", fmt.Sprintf("runner-%d.log", i)), []byte(first), 0600)
+					if err != nil {
+						break
+					}
+				}
+			case "unreadable":
+				err = os.Symlink(filepath.Join(dir, "missing"), other)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &watchNativeFixture{dir: dir}
+			if f.registrationProcessLogs("bob") != nil {
+				t.Fatal("incomplete owner log set certified unique process")
+			}
+		})
+	}
+	if _, err := nativeRegistrationLogBytes(bytes.NewReader(bytes.Repeat([]byte("x"), (1<<20)+1))); err == nil {
+		t.Fatal("growth beyond initial size bound was accepted")
+	}
 }

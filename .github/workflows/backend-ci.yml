@@ -386,7 +386,7 @@ jobs:
           set -euo pipefail
           log="${RUNNER_TEMP}/watch-registration-observations.log"
           go test -tags=integration -race -count=1 -v ./api4datatug \
-            -run '^(TestWatchNativeRegistrationDeadlineRequiresActualRegisterRunnerCommit|TestWatchNativeRegistrationProofRejectsUncorrelatedEvidence|TestWatchNativeRegistrationObservationsPreserveProxyAndPrivacy|TestWatchNativeClaimTeeBoundsRealBackingAndSeparatesCauses|TestWatchNativeRegistrationObservationBoundsAndFailureTuple|TestWatchNativeRegistrationObservationArtifactStaysBounded|TestWatchNativeRegistrationObservationProcessEventsRoute)$' | tee "$log"
+            -run '^(TestWatchNativeRegistrationDeadlineRequiresActualRegisterRunnerCommit|TestWatchNativeRegistrationProofRejectsUncorrelatedEvidence|TestWatchNativeRegistrationObservationsPreserveProxyAndPrivacy|TestWatchNativeClaimTeeBoundsRealBackingAndSeparatesCauses|TestWatchNativeRegistrationObservationBoundsAndFailureTuple|TestWatchNativeRegistrationObservationArtifactStaysBounded|TestWatchNativeRegistrationObservationProcessEventsRoute|TestWatchNativeRegistrationLogSetFailsClosed)$' | tee "$log"
           for name in \
             TestWatchNativeRegistrationDeadlineRequiresActualRegisterRunnerCommit \
             TestWatchNativeRegistrationProofRejectsUncorrelatedEvidence \
@@ -394,7 +394,8 @@ jobs:
             TestWatchNativeClaimTeeBoundsRealBackingAndSeparatesCauses \
             TestWatchNativeRegistrationObservationBoundsAndFailureTuple \
             TestWatchNativeRegistrationObservationArtifactStaysBounded \
-            TestWatchNativeRegistrationObservationProcessEventsRoute; do
+            TestWatchNativeRegistrationObservationProcessEventsRoute \
+            TestWatchNativeRegistrationLogSetFailsClosed; do
             grep -q -- "--- PASS: ${name} " "$log" || { echo "missing pass for ${name}" >&2; exit 1; }
           done
       - name: Test the new packages and fail on any statement with zero hits
