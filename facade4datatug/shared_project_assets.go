@@ -97,7 +97,7 @@ func (s *DetectiveService) ListProjectBoards(ctx context.Context, actor, space, 
 				if err = s.admitBoard(ctx, tx, actor, space, project, environment, board, access); err != nil {
 					return err
 				}
-				out = append(out, datatug.ProjBoardBrief{ProjItemBrief: board.ProjItemBrief, Parameters: board.Parameters, RequiredParams: board.RequiredParams})
+				out = append(out, datatug.ProjBoardBrief{ProjItemBrief: board.ProjItemBrief, Parameters: board.Parameters, RequiredParams: board.RequiredParams, UpdatedAt: board.UpdatedAt})
 			}
 			return nil
 		})

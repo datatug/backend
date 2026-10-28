@@ -186,6 +186,8 @@ func TestRegisterHttpRoutes(t *testing.T) {
 	}, fakeIDs{next: "proj1234"})
 
 	want := []route{
+		{http.MethodPost, "/v0/datatug/favorites/list"},
+		{http.MethodPost, "/v0/datatug/favorites/set"},
 		{http.MethodPost, "/v0/datatug/projects/create_project"},
 		{http.MethodPost, "/v0/datatug/projects/register_github_project"},
 		{http.MethodGet, "/v0/datatug/plan"},
