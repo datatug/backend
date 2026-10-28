@@ -128,7 +128,13 @@ func httpCloudWatch(options CloudWatchRouteOptions) http.HandlerFunc {
 			server.ServeHTTP(w, clone)
 			return
 		}
-		ctx, err := verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+		requestOptions := verify.NoContentAuthRequired
+		if r.Method == http.MethodPost {
+			// Authenticate browser mutations without rejecting their JSON body.
+			// Unknown lengths remain bounded by each route's strict decoder.
+			requestOptions = verify.Request(verify.AuthenticationRequired(true), verify.MaximumContentLength(256<<10))
+		}
+		ctx, err := verifyAuthenticatedRequest(w, r, requestOptions)
 		if err != nil {
 			return
 		}
