@@ -1,0 +1,449 @@
+{
+  "version": 1,
+  "repositories": {
+    "datatug/backend": {
+      "sites": [
+        {
+          "file": "api4datatug/http_session_context_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "0c7ea2fc8a3456fc9a4b7b85b7f80bd820f42de5a2cd03581c0363c80a9100f3",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/http_session_context_firestore_integration_test.go#L40"
+        },
+        {
+          "file": "api4datatug/http_session_context_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "0c7ea2fc8a3456fc9a4b7b85b7f80bd820f42de5a2cd03581c0363c80a9100f3",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/http_session_context_firestore_integration_test.go#L40"
+        },
+        {
+          "file": "api4datatug/http_shipping_native_context_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "e7c98cefbcfc82368b0b5c5372693ac4a258e6b8108f30167d080ae71f7156de",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/http_shipping_native_context_firestore_integration_test.go#L18"
+        },
+        {
+          "file": "api4datatug/http_shipping_native_context_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "e7c98cefbcfc82368b0b5c5372693ac4a258e6b8108f30167d080ae71f7156de",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/http_shipping_native_context_firestore_integration_test.go#L18"
+        },
+        {
+          "file": "api4datatug/postmortem_browser_services_test.go",
+          "import": "firebase.google.com/go/v4",
+          "sha256": "f284b51dcabbab5a2033cb7c4b2045d80f0cab1d3955527f97bc903c4807d65e",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/postmortem_browser_services_test.go#L215"
+        },
+        {
+          "file": "api4datatug/watch_native_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "36f39bd5b3aa3f58f034ab8b6fdd4aadad3f0e533d300ddc8a3ab4bec8e31d5c",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/watch_native_integration_test.go#L1006"
+        },
+        {
+          "file": "api4datatug/watch_native_integration_test.go",
+          "import": "firebase.google.com/go/v4",
+          "sha256": "36f39bd5b3aa3f58f034ab8b6fdd4aadad3f0e533d300ddc8a3ab4bec8e31d5c",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/watch_native_integration_test.go#L1006"
+        },
+        {
+          "file": "api4datatug/watch_native_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "36f39bd5b3aa3f58f034ab8b6fdd4aadad3f0e533d300ddc8a3ab4bec8e31d5c",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/watch_native_integration_test.go#L1006"
+        },
+        {
+          "file": "api4datatug/watch_native_recovery_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "a02191393af0c44c3a89fbecf04ac269bf30091633b05150d617038fb8b3ee8d",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/watch_native_recovery_integration_test.go#L583"
+        },
+        {
+          "file": "api4datatug/work_admission_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "443d9d21fce95ffb5e7c047c7a6995db39e2cd383832ccb1ca10992058b972e5",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/work_admission_firestore_integration_test.go#L13"
+        },
+        {
+          "file": "api4datatug/work_browser_services_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "3174ef1043fa3ab96dbf9f81a8d4475856a1a1251dae5269ec6c37cdb52da65b",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/work_browser_services_test.go#L288"
+        },
+        {
+          "file": "api4datatug/work_browser_services_test.go",
+          "import": "firebase.google.com/go/v4",
+          "sha256": "3174ef1043fa3ab96dbf9f81a8d4475856a1a1251dae5269ec6c37cdb52da65b",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/work_browser_services_test.go#L288"
+        },
+        {
+          "file": "api4datatug/work_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "861713a53e93cda86352c579f2f21ebc4f2037e372708882b2dea711f1e00499",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/work_firestore_integration_test.go#L214"
+        },
+        {
+          "file": "api4datatug/work_firestore_integration_test.go",
+          "import": "firebase.google.com/go/v4",
+          "sha256": "861713a53e93cda86352c579f2f21ebc4f2037e372708882b2dea711f1e00499",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/work_firestore_integration_test.go#L214"
+        },
+        {
+          "file": "api4datatug/work_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "861713a53e93cda86352c579f2f21ebc4f2037e372708882b2dea711f1e00499",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/api4datatug/work_firestore_integration_test.go#L214"
+        },
+        {
+          "file": "facade4datatug/detective_ai_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "0232938bcdd736ba8ed6e21d973542e97446ddabfe86bef66d36a281e5445178",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/detective_ai_firestore_integration_test.go#L97"
+        },
+        {
+          "file": "facade4datatug/detective_ai_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "0232938bcdd736ba8ed6e21d973542e97446ddabfe86bef66d36a281e5445178",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/detective_ai_firestore_integration_test.go#L97"
+        },
+        {
+          "file": "facade4datatug/native_semantic_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "2c79044156dd763d7d7cce92d4365c1ac840007107968b4d71ab9e1198de05c4",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/native_semantic_firestore_integration_test.go#L22"
+        },
+        {
+          "file": "facade4datatug/native_semantic_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "2c79044156dd763d7d7cce92d4365c1ac840007107968b4d71ab9e1198de05c4",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/native_semantic_firestore_integration_test.go#L22"
+        },
+        {
+          "file": "facade4datatug/query_activity_drain_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "a79757b9f348a3d57776de64b1d5b70fb4156a51ac92ae5ebf9eefc6f8440a78",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_drain_test.go#L75"
+        },
+        {
+          "file": "facade4datatug/query_activity_drain_test.go",
+          "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
+          "sha256": "a79757b9f348a3d57776de64b1d5b70fb4156a51ac92ae5ebf9eefc6f8440a78",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_drain_test.go#L75"
+        },
+        {
+          "file": "facade4datatug/query_activity_drain_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "a79757b9f348a3d57776de64b1d5b70fb4156a51ac92ae5ebf9eefc6f8440a78",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_drain_test.go#L75"
+        },
+        {
+          "file": "facade4datatug/query_activity_firestore_precision_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "3c62fb6c1f8e2f8148ffbe60452fb0da3eeeda90aee212b1e8cff2194796fa18",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_firestore_precision_test.go#L131"
+        },
+        {
+          "file": "facade4datatug/query_activity_firestore_precision_test.go",
+          "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
+          "sha256": "3c62fb6c1f8e2f8148ffbe60452fb0da3eeeda90aee212b1e8cff2194796fa18",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_firestore_precision_test.go#L131"
+        },
+        {
+          "file": "facade4datatug/shared_project_admission_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "cc75ae042b631bf76f3546c1a4050cfaa1667e5214407735d0246f3417e83206",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shared_project_admission_firestore_integration_test.go#L52"
+        },
+        {
+          "file": "facade4datatug/shared_project_admission_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
+          "sha256": "cc75ae042b631bf76f3546c1a4050cfaa1667e5214407735d0246f3417e83206",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shared_project_admission_firestore_integration_test.go#L52"
+        },
+        {
+          "file": "facade4datatug/shared_project_admission_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "cc75ae042b631bf76f3546c1a4050cfaa1667e5214407735d0246f3417e83206",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shared_project_admission_firestore_integration_test.go#L52"
+        },
+        {
+          "file": "facade4datatug/shipping_component_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "87ea211ac1166045c8c2f599c05540c645d0bbb9c870c6dc2967cb79980aa1ea",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shipping_component_firestore_integration_test.go#L16"
+        },
+        {
+          "file": "facade4datatug/shipping_component_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "87ea211ac1166045c8c2f599c05540c645d0bbb9c870c6dc2967cb79980aa1ea",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shipping_component_firestore_integration_test.go#L16"
+        },
+        {
+          "file": "facade4datatug/shipping_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "4fede7cb0b657f76c72e6682ac79b6919522824c8fb45c2a64b71d3ecb715bf2",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shipping_firestore_integration_test.go#L18"
+        },
+        {
+          "file": "facade4datatug/shipping_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "4fede7cb0b657f76c72e6682ac79b6919522824c8fb45c2a64b71d3ecb715bf2",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shipping_firestore_integration_test.go#L18"
+        },
+        {
+          "file": "facade4datatug/shipping_sql_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "8ded645eba7347953d78262362fb87624a778f10bff39913456de7dfe008438b",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shipping_sql_firestore_integration_test.go#L18"
+        },
+        {
+          "file": "facade4datatug/shipping_sql_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "8ded645eba7347953d78262362fb87624a778f10bff39913456de7dfe008438b",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shipping_sql_firestore_integration_test.go#L18"
+        },
+        {
+          "file": "facade4datatug/watch_queue_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "b8a4953bfd1f512fc398392dae3534fb7dc854eb1ea1db5ae6670adc30b00d14",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/watch_queue_firestore_integration_test.go#L78"
+        },
+        {
+          "file": "facade4datatug/watch_queue_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "b8a4953bfd1f512fc398392dae3534fb7dc854eb1ea1db5ae6670adc30b00d14",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/watch_queue_firestore_integration_test.go#L78"
+        },
+        {
+          "file": "googlecloudlogs4datatug/registry_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "b62901d58e6ffe8761c108e699bdbe3feeaced2d49b9da4e84dfa3735d4b9cf7",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/googlecloudlogs4datatug/registry_integration_test.go#L142"
+        },
+        {
+          "file": "googlecloudlogs4datatug/registry_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "b62901d58e6ffe8761c108e699bdbe3feeaced2d49b9da4e84dfa3735d4b9cf7",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/googlecloudlogs4datatug/registry_integration_test.go#L142"
+        },
+        {
+          "file": "infrastructureroots/persistence_encoding_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "e6fa447820fb4dc63d8be7a3836808853978e45c7b5afee0157a02a934c18849",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/infrastructureroots/persistence_encoding_test.go#L22"
+        },
+        {
+          "file": "infrastructureroots/persistence_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "51e8902098c840e3a79555913f47612f51756b2f1bba0e1819f2b155f635e5ca",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/infrastructureroots/persistence_firestore_integration_test.go#L21"
+        },
+        {
+          "file": "infrastructureroots/persistence_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "51e8902098c840e3a79555913f47612f51756b2f1bba0e1819f2b155f635e5ca",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/infrastructureroots/persistence_firestore_integration_test.go#L21"
+        },
+        {
+          "file": "quicksearch4datatug/firestore.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "ec99f2c31d8d4602c6f0f3461e2f6ef1ed54733165d53764b0aedbd0e4f47801",
+          "class": "deliberate-native-owner",
+          "owner": "datatug/backend",
+          "rationale": "Pinned backend SDK transaction writes ext/datatug/projectQuickSearch/{key}; approved current path outside DALgo guard.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/quicksearch4datatug/firestore_test.go#L83"
+        },
+        {
+          "file": "quicksearch4datatug/firestore_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "bec2d547d8e89f0e722546888b6aab88b2b44ec2dc63bcda58ebe57aa2539ec9",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/quicksearch4datatug/firestore_test.go#L83"
+        },
+        {
+          "file": "quicksearch4datatug/firestore_test.go",
+          "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
+          "sha256": "bec2d547d8e89f0e722546888b6aab88b2b44ec2dc63bcda58ebe57aa2539ec9",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/quicksearch4datatug/firestore_test.go#L83"
+        },
+        {
+          "file": "quicksearch4datatug/transactional_store_test.go",
+          "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
+          "sha256": "ad5d32cb8a56caa8cf28b03cb4aa63819a2bed24597b658528053b242d5d630e",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/quicksearch4datatug/transactional_store_test.go#L57"
+        }
+      ]
+    }
+  }
+}
