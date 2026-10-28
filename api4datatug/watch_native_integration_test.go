@@ -909,9 +909,11 @@ func (f *watchNativeFixture) exerciseFailures(binary, sourceID string, grants ma
 	if count != 6 {
 		f.t.Fatalf("unchanged condition sent duplicate SMTP transactions: %d", count)
 	}
+	// Join the completed baseline processes before isolating the crash scenario.
+	// Its setup pauses still use the actual API without competing claim loops.
+	f.stopRunners()
 	f.lifecycle("bob", "shared-assignment", "paused", "pause-shared-for-personal-crash")
 	f.lifecycle("bob", backlogID, "paused", "pause-backlog-for-crash")
-	f.stopRunners()
 	f.request("alice", "POST", "enrollments", map[string]any{"operationId": "native-wrong-source", "sourceIDs": []string{strings.Repeat("0", 64)}}, 403, nil)
 
 	personalGate := f.blockNextBundle(grants["carol"].Token)
