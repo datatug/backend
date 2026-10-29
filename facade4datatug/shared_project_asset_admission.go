@@ -288,7 +288,7 @@ func assetBindingValue(value any, p datatug.ParameterDef) bool {
 // either actor-proven built-in composition or current environment bindings;
 // a paid provider's failure never grants the built-in route.
 func (s *DetectiveService) admitAssetQuerySource(ctx context.Context, tx dal.ReadTransaction, space, project, environment string, body []byte, access sharedProjectQueryAccess) error {
-	if access.PrivateOwner {
+	if access.PrivateOwner || access.cloud != nil {
 		var query datatug.QueryDefWithFolderPath
 		if json.Unmarshal(body, &query) != nil {
 			return ErrDetectiveInvalid

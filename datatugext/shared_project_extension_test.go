@@ -14,8 +14,8 @@ import (
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
 	// 111 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
-	// per environment-mode routes, plus the first-cloud-project routes.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes})
+	// per environment-mode routes, plus the first-cloud-project routes and the 4 share-and-join routes.
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {

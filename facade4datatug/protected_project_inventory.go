@@ -130,7 +130,9 @@ func (i *DALProtectedProjectInventory) CompleteProtectedProjectBasis(ctx context
 		}
 	}
 	for path, project := range projectData {
-		if project.Access == models4datatug.AccessProtected {
+		// A cloud project shared only with Pro joiners consumes no owner quota,
+		// so it is protected without an admission.
+		if project.Access == models4datatug.AccessProtected && (!project.IsCloudProject() || project.OwnerQuotaMembers() > 0) {
 			return empty, fmt.Errorf("%w: protected project %s has no admission", ErrProtectedProjectInventory, path)
 		}
 	}

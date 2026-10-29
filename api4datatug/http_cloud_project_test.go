@@ -168,7 +168,7 @@ func TestConnectionCatalogServesOwnEntriesOrPinnedDemo(t *testing.T) {
 	verifySharedQueryActor(t)
 	own := &ownCatalogQueryFake{catalog: facade4datatug.ProjectConnectionCatalog{Own: true, Revision: 3, Format: json.RawMessage(`"datatug-demo-connections/v1"`), Entries: []json.RawMessage{json.RawMessage(`{"id":"chinook-sqlite"}`)}}}
 	w := getCatalog(httpGetSharedProjectConnectionCatalog(SharedProjectQueryRouteOptions{Service: own}))
-	if w.Code != http.StatusOK || w.Header().Get("ETag") != `"3"` || strings.TrimSpace(w.Body.String()) != `{"format":"datatug-demo-connections/v1","connections":[{"id":"chinook-sqlite"}]}` {
+	if w.Code != http.StatusOK || w.Header().Get("ETag") != `"3"` || strings.TrimSpace(w.Body.String()) != `{"format":"datatug-demo-connections/v1","connections":[{"id":"chinook-sqlite"}],"connectionsRevision":3}` {
 		t.Fatalf("own catalog = %d %s %s", w.Code, w.Header().Get("ETag"), w.Body.String())
 	}
 	own.catalog = facade4datatug.ProjectConnectionCatalog{}

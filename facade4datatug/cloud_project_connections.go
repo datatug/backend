@@ -199,7 +199,9 @@ type ProjectConnectionCatalog struct {
 	Entries  []json.RawMessage
 }
 
-// MarshalJSON writes {format, connections} with every entry's stored bytes.
+// MarshalJSON writes {format, connections, connectionsRevision} with every
+// entry's stored bytes. connectionsRevision repeats the ETag in the body, so a
+// cross-origin browser can send it as save_connection's ifMatch.
 func (c ProjectConnectionCatalog) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteString(`{"format":`)
@@ -211,7 +213,9 @@ func (c ProjectConnectionCatalog) MarshalJSON() ([]byte, error) {
 		}
 		b.Write(entry)
 	}
-	b.WriteString("]}")
+	b.WriteString(`],"connectionsRevision":`)
+	b.WriteString(strconv.FormatInt(c.Revision, 10))
+	b.WriteString("}")
 	return b.Bytes(), nil
 }
 

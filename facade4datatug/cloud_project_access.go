@@ -28,11 +28,25 @@ func (s *SharedProjectService) readPrivateCloudOwnerAccess(ctx context.Context, 
 	if err != nil {
 		return zero, true, err
 	}
-	if !isPrivateCloudProject(project) {
+	if project == nil || !project.IsCloudProject() {
 		return zero, false, nil
 	}
-	access, err := s.privateCloudOwnerAccess(ctx, tx, actorID, spaceID, projectID, project, requireSave)
+	access, err := s.cloudProjectGateAccess(ctx, tx, actorID, spaceID, projectID, project, requireSave)
 	return access, true, err
+}
+
+// cloudProjectGateAccess is the widened gate of a project created by
+// create_cloud_project: its owner while private (REQ private-owner-authority),
+// and the owner and admitted members once protected (REQ share-and-join).
+func (s *SharedProjectService) cloudProjectGateAccess(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string, project *models4datatug.SharedLinkedProject, requireSave bool) (sharedProjectQueryAccess, error) {
+	if isPrivateCloudProject(project) {
+		return s.privateCloudOwnerAccess(ctx, tx, actorID, spaceID, projectID, project, requireSave)
+	}
+	if project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 || project.Storage == models4datatug.GithubStoreID || project.GitHub != nil {
+		return sharedProjectQueryAccess{}, ErrSharedProjectUnauthorized
+	}
+	projectRef := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(spaceID), ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: projectID}}
+	return s.readCloudProjectQueryAccess(ctx, tx, actorID, projectRef, project, requireSave)
 }
 
 func (s *SharedProjectService) privateCloudOwnerConfigured(tx dal.ReadTransaction) bool {
@@ -102,14 +116,15 @@ func (s *SharedProjectService) readProjectAccessAdmittingPrivateOwner(ctx contex
 	if err != nil {
 		return sharedProjectQueryAccess{}, err
 	}
-	if isPrivateCloudProject(project) {
-		return s.privateCloudOwnerAccess(ctx, tx, actorID, spaceID, projectID, project, requireSave)
+	if project != nil && project.IsCloudProject() {
+		return s.cloudProjectGateAccess(ctx, tx, actorID, spaceID, projectID, project, requireSave)
 	}
 	return s.readSharedProjectQueryAccessWith(ctx, tx, actorID, spaceID, projectID, requireSave, project)
 }
 
-// privateCloudOwnerAssetAccess admits the owner of a private cloud project to
-// its boards and cards in one of the project's own hosted environments.
+// privateCloudOwnerAssetAccess admits the owner of a private cloud project, and
+// the owner and admitted members of a protected one, to its boards and cards
+// in one of the project's own hosted environments.
 func (s *DetectiveService) privateCloudOwnerAssetAccess(ctx context.Context, tx dal.ReadTransaction, actor, space, project, environment string, write bool) (sharedProjectQueryAccess, bool, error) {
 	var zero sharedProjectQueryAccess
 	access, found, err := s.project.readPrivateCloudOwnerAccess(ctx, tx, actor, space, project, write)
@@ -140,8 +155,7 @@ func (s *DetectiveService) privateCloudOwnerAssetAccess(ctx context.Context, tx 
 	return access, true, nil
 }
 
-// admitPrivateCloudOwnerQuerySource admits a saved query on a private cloud
-// project. Its rows are produced in the browser from the project's own
+// admitPrivateCloudOwnerQuerySource admits a saved query on a cloud project. Its rows are produced in the browser from the project's own
 // connection entries, so no server execution source is bound.
 func admitPrivateCloudOwnerQuerySource(query datatug.QueryDefWithFolderPath) error {
 	if query.Type != datatug.QueryTypeTugQL && query.Type != datatug.QueryTypeSQL {
@@ -151,8 +165,10 @@ func admitPrivateCloudOwnerQuerySource(query datatug.QueryDefWithFolderPath) err
 }
 
 // refusePrivateProjectExecution refuses server query execution on a private
-// project before any other gate runs, so the private-owner admission skips
-// never open queries/run_query. Browsers execute these projects' entries.
+// project, and on every project created by create_cloud_project whether
+// private or protected, before any other gate runs. The owner and member
+// admissions of cloud projects therefore never open queries/run_query: their
+// connections are browser fixtures, so the server has nothing to run.
 func refusePrivateProjectExecution(ctx context.Context, tx dal.ReadTransaction, actor, space, project string) error {
 	if detectiveScope(actor, space, project) != nil {
 		return nil // The unchanged gate that follows reports the invalid scope.
@@ -164,7 +180,7 @@ func refusePrivateProjectExecution(ctx context.Context, tx dal.ReadTransaction, 
 		}
 		return err
 	}
-	if stored.Access == models4datatug.AccessPrivate {
+	if stored.Access == models4datatug.AccessPrivate || stored.IsCloudProject() {
 		return ErrDetectiveUnauthorized
 	}
 	return nil

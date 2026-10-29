@@ -116,10 +116,10 @@ func (p *PaidProjectLinkagePolicy) authorizeProject(ctx context.Context, tx dal.
 	if err := tx.Get(ctx, r); err != nil {
 		return err
 	}
-	if project.Access == models4datatug.AccessPrivate && project.IsCloudProject() {
-		// A private cloud project's role edges are written only by
-		// create_cloud_project and join_project. A generic Linkage mutation must
-		// never mint a second owner who would then skip the paid admission.
+	if project.IsCloudProject() {
+		// A cloud project's role edges, private or protected, are written only
+		// by create_cloud_project and join_project. A generic Linkage mutation
+		// must never mint a second owner, or let a member raise their own role.
 		return ErrSharedProjectConflict
 	}
 	if project.Access != models4datatug.AccessProtected {

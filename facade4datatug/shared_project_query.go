@@ -71,7 +71,8 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 			Title                     string                                      `json:"title"`
 			Access                    string                                      `json:"access"`
 			Storage                   string                                      `json:"storage"`
-		}{Coordination: project.Coordination, CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
+			DedicatedSpace            bool                                        `json:"dedicatedSpace,omitempty"`
+		}{DedicatedSpace: project.DedicatedSpace, Coordination: project.Coordination, CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
 		return err
 	})
 	return result, err
@@ -93,6 +94,8 @@ type sharedProjectQueryAccess struct {
 	// a private project created by create_cloud_project, which has no paid
 	// admission to verify.
 	PrivateOwner bool
+	// cloud is set for a protected project created by create_cloud_project.
+	cloud *cloudWriteBasis
 }
 
 // ReadSharedProjectQuery authorizes the current assigned project contact in
@@ -379,6 +382,12 @@ func (s *SharedProjectService) readSharedProjectQueryAccessWith(ctx context.Cont
 		return zero, ErrSharedProjectUnauthorized
 	}
 	projectRef := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(spaceID), ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: projectID}}
+	if project.IsCloudProject() {
+		// Detective, Work, Watch and shipping keep this gate, so they stay
+		// unavailable on cloud projects; the gates the spec widens go through
+		// readProjectAccessAdmittingPrivateOwner.
+		return zero, ErrSharedProjectUnauthorized
+	}
 	admission, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, projectRef, project, configuredBusinessMode(s))
 	if err != nil {
 		return zero, err
@@ -447,6 +456,9 @@ func (s *SharedProjectService) resolveActorProjectAccess(ctx context.Context, tx
 func (s *SharedProjectService) verifyQueryProjectWriteService(ctx context.Context, tx dal.ReadTransaction, access sharedProjectQueryAccess, at time.Time) error {
 	if access.Demo || access.PrivateOwner {
 		return nil // Current owner/contact authority was checked in this transaction.
+	}
+	if access.cloud != nil {
+		return s.verifyCloudProjectWrite(ctx, tx, access, at)
 	}
 	return s.verifyCurrentProjectService(ctx, tx, access.Admission, at)
 }

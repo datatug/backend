@@ -94,6 +94,8 @@ type Project struct {
 	GitHub                *GitHubProjectBinding  `json:"github,omitempty" firestore:"github,omitempty"`
 	// Archived is set while the project is archived: kept intact, set aside in lists.
 	Archived *Created `json:"archived,omitempty" firestore:"archived,omitempty"`
+	// CloudProjectSharing holds the share-and-join state of a cloud project.
+	CloudProjectSharing
 }
 
 // Created holds the creation timestamp of a DataTug record.

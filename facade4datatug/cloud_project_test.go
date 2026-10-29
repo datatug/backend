@@ -316,7 +316,7 @@ func TestPrivateCloudOwnerReadsAndWritesWithoutPaidAdmission(t *testing.T) {
 	db, s, ref := cloudProjectAccessFixture(t)
 	ctx := context.Background()
 	summary, err := s.ReadSharedProjectSummary(ctx, "actor", ref.SpaceID, ref.ProjectID)
-	if err != nil || !bytes.Contains(summary, []byte(`"access":"private"`)) || !bytes.Contains(summary, []byte(`"id":"dev"`)) {
+	if err != nil || !bytes.Contains(summary, []byte(`"access":"private"`)) || !bytes.Contains(summary, []byte(`"dedicatedSpace":true`)) || !bytes.Contains(summary, []byte(`"id":"dev"`)) {
 		t.Fatalf("summary = %s, %v", summary, err)
 	}
 	capabilities, err := s.SharedProjectQueryCapabilities(ctx, "actor", ref.SpaceID, ref.ProjectID)
@@ -624,7 +624,7 @@ func TestSaveProjectConnectionCopiesPinnedEntryAndCatalogServesIt(t *testing.T) 
 	if err != nil || !empty.Own || len(empty.Entries) != 0 || empty.Revision != 1 {
 		t.Fatalf("empty catalog = %+v, %v", empty, err)
 	}
-	if encoded, _ := json.Marshal(empty); string(encoded) != `{"format":"datatug-demo-connections/v1","connections":[]}` {
+	if encoded, _ := json.Marshal(empty); string(encoded) != `{"format":"datatug-demo-connections/v1","connections":[],"connectionsRevision":1}` {
 		t.Fatalf("empty catalog JSON = %s", encoded)
 	}
 	command := ProjectConnectionSaveCommand{ActorID: "actor", SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, OperationID: "add-chinook", IfMatch: "1", DemoDB: "chinook"}
@@ -1021,14 +1021,19 @@ func TestPrivateCloudOwnerGateRequiresASingleOwner(t *testing.T) {
 // A second member of the dedicated Space cannot mint an owner edge on a
 // private cloud project through the generic Linkage endpoint.
 func TestLinkageRefusesRoleChangesOnPrivateCloudProject(t *testing.T) {
-	for _, contactSource := range []bool{false, true} {
+	// Every cloud project, private or protected, refuses generic role edits.
+	for _, c := range []struct {
+		access        string
+		contactSource bool
+	}{{models4datatug.AccessPrivate, false}, {models4datatug.AccessPrivate, true}, {models4datatug.AccessProtected, false}, {models4datatug.AccessProtected, true}} {
+		contactSource := c.contactSource
 		f := newLinkagePolicyFixture(t)
 		r, _ := models4datatug.NewSharedLinkedProjectRecord(string(f.project.SpaceID), f.project.ItemRef.ItemID)
-		paidUpdate(t, f.db, r.Key(), "access", models4datatug.AccessPrivate)
+		paidUpdate(t, f.db, r.Key(), "access", c.access)
 		paidUpdate(t, f.db, r.Key(), "connectionCatalog", models4datatug.ConnectionCatalogOwn)
 		f.addContact("member-contact", "member", true)
 		if err := f.change("member-contact", []string{"role-a"}, nil, contactSource, true, nil); !errors.Is(err, ErrSharedProjectConflict) {
-			t.Fatalf("contact source %v: private cloud project role change = %v", contactSource, err)
+			t.Fatalf("%s, contact source %v: cloud project role change = %v", c.access, contactSource, err)
 		}
 		if f.authority.managerCalls != 0 {
 			t.Fatal("refused mutation reached the role manager")
@@ -1043,8 +1048,8 @@ func TestLinkageRefusesRoleChangesOnPrivateCloudProject(t *testing.T) {
 		}
 		if err := f.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
 			_, found, err := f.service.readPrivateCloudOwnerAccess(ctx, tx, "member", string(f.project.SpaceID), f.project.ItemRef.ItemID, false)
-			if !found || !errors.Is(err, ErrSharedProjectUnauthorized) {
-				t.Fatalf("private gate admitted the member: %v, %v", found, err)
+			if !found || !errors.Is(err, ErrSharedProjectUnauthorized) && !errors.Is(err, ErrSharedProjectConflict) {
+				t.Fatalf("%s cloud gate admitted the member: %v, %v", c.access, found, err)
 			}
 			return nil
 		}); err != nil {

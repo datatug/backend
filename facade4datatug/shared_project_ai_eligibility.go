@@ -32,6 +32,9 @@ func (s *SharedProjectService) ReadSharedProjectAIEligibility(ctx context.Contex
 	if s == nil || s.paid == nil || s.ownerLinks == nil || sharedProjectPortAbsent(s.ownerLinks.contacts) || sharedProjectPortAbsent(s.db) || s.now == nil || sharedProjectPortAbsent(ctx) || actorID == "" || models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(projectID) != nil {
 		return ProjectAIEligibility{}, ErrProjectAIEligibilityUnavailable
 	}
+	if result, found, err := s.readCloudProjectAIEligibility(ctx, actorID, spaceID, projectID); found || err != nil {
+		return result, err
+	}
 	return s.readProjectAIEligibility(ctx, actorID, spaceID, projectID)
 }
 
