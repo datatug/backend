@@ -12,6 +12,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -242,8 +243,12 @@ func (m *Monitor) RunDue(ctx context.Context) (bool, error) {
 	evidence := Evidence{At: now, Project: Project, Database: Database, RegistryDigest: m.digest, CatalogDigest: m.o.CatalogDigest, CatalogRevision: m.o.CatalogRevision, Status: "source-failure"}
 	if sourceErr == nil {
 		comparison := m.registry.CompareRoots(names)
-		evidence.Unexpected, evidence.Legacy = comparison.Unexpected, comparison.Legacy
-		run, e := evaluate(workCtx, m.check, fmt.Sprintf("roots-%d", fence), comparison.Unexpected)
+		// Historical observation names are not approved roots. Include them in
+		// the check so recreating a retired operational collection also alerts.
+		evidence.Legacy = comparison.Legacy
+		evidence.Unexpected = append(append([]string{}, comparison.Unexpected...), comparison.Legacy...)
+		sort.Strings(evidence.Unexpected)
+		run, e := evaluate(workCtx, m.check, fmt.Sprintf("roots-%d", fence), evidence.Unexpected)
 		if e != nil {
 			sourceErr = e
 		} else {
