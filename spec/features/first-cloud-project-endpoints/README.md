@@ -9,148 +9,306 @@ status: Draft
 **Status:** Draft
 **Source Ideas:** —
 
-**Used by:** [`first-cloud-project-journey`](https://github.com/datatug/datatug-apps/tree/main/spec/features/first-cloud-project-journey) in `datatug/datatug-apps`. That feature holds the user journey, its stage results and the whole-journey e2e test. This one holds the server contract.
+**Used by:** [`first-cloud-project-journey`](https://github.com/datatug/datatug-apps/tree/main/spec/features/first-cloud-project-journey) in `datatug/datatug-apps`. That spec holds the user journey, the good result of each stage and the whole-journey end-to-end test. This one holds the server contract.
 
 ## Summary
 
-Backend endpoints for the first DataTug Cloud project journey: create a project in a new dedicated Space in one call, add and remove OVDB database connections on a Space project, serve a per-project connection catalog, and store the signed-in user's Overview video-panel preference.
+Backend endpoints for the first DataTug Cloud project journey: create a project in a new dedicated Space in one call, add DemoDB.dev database connections to it, serve its own connection catalog, invite and admit collaborators under the founder's sharing rules, and read who has access.
 
 ## Problem
 
-`origin/main` (`0344c55`, read, not run) cannot serve the journey.
+The founder's decisions (2026-10-29, verbatim):
 
-**Create.** `POST /v0/datatug/projects/create_project?store=firestore` decodes only `title` (`api4datatug/http_project_create.go:21-24`). It writes a personal `ext/datatug/projects/{id}` with `userIDs` (`facade4datatug/project_create.go:60-85`) and silently drops `spaceID` and `billingIntent`. `POST /v0/datatug/projects/create_shared_project` (`api4datatug/routes.go:93`) needs an existing Space. It always checks live Pro quota through `EnsureProtectedProjectQuotaForCreate` (`facade4datatug/shared_project_activation.go:99-115`), unless the binding is Business. Every Free plan has zero protected projects (`facade4datatug/plan_read.go:388`). So a Free user cannot get a Space project, and no endpoint creates the Space.
+- On Spaces: "create a dedicated project space by default" and "Existing "group" (Recommended)".
+- On sharing: "Free can share. But joining requires paid plan." and "Either owner or friend should have Pro plan. If owner has Pro plan it has limit on shared projects and number of collaborators without plan. If user has Pro plan it can join any project and this does not consume quota."
 
-**Read authority.** It admits only `access == "protected"` projects with no `userIDs` (`facade4datatug/shared_project_query.go:364`). The caller must hold a project role (`viewer`, `contributor` or `owner`, `models4datatug/project_roles.go`) on their own Space contact in the Linkage graph (`shared_project_query.go:367-418`). No endpoint assigns that role.
+`origin/main` (`0344c55`) cannot serve that. This is a code reading, not a run.
 
-**Connections.** `GET connection_catalog` for a Space project returns the same pinned demo catalog (`template4datatug` `datatug/connections/demo-db.json`) for every project (`api4datatug/http_shared_project_queries.go:221-233, 314-331`). No endpoint writes a project's database entries. The web app's `POST <api>/datatug/dbserver-add` is not registered here.
+**Create**
 
-**Preferences.** No per-user preference endpoint exists. The only per-user DataTug writes are favorites (`routes.go:28-29`), in the backend-written `users/{uid}/ext/datatug` record.
+- `POST /v0/datatug/projects/create_project?store=firestore` decodes only `title` (`api4datatug/http_project_create.go:21-24`). It writes a personal `ext/datatug/projects/{id}` with `userIDs` set (`facade4datatug/project_create.go:60-85`).
+- `create_shared_project` (`api4datatug/routes.go:93`) needs an existing Space. Outside Business, it always checks live Pro quota (`facade4datatug/shared_project_activation.go:99-115`). Free has zero protected projects (`facade4datatug/plan_read.go:388`).
+- No endpoint creates the Space.
+- Neither create path makes an environment. Board reads and saves need one: `api4datatug/http_shared_project_assets.go:61-66`.
+
+**Read authority**
+
+- `readSharedProjectQueryAccess` (`facade4datatug/shared_project_query.go:350-420`) admits only `access == "protected"` projects with no `userIDs`. It requires a paid admission (`readLinkedProjectAdmissionForBusinessMode`, :368). The caller needs a project role (`viewer`, `contributor` or `owner`, `models4datatug/project_roles.go`) on their own active Space contact in the Linkage graph.
+- `ai_eligibility` has the same `protected` gate (`facade4datatug/shared_project_ai_eligibility.go:108,155`).
+- No endpoint assigns a role. No endpoint reads the role assignments.
+
+**Connections**
+
+- `connection_catalog` for a Space project returns the same pinned `datatug/connections/demo-db.json` for every project (`api4datatug/http_shared_project_queries.go:221-233, 314-331`).
+- Its entries carry what the web runtimes require: `descriptor`, `fixtureSha256`, `browserFixture` (for `chinook-sqlite` and `northwind-sqlite`), `source`, `query: "ovdb-read"` and `environments: ["dev"]`.
+- No endpoint writes a project's own entries.
+
+**Invites**
+
+- The Sneat invite flows exist: contactus `POST /v0/contactus/create_member` (`sneat-co/contactus` `backend/api4contactus/routes.go:16`), and invitus `create_invite_for_member`, `invite_link_for_member`, `accept_personal_invite` and `join_info` (`sneat-co/sneat-core-modules` `invitus/api4invitus/routes.go`).
+- Accepting writes Space membership with no product check.
+- An invite carries no project reference (`invitus/dbo4invitus/invite_base.go`).
 
 ## Behavior
 
 ### REQ: create-cloud-project
 
-`POST /v0/datatug/projects/create_cloud_project` requires authentication. The body is:
+`POST /v0/datatug/projects/create_cloud_project` requires authentication. Body:
 
 ```json
-{ "commandID": "<client-minted, ValidateSharedProjectIdentifier>",
-  "title": "<ValidateSharedProjectTitle>",
-  "space": { "new": true } | { "spaceID": "<existing>" },
-  "billingIntent": "personal_pro" | "space_business" | omitted }
+{ "commandID": "<client-minted; ValidateSharedProjectIdentifier>",
+  "title": "<ValidateSharedProjectTitle>" }
 ```
 
-**With `space.new`,** one command does the following:
+One command does all of the following:
 
-1. Creates a Space titled after the project through the Sneat Space facade. It uses `facade4spaceus.CreateSpaceTxWorker`, or `RegisterSpace` with a DataTug `extension.SpaceRegistrationProfile`, never a hand-written Space record (`reuse-existing-sneat-code`). The profile supplies the Space type (see Open Questions), so the request cannot name one. The creator gets the roles `CreateSpace` grants (member, creator, owner, contributor). The Space's `Modules` includes `datatug`.
-2. Creates the project at `spaces/{spaceID}/ext/datatug/projects/{projectID}` (`NewSharedProjectRecord`).
-3. Links the creator's Space contact to the project with the project role `owner`, recorded as `ProjectOwnerContactProof` plus the Linkage edge, as `create_shared_project` does today.
+1. **Creates a `group` Space** titled after the project, through `facade4spaceus.CreateSpaceTxWorker`. The Space type comes from a DataTug `extension.SpaceRegistrationProfile` declaring `group`, and the request cannot name a type. That profile is the single DataTug profile; one profile per extension is allowed (`sneat-go-core` `extension/space_registration.go`). Business keeps creating `company` Spaces through checkout. The creator gets `CreateSpace`'s creator roles (member, creator, owner, contributor). `datatug` is appended to the Space's `Modules`.
+2. **Creates the project** at `spaces/{spaceID}/ext/datatug/projects/{projectID}` (`NewSharedProjectRecord`), with:
+   - `access: "private"`;
+   - no `userIDs`;
+   - `connectionCatalog: "own"`;
+   - an empty `connections` map;
+   - `connectionsRevision: 1`;
+   - an owner role edge from the creator's Space contact (`ProjectOwnerContactProof` and its Linkage edge, as `create_shared_project` records it).
+3. **Creates the project's `dev` environment** through the existing hosted environment model (as `environment/create_environment` does). This matches the pinned catalog's `environments: ["dev"]`, and board reads and saves need it.
 
-**With `space.spaceID`,** the caller must already be an owner or admin of that Space. A `personal` Space is refused with `400 space_not_shareable`. Only steps 2 and 3 run.
+All writes run in one transaction. The Space id and project id are derived from `(actor, commandID)`. Replaying the same command returns the same ids. The same `commandID` with a different title returns `409`.
 
-**Atomicity.** Use one transaction where the Space facade allows it (`CreateSpaceTxWorker` takes a transaction). Otherwise the command must be idempotently resumable. The Space's `RequestID` and the project id are derived from `(actor, commandID)`. Replaying the same command returns the same `{spaceID, projectID}`. It never creates a second Space and never leaves a Space without its project once a replay has completed. A different payload under the same `commandID` returns `409`.
+No plan or quota is checked or consumed. The response is `201 {"spaceID","projectID","environmentID":"dev"}`.
 
-**Access and plan.** The project's access is decided by the Free and sharing answer in Open Questions. Under the recommended answer, every new project starts with `access: "private"`: owner only, no `userIDs`, no plan quota consumed. It becomes `"protected"` only through [REQ:assign-project-role](#req-assign-project-role). `billingIntent` keeps its current meaning for Business Spaces and grants no access. Shared read and write authority, today `access == "protected"` only, must also admit the owner of a `private` Space project. It must not admit anyone else.
+`create_project?store=firestore` and `create_shared_project` stay registered for existing clients.
 
-**Response.** `201 {"spaceID","projectID","spaceType","access"}`.
+### REQ: private-owner-authority
 
-**Coexistence.** `create_project?store=firestore` and `create_shared_project` stay registered for existing clients. The journey's client stops calling the first one.
+The owner of a `private` Space project created by `create_cloud_project` reads and writes it without a paid admission. The owner skips `readLinkedProjectAdmissionForBusinessMode`, and nobody else does: any other caller on a `private` project gets the existing non-disclosing denial.
+
+Gates that change to admit the owner of a `private` project:
+
+- `readSharedProjectQueryAccess` (:364 access check, :368 admission). These serve `project_summary`, `capabilities`, `connection_catalog`, `all_queries`, `query_revision` and `save_query`.
+- The shared asset reads and saves for boards (`all_boards`, `board`, `save_board`).
+- `environments/state` and `environment/create_environment` for the project's own environments.
+- `ai_eligibility` ([REQ:ai-eligibility](#req-ai-eligibility)).
+
+Gates that deliberately stay unchanged, so these features remain unavailable on a `private` project:
+
+- Detective (`facade4datatug/detective.go:335`);
+- Business activity binding (`facade4datatug/business_activity_binding.go:81`);
+- Watch, Work and shipping.
 
 ### REQ: project-connections
 
-Three endpoints manage a Space project's database entries:
+`POST /v0/datatug/connections/save_connection` takes:
 
-- `POST /v0/datatug/connections/save_connection` takes `{storage:"firestore", spaceID, project, operationId, ifNoneMatch:true | ifMatch:"<revision>", connection:{id, title, kind:"ovdb", address}}`. It requires a project role with `CanSaveShared` (owner or contributor).
-- `address` is an `https` URL with no user info, no query secrets and no fragment. It is either an OVDB browser manifest (`…/ovdb-database.json`) or an OVDB API database URL (`…/ovdb/v1/databases/<name>`). The server stores the address and never fetches it. The client and the browser runtime fetch it.
-- `id` matches `^[A-Za-z0-9_-]{1,128}$`. A project holds at most 50 connections.
-- `POST /v0/datatug/connections/remove_connection` takes `{storage, spaceID, project, operationId, id, ifMatch}`.
+```json
+{ "storage": "firestore", "spaceID": "…", "project": "…", "operationId": "…",
+  "ifMatch": "<connectionsRevision>",
+  "demoDb": "chinook" | "northwind" | "pubs" | "sakila" | "adventureworks" | "employees" }
+```
 
-Both endpoints use the same receipt and retry shape as `save_board` (`shared-project-assets`):
+- The caller needs a role with `CanSaveShared` (owner or contributor).
+- The server copies the pinned `<demoDb>-sqlite` entry of `demo-db.json` verbatim into `connections[<entry id>]` on the project document and increments `connectionsRevision`. The server does not fetch anything, so no URL is validated and no fixture is re-hashed.
+- Adding an entry that is already present returns the current revision and changes nothing.
+- An identical retry returns the stored response. A stale `ifMatch` returns `409`.
+- The map holds at most the six picks. Entries never carry credentials.
+- Any other value returns `400 unsupported_demo_db`.
 
-- every rights and condition read happens before the first write;
-- an identical retry returns the stored response;
-- a changed payload or a stale condition returns `409`.
-
-Entries live inside the project's own Space-bounded record, either a `connections` map on the project document or a `connections` subcollection under `spaces/{spaceID}/ext/datatug/projects/{projectID}`. No new root collection is created (`firestore-approved-root-collections`). Credentials are never stored. A non-OVDB kind is refused with `400 unsupported_connection_kind`.
+Removing a connection is Later.
 
 ### REQ: per-project-connection-catalog
 
-`GET /v0/datatug/projects/connection_catalog?storage=firestore` serves the project's own entries, in the same catalog JSON shape as `demo-db.json`, with `ETag` set to the connections revision. A project created by `create_cloud_project` starts with an empty catalog. A Space project created earlier, with no stored entries, keeps getting the pinned demo catalog, so existing projects and demos do not change. The read authority is the existing `SharedProjectQueryCapabilities` check.
+`GET /v0/datatug/projects/connection_catalog?storage=firestore` decides by the project's `connectionCatalog` field:
 
-### REQ: assign-project-role
+- `"own"`: it serves `{format, connections}` built from the project's `connections` map. The response keeps `demo-db.json`'s top-level `format`, and its `ETag` is `connectionsRevision`. A new project returns an empty `connections` list.
+- Absent (a legacy Space project): it keeps serving the pinned demo catalog unchanged.
 
-`POST /v0/datatug/projects/assign_project_role` takes `{storage:"firestore", spaceID, project, operationId, contact:{spaceID, contactID}, role:"viewer"|"contributor", ifMatch}`. It requires `CanManageAssignments` (owner). It writes the project–contact role edge through the existing Linkage graph (`models4datatug.NewProjectContactLinkageRecord`, `contract4linkage`), never a new membership list.
+The field is what tells the two cases apart, never whether the map is empty. Read authority is the existing `SharedProjectQueryCapabilities`, as widened by [REQ:private-owner-authority](#req-private-owner-authority).
 
-The first assignment turns a `private` project into `protected`. In the same transaction, it checks and charges the payer's current `protectedProjects` and `protectedProjectUsers` quota and writes the project's paid admission. This promotion is new work: the existing admission path (`readPaidAdmission`, `shared_project_admission.go:89`) is create-time only and keyed to a `SharedProjectCreateBinding`. The promotion reuses its quota and admission records and checks rather than adding a second quota model. A Free payer gets `402 plan_required` with the plan's `upgradeUrl`. A full project gets `409 project_users_exhausted`. Removing a role is the same call with `role: null`.
+### REQ: share-and-join
 
-The contact must be a contact of the same Space. The Sneat flows create it: `POST /v0/contactus/create_member` (`sneat-co/contactus` `backend/api4contactus/routes.go`), then `create_invite_for_member` or `invite_link_for_member`, then `accept_personal_invite` (`sneat-co/sneat-core-modules` `invitus/api4invitus/routes.go`). The role is assigned right after `create_member`, before the friend accepts. DataTug does not add its own invite or member endpoints. Once the invited user accepts, the contact's `userID` is set. The existing read authority then admits that user with the assigned role, and no further DataTug call is needed.
+This sequence is written identically in `first-cloud-project-journey` REQ share-with-a-friend.
 
-### REQ: ui-preferences
+**Canonical share sequence.** This block is identical in `first-cloud-project-journey` and `first-cloud-project-endpoints`.
 
-Two endpoints store the signed-in user's own UI preferences:
+1. The owner (Free or Pro) calls `create_invite` with a role (default `viewer`). The server writes a Space contact with no user linked, a Sneat invite, and a pending `invites[<inviteID>]` record on the project. This consumes no quota and writes no role edge. The project stays `private`.
+2. The friend opens `/join/group?id=<inviteID>&project=<projectID>#pin=<pin>` on the DataTug app, which shows `join_info`, and signs in at Join.
+3. The page calls `join_eligibility`, which has no side effects.
+4. The friend presses Join, which calls `join_project`. Before any write, the server allows the join if the joiner has their own Pro (no owner quota consumed), or if the owner has Pro with quota left (owner quota consumed). Otherwise it returns `402 plan_required`, writes nothing, and the invite stays pending.
+5. If allowed, the server claims the invite (the user becomes a Space member), writes the role edge, removes the pending record, sets `protected` on the first join, and returns the project ref.
+6. The app navigates to `/space/{spaceID}/store/firestore/project/{projectID}/overview`.
 
-- `GET /v0/datatug/user/ui_preferences` returns `{"overviewVideoPanel":"expanded"|"collapsed"|"hidden"}`. When nothing is stored, it returns the default `expanded`.
-- `POST /v0/datatug/user/ui_preferences` takes the same object and merges into the field path `ui.overviewVideoPanel` of `users/{uid}/ext/datatug`. That is the record favorites already use, so there is no new collection. `models4datatug.UserExt` gains an optional `ui` object, and its JSON-contract test is updated to match. The value is a closed enum of at most 32 bytes. Any other key is refused.
+**Invite.** `POST /v0/datatug/projects/create_invite` takes:
 
-These are per-user settings, not Space data, so they stay on the user's extension record. Both require authentication.
+```json
+{ "storage": "firestore", "spaceID": "…", "project": "…", "operationId": "…",
+  "role": "viewer" | "contributor",
+  "channel": "link" | "email", "email": "<when channel is email>" }
+```
 
-### REQ: private-project-ai-eligibility
+- The caller needs `CanManageAssignments` (owner). The owner's plan is never checked, so any owner, Free or Pro, may invite.
+- The endpoint reuses the Sneat facades in-process:
+  1. contactus `create_member` writes a Space contact with no user linked. That grants nothing, because read authority needs an active contact whose `userID` is the caller.
+  2. invitus creates the invite.
+  3. The endpoint records `invites[<inviteID>] = {contactID, role, createdAt}` on the project document.
+- No role edge is written, no quota is consumed, and access stays `private`.
+- The response is `{inviteID, pin, joinUrl}`. `joinUrl` is `https://<app host>/join/group?id=<inviteID>&project=<projectID>#pin=<pin>`, where `<app host>` is the configured DataTug app origin.
+- The invite text says DataTug: "<owner> invited you to the DataTug project "<title>"".
+- `channel: "email"` needs an invitus change, because `send_invite.go:136-138` builds `sneat.app/pwa` links with Sneat copy. invitus must accept a product host and template. Until it does, `channel: "email"` returns `501 email_invites_unavailable`, and `link` works.
 
-`GET /v0/datatug/projects/ai_eligibility` today refuses any project whose access is not `protected` (`facade4datatug/shared_project_ai_eligibility.go:108,155`). For a `private` Space project, it returns `{"aiAllowed": true}` only to the project's owner, proved through the same owner role edge. The owner is metered on their own personal plan: the Free allowance or Pro, exactly as the plans contract meters standalone personal use, with no project sponsor. Any other caller gets the existing non-disclosing refusal. A `protected` project keeps the current sponsor rule unchanged.
+**Eligibility.** `GET /v0/datatug/projects/join_eligibility?storage=firestore&spaceID&project&inviteID` is authenticated and has no side effects. It returns:
+
+- `{"allowed": true, "basis": "joiner_pro" | "owner_quota"}`, or
+- `{"allowed": false, "reason": "plan_required", "upgradeUrl": "…"}`.
+
+**Join.** `POST /v0/datatug/projects/join_project {storage, spaceID, project, inviteID, pin}` is authenticated.
+
+1. Before any write, it validates the invite and pin through invitus. It reads the pending record, and decides eligibility from current plans:
+   - **(a) The joiner holds their own current Pro (or a higher paid plan).** The join is allowed, and the owner's quota is not consumed.
+   - **(b) Otherwise, the owner holds current Pro, and the owner's quota allows one more shared project (when this is the project's first join) and one more planless collaborator on this project.** The join is allowed, and that quota is consumed.
+   - **(c) Otherwise,** the endpoint returns `402 plan_required` with the plan's `upgradeUrl`. It writes nothing: no Space member, no user link, no role edge, no quota and no access change. The invite stays pending and valid until it is accepted or expires.
+2. On (a) or (b), the endpoint does the following and returns `{spaceID, projectID, role}`:
+   1. Claims the invite through the invitus claim facade, which links the user and makes them a Space member.
+   2. Writes the project–contact role edge from the pending record through the Linkage graph (`NewProjectContactLinkageRecord`, `contract4linkage`).
+   3. Removes the pending record.
+   4. On the project's first join, sets `access: "protected"` and records the quota or admission basis.
+3. The steps run in one transaction where the invitus facade exposes one. Otherwise they are idempotently resumable by `inviteID`: a retry after a crash completes the remaining steps and never charges quota twice.
+4. A member admitted under (a) whose own Pro later ends is not removed. That member's AI and save rights follow [REQ:ai-eligibility](#req-ai-eligibility) and the existing ended-plan rules.
+
+**Read authority for protected cloud projects.** A `protected` project created by `create_cloud_project` admits:
+
+- its owner;
+- a member admitted under (b), through the owner's admission;
+- a member admitted under (a), through that member's own current paid plan.
+
+All of them also need their role edge.
+
+**Access read.** `GET /v0/datatug/projects/project_access?storage=firestore&spaceID&project` returns:
+
+```json
+{ "you": "<role>",
+  "members": [{"contactID","title","role","basis":"owner"|"joiner_pro"|"owner_quota"}],
+  "pending": [{"inviteID","contactID","title","role","createdAt","wouldJoin":"allowed"|"needs_pro"|"owner_quota_full"}] }
+```
+
+- The `members` and `pending` lists are returned to an owner only. Any other member sees only `you`.
+- `wouldJoin` is computed when read, for a joiner without a plan, from the owner's current plan and quota. Nothing is recorded.
+
+### REQ: ai-eligibility
+
+`GET /v0/datatug/projects/ai_eligibility` for a project created by `create_cloud_project` decides as follows:
+
+- **The project's owner:** metered on their own personal plan, either the Free allowance or Pro, as the plans contract meters personal use.
+- **A member who holds their own current Pro:** metered on it.
+- **Any other member:** metered on the owner's plan, which works as the sponsor. A Free owner's plan does not cover members, so that member gets `{aiAllowed:false, reason:"plan_required"}`.
+
+Everyone else gets the existing refusal. Projects not created by `create_cloud_project` keep the current sponsor rule unchanged.
+
+### REQ: plan-limits
+
+The owner's quota under (b) reuses the existing plan limits. `protectedProjects` is the number of the owner's projects that have members. `protectedProjectUsers` is the number of people per project, including the owner.
+
+The counting rule changes: only collaborators admitted under (b) count, and Pro joiners admitted under (a) never do. `plans-and-ai-metering` REQ plan-record gets that sentence. The Pro numbers stay configuration. See Open Questions.
 
 ### REQ: board-widget-from-query
 
-"Add to dashboard" needs no new endpoint. The client builds a saved-query widget and saves it through the existing `POST /v0/datatug/boards/save_board`: `ifNoneMatch` for a new board, `ifMatch` for an existing one (`shared-project-assets` REQ api-and-atomic-save). That endpoint already validates the saved-query reference and refuses inline SQL and rows. It must accept a board on a `private` project from its owner, following the authority change in [REQ:create-cloud-project](#req-create-cloud-project).
+"Add to dashboard" needs no new endpoint. The client builds a saved-query widget and saves it through the existing `POST /v0/datatug/boards/save_board` in the `dev` environment. A new board is sent with `ifNoneMatch`, and an existing board with `ifMatch` (`shared-project-assets` REQ api-and-atomic-save). That endpoint already validates the saved-query reference and refuses inline SQL and rows. On a `private` project, [REQ:private-owner-authority](#req-private-owner-authority) admits its owner.
+
+### REQ: coordination
+
+**Delete and archive.** The parallel task `cloud-project-delete-archive` (`datatug/backend#127`) adds `delete_project` and `archive_project` for personal cloud projects. Implementation rebases on it. Delete and archive must also cover Space-keyed projects. That work belongs to #127's follow-up, and this feature only depends on it.
+
+**Storage.** No new root collection is created (`firestore-approved-root-collections`). Every DataTug record this feature writes lives in one of two places:
+
+- `spaces/{spaceID}/ext/datatug/projects/{projectID}`, holding the project fields, `connections`, `invites` and environments;
+- the existing Space, contactus, invitus and Linkage records that the reused facades write.
 
 ## Acceptance Criteria
 
 ### AC: create-new-space-project
 
-Given an authenticated Free user, when `create_cloud_project` is called with `space.new` and title `My first project`, then the response is `201`. A Space titled `My first project` exists, of the profile's type, with `datatug` in `Modules` and the user as owner. The user's `spaces` map lists it. The project exists at `spaces/{spaceID}/ext/datatug/projects/{projectID}` with `access: "private"` and an owner role edge to the user's contact. No quota record was written.
+Given an authenticated Free user, when `create_cloud_project` is called with title `My first project`, then the response is `201` with `environmentID: "dev"`, and:
+
+- a `group` Space titled `My first project` exists, with `datatug` in `Modules` and the user as owner, and the user's `spaces` map lists it;
+- the project at `spaces/{spaceID}/ext/datatug/projects/{projectID}` has `access: "private"`, `connectionCatalog: "own"` and an owner role edge to the user's contact;
+- the `dev` environment exists;
+- no quota record was written.
 
 ### AC: create-idempotent
 
-Given a completed or interrupted `create_cloud_project` command, when the same command is replayed, then the same `{spaceID, projectID}` is returned and exactly one Space and one project exist. The same `commandID` with a different title returns `409`.
-
-### AC: create-in-existing-space
-
-Given a user who owns a `group` Space, when `create_cloud_project` names that `spaceID`, then the project is created there and no Space is created. A `personal` Space returns `400 space_not_shareable`. A Space the caller does not own or administer returns `403`.
+Given a completed `create_cloud_project` command, when it is replayed, then the same ids are returned, and exactly one Space, one project and one `dev` environment exist. The same `commandID` with a different title returns `409`.
 
 ### AC: owner-reads-private-project
 
-Given the new `private` project, when its owner calls `project_summary`, `connection_catalog`, `all_queries`, `save_query`, `all_boards` and `save_board`, then each succeeds. When another user calls them, the existing non-disclosing denial is returned.
+Given the new `private` project, when its owner calls `project_summary`, `connection_catalog`, `all_queries`, `save_query`, `all_boards` and `save_board` (in `dev`), and `environments/state`, then each one succeeds. Another authenticated user gets the existing non-disclosing denial. Detective reads on the project stay refused.
 
 ### AC: connection-save-and-catalog
 
-Given the new project, when the owner saves `{id:"chinook", kind:"ovdb", address:"https://demodb.dev/chinook/ovdb-database.json"}`, then `connection_catalog` returns exactly that entry with a new `ETag`, and `remove_connection` empties it again. An `http:` address, an address with user info, a sixty-first entry, or a `viewer` caller is refused with no write. An existing Space project with no entries still returns the pinned demo catalog.
+Given the new project, when the owner calls `save_connection {demoDb:"chinook"}`, then `connection_catalog` returns exactly one entry, byte-equal to the pinned `chinook-sqlite` entry, including `fixtureSha256` and `browserFixture`, under a new `ETag`.
 
-### AC: assign-role-and-quota
+- The same call again returns the same revision.
+- `demoDb:"mysql"`, a stale `ifMatch` and a `viewer` caller are each refused, with no write.
+- Before any save, the catalog is an empty list.
+- A legacy Space project with no `connectionCatalog` field still returns the pinned demo catalog.
 
-Given a Pro owner and a Space member contact created by `create_member`, when the owner assigns `viewer`, then the project becomes `protected` and quota is charged once. After that contact's invite is accepted, that user's `connection_catalog`, `all_queries` and `all_boards` reads succeed while `save_query` is refused. Given a Free owner, the same call returns `402 plan_required` and changes nothing.
+### AC: invite-without-plan
 
-### AC: private-project-ai
+Given a Free owner, when `create_invite {role:"viewer", channel:"link"}` is called, then:
 
-Given a Free owner of a new `private` Space project, when they call `ai_eligibility`, then `aiAllowed` is `true` and a question is counted against their own Free allowance. Another user calling it gets the existing refusal. A `protected` project's response is unchanged.
+- the response carries a `/join/group?id=…&project=…#pin=…` link;
+- the project stays `private`;
+- no role edge or quota is written;
+- `project_access` lists the invite as pending with `wouldJoin: "needs_pro"`.
 
-### AC: ui-preferences-roundtrip
+`channel:"email"` returns `501 email_invites_unavailable` until invitus supports a DataTug host and template.
 
-Given an authenticated user, when `overviewVideoPanel: "collapsed"` is posted, then a later `GET` from another session returns `collapsed`. An unknown value or key is refused. With nothing stored, `GET` returns `expanded`. An unauthenticated call returns `401`.
+### AC: join-pro-joiner
+
+Given a Free owner's pending invite and a joiner with current Pro, when the joiner calls `join_project`, then:
+
+- the joiner is a Space member with the `viewer` role edge;
+- the project is `protected`;
+- no owner quota is consumed, and `project_access` shows `basis: "joiner_pro"`;
+- the joiner's `connection_catalog`, `all_queries` and `all_boards` reads succeed, and `save_query` is refused.
+
+### AC: join-owner-quota
+
+Given a Pro owner with quota left and a joiner without a plan, when the joiner joins, then quota is consumed once and `basis: "owner_quota"`. Replaying `join_project` charges nothing more. Given the owner's quota is full, `join_eligibility` returns `allowed:false`, and `join_project` returns `402` with no writes.
+
+### AC: join-refused-no-side-effects
+
+Given a Free owner and a Free joiner, when the joiner calls `join_project`, then the response is `402 plan_required`. A before-and-after snapshot of every key the facades touch shows no change: no Space member, no user link on the contact, no role edge, no quota and no access change. The invite still validates, and after the joiner gets Pro the same call succeeds.
+
+### AC: ai-eligibility-rules
+
+Given a project from `create_cloud_project`, then:
+
+- its Free owner gets `aiAllowed:true`, counted on their own Free allowance;
+- a Pro member gets `aiAllowed:true`, counted on the member's own plan;
+- a member admitted under a Pro owner's quota is counted on the owner's plan;
+- a stranger gets the existing refusal.
 
 ### AC: no-new-roots
 
-Given the full test run of these endpoints against the in-memory database, then every written key's root collection is in the approved-roots registry (`sneat-co/sneat-go-core` `firestorepolicy/root-collections.json`). Every DataTug record this feature writes is under `spaces/{spaceID}/ext/datatug/…` or `users/{uid}/ext/datatug`. The test lists every written key and fails on any other DataTug-owned path.
+Given the full test run of these endpoints against the in-memory database, then the root collection of every written key is in the approved-roots registry (`sneat-co/sneat-go-core` `firestorepolicy/root-collections.json`). Every DataTug-owned key is under `spaces/{spaceID}/ext/datatug/…`. The test lists every written key and fails on any other DataTug-owned path.
 
 ## Out of Scope
 
-- The web UI, the video panel and the journey e2e test (see `first-cloud-project-journey`).
-- Hosting or proxying OVDB data. The browser runtime reads DemoDB.dev directly.
+- The web UI, the video panel and the journey end-to-end test (see `first-cloud-project-journey`).
+- Hosting or proxying OVDB data. The browser runtime reads DemoDB.dev and the app's showcase assets directly.
 - GitHub-store and agent-served projects.
 - Migrating existing personal `ext/datatug/projects` records.
+- Delete and archive (see [REQ:coordination](#req-coordination)).
+
+## Later
+
+- `remove_connection`, and arbitrary OVDB addresses. Arbitrary addresses need an unpinned-manifest runtime mode with its own security requirement.
+- Creating a cloud project in an existing Space.
+- A server-synced `ui_preferences` endpoint for the Overview video panel.
+- Email invites, once invitus accepts a product host and template.
+- Deriving a project role from the Space member role in dedicated Spaces, instead of a separate role edge.
 
 ## Open Questions
 
-1. **Space type for a project's own Space**, either an existing `group` or a new `project` type. This is the same founder question as Open Question 1 of `first-cloud-project-journey`, where the recommendation, the reasons and the cost of each option are written down. Every requirement here works with either answer, because the type lives only in the DataTug registration profile.
-2. **Free users and sharing.** This is the same question as Open Question 2 there. These requirements follow the recommendation: projects start `private` and free, and the first role assignment needs Pro. If the founder chooses the alternative, only the quota branch of [REQ:assign-project-role](#req-assign-project-role) changes.
+1. **Pro quota numbers.** This is the same question as Open Question 1 of `first-cloud-project-journey`. Suggested default: keep the current Pro catalogue of 5 shared projects and 5 people per project, including the owner. That allows 4 collaborators without a plan per project, and Pro joiners are never counted. The alternative is one pool across projects, which needs a new limit field.
 
 ---
 *This document follows the https://specscore.md/feature-specification*
