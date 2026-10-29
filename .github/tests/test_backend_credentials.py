@@ -157,7 +157,7 @@ fi
                 self.assertNotIn(",", command, command)
             self.assertIn("go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli", source)
         source = WORKFLOW.read_text()
-        self.assertEqual(source.count("for repository in datatug-core datatug-cli; do"), 2)
+        self.assertEqual(source.count("for repository in datatug-core datatug-cli; do"), 3)
         self.assertNotIn("ls-remote --exit-code https://github.com/datatug/datatug-core.git", source)
 
     def test_security_workflow_credential_helper_is_exact_repository_scoped(self):
@@ -212,7 +212,7 @@ fi
         self.assertIn("        if: always()", job[cleanup:])
 
     def test_custom_jobs_scope_git_maintenance_to_temporary_credential_config(self):
-        for workflow_path, expected_steps in ((WORKFLOW, 2), (SECURITY_WORKFLOW, 1)):
+        for workflow_path, expected_steps in ((WORKFLOW, 3), (SECURITY_WORKFLOW, 1)):
             blocks = workflow_path.read_text().split("      - name: Configure ephemeral exact-repository credential helper\n")[1:]
             self.assertEqual(len(blocks), expected_steps)
             for index, block in enumerate(blocks):
@@ -328,11 +328,71 @@ fi
                 self.assertIn(input_line, workflow)
         for job, name in (
             ("quicksearch_typesense_golden", "Quick Search golden matching (real Typesense 30.2)"),
+            ("google_cloud_logging_firestore", "Logging adapter coverage and exact native CLI build"),
             ("paid_shared_project_firestore", "Paid project and private session Firestore roundtrips"),
             ("new_packages_zero_uncovered", "New backend packages have no uncovered statement"),
         ):
             with self.subTest(job=job):
                 self.assertIn(f"  {job}:\n    name: {name}\n", workflow)
+
+    def test_logging_and_cli_producer_keep_their_own_clock_and_required_gate(self):
+        workflow = WORKFLOW.read_text()
+        producer = workflow.split("  google_cloud_logging_firestore:\n", 1)[1].split("  paid_shared_project_firestore:\n", 1)[0]
+        paid = workflow.split("  paid_shared_project_firestore:\n", 1)[1].split("  new_packages_zero_uncovered:\n", 1)[0]
+        for job in (producer, paid):
+            self.assertIn("    timeout-minutes: 15\n", job)
+            self.assertIn("      contents: read\n", job)
+            self.assertNotIn("continue-on-error", job)
+            cleanup = job.index("      - name: Remove module credentials before running repository tests\n")
+            self.assertGreater(cleanup, job.index("      - name: Download exact reviewed private module dependencies\n"))
+            self.assertIn("        if: always()", job[job.index("      - name: Remove ephemeral module credential configuration\n"):])
+        self.assertIn("    needs: google_cloud_logging_firestore\n    if: ${{ always() }}\n", paid)
+        guard = paid.split("      - name: Require logging coverage and exact CLI producer success\n", 1)[1].split("      - uses:", 1)[0]
+        self.assertIn("PRODUCER_RESULT: ${{ needs.google_cloud_logging_firestore.result }}", guard)
+        guard_script = guard.split("        run: ", 1)[1].strip()
+        for result in ("success", "failure", "cancelled", "skipped", ""):
+            process = subprocess.run(["bash", "-c", guard_script],
+                                     env=dict(os.environ, PRODUCER_RESULT=result), check=False)
+            self.assertEqual(process.returncode == 0, result == "success")
+        self.assertNotIn("go install", paid)
+        self.assertNotIn("./googlecloudlogs4datatug", paid)
+        self.assertIn('go install "github.com/datatug/datatug-cli@${version}"', producer)
+        logging = producer[producer.index("      - name: Require zero uncovered statements in Google Cloud Logging storage adapters\n"):]
+        self.assertGreater(producer.index(logging), producer.index("      - name: Remove module credentials before running repository tests\n"))
+        self.assertIn('"go test -tags=integration -race -count=1 ./googlecloudlogs4datatug -coverprofile=$RUNNER_TEMP/googlecloudlogs.cover"', logging)
+        self.assertIn("stmts[b]>0 && hits[b]==0", logging)
+        self.assertIn('Google Cloud Logging adapters require zero uncovered statements"; exit 1', logging)
+        ratchet = next(line.strip() for line in logging.splitlines() if line.strip().startswith("awk "))
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "googlecloudlogs.cover"
+            for body, passes in (("file:1.1,2.1 1 1\n", True), ("file:1.1,2.1 1 0\n", False),
+                                 ("file:1.1,2.1 1 0\nfile:1.1,2.1 1 1\n", True),
+                                 ("file:1.1,2.1 0 0\n", True)):
+                profile.write_text("mode: atomic\n" + body)
+                process = subprocess.run(["bash", "-c", ratchet], env=dict(os.environ, RUNNER_TEMP=directory),
+                                         capture_output=True, text=True, check=False)
+                self.assertEqual(process.returncode == 0, passes, process.stdout + process.stderr)
+        self.assertIn('"bash scripts/check-watch-cloud-native.sh"', paid)
+        self.assertIn('TestHostedProjectLifecycleFirestoreRoundtrip', paid)
+
+    def test_native_cli_transfer_is_same_run_and_producer_digests_are_mandatory(self):
+        workflow = WORKFLOW.read_text()
+        producer = workflow.split("  google_cloud_logging_firestore:\n", 1)[1].split("  paid_shared_project_firestore:\n", 1)[0]
+        paid = workflow.split("  paid_shared_project_firestore:\n", 1)[1].split("  new_packages_zero_uncovered:\n", 1)[0]
+        selector = "name: watch-native-cli-${{ github.sha }}-${{ github.run_attempt }}"
+        self.assertEqual(producer.count(selector), 1)
+        self.assertEqual(paid.count(selector), 1)
+        self.assertIn("if-no-files-found: error", producer)
+        self.assertIn("receipt_sha256: ${{ steps.cli-artifact.outputs.receipt_sha256 }}", producer)
+        self.assertIn("binary_sha256: ${{ steps.cli-artifact.outputs.binary_sha256 }}", producer)
+        download = paid.split("      - name: Download the exact same-run CLI artifact\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333", download)
+        for foreign_selector in ("run-id:", "github-token:", "repository:", "pattern:"):
+            self.assertNotIn(foreign_selector, download)
+        for key in ("BINARY", "RECEIPT"):
+            self.assertIn(f"EXPECTED_{key}_SHA256: ${{{{ needs.google_cloud_logging_firestore.outputs.{key.lower()}_sha256 }}}}", paid)
+        verify = paid.index("python3 scripts/watch-native-cli-artifact.py verify")
+        self.assertLess(verify, paid.index("      - name: Require the real three-runner Watch HTTP and SMTP journey\n"))
 
 
 if __name__ == "__main__":
