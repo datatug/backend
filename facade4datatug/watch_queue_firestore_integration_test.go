@@ -4,9 +4,11 @@ package facade4datatug
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,9 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-cli/pkg/watch"
+	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/storage/dalgostore"
 	"google.golang.org/api/option"
 )
 
@@ -38,6 +43,9 @@ func watchQueueFixture(t *testing.T) (*CloudWatchService, context.Context, *fire
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if _, e := client.Collection("spaces").Doc(scope.SpaceID).Collection("ext").Doc("datatug").Collection("projects").Doc(scope.ProjectID).Collection("environments").Doc(scope.Environment).Delete(cleanup); e != nil {
+			t.Error(e)
+		}
 		if _, e := client.Collection("spaces").Doc(scope.SpaceID).Collection("ext").Doc("datatug").Collection("projects").Doc(scope.ProjectID).Delete(cleanup); e != nil {
 			t.Error(e)
 		}
@@ -55,10 +63,24 @@ func watchQueueFixture(t *testing.T) (*CloudWatchService, context.Context, *fire
 		}
 	})
 	projectRow, _ := models4datatug.NewSharedProjectRecord(scope.SpaceID, scope.ProjectID)
-	if err := dalgo2firestore.NewDatabase("sneat", client).RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, projectRow) }); err != nil {
+	db := dalgo2firestore.NewDatabase("sneat", client)
+	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, projectRow) }); err != nil {
 		t.Fatal(err)
 	}
-	service := &CloudWatchService{projectUIBase: func(WatchCloudScope) string { return "https://datatug.app/space/test/store/firestore/project/test" }, db: dalgo2firestore.NewDatabase("sneat", client), now: func() time.Time { return at }, enqueue: func(_ context.Context, id string, _ time.Duration) error { queued = append(queued, id); return nil }}
+	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		store, err := dalgostore.NewProjectItemsStore(tx, scope.ProjectID, projectRow.Key())
+		if err != nil {
+			return err
+		}
+		// Queue scope is routing metadata; tick persistence must resolve a real
+		// current environment through the same store as the production scheduler.
+		environment := new(datatug.Environment)
+		environment.ID, environment.Title = scope.Environment, "Training"
+		return store.SaveEnvironment(ctx, environment)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := &CloudWatchService{projectUIBase: func(WatchCloudScope) string { return "https://datatug.app/space/test/store/firestore/project/test" }, db: db, detective: &DetectiveService{}, now: func() time.Time { return at }, enqueue: func(_ context.Context, id string, _ time.Duration) error { queued = append(queued, id); return nil }}
 	return service, ctx, client, &at, &queued, scope
 }
 func queueChange(t *testing.T, s *CloudWatchService, ctx context.Context, scope WatchCloudScope, id string) WatchChange {
@@ -261,5 +283,56 @@ func TestWatchQueueConcurrentUrgentMutationCanShortenNewerFutureTick(t *testing.
 	}
 	if after.Generation <= before.Generation || !after.NextTick.Equal(next) {
 		t.Fatalf("new urgent work did not shorten newer far-future tick: before%+v after%+v", before, after)
+	}
+}
+
+func TestWatchQueueCurrentEnvironmentRevocationIsAtomic(t *testing.T) {
+	for _, mode := range []string{"removed-environment", "missing-detective"} {
+		t.Run(mode, func(t *testing.T) {
+			s, ctx, client, at, queued, scope := watchQueueFixture(t)
+			initial := queueChange(t, s, ctx, scope, "initial-schedule")
+			if _, err := s.finishWatchChange(ctx, initial, scope, 0, at.Add(time.Hour), true, false); err != nil {
+				t.Fatal(err)
+			}
+			var before watchActiveScope
+			if err := s.db.Get(ctx, watchScopeRecord(scope, &before)); err != nil {
+				t.Fatal(err)
+			}
+			control, controlBefore := models4datatug.NewDetectiveDocumentRecord(scope.SpaceID, scope.ProjectID, projectLifecycleCollection, "control")
+			if err := s.db.Get(ctx, control); err != nil {
+				t.Fatal(err)
+			}
+			urgent := queueChange(t, s, ctx, scope, "urgent-after-revocation")
+			queuedBefore := len(*queued)
+			if mode == "removed-environment" {
+				if _, err := client.Collection("spaces").Doc(scope.SpaceID).Collection("ext").Doc("datatug").Collection("projects").Doc(scope.ProjectID).Collection("environments").Doc(scope.Environment).Delete(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				s.detective = nil
+			}
+			if _, err := s.finishWatchChange(ctx, urgent, scope, before.Generation, at.Add(time.Second), true, false); !errors.Is(err, watch.ErrForbidden) {
+				t.Fatalf("revoked current authority accepted: %v", err)
+			}
+			var after watchActiveScope
+			if err := s.db.Get(ctx, watchScopeRecord(scope, &after)); err != nil {
+				t.Fatal(err)
+			}
+			var retained WatchChange
+			if err := s.db.Get(ctx, watchChangeRecord(urgent.ID, &retained)); err != nil {
+				t.Fatal(err)
+			}
+			control, controlAfter := models4datatug.NewDetectiveDocumentRecord(scope.SpaceID, scope.ProjectID, projectLifecycleCollection, "control")
+			if err := s.db.Get(ctx, control); err != nil {
+				t.Fatal(err)
+			}
+			ticks, err := client.Doc("ext/datatug").Collection(watchChangesCollection).Where("spaceID", "==", scope.SpaceID).Where("kind", "==", "tick").Documents(ctx).GetAll()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after != before || !reflect.DeepEqual(retained, urgent) || !reflect.DeepEqual(controlAfter, controlBefore) || len(ticks) != 1 || len(*queued) != queuedBefore {
+				t.Fatalf("refusal changed durable queue, generation, reference fence or publication: before=%+v after=%+v event=%+v ticks=%d queued=%d", before, after, retained, len(ticks), len(*queued))
+			}
+		})
 	}
 }

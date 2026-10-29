@@ -356,7 +356,7 @@
         {
           "file": "facade4datatug/watch_queue_firestore_integration_test.go",
           "import": "cloud.google.com/go/firestore",
-          "sha256": "b8a4953bfd1f512fc398392dae3534fb7dc854eb1ea1db5ae6670adc30b00d14",
+          "sha256": "3cbdb17f14e94c6fddfec9231b719801e9f59e511ba2fa12efc8f083e7233236",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -366,7 +366,7 @@
         {
           "file": "facade4datatug/watch_queue_firestore_integration_test.go",
           "import": "github.com/dal-go/dalgo2firestore",
-          "sha256": "b8a4953bfd1f512fc398392dae3534fb7dc854eb1ea1db5ae6670adc30b00d14",
+          "sha256": "3cbdb17f14e94c6fddfec9231b719801e9f59e511ba2fa12efc8f083e7233236",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
