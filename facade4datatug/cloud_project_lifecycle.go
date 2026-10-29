@@ -63,13 +63,24 @@ func (f Facade) DeleteEmptyProject(ctx context.Context, userID, projectID string
 		if len(project.EnvironmentIndex) > 0 || len(project.EnvironmentOrder) > 0 {
 			return ErrProjectNotEmpty
 		}
+		// An emptied root query folder is no content, but it is deleted with the
+		// project, after every read, so it is not left orphaned.
+		var emptiedFolder *record.Key
 		for _, collection := range projectContentCollections {
-			hasContent, err := projectHasContent(ctx, tx, projectRecord.Key(), collection)
+			hasContent, emptied, err := projectHasContent(ctx, tx, projectRecord.Key(), collection)
 			if err != nil {
 				return err
 			}
 			if hasContent {
 				return ErrProjectNotEmpty
+			}
+			if emptied != nil {
+				emptiedFolder = emptied
+			}
+		}
+		if emptiedFolder != nil {
+			if err = tx.Delete(ctx, emptiedFolder); err != nil {
+				return fmt.Errorf("failed to delete emptied query folder: %w", err)
 			}
 		}
 		if err = tx.Delete(ctx, projectRecord.Key()); err != nil {
@@ -165,27 +176,34 @@ func hasBrief(userExt *models4datatug.UserExt, indexExists bool, projectID strin
 const rootQueryFolderID = "~"
 
 // projectHasContent reports whether the project holds content in the
-// collection; it reads at most two documents. Any document is content, except
-// an emptied root query folder (queries/~ with no items and no folders): it
-// stays behind when the last query is removed and holds nothing.
-func projectHasContent(ctx context.Context, tx dal.ReadwriteTransaction, projectKey *record.Key, collection string) (bool, error) {
-	query := dal.From(dal.NewCollectionRef(collection, "", projectKey)).NewQuery().Limit(2).SelectIntoRecord(func() record.Record {
+// collection. Any document is content, except an emptied root query folder
+// (queries/~ with no items and no folders): it stays behind when the last query
+// is removed and holds nothing; its key is returned so a delete can remove it.
+// Only queries can hold that one exempt document, so only it reads two.
+func projectHasContent(ctx context.Context, tx dal.ReadwriteTransaction, projectKey *record.Key, collection string) (hasContent bool, emptiedFolder *record.Key, err error) {
+	limit := 1
+	if collection == projectQueriesCollection {
+		limit = 2
+	}
+	query := dal.From(dal.NewCollectionRef(collection, "", projectKey)).NewQuery().Limit(limit).SelectIntoRecord(func() record.Record {
 		return record.NewRecordWithIncompleteKey(collection, reflect.String, &map[string]any{})
 	})
 	reader, err := tx.ExecuteQueryToRecordsReader(ctx, query)
 	if err != nil {
-		return false, fmt.Errorf("failed to list project %s: %w", collection, err)
+		return false, nil, fmt.Errorf("failed to list project %s: %w", collection, err)
 	}
 	defer func() { _ = reader.Close() }()
 	for {
 		doc, err := reader.Next()
 		switch {
 		case errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF):
-			return false, nil
+			return false, emptiedFolder, nil
 		case err != nil:
-			return false, fmt.Errorf("failed to list project %s: %w", collection, err)
+			return false, nil, fmt.Errorf("failed to list project %s: %w", collection, err)
 		case !isEmptyRootQueryFolder(collection, doc):
-			return true, nil
+			return true, nil, nil
+		default:
+			emptiedFolder = doc.Key()
 		}
 	}
 }

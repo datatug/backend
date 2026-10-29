@@ -112,6 +112,10 @@ func TestFacade_DeleteEmptyProject_refusesProjectWithContent(t *testing.T) {
 		if err := f.DeleteEmptyProject(ctx, testUserID, "p1"); err != nil {
 			t.Fatalf("an emptied root folder blocked the delete: %v", err)
 		}
+		folderRecord := record.NewRecordWithData(record.NewKeyWithParentAndID(models4datatug.NewProjectKey("p1"), projectQueriesCollection, "~"), &map[string]any{})
+		if err := db.Get(ctx, folderRecord); !record.IsNotFound(err) {
+			t.Errorf("the emptied root folder was left behind: %v", err)
+		}
 		db, f = newProjectWithBriefs(t)
 		for name, data := range map[string]map[string]any{
 			"root with a query":     {"items": []any{map[string]any{"id": "q1"}}},
@@ -293,7 +297,7 @@ type lifecycleFaultReader struct{ dal.RecordsReader }
 func (lifecycleFaultReader) Next() (record.Record, error) { return nil, errLifecycleFault }
 
 func (t *lifecycleFaultTx) Delete(ctx context.Context, key *record.Key) error {
-	if t.fault == "delete" {
+	if t.fault == "delete" || (t.fault == "delete-folder" && key.Collection() == projectQueriesCollection) {
 		return errLifecycleFault
 	}
 	return t.ReadwriteTransaction.Delete(ctx, key)
@@ -315,7 +319,7 @@ func TestFacade_ProjectLifecycle_faults(t *testing.T) {
 		archive bool
 	}{
 		{fault: "get-project"}, {fault: "get-index"}, {fault: "query"}, {fault: "next"}, {fault: "delete"},
-		{fault: "update-index-after-delete"},
+		{fault: "update-index-after-delete"}, {fault: "delete-folder"},
 		{fault: "get-project", archive: true}, {fault: "get-index", archive: true},
 		{fault: "update-project", archive: true}, {fault: "update-index", archive: true},
 	} {
@@ -325,6 +329,14 @@ func TestFacade_ProjectLifecycle_faults(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			db, _ := newProjectWithBriefs(t)
+			if tc.fault == "delete-folder" {
+				folderKey := record.NewKeyWithParentAndID(models4datatug.NewProjectKey("p1"), projectQueriesCollection, "~")
+				if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					return tx.Set(ctx, record.NewRecordWithData(folderKey, &map[string]any{"items": []any{}}))
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			f := NewFacade(lifecycleFaultDB{DB: db, fault: tc.fault}, nil)
 			var err error
 			if tc.archive {
