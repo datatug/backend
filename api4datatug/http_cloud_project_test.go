@@ -205,3 +205,6 @@ func TestCloudProjectRoutesRegistered(t *testing.T) {
 		}
 	}
 }
+
+// cloudProjectRouteCount is the number of routes registerCloudProjectRoutes adds.
+const cloudProjectRouteCount = 2

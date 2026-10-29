@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/const4datatug"
 	"github.com/datatug/backend/datatugext"
 	"github.com/datatug/backend/facade4datatug"
@@ -247,3 +249,69 @@ type getFailingTx struct {
 }
 
 func (t *getFailingTx) Get(context.Context, record.Record) error { return t.err }
+
+// keyRecordingDB records the key of every write its transactions make.
+type keyRecordingDB struct {
+	dal.DB
+	keys []*record.Key
+}
+
+type keyRecordingTx struct {
+	dal.ReadwriteTransaction
+	db *keyRecordingDB
+}
+
+func (t keyRecordingTx) Insert(ctx context.Context, r record.Record, o ...dal.InsertOption) error {
+	t.db.keys = append(t.db.keys, r.Key())
+	return t.ReadwriteTransaction.Insert(ctx, r, o...)
+}
+func (t keyRecordingTx) InsertMulti(ctx context.Context, records []record.Record, o ...dal.InsertOption) error {
+	for _, r := range records {
+		t.db.keys = append(t.db.keys, r.Key())
+	}
+	return t.ReadwriteTransaction.InsertMulti(ctx, records, o...)
+}
+func (t keyRecordingTx) Set(ctx context.Context, r record.Record) error {
+	t.db.keys = append(t.db.keys, r.Key())
+	return t.ReadwriteTransaction.Set(ctx, r)
+}
+func (t keyRecordingTx) Update(ctx context.Context, k *record.Key, u []update.Update, p ...dal.Precondition) error {
+	t.db.keys = append(t.db.keys, k)
+	return t.ReadwriteTransaction.Update(ctx, k, u, p...)
+}
+
+func (d *keyRecordingDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return f(ctx, keyRecordingTx{ReadwriteTransaction: tx, db: d})
+	}, options...)
+}
+
+// AC no-new-roots: every key create_cloud_project and save_connection write
+// has an approved root, and every DataTug-owned key sits under the Space's
+// ext/datatug (the owner's brief under users/{uid}/ext/datatug).
+func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
+	db, ctx := projectContactFixture(t)
+	recording := &keyRecordingDB{DB: db}
+	s := cloudProjectService(t, recording)
+	ref, err := s.CreateCloudProject(ctx, facade4datatug.CloudProjectCreateCommand{ActorID: projectActorTestID, CommandID: "roots", Title: "Roots"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveProjectConnection(ctx, facade4datatug.ProjectConnectionSaveCommand{ActorID: projectActorTestID, SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, OperationID: "add", IfMatch: "1", DemoDB: "chinook"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(recording.keys) < 8 {
+		t.Fatalf("only %d writes recorded", len(recording.keys))
+	}
+	spacePrefix := "spaces/" + ref.SpaceID + "/"
+	for _, key := range recording.keys {
+		path := key.String()
+		root := strings.SplitN(path, "/", 2)[0]
+		if root != "spaces" && root != "users" {
+			t.Fatalf("unapproved root collection in %s", path)
+		}
+		if strings.Contains(path, "/ext/datatug") && !strings.HasPrefix(path, spacePrefix+"ext/datatug/") && path != "users/"+projectActorTestID+"/ext/datatug" {
+			t.Fatalf("DataTug key outside the Space: %s", path)
+		}
+	}
+}
