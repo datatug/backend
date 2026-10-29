@@ -22,6 +22,9 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GOPRIVATE_GITHUB_APP_PRIVATE_KEY: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
     with:
+      build_command: |
+        set -euo pipefail
+        GOWORK=off go run github.com/sneat-co/cicd/cmd/check-go-native-firestore-sites@40765b99ee6f9b1d2fefe8cee3e1a7a09934d67e --root "$(git rev-parse --show-toplevel)" --repository "$GITHUB_REPOSITORY" --manifest .ci/native-firestore-sites.json
       tag_prefix: v
       code_coverage: true
       # Attribute actual host/API conformance calls across owning Go packages.
