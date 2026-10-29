@@ -257,7 +257,7 @@ func (s *CloudWatchService) prepareWatchRetainedWrite(ctx context.Context, tx da
 		return watch.CloudRetainedWritePlan{}, watch.ErrForbidden
 	}
 	at := s.now().UTC()
-	persist, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: "watch-coordinator", Storage: models4datatug.FirestoreStoreID, SpaceID: scope.SpaceID, Project: scope.ProjectID}, at)
+	persist, err := prepareWatchProjectReferenceWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: "watch-coordinator", Storage: models4datatug.FirestoreStoreID, SpaceID: scope.SpaceID, Project: scope.ProjectID}, at)
 	if err != nil {
 		return watch.CloudRetainedWritePlan{}, err
 	}

@@ -115,6 +115,14 @@ func (tx watchAuthorityFaultRead) Get(ctx context.Context, r record.Record) erro
 	}
 	return tx.ReadTransaction.Get(ctx, r)
 }
+func (tx watchAuthorityFaultRead) GetMulti(ctx context.Context, rows []record.Record) error {
+	for _, row := range rows {
+		if err := tx.fault.hit("get", row.Key().Collection()); err != nil {
+			return err
+		}
+	}
+	return tx.ReadTransaction.GetMulti(ctx, rows)
+}
 func (tx watchAuthorityFaultRead) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
 	table := q.(dal.StructuredQuery).From().Base().(dal.CollectionRef).Name()
 	if e := tx.fault.hit("query", table); e != nil {
@@ -147,6 +155,9 @@ type watchAuthorityFaultWrite struct {
 
 func (tx watchAuthorityFaultWrite) Get(ctx context.Context, r record.Record) error {
 	return (watchAuthorityFaultRead{tx.ReadwriteTransaction, tx.fault}).Get(ctx, r)
+}
+func (tx watchAuthorityFaultWrite) GetMulti(ctx context.Context, rows []record.Record) error {
+	return (watchAuthorityFaultRead{tx.ReadwriteTransaction, tx.fault}).GetMulti(ctx, rows)
 }
 func (tx watchAuthorityFaultWrite) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
 	return (watchAuthorityFaultRead{tx.ReadwriteTransaction, tx.fault}).ExecuteQueryToRecordsReader(ctx, q)
