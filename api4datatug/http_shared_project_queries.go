@@ -224,6 +224,9 @@ func httpGetSharedProjectConnectionCatalog(options SharedProjectQueryRouteOption
 			writeSharedProjectQueryError(w, err)
 			return
 		}
+		if writeOwnConnectionCatalog(w, r, options.Service, actorID, spaceID, projectID) {
+			return
+		}
 		content, err := sharedPublicConnectionCatalog()
 		if err != nil {
 			sharedProjectError(w, http.StatusServiceUnavailable, "connection_catalog_unavailable")

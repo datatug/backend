@@ -44,6 +44,7 @@ type RouteOptions struct {
 	Shipping              ShippingRouteOptions
 	Plan                  PlanRouteOptions
 	SharedProjects        SharedProjectRouteOptions
+	CloudProjects         CloudProjectRouteOptions
 	SharedProjectAssets   SharedProjectAssetRouteOptions
 	SharedProjectMeanings SharedProjectMeaningRouteOptions
 	SharedProjectQueries  SharedProjectQueryRouteOptions
@@ -91,6 +92,7 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/projects/query_activity_context", httpGetQueryActivityContext(options.QueryActivity))
 	handle(http.MethodPost, "/v0/datatug/projects/query_activity_report", httpPostQueryActivityReport(options.QueryActivity))
 	handle(http.MethodPost, "/v0/datatug/projects/create_shared_project", httpPostCreateSharedProject(options.SharedProjects))
+	registerCloudProjectRoutes(handle, options.CloudProjects)
 	handle(http.MethodGet, "/v0/datatug/projects/ai_eligibility", httpGetSharedProjectAIEligibility(options.SharedProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/branches", httpGetGitHubProjectBranches(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/meanings/catalog", httpGetProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))

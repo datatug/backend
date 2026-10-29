@@ -7,8 +7,15 @@ import (
 	"github.com/datatug/backend/api4datatug"
 	"github.com/datatug/backend/const4datatug"
 	"github.com/datatug/backend/facade4datatug"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/extension"
 )
+
+// SpaceProfile is DataTug's single Space registration profile: a cloud
+// project's dedicated Space is a member-managed group (decision 0006), and a
+// create request cannot name another type. Business keeps creating company
+// Spaces through checkout.
+var SpaceProfile = extension.SpaceRegistrationProfile{SpaceType: coretypes.SpaceTypeGroup}
 
 // Extension returns the DataTug extension config: its module identity, its HTTP
 // routes, and the host-supplied IDGenerator adapter.
@@ -23,6 +30,7 @@ func ExtensionWithPlan(ids facade4datatug.IDGenerator, plan api4datatug.PlanRout
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
 			api4datatug.RegisterHttpRoutesWithPlan(handle, ids, plan)
 		}),
+		extension.RegisterSpaceProfile(SpaceProfile),
 	)
 }
 
@@ -34,5 +42,6 @@ func ExtensionWithOptions(ids facade4datatug.IDGenerator, options api4datatug.Ro
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
 			api4datatug.RegisterHttpRoutesWithOptions(handle, ids, options)
 		}),
+		extension.RegisterSpaceProfile(SpaceProfile),
 	)
 }

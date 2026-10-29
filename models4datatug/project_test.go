@@ -62,3 +62,52 @@ func TestProjectJSONContract(t *testing.T) {
 		t.Errorf("project JSON =\n%s\nwant\n%s", encoded, want)
 	}
 }
+
+// A Space project's brief carries its Space, project id, role and archived
+// flag (datatug-apps IProjectBrief), keyed so two Spaces cannot collide.
+func TestUserExtSpaceProjectBriefJSONContract(t *testing.T) {
+	key := SpaceProjectBriefKey("space1", "proj1")
+	userExt := UserExt{Stores: map[string]*StoreBrief{
+		FirestoreStoreID: {
+			Title: FirestoreStoreTitle,
+			Type:  FirestoreStoreID,
+			Projects: map[string]*ProjectBrief{
+				key: {SpaceID: "space1", ProjectID: "proj1", Role: "owner", Title: "My project", Access: AccessPrivate, Archived: true},
+			},
+		},
+	}}
+	encoded, err := json.Marshal(userExt)
+	if err != nil {
+		t.Fatalf("failed to marshal the user index: %v", err)
+	}
+	const want = `{"stores":{"firestore":{"title":"DataTug cloud","type":"firestore",` +
+		`"projects":{"space1:proj1":{"spaceID":"space1","projectID":"proj1","role":"owner",` +
+		`"title":"My project","access":"private","archived":true}}}}}`
+	if string(encoded) != want {
+		t.Errorf("user index JSON =\n%s\nwant\n%s", encoded, want)
+	}
+}
+
+func TestCloudProjectModel(t *testing.T) {
+	var nilProject *Project
+	if nilProject.IsCloudProject() || (&Project{}).IsCloudProject() || !(&Project{ConnectionCatalog: ConnectionCatalogOwn}).IsCloudProject() {
+		t.Fatal("IsCloudProject must follow the own connection catalog")
+	}
+	project := Project{ConnectionCatalog: ConnectionCatalogOwn, Connections: map[string]string{"chinook-sqlite": `{"id":"chinook-sqlite"}`}, ConnectionsRevision: 2, DedicatedSpace: true, Title: "T", Access: AccessPrivate}
+	encoded, err := json.Marshal(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"connectionCatalog":"own","connections":{"chinook-sqlite":"{\"id\":\"chinook-sqlite\"}"},"connectionsRevision":2,"dedicatedSpace":true,"title":"T","access":"private"}`
+	if string(encoded) != want {
+		t.Errorf("project JSON =\n%s\nwant\n%s", encoded, want)
+	}
+	first, _ := NewProjectConnectionSaveReceiptRecord("space", "project", "actor", "op")
+	other, _ := NewProjectConnectionSaveReceiptRecord("space", "project", "other", "op")
+	if first.Key().String() == other.Key().String() || first.Key().Parent().String() != "spaces/space/ext/datatug/projects/project" {
+		t.Fatalf("receipt keys = %s, %s", first.Key(), other.Key())
+	}
+	if ProjectConnectionSaveDigest("a", "s", "p", "o", "1", "chinook") == ProjectConnectionSaveDigest("a", "s", "p", "o", "1", "northwind") {
+		t.Fatal("digest must bind the demo database")
+	}
+}

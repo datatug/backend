@@ -41,7 +41,7 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 	}
 	var result json.RawMessage
 	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		_, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, projectID, false)
+		_, err := s.readProjectAccessAdmittingPrivateOwner(txCtx, tx, actorID, spaceID, projectID, false)
 		if err != nil {
 			return err
 		}
@@ -89,6 +89,10 @@ type sharedProjectQueryAccess struct {
 	CanRun                    bool
 	CanSave                   bool
 	CanManageAssignments      bool
+	// PrivateOwner is set only by readPrivateCloudOwnerAccess: the actor owns
+	// a private project created by create_cloud_project, which has no paid
+	// admission to verify.
+	PrivateOwner bool
 }
 
 // ReadSharedProjectQuery authorizes the current assigned project contact in
@@ -101,7 +105,7 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 	}
 	var result SharedProjectQueryReadResult
 	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		access, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, projectID, false)
+		access, err := s.readProjectAccessAdmittingPrivateOwner(txCtx, tx, actorID, spaceID, projectID, false)
 		if err != nil {
 			return err
 		}
@@ -148,7 +152,7 @@ func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, act
 	}
 	var queries []datatug.QueryDefWithFolderPath
 	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		_, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, projectID, false)
+		_, err := s.readProjectAccessAdmittingPrivateOwner(txCtx, tx, actorID, spaceID, projectID, false)
 		if err != nil {
 			return err
 		}
@@ -214,7 +218,7 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 	digest, _ := models4datatug.SharedProjectQueryRequestDigest(spaceID, request)
 	var result dto.SaveQueryResponse
 	err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		access, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, request.ProjectID, true)
+		access, err := s.readProjectAccessAdmittingPrivateOwner(txCtx, tx, actorID, spaceID, request.ProjectID, true)
 		if err != nil {
 			return err
 		}
@@ -326,7 +330,7 @@ func (s *SharedProjectService) SharedProjectQueryCapabilities(ctx context.Contex
 	}
 	var result dto.ProjectCapabilities
 	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		access, err := s.readSharedProjectQueryAccess(txCtx, tx, actorID, spaceID, projectID, false)
+		access, err := s.readProjectAccessAdmittingPrivateOwner(txCtx, tx, actorID, spaceID, projectID, false)
 		if err != nil {
 			return err
 		}
@@ -369,48 +373,9 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 	if err != nil {
 		return zero, err
 	}
-	rolesByContact, err := readProjectContactRoles(projectRef.SpaceID, project.WithRelatedAndIDs, s.ownerLinks.catalog)
+	access, _, err := s.resolveActorProjectAccess(ctx, tx, actorID, projectRef, project, admission)
 	if err != nil {
 		return zero, err
-	}
-	permissions := make(map[string]models4datatug.ProjectRoleDefinition)
-	for _, definition := range models4datatug.ProjectRoleCatalog().Roles {
-		permissions[string(definition.ID)] = definition
-	}
-	var access *sharedProjectQueryAccess
-	for contactRef, roles := range rolesByContact {
-		if contactRef.SpaceID != projectRef.SpaceID || len(roles) == 0 {
-			continue
-		}
-		state, err := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contactRef)
-		if err != nil {
-			return zero, ErrSharedProjectQueryUnavailable
-		}
-		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actorID {
-			continue
-		}
-		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
-		if err := tx.Get(ctx, contactRecord); err != nil || contactGraph.Validate() != nil {
-			return zero, ErrSharedProjectQueryUnavailable
-		}
-		edge, err := graphItem(*contactGraph, contactRef.SpaceID, projectRef)
-		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), roles) {
-			return zero, ErrSharedProjectConflict
-		}
-		current := sharedProjectQueryAccess{Admission: admission, CoordinationByEnvironment: project.CoordinationByEnvironment}
-		for _, role := range roles {
-			permission, ok := permissions[role]
-			if !ok {
-				return zero, ErrSharedProjectUnauthorized
-			}
-			current.CanRun = current.CanRun || permission.CanRunQueries
-			current.CanSave = current.CanSave || permission.CanSaveShared
-			current.CanManageAssignments = current.CanManageAssignments || permission.CanManageAssignments
-		}
-		if access != nil {
-			return zero, ErrSharedProjectUnauthorized
-		}
-		access = &current
 	}
 	if access == nil || !access.CanRun || requireSave && !access.CanSave {
 		return zero, ErrSharedProjectUnauthorized
@@ -418,8 +383,59 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 	return *access, nil
 }
 
+// resolveActorProjectAccess finds the actor's single current project contact
+// and the permissions of its assigned roles. It returns nil access when the
+// actor holds no role, and the roles it holds otherwise.
+func (s *SharedProjectService) resolveActorProjectAccess(ctx context.Context, tx dal.ReadTransaction, actorID string, projectRef contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, admission *models4datatug.ProjectAdmission) (*sharedProjectQueryAccess, []string, error) {
+	rolesByContact, err := readProjectContactRoles(projectRef.SpaceID, project.WithRelatedAndIDs, s.ownerLinks.catalog)
+	if err != nil {
+		return nil, nil, err
+	}
+	permissions := make(map[string]models4datatug.ProjectRoleDefinition)
+	for _, definition := range models4datatug.ProjectRoleCatalog().Roles {
+		permissions[string(definition.ID)] = definition
+	}
+	var access *sharedProjectQueryAccess
+	var accessRoles []string
+	for contactRef, roles := range rolesByContact {
+		if contactRef.SpaceID != projectRef.SpaceID || len(roles) == 0 {
+			continue
+		}
+		state, err := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contactRef)
+		if err != nil {
+			return nil, nil, ErrSharedProjectQueryUnavailable
+		}
+		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actorID {
+			continue
+		}
+		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
+		if err := tx.Get(ctx, contactRecord); err != nil || contactGraph.Validate() != nil {
+			return nil, nil, ErrSharedProjectQueryUnavailable
+		}
+		edge, err := graphItem(*contactGraph, contactRef.SpaceID, projectRef)
+		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), roles) {
+			return nil, nil, ErrSharedProjectConflict
+		}
+		current := sharedProjectQueryAccess{Admission: admission, CoordinationByEnvironment: project.CoordinationByEnvironment}
+		for _, role := range roles {
+			permission, ok := permissions[role]
+			if !ok {
+				return nil, nil, ErrSharedProjectUnauthorized
+			}
+			current.CanRun = current.CanRun || permission.CanRunQueries
+			current.CanSave = current.CanSave || permission.CanSaveShared
+			current.CanManageAssignments = current.CanManageAssignments || permission.CanManageAssignments
+		}
+		if access != nil {
+			return nil, nil, ErrSharedProjectUnauthorized
+		}
+		access, accessRoles = &current, roles
+	}
+	return access, accessRoles, nil
+}
+
 func (s *SharedProjectService) verifyQueryProjectWriteService(ctx context.Context, tx dal.ReadTransaction, access sharedProjectQueryAccess, at time.Time) error {
-	if access.Demo {
+	if access.Demo || access.PrivateOwner {
 		return nil // Current owner/contact authority was checked in this transaction.
 	}
 	return s.verifyCurrentProjectService(ctx, tx, access.Admission, at)
