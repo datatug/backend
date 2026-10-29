@@ -1,4 +1,5 @@
 """Execute the workflow credential helper with synthetic tokens, never live keys."""
+import fnmatch
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,61 @@ SECURITY_WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/security.ym
 def helper_source(workflow_path=WORKFLOW):
     workflow = workflow_path.read_text()
     return textwrap.dedent(workflow.split("<<'CREDENTIAL_HELPER'\n", 1)[1].split("          CREDENTIAL_HELPER", 1)[0])
+
+
+def workflow_events(workflow):
+    """Return top-level `on:` events without YAML 1.1 turning `on` into true."""
+    lines = workflow.splitlines()
+    on_index = lines.index("on:")
+    events = {}
+    current = None
+    for line in lines[on_index + 1:]:
+        if line and not line[0].isspace():
+            break
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.startswith("  ") and not line.startswith("   "):
+            current = line.strip().removesuffix(":")
+            events[current] = []
+        elif current is not None:
+            events[current].append(line)
+    return events
+
+
+def path_filters(block):
+    filters = {"paths": [], "paths-ignore": []}
+    key = None
+    for line in block:
+        match = re.match(r"^\s+(paths|paths-ignore):\s*(.*)$", line)
+        if match:
+            key = match.group(1)
+            value = match.group(2).strip().strip("'\"")
+            if value:
+                filters[key].append(value)
+            continue
+        item = re.match(r"^\s+-\s+(.*)$", line)
+        if item and key:
+            filters[key].append(item.group(1).strip().strip("'\""))
+            continue
+        if line.strip():
+            key = None
+    return filters
+
+
+def matches_path(pattern, path):
+    if pattern.endswith("/**"):
+        return path == pattern[:-3] or path.startswith(pattern[:-3] + "/")
+    if pattern.startswith("**/"):
+        pattern = pattern[3:]
+        return fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(path, "*/" + pattern)
+    return fnmatch.fnmatchcase(path, pattern)
+
+
+def admits_path(block, changed_path):
+    filters = path_filters(block)
+    included = not filters["paths"] or any(matches_path(pattern, changed_path) for pattern in filters["paths"])
+    ignored = any(matches_path(pattern, changed_path) for pattern in filters["paths-ignore"])
+    return included and not ignored
 
 
 class CredentialScopeTests(unittest.TestCase):
@@ -227,10 +283,56 @@ fi
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("0 findings, 1 analysis errors", summary_path.read_text())
 
-    def test_backend_ci_runs_for_locked_emulator_and_security_workflow_changes(self):
+    def test_backend_ci_always_registers_required_checks_without_path_filters(self):
         workflow = WORKFLOW.read_text()
-        self.assertEqual(workflow.count("- .github/tools/firestore-emulator/**"), 2)
-        self.assertEqual(workflow.count("- .github/workflows/security.yml"), 2)
+        # The literal top-level `on:` key is checked as text because YAML 1.1
+        # parses a bare `on` key as boolean true.
+        self.assertIn("\non:\n", "\n" + workflow)
+        events = workflow_events(workflow)
+        self.assertEqual(set(events), {"workflow_dispatch", "push", "pull_request"})
+        self.assertEqual(events["workflow_dispatch"], [])
+        self.assertEqual([line.strip() for line in events["push"]], ["branches: [main]"])
+        for trigger in ("push", "pull_request"):
+            filters = path_filters(events[trigger])
+            self.assertEqual(filters, {"paths": [], "paths-ignore": []}, trigger)
+            for changed in (
+                "spec/features/training-copy-github/README.md",
+                ".gitleaksignore",
+                "githubstore4datatug/project_create_repository.go",
+                ".github/tools/firestore-emulator/package.json",
+                ".github/workflows/security.yml",
+            ):
+                with self.subTest(trigger=trigger, changed=changed):
+                    self.assertTrue(admits_path(events[trigger], changed))
+
+        # Required reusable checks, proof settings and custom jobs stay pinned.
+        self.assertIn("  backend:\n", workflow)
+        self.assertIn(
+            "    uses: strongo/cicd/.github/workflows/workflow.yml@a62ab9a0ed90f3fba476e37dd59d49002d4d86b6",
+            workflow,
+        )
+        for input_line in (
+            "      code_coverage: true\n",
+            "      coverpkg: ./...\n",
+            "      min_test_coverage_percent: 100\n",
+            "      GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,"
+            "github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,"
+            "github.com/datatug/datatug-core,github.com/datatug/datatug-cli\n",
+            "      goprivate_github_app_client_id: Iv23li26w131Kv6u3IdM\n",
+            "      goprivate_github_app_owner: sneat-co\n",
+            "      goprivate_github_app_repositories: sneat-core-modules,paymentus,sneat-go-host,contactus\n",
+            "      goprivate_github_app_secondary_owner: datatug\n",
+            "      goprivate_github_app_secondary_repositories: datatug-core,datatug-cli\n",
+        ):
+            with self.subTest(input=input_line):
+                self.assertIn(input_line, workflow)
+        for job, name in (
+            ("quicksearch_typesense_golden", "Quick Search golden matching (real Typesense 30.2)"),
+            ("paid_shared_project_firestore", "Paid project and private session Firestore roundtrips"),
+            ("new_packages_zero_uncovered", "New backend packages have no uncovered statement"),
+        ):
+            with self.subTest(job=job):
+                self.assertIn(f"  {job}:\n    name: {name}\n", workflow)
 
 
 if __name__ == "__main__":

@@ -7,29 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - '**/*.go'
-      - go.mod
-      - go.sum
-      - scripts/check-watch-cloud-native.sh
-      - testdata/contract/**
-      - spec/features/plans-and-ai-metering/**
-      - .github/workflows/backend-ci.yml
-      - .github/workflows/security.yml
-      - .github/tools/firestore-emulator/**
-      - .github/tests/test_backend_credentials.py
   pull_request:
-    paths:
-      - '**/*.go'
-      - go.mod
-      - go.sum
-      - scripts/check-watch-cloud-native.sh
-      - testdata/contract/**
-      - spec/features/plans-and-ai-metering/**
-      - .github/workflows/backend-ci.yml
-      - .github/workflows/security.yml
-      - .github/tools/firestore-emulator/**
-      - .github/tests/test_backend_credentials.py
 
 concurrency:
   group: backend-ci-${{ github.ref }}
@@ -44,6 +22,9 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GOPRIVATE_GITHUB_APP_PRIVATE_KEY: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
     with:
+      build_command: |
+        set -euo pipefail
+        GOWORK=off go run github.com/sneat-co/cicd/cmd/check-go-native-firestore-sites@40765b99ee6f9b1d2fefe8cee3e1a7a09934d67e --root "$(git rev-parse --show-toplevel)" --repository "$GITHUB_REPOSITORY" --manifest .ci/native-firestore-sites.json
       tag_prefix: v
       code_coverage: true
       # Attribute actual host/API conformance calls across owning Go packages.
@@ -401,6 +382,25 @@ jobs:
         run: |
           rm -f -- "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
             "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+      - name: Test native Watch registration observations against the real transport
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/watch-registration-observations.log"
+          go test -tags=integration -race -count=1 -v ./api4datatug \
+            -run '^(TestWatchNativeRegistrationDeadlineRequiresActualRegisterRunnerCommit|TestWatchNativeRegistrationProofRejectsUncorrelatedEvidence|TestWatchNativeRegistrationObservationsPreserveProxyAndPrivacy|TestWatchNativeClaimTeeBoundsRealBackingAndSeparatesCauses|TestWatchNativeRegistrationObservationBoundsAndFailureTuple|TestWatchNativeRegistrationObservationArtifactStaysBounded|TestWatchNativeRegistrationObservationProcessEventsRoute|TestWatchNativeRegistrationLogSetFailsClosed)$' | tee "$log"
+          for name in \
+            TestWatchNativeRegistrationDeadlineRequiresActualRegisterRunnerCommit \
+            TestWatchNativeRegistrationProofRejectsUncorrelatedEvidence \
+            TestWatchNativeRegistrationObservationsPreserveProxyAndPrivacy \
+            TestWatchNativeClaimTeeBoundsRealBackingAndSeparatesCauses \
+            TestWatchNativeRegistrationObservationBoundsAndFailureTuple \
+            TestWatchNativeRegistrationObservationArtifactStaysBounded \
+            TestWatchNativeRegistrationObservationProcessEventsRoute \
+            TestWatchNativeRegistrationLogSetFailsClosed; do
+            grep -q -- "--- PASS: ${name} " "$log" || { echo "missing pass for ${name}" >&2; exit 1; }
+          done
       - name: Test the new packages and fail on any statement with zero hits
         env:
           GOWORK: 'off'

@@ -1,0 +1,19 @@
+# Historical nonsecret SHA256 contract fixture outputs from two unlanded
+# training-copy-github feature commits. Each fingerprint binds an immutable
+# commit, path, rule, and line, so future commits, unrelated paths, and any
+# other credential-like content remain scanned and failing.
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:157
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:165
+76f447febe81201926e0ce4e27687d85cd3dd77f:spec/features/training-copy-github/contract-v1-digest-vectors.json:generic-api-key:6
+76f447febe81201926e0ce4e27687d85cd3dd77f:spec/features/training-copy-github/contract-v1-digest-vectors.json:generic-api-key:7
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:184
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-digest-vectors.json:generic-api-key:7
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-digest-vectors.json:generic-api-key:8
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-digest-vectors.json:generic-api-key:9
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-digest-vectors.json:generic-api-key:10
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-digest-vectors.json:generic-api-key:12
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-digest-vectors.json:generic-api-key:13
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:216
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:217
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:232
+6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:233
