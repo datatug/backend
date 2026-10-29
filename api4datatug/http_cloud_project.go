@@ -91,6 +91,8 @@ func httpPostCreateCloudProject(options CloudProjectRouteOptions) http.HandlerFu
 				status, code = http.StatusConflict, "conflict"
 			case errors.Is(err, facade4datatug.ErrSharedProjectInvalid):
 				status, code = http.StatusBadRequest, "invalid"
+			case errors.Is(err, facade4datatug.ErrCloudProjectDeleted):
+				status, code = http.StatusGone, "project_deleted"
 			}
 			sharedProjectError(w, status, code)
 			return

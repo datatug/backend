@@ -64,6 +64,7 @@ func TestCreateCloudProjectHTTP(t *testing.T) {
 		facade4datatug.ErrSharedProjectUnauthorized: http.StatusForbidden,
 		facade4datatug.ErrSharedProjectConflict:     http.StatusConflict,
 		facade4datatug.ErrSharedProjectInvalid:      http.StatusBadRequest,
+		facade4datatug.ErrCloudProjectDeleted:       http.StatusGone,
 		errors.New("internal"):                      http.StatusServiceUnavailable,
 	} {
 		fake.err = err

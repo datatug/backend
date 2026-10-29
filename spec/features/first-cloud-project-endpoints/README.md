@@ -233,11 +233,11 @@ This feature's builders build this. Client project lists come only from `users/{
 
 ### REQ: dedicated-space-mark
 
-`create_cloud_project` writes `dedicatedSpace: true` on the project record it creates, in the same transaction as the Space. Only this endpoint sets it, and the project record is the only place it lives. Spaces carry no dedicated marker: `GroupKind` is general, friends, event or housemates. A project without the mark, including any project in a Space created another way, never causes its Space to be deleted. This feature's builders implement this mark, the brief `archived` flag ([REQ:space-project-listing](#req-space-project-listing)) and `join_project`'s refusal of invites to deleted or archived projects (`410 project_unavailable`, with no writes). The rest of [REQ:space-project-delete-archive](#req-space-project-delete-archive) belongs to the follow-up.
+`create_cloud_project` writes `dedicatedSpace: true` on the project record it creates, in the same transaction as the Space. Only this endpoint sets it, and the project record is the only place it lives. Spaces carry no dedicated marker: `GroupKind` is general, friends, event or housemates. A project without the mark, including any project in a Space created another way, never causes its Space to be deleted. This feature's builders implement this mark, the brief `archived` flag ([REQ:space-project-listing](#req-space-project-listing)) and `join_project`'s refusal of invites to deleted or archived projects (`410 project_unavailable`, with no writes). The rest of [REQ:space-project-delete-archive](#req-space-project-delete-archive) is built on the same integration branch.
 
 ### REQ: space-project-delete-archive
 
-**Owner.** The `cloud-project-delete-archive` session builds this as its follow-up after `datatug/backend#127` and `datatug/datatug-apps#628` (founder, 2026-10-29: "Yes, hand it over"). This spec only holds the requirement. #127 covers only personal `ext/datatug/projects/{id}`. The defaults below are lead decisions, based on that session's research at `origin/main`.
+**Owner.** Built on `integration/first-cloud-project` by the `space-project-lifecycle-lane` task. The `cloud-project-delete-archive` session specified it as its follow-up after `datatug/backend#127` and `datatug/datatug-apps#628` (founder, 2026-10-29: "Yes, hand it over"). #127 covers only personal `ext/datatug/projects/{id}`. The defaults below are lead decisions, based on that session's research at `origin/main`.
 
 **Model.** There is no whole-project lifecycle to reuse. `SharedProjectLifecycleStore` (`facade4datatug/project_lifecycle_service.go`) archives and restores Query, Board and Card items under `project-lifecycle/*` ids, and has no `project` kind. Project-level archive and delete are new work on top of it. Delete is modelled on `markGitHubCreateClosed` (`facade4datatug/github_project_status.go:264-310`), which in one transaction removes the contact edge, the project, the locator and the admission, and decrements quota.
 
@@ -250,10 +250,10 @@ This feature's builders build this. Client project lists come only from `users/{
 *Transactional core*, in one transaction:
 
 - Read `dedicatedSpace` before removing the project record.
-- Remove both sides of every project–contact edge, the project's `relatedIDs` and every member's brief.
+- Remove both sides of every project–contact edge, the project's `relatedIDs` and every member's brief (`SpaceProjectBriefKey`). The contact records themselves are contactus data and stay; `delete_space` hands them to contactus' own cleanup.
 - Remove the project record, its `connections`, `invites`, `quotaReservations` and `quotaSlot`. A `quotaSlot` without an admission also decrements `protectedProjectQuota.Allocated`.
 - Update quota:
-  - **Pro:** decrement `protectedProjectQuota.Allocated` and delete `projectAdmissions/{id}`. `CompleteProtectedProjectBasis` must still pass.
+  - **Pro:** an owner admission releases its slot: decrement `protectedProjectQuota.Allocated` of the admission's payer and delete `projectAdmissions/{id}`. `CompleteProtectedProjectBasis` must still pass. A missing quota record or one already at zero is left as it is.
   - **Business:** there is no counter to change.
   - `protectedProjectUsers` is released by deleting the contact graph.
 - Keep the `projectCreates/{sha(commandID)}` receipt and mark it deleted, so a replayed create returns a clear "deleted" result instead of failing `verifyReplay`.
@@ -263,16 +263,29 @@ This feature's builders build this. Client project lists come only from `users/{
 - Business `queryActivity*` billing evidence is kept.
 - Delete does not refuse because of retained history.
 
-**Invites.** `join_project` refuses invites for deleted or archived projects. Revoking them inside invitus needs a new public invite-revoke facade in `sneat-co/sneat-core-modules`. That is a separate repo and PR, in the follow-up's scope, under that repo's own rules.
+**Invites.** `join_project` refuses invites for deleted or archived projects. Delete removes the project-level `invites` with the project record. For a dedicated Space it also revokes the Space's invitus invites through the port `CloudProjectSpaceInviteRevoker`, which `contract4invitus.SpaceInviteRevoker` (`sneat-co/sneat-core-modules` v0.106.0) satisfies. While the host has not wired it, or revoking fails, delete still succeeds and reports `invitesRevokePending: true`. A project without the dedicated mark revokes nothing: the Space's other invites are not the project's.
 
 **Space removal.**
 
 - The project's Space is deleted only when two things hold:
   - the project carried `dedicatedSpace: true`;
-  - the Space holds nothing but this project's own data and its own contactus records (`spaces/{s}/ext/contactus/contacts/{id}`, which are removed with the project) and invitus records.
+  - the Space holds nothing but this project's own data and its own contactus records (`spaces/{s}/ext/contactus/contacts/{id}`) and invitus records.
 - A missing mark means never delete the Space.
-- Deleting it needs a new `delete_space` facade in `sneat-co/sneat-core-modules`, because `remove_space_member` refuses to remove the last user. That is in the same separate PR. Until it exists, the emptied Space stays in place, and DataTug lists hide it (it has no brief).
+- Deletion calls Core's `delete_space` (`facade4spaceus.DeleteSpace`) through the port `CloudProjectSpaceDeleter`, so DataTug never imports Space internals. It runs only after the purge has finished. When the port is unwired, or `delete_space` refuses (for example while another member is still in the Space, or a module still holds data), the Space stays, delete still succeeds and reports `spaceDeleted: false`; a later `delete_project` call tries again.
 - Plan records live in account Spaces (`spaces/{accountId}/ext/datatug/plan/current`). A dedicated `group` Space is never an account, so deleting it cancels nothing.
+- DataTug registers its `contract4spaceus.SpaceDataCleanupParticipant` for module `datatug` (`facade4spaceus.RegisterSpaceDataCleanupParticipant`, in `datatugext`). It reports empty only when `spaces/{s}/ext/datatug` holds nothing but the create receipts of projects that were deleted and fully purged: any project, admission, quota, plan, AI usage, detective or session root, query-edit evidence or Business `queryActivity*` record keeps the Space. Its delete removes only the `ext/datatug` root document; the deleted receipts stay as tombstones, so a replayed create can never re-create the project or its Space. It reads only while preparing and writes only while deleting.
+
+**Contract (as built).** The routes of `datatug/backend#127` serve both projects. A body without `spaceID` keeps the personal path unchanged; a body with one acts on `spaces/{spaceID}/ext/datatug/projects/{project}`. The host binds the Space path with `api4datatug.RouteOptions.CloudProjectLifecycle` (`*facade4datatug.SharedProjectService`); unbound, a Space request answers `503 unavailable`. No route was added.
+
+- `POST /v0/datatug/projects/archive_project?store=firestore` with `{"spaceID","project","archived":bool}`. `archived` is required (`400 archived_required`). Success is `204`. `404 not_found` for a missing project, a project not created by `create_cloud_project`, or a caller who is not a member; `403 not_owner` for a member without the project role `owner`.
+- `POST /v0/datatug/projects/delete_project?store=firestore` with `{"spaceID","project","confirmTitle"}`. Success is `200 {"spaceDeleted":bool,"purgePending":bool,"invitesRevokePending":bool}`. `400 confirm_title_mismatch`, `404 not_found`, `403 not_owner` as above; `409 conflict` for a project without its create receipt. Calling it again after a delete, as the same owner with the same `confirmTitle`, resumes whatever is pending and returns the same body; anyone else gets `404`.
+- Replaying `create_cloud_project` for a deleted project returns `410 project_deleted` and writes nothing.
+
+Neither call needs a live paid plan.
+
+**Purge mechanism (as built).** The purge targets are, in a fixed order: for every collection in `hostedLifecycleCollections()` plus `connectionSaves`, `projectLifecycle` and `projectLifecycleReceipts`, the direct children of the project's three private roots (the project record, its `detectiveProjects/{scope}` root and its `sessionProjects/{sha256("firestore\x00"+project)}` namespace); then the project's `ext/datatug/watchChanges` rows (by `spaceID` and `projectID`); then fixed documents: its `watchScopes` row, its `projectQuickSearch` states, every member's favorites of it, and the two private roots. Each transaction deletes at most 100 records and saves the target id as `deleted.purgeCursor` on the kept receipt. One call reads at most 1,000 times; then it saves the cursor and reports `purgePending: true`. A later call resumes at the cursor; a finished target reads empty, so resuming is idempotent. When every target is empty the receipt records `deleted.purgeDone`. Business `queryActivity*` evidence lives under the Space root, outside every target, and is kept. Nothing is refused because of retained history.
+
+**Receipt mark.** `projectCreates/{sha256(commandID)}` gains `deleted: {at, actorID, dedicatedSpace, users, purgeCursor, purgeDone, invitesRevoked, spaceDeleted}`. The transaction core writes it; each later step records its own flag.
 
 Restoring after delete is out of scope.
 
@@ -282,7 +295,7 @@ Restoring after delete is out of scope.
 
 ### REQ: coordination
 
-**Delete and archive.** The parallel task `cloud-project-delete-archive` (`datatug/backend#127`) adds `delete_project` and `archive_project` for personal cloud projects. Implementation rebases on it. Space-backed delete and archive are specified in [REQ:space-project-delete-archive](#req-space-project-delete-archive) and built by that session's follow-up. This feature builds only [REQ:dedicated-space-mark](#req-dedicated-space-mark).
+**Delete and archive.** The parallel task `cloud-project-delete-archive` (`datatug/backend#127`) adds `delete_project` and `archive_project` for personal cloud projects. Implementation rebases on it. Space-backed delete and archive are specified and built in [REQ:space-project-delete-archive](#req-space-project-delete-archive), on the same routes.
 
 **Storage.** No new root collection is created (`firestore-approved-root-collections`). Every DataTug record this feature writes lives in one of two places:
 
@@ -370,19 +383,17 @@ Given a pending invite whose project is then archived or deleted, when the invit
 
 ### AC: space-project-archive-restore
 
-This AC is owned by `cloud-project-delete-archive`. Given a Space project with a member, when the owner archives it, then both briefs carry `archived: true`, the member's reads still succeed, and quota is unchanged. Restore clears the flags. A non-owner's archive is refused. An owner whose Pro has ended can archive.
+Given a Space project with a member, when the owner archives it, then both briefs carry `archived: true`, the member's reads still succeed, and quota is unchanged. Restore clears the flags. A non-owner's archive is refused. An owner whose Pro has ended can archive.
 
 ### AC: space-project-delete
 
-This AC is owned by `cloud-project-delete-archive`.
-
 Given a Pro owner's `create_cloud_project` project with one member admitted under the owner's quota and one pending invite, when the owner deletes it with the matching `confirmTitle`, then the transactional core:
 
-- removes the project record, both sides of every edge, `relatedIDs`, the member's contact and both briefs;
+- removes the project record, both sides of every edge, `relatedIDs` and both briefs (the member's contact record stays with contactus);
 - decrements `protectedProjectQuota.Allocated` and deletes `projectAdmissions/{id}`, with `CompleteProtectedProjectBasis` still passing;
 - marks the `projectCreates` receipt deleted, so replaying the create returns "deleted".
 
-Then the batch purges every `hostedLifecycleCollections()` row for the project and keeps `queryActivity*`. `join_project` refuses the pending invite. Until the `sneat-core-modules` `delete_space` facade exists, the emptied Space stays and no brief points at it. Once the facade exists, the Space is deleted. Given a project without `dedicatedSpace: true`, the Space stays in every case. A wrong `confirmTitle` or a non-owner caller deletes nothing.
+Then the batch purges every `hostedLifecycleCollections()` row for the project and keeps `queryActivity*`; a purge cut short by its budget resumes on the next call. `join_project` refuses the pending invite. While the host has not wired `CloudProjectSpaceDeleter`, the emptied Space stays, no brief points at it and the response says `spaceDeleted: false`. Once it is wired and `delete_space` accepts, the Space is deleted. Given a project without `dedicatedSpace: true`, the Space stays in every case. A wrong `confirmTitle` or a non-owner caller deletes nothing.
 
 ### AC: no-new-roots
 
@@ -394,7 +405,6 @@ Given the full test run of these endpoints against the in-memory database, then 
 - Hosting or proxying OVDB data. The browser runtime reads DemoDB.dev and the app's showcase assets directly.
 - GitHub-store and agent-served projects.
 - Migrating existing personal `ext/datatug/projects` records.
-- Building Space-backed delete and archive. They are specified here, but the `cloud-project-delete-archive` session builds them ([REQ:space-project-delete-archive](#req-space-project-delete-archive)).
 
 ## Later
 
