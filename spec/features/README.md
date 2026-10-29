@@ -19,6 +19,7 @@ Feature specifications for this project.
 | [Hosted shipping SQL and pinned evidence](shipping-sql-evidence/README.md) | Draft | Fixed-source authorized SQL execution and durable project-shared Incident evidence using immutable native shipping revisions. |
 | [Shared cloud Watch coordinator](cloud-watch-coordinator/README.md) | Draft | Shared authenticated Watch coordination over the project Firestore database, with transactional DALGO leases and durable queue wakeups. |
 | [GitHub training copy contract (P1)](training-copy-github/README.md) | Draft | Draft native backend contract for GitHub training copies: closed wire, the owner's full five-field declaring reference plus `TrainingCopyOrigin`, source-versus-destination separation, a version-3 create expectation, authoritative admission, coherent snapshot/index/issuance storage and observable refusal and concurrency behaviour. This stage creates no runtime behaviour; it fixes the decisions an implementer would otherwise invent, so a later Plan and implementation can be reviewed against testable requirements. |
+| [First cloud project endpoints](first-cloud-project-endpoints/README.md) | Draft | Backend endpoints for the first DataTug Cloud project journey: create a project in a new dedicated Space in one call, add and remove OVDB database connections on a Space project, serve a per-project connection catalog, and store the signed-in user's Overview video-panel preference. |
 
 ## Open Questions
 
