@@ -11,6 +11,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 )
 
@@ -49,10 +50,10 @@ func TestCloudProjectInviteWithoutPlan(t *testing.T) {
 	}
 	project := f.project(cloudSpace, cloudProject)
 	pending := project.Invites[invite.InviteID]
-	if project.Access != models4datatug.AccessPrivate || pending == nil || pending.Role != "viewer" || pending.ContactID != "friend-contact-1" {
+	if project.Access != models4datatug.AccessPrivate || pending == nil || pending.Role != "viewer" || pending.ContactID != f.contact(1) {
 		t.Fatalf("project after invite: access=%q pending=%+v", project.Access, pending)
 	}
-	if hasProjectEdge(t, f, "friend-contact-1", "viewer") || f.quota(cloudOwner) != nil {
+	if hasProjectEdge(t, f, f.contact(1), "viewer") || f.quota(cloudOwner) != nil {
 		t.Fatal("invite wrote a role edge or quota")
 	}
 	access := f.access(cloudOwner)
@@ -89,11 +90,11 @@ func TestCloudProjectJoinWithJoinerPro(t *testing.T) {
 		t.Fatalf("join = %+v, %v", result, err)
 	}
 	project := f.project(cloudSpace, cloudProject)
-	member := project.Members["friend-contact-1"]
+	member := project.Members[f.contact(1)]
 	if project.Access != models4datatug.AccessProtected || member == nil || member.Basis != "joiner_pro" || member.PayerID != "acct-friend" || len(project.Invites) != 0 {
 		t.Fatalf("project after join: %+v member=%+v", project.Project, member)
 	}
-	if !hasProjectEdge(t, f, "friend-contact-1", "viewer") {
+	if !hasProjectEdge(t, f, f.contact(1), "viewer") {
 		t.Fatal("no viewer role edge")
 	}
 	if brief := readBrief(t, f, cloudFriend); brief == nil || brief.SpaceID != cloudSpace || brief.ProjectID != cloudProject || brief.Role != "viewer" || brief.Archived {
@@ -132,7 +133,7 @@ func TestCloudProjectJoinWithJoinerPro(t *testing.T) {
 	if _, err := f.service.ListSharedProjectQueries(context.Background(), cloudFriend, cloudSpace, cloudProject); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("ended Pro joiner read: %v", err)
 	}
-	if !hasProjectEdge(t, f, "friend-contact-1", "viewer") {
+	if !hasProjectEdge(t, f, f.contact(1), "viewer") {
 		t.Fatal("an ended plan removed the member")
 	}
 }
@@ -166,7 +167,7 @@ func TestCloudProjectJoinOnOwnerQuota(t *testing.T) {
 		t.Fatalf("owner admission = %+v, %v", admission, err)
 	}
 	project := f.project(cloudSpace, cloudProject)
-	if project.Access != models4datatug.AccessProtected || project.Members["friend-contact-1"].Basis != "owner_quota" || len(project.QuotaReservations) != 0 {
+	if project.Access != models4datatug.AccessProtected || project.Members[f.contact(1)].Basis != "owner_quota" || len(project.QuotaReservations) != 0 {
 		t.Fatalf("project after join: %+v", project.CloudProjectSharing)
 	}
 	// Replaying the join charges nothing more.
@@ -211,13 +212,13 @@ func TestCloudProjectJoinRefusedWritesNothing(t *testing.T) {
 			if got := f.eligibility(cloudFriend, invite, invite.Pin); got.Allowed || got.Reason != "plan_required" || got.UpgradeURL != "https://example.com/pro" {
 				t.Fatalf("eligibility = %+v", got)
 			}
-			before := f.snapshot("friend-contact-1")
+			before := f.snapshot(f.contact(1))
 			_, err := f.join(cloudFriend, invite)
 			var planRequired *CloudProjectPlanRequiredError
 			if !errors.As(err, &planRequired) || planRequired.UpgradeURL != "https://example.com/pro" || !errors.Is(err, ErrCloudProjectPlanRequired) || planRequired.Error() == "" {
 				t.Fatalf("join = %v", err)
 			}
-			if after := f.snapshot("friend-contact-1"); after != before {
+			if after := f.snapshot(f.contact(1)); after != before {
 				t.Fatalf("a refused join wrote:\nbefore %s\nafter  %s", before, after)
 			}
 			if f.invites.claims != 0 {
@@ -318,35 +319,155 @@ func TestCloudProjectReleasePassesProjectSlot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !f.project(cloudSpace, cloudProject).QuotaReservations[first.InviteID].ProjectSlot || f.quota(cloudOwner).Allocated != 1 {
-		t.Fatal("the first reservation should hold the project slot")
+	project := f.project(cloudSpace, cloudProject)
+	if slot := project.QuotaSlot; slot == nil || slot.InviteID != first.InviteID || f.quota(cloudOwner).Allocated != 1 {
+		t.Fatalf("the first reservation should hold the project slot: %+v", slot)
 	}
-	if err := f.service.releaseCloudReservation(ctx, cloudFriend, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: first.InviteID}, f.now); err != nil {
+	if got := project.QuotaReservations[first.InviteID]; got == nil || got.UserID != cloudFriend {
+		t.Fatalf("reservation = %+v", got)
+	}
+	if err := f.service.releaseCloudReservation(ctx, cloudFriend, "acct-owner", CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: first.InviteID}, f.now); err != nil {
 		t.Fatal(err)
 	}
-	heir := f.project(cloudSpace, cloudProject).QuotaReservations[second.InviteID]
-	if heir == nil || !heir.ProjectSlot || heir.Admission == nil || heir.Admission.CommandID != second.InviteID || f.quota(cloudOwner).Allocated != 1 {
-		t.Fatalf("heir = %+v allocated=%d", heir, f.quota(cloudOwner).Allocated)
+	if slot := f.project(cloudSpace, cloudProject).QuotaSlot; slot == nil || slot.InviteID != second.InviteID || slot.UserID != cloudFriend2 || f.quota(cloudOwner).Allocated != 1 {
+		t.Fatalf("heir slot = %+v allocated=%d", slot, f.quota(cloudOwner).Allocated)
 	}
 	if _, err := f.join(cloudFriend2, second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := func() (*models4datatug.ProjectAdmission, error) {
-		var out *models4datatug.ProjectAdmission
-		err := f.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) (err error) {
-			out, err = readCloudOwnerAdmission(ctx, tx, cloudProjectRef(cloudSpace, cloudProject))
-			if out == nil {
-				err = errors.New("no admission")
-			}
-			return err
-		})
-		return out, err
-	}(); err != nil {
-		t.Fatal(err)
+	if admission := f.ownerAdmission(); admission == nil || admission.CommandID != second.InviteID || f.project(cloudSpace, cloudProject).QuotaSlot != nil || f.quota(cloudOwner).Allocated != 1 {
+		t.Fatalf("admission = %+v", admission)
 	}
 	// Releasing someone else's or a missing reservation changes nothing.
-	if err := f.service.releaseCloudReservation(ctx, cloudFriend, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: "nope"}, f.now); err != nil {
+	if err := f.service.releaseCloudReservation(ctx, cloudFriend, "acct-owner", CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: "nope"}, f.now); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// B1: a non-slot owner-quota reservation that finalizes first still writes the
+// admission and takes over the slot, so the slot holder's failed claim (or its
+// crash and stale cleanup) never decrements the owner's quota.
+func TestCloudProjectNonSlotJoinFinalizesFirst(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		f := newCloudFixture(t)
+		f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(0))
+		slotHolder, other := f.invite(cloudOwner, "viewer"), f.invite(cloudOwner, "viewer")
+		ctx := context.Background()
+		if _, _, err := f.service.reserveCloudJoin(ctx, cloudFriend, "acct-friend", "acct-owner", CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: slotHolder.InviteID}, f.now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.join(cloudFriend2, other); err != nil {
+			t.Fatal(err)
+		}
+		admission := f.ownerAdmission()
+		project := f.project(cloudSpace, cloudProject)
+		if admission == nil || admission.CommandID != other.InviteID || project.QuotaSlot != nil || f.quota(cloudOwner).Allocated != 1 {
+			t.Fatalf("crash=%v: admission=%+v slot=%+v allocated=%d", crash, admission, project.QuotaSlot, f.quota(cloudOwner).Allocated)
+		}
+		if crash {
+			// The slot holder never returns; the next join cleans its reservation up.
+			f.now = f.now.Add(time.Hour)
+			if _, err := f.join("friend3", f.invite(cloudOwner, "viewer")); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := f.service.releaseCloudReservation(ctx, cloudFriend, "acct-owner", CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: slotHolder.InviteID}, f.now); err != nil {
+			t.Fatal(err)
+		}
+		if q := f.quota(cloudOwner).Allocated; q != 1 {
+			t.Fatalf("crash=%v: allocated = %d after the slot holder left", crash, q)
+		}
+		if _, err := f.service.ListSharedProjectQueries(ctx, cloudFriend2, cloudSpace, cloudProject); err != nil {
+			t.Fatalf("crash=%v: owner-quota member locked out: %v", crash, err)
+		}
+		if basis, err := f.service.sharing.inventory.CompleteProtectedProjectBasis(ctx, "live", "datatug", "acct-owner"); err != nil || basis.Allocated != 1 {
+			t.Fatalf("crash=%v: reseed basis = %+v, %v", crash, basis, err)
+		}
+	}
+}
+
+// B2: a Pro user who opens a forwarded link never takes over the Free joiner's
+// reservation, so the owner pays nothing for a Pro-only project.
+func TestCloudProjectProJoinerNeverTakesOverAReservation(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(0))
+	f.seedPro(cloudFriend2, f.now.Add(24*time.Hour), nil)
+	invite := f.invite(cloudOwner, "viewer")
+	ctx := context.Background()
+	if _, _, err := f.service.reserveCloudJoin(ctx, cloudFriend, "acct-friend", "acct-owner", CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.join(cloudFriend2, invite); err != nil {
+		t.Fatal(err)
+	}
+	project := f.project(cloudSpace, cloudProject)
+	if member := project.Members[f.contact(1)]; member == nil || member.UserID != cloudFriend2 || member.Basis != "joiner_pro" {
+		t.Fatalf("member = %+v", member)
+	}
+	if f.ownerAdmission() != nil {
+		t.Fatal("a Pro joiner's finalize wrote the owner's admission")
+	}
+	if got := project.QuotaReservations[invite.InviteID]; got == nil || got.UserID != cloudFriend {
+		t.Fatalf("the Free joiner's reservation was taken over: %+v", got)
+	}
+	// Its slot returns to the owner once the stale reservation is released.
+	f.now = f.now.Add(time.Hour)
+	if _, err := f.service.CreateCloudProjectInvite(userCtx(cloudOwner), CloudProjectInviteCommand{SpaceID: cloudSpace, ProjectID: cloudProject, OperationID: "op-next"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.join("friend3", CloudProjectInviteResult{InviteID: "inv2", Pin: "4321"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.quota(cloudOwner).Allocated != 1 || f.ownerAdmission() == nil {
+		t.Fatalf("allocated = %d", f.quota(cloudOwner).Allocated)
+	}
+}
+
+// Finalize re-verifies the owner's Pro, and charges the slot itself when the
+// reservation's slot was already released.
+func TestCloudProjectFinalizeRechecksOwnerPlanAndQuota(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(0))
+	invite := f.invite(cloudOwner, "viewer")
+	command := CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID, Pin: invite.Pin}
+	ctx := context.Background()
+	if _, _, err := f.service.reserveCloudJoin(ctx, cloudFriend, "acct-friend", "acct-owner", command, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.invites.ClaimInvite(userCtx(cloudFriend), cloudSpace, invite.InviteID, invite.Pin); err != nil {
+		t.Fatal(err)
+	}
+	f.updateProject(update.DeleteByFieldPath("quotaSlot"))
+	qr, _ := models4datatug.NewProtectedProjectQuotaRecord("live", "datatug", "acct-owner")
+	f.setRecord(qr.Key(), &models4datatug.ProtectedProjectQuota{Version: 1, Mode: "live", Product: "datatug", PayerID: "acct-owner", BasisDigest: "seeded", Allocated: 5, Revision: 3})
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); !errors.Is(err, ErrCloudProjectPlanRequired) {
+		t.Fatalf("full quota at finalize: %v", err)
+	}
+	f.setRecord(qr.Key(), &models4datatug.ProtectedProjectQuota{Version: 1, Mode: "live", Product: "datatug", PayerID: "acct-owner", BasisDigest: "seeded", Allocated: 2, Revision: 3})
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if q := f.quota(cloudOwner); q.Allocated != 3 || q.Revision != 4 || f.ownerAdmission().QuotaRevision != 4 {
+		t.Fatalf("quota = %+v", q)
+	}
+
+	// An owner whose Pro ended before finalize gets 402, never a free admission.
+	g := newCloudFixture(t)
+	g.seedPro(cloudOwner, g.now.Add(time.Minute), count(0))
+	second := g.invite(cloudOwner, "viewer")
+	gc := CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: second.InviteID, Pin: second.Pin}
+	if _, _, err := g.service.reserveCloudJoin(ctx, cloudFriend, "acct-friend", "acct-owner", gc, g.now); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(time.Hour)
+	var planRequired *CloudProjectPlanRequiredError
+	if _, err := g.join(cloudFriend, second); !errors.As(err, &planRequired) || g.ownerAdmission() != nil {
+		t.Fatalf("ended owner plan at finalize: %v", err)
+	}
+	// A missing quota record at finalize fails closed.
+	g.seedPro(cloudOwner, g.now.Add(time.Hour), nil)
+	g.deleteRecord(qr.Key())
+	if _, err := g.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, gc, g.now); !errors.Is(err, ErrProtectedProjectQuota) {
+		t.Fatalf("missing quota at finalize: %v", err)
 	}
 }
 
@@ -378,14 +499,14 @@ func TestCloudProjectJoinRefusedForUnavailableProject(t *testing.T) {
 	f.seedPro(cloudFriend, f.now.Add(24*time.Hour), nil)
 	invite := f.invite(cloudOwner, "viewer")
 	paidUpdate(t, f.db, f.projectKeyForTest(), "archived", &models4datatug.Created{At: f.now})
-	before := f.snapshot("friend-contact-1")
+	before := f.snapshot(f.contact(1))
 	if _, err := f.join(cloudFriend, invite); !errors.Is(err, ErrCloudProjectUnavailable) {
 		t.Fatalf("archived join: %v", err)
 	}
 	if got := f.eligibility(cloudFriend, invite, invite.Pin); got.Allowed || got.Reason != "project_unavailable" {
 		t.Fatalf("archived eligibility = %+v", got)
 	}
-	if after := f.snapshot("friend-contact-1"); after != before || f.invites.claims != 0 {
+	if after := f.snapshot(f.contact(1)); after != before || f.invites.claims != 0 {
 		t.Fatal("a join of an archived project wrote")
 	}
 	if err := f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {

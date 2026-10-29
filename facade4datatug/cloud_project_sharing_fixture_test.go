@@ -99,6 +99,8 @@ type fakeCloudInvites struct {
 	badTicket, acceptThenFail    bool
 	claims                       int
 	lastRequest                  CloudProjectInviteRequest
+	contacts                     []string          // contact IDs in creation order
+	byContact                    map[string]string // contact ID -> invite ID
 }
 
 func (f *fakeCloudInvites) CreateMemberInvite(ctx facade.ContextWithUser, request CloudProjectInviteRequest) (CloudProjectInviteTicket, error) {
@@ -107,10 +109,18 @@ func (f *fakeCloudInvites) CreateMemberInvite(ctx facade.ContextWithUser, reques
 	if f.createErr != nil {
 		return CloudProjectInviteTicket{}, f.createErr
 	}
-	f.seq++
 	f.lastRequest = request
-	contactID := fmt.Sprintf("friend-contact-%d", f.seq)
+	contactID := request.ContactID
+	if inviteID, adopted := f.byContact[contactID]; adopted {
+		// The real adapter adopts the operation's contact and reuses its invite.
+		return CloudProjectInviteTicket{InviteID: inviteID, Pin: f.invites[inviteID].Pin, ContactID: contactID}, nil
+	}
+	f.seq++
 	inviteID := fmt.Sprintf("inv%d", f.seq)
+	if f.byContact == nil {
+		f.byContact = map[string]string{}
+	}
+	f.byContact[contactID], f.contacts = inviteID, append(f.contacts, contactID)
 	insertCloudTestContact(ctx, f.db, request.SpaceID, contactID, "", "Invited friend", emptyProjectLinkage())
 	f.invites[inviteID] = &CloudProjectInviteState{ContactID: contactID, Pin: "4321", Status: "pending", FromUserID: ctx.User().GetUserID()}
 	f.spaces[inviteID] = request.SpaceID
@@ -189,6 +199,14 @@ func newCloudFixture(t *testing.T) *cloudFixture {
 	f.service = service
 	f.seedProject(cloudSpace, cloudProject)
 	return f
+}
+
+// contact is the Space contact of the n-th invite created.
+func (f *cloudFixture) contact(n int) string {
+	f.t.Helper()
+	f.invites.mu.Lock()
+	defer f.invites.mu.Unlock()
+	return f.invites.contacts[n-1]
 }
 
 func userCtx(user string) facade.ContextWithUser {
@@ -270,6 +288,19 @@ func (f *cloudFixture) project(space, project string) *models4datatug.SharedLink
 		f.t.Fatal(err)
 	}
 	return value
+}
+
+// ownerAdmission returns the project's owner admission, or nil before one.
+func (f *cloudFixture) ownerAdmission() *models4datatug.ProjectAdmission {
+	f.t.Helper()
+	var out *models4datatug.ProjectAdmission
+	if err := f.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) (err error) {
+		out, err = readCloudOwnerAdmission(ctx, tx, cloudProjectRef(cloudSpace, cloudProject))
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
 }
 
 func (f *cloudFixture) quota(user string) *models4datatug.ProtectedProjectQuota {

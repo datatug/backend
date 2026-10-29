@@ -20,3 +20,10 @@ func TestCloudOwnerQuotaDigestBindsEveryField(t *testing.T) {
 		t.Fatalf("digest = %q", base)
 	}
 }
+
+func TestCloudInviteContactIDIsStablePerOperation(t *testing.T) {
+	a := CloudInviteContactID("p1", "op1")
+	if a != CloudInviteContactID("p1", "op1") || a == CloudInviteContactID("p1", "op2") || a == CloudInviteContactID("p2", "op1") || ValidateSharedProjectIdentifier(a) != nil || len(a) != 25 {
+		t.Fatalf("contact id = %q", a)
+	}
+}

@@ -14,9 +14,11 @@ import (
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/strongo/strongoapp/with"
 )
 
 // InvitedFriendTitle names the Space contact create_invite writes before the
@@ -25,7 +27,8 @@ const InvitedFriendTitle = "Invited friend"
 
 // The Sneat facades, as seams for tests.
 var (
-	createInviteMember     = facade4contactus.CreateMember
+	getInviteContact       = dal4contactus.GetContactByID
+	createInviteContact    = facade4contactus.CreateContact
 	createInviteToContact  = facade4invitus.CreateOrReuseInviteToContact
 	getPersonalInvite      = facade4invitus.GetPersonalInviteByID
 	claimPersonalInvite    = facade4invitus.ClaimPersonalInvite
@@ -41,17 +44,29 @@ type projectInvites struct{ db dal.DB }
 func (p projectInvites) CreateMemberInvite(ctx facade.ContextWithUser, request facade4datatug.CloudProjectInviteRequest) (facade4datatug.CloudProjectInviteTicket, error) {
 	var ticket facade4datatug.CloudProjectInviteTicket
 	spaceRequest := dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(request.SpaceID)}
-	person := dto4contactus.CreatePersonRequest{ContactBase: briefs4contactus.ContactBase{
-		ContactBrief: briefs4contactus.ContactBrief{Type: briefs4contactus.ContactTypePerson, Title: InvitedFriendTitle, Gender: dbmodels.GenderUnknown, AgeGroup: dbmodels.AgeGroupUnknown},
-		Status:       briefs4contactus.ContactStatusActive,
-	}}
-	contact, err := createInviteMember(ctx, dal4contactus.CreateMemberRequest{SpaceRequest: spaceRequest, CreatePersonRequest: person})
-	if err != nil {
-		return ticket, err
+	if _, err := getInviteContact(ctx, p.db, spaceRequest.SpaceID, request.ContactID); err != nil {
+		if !record.IsNotFound(err) {
+			return ticket, err
+		}
+		// create_member's contact, written under the operation's contact ID so a
+		// retry adopts it: a person with the Space member role and no user.
+		person := dto4contactus.CreatePersonRequest{ContactBase: briefs4contactus.ContactBase{
+			ContactBrief: briefs4contactus.ContactBrief{Type: briefs4contactus.ContactTypePerson, Title: InvitedFriendTitle, Gender: dbmodels.GenderUnknown, AgeGroup: dbmodels.AgeGroupUnknown},
+			Status:       briefs4contactus.ContactStatusActive,
+		}}
+		if _, err := createInviteContact(ctx, false, dto4contactus.CreateContactRequest{
+			SpaceRequest: spaceRequest, Type: briefs4contactus.ContactTypePerson, Status: briefs4contactus.ContactStatusActive,
+			RolesField: with.RolesField{Roles: []string{const4contactus.SpaceMemberRoleMember}},
+			Person:     &person, ContactID: request.ContactID,
+		}); err != nil {
+			return ticket, err
+		}
 	}
+	// invitus reuses the contact's pending link invite from this inviter, so a
+	// retry gets the same invite and pin.
 	created, err := createInviteToContact(ctx, facade4invitus.InviteContactRequest{
-		ContactRequest: facade4invitus.ContactRequest{SpaceRequest: spaceRequest, ContactID: contact.ID},
-		To:             dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{Channel: "link", ContactID: contact.ID, Title: InvitedFriendTitle}},
+		ContactRequest: facade4invitus.ContactRequest{SpaceRequest: spaceRequest, ContactID: request.ContactID},
+		To:             dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{Channel: "link", ContactID: request.ContactID, Title: InvitedFriendTitle}},
 		Message:        request.Message,
 	}, remoteClientForInvites)
 	if err != nil {
@@ -60,7 +75,7 @@ func (p projectInvites) CreateMemberInvite(ctx facade.ContextWithUser, request f
 	if created.Invite.Data == nil {
 		return ticket, facade4datatug.ErrCloudProjectSharingUnavailable
 	}
-	return facade4datatug.CloudProjectInviteTicket{InviteID: created.Invite.ID, Pin: created.Invite.Data.Pin, ContactID: contact.ID}, nil
+	return facade4datatug.CloudProjectInviteTicket{InviteID: created.Invite.ID, Pin: created.Invite.Data.Pin, ContactID: request.ContactID}, nil
 }
 
 func (p projectInvites) ReadInvite(ctx context.Context, spaceID, inviteID string) (facade4datatug.CloudProjectInviteState, error) {

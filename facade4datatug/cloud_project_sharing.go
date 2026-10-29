@@ -44,8 +44,10 @@ const defaultCloudReservationTTL = 10 * time.Minute
 // invitus facades, called in-process. No method grants project access: read
 // authority needs a role edge, which only this domain writes.
 type CloudProjectInvitePort interface {
-	// CreateMemberInvite writes a Space contact with no user linked and a
-	// personal link invite to that contact. It runs its own transactions.
+	// CreateMemberInvite writes the Space contact request.ContactID, with no
+	// user linked, and a personal link invite to it. It runs its own
+	// transactions. Called again for the same contact it writes nothing new and
+	// returns the same pending invite.
 	CreateMemberInvite(ctx facade.ContextWithUser, request CloudProjectInviteRequest) (CloudProjectInviteTicket, error)
 	// ReadInvite reads one invite of the Space without changing anything. It
 	// returns ErrCloudProjectInviteInvalid for an unknown or foreign invite.
@@ -60,6 +62,9 @@ type CloudProjectInvitePort interface {
 // other than the validated Space and project IDs.
 type CloudProjectInviteRequest struct {
 	SpaceID, ProjectID, ProjectTitle string
+	// ContactID is the contact to write, derived from the operation. When it
+	// already exists the port adopts it and reuses its pending invite.
+	ContactID string
 	// Message is the DataTug invite text.
 	Message string
 }
@@ -283,21 +288,19 @@ type cloudJoinDecision struct {
 // collaborator admitted under the owner's plan, and protectedProjectUsers the
 // people on this project including the owner. Pro joiners never count. Fresh
 // reservations by other joiners count as consumed; stale ones are free.
-func decideCloudJoin(joinerPro bool, owner cloudOwnerQuota, allocated int64, sharing models4datatug.CloudProjectSharing, admitted bool, inviteID string, at time.Time, ttl time.Duration) cloudJoinDecision {
+func decideCloudJoin(joinerPro bool, owner cloudOwnerQuota, allocated int64, sharing models4datatug.CloudProjectSharing, slotHeld bool, inviteID string, at time.Time, ttl time.Duration) cloudJoinDecision {
 	if joinerPro {
 		return cloudJoinDecision{allowed: true, basis: models4datatug.CloudJoinBasisJoinerPro}
 	}
 	if owner.access == nil {
 		return cloudJoinDecision{reason: "needs_pro"}
 	}
-	slotHeld := admitted || sharing.OwnerQuotaMembers() > 0
 	var reserved int64
 	for id, reservation := range sharing.QuotaReservations {
 		if id == inviteID || reservation == nil || !at.Before(reservation.ReservedAt.Add(ttl)) {
 			continue
 		}
 		reserved++
-		slotHeld = slotHeld || reservation.ProjectSlot
 	}
 	if !slotHeld && allocated >= owner.access.projectLimit {
 		return cloudJoinDecision{reason: "owner_quota_full"}

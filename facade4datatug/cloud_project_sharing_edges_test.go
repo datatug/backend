@@ -191,20 +191,20 @@ func TestCloudProjectFinalizeRefusesInconsistentState(t *testing.T) {
 	invite := f.invite(cloudOwner, "viewer")
 	command := CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID}
 	ctx := context.Background()
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", models4datatug.CloudJoinBasisJoinerPro, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: "gone"}, f.now); !errors.Is(err, ErrCloudProjectInviteInvalid) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisJoinerPro, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: "gone"}, f.now); !errors.Is(err, ErrCloudProjectInviteInvalid) {
 		t.Fatalf("missing invite: %v", err)
 	}
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", models4datatug.CloudJoinBasisJoinerPro, command, f.now); !errors.Is(err, ErrSharedProjectUnauthorized) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisJoinerPro, command, f.now); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("unclaimed contact: %v", err)
 	}
 	if err := f.invites.ClaimInvite(userCtx(cloudFriend), cloudSpace, invite.InviteID, invite.Pin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); !errors.Is(err, ErrSharedProjectConflict) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); !errors.Is(err, ErrSharedProjectConflict) {
 		t.Fatalf("released reservation: %v", err)
 	}
 	f.updateProject(update.ByFieldPath([]string{"invites", invite.InviteID, "role"}, "admin"))
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", models4datatug.CloudJoinBasisJoinerPro, command, f.now); !errors.Is(err, ErrSharedProjectConflict) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisJoinerPro, command, f.now); !errors.Is(err, ErrSharedProjectConflict) {
 		t.Fatalf("unknown role: %v", err)
 	}
 }
@@ -264,10 +264,10 @@ func TestCloudProjectQueryAccessRefusesBrokenMemberBasis(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(*cloudFixture){
 		"member user mismatch": func(f *cloudFixture) {
-			f.updateProject(update.ByFieldPath([]string{"members", "friend-contact-1", "userID"}, "someone-else"))
+			f.updateProject(update.ByFieldPath([]string{"members", f.contact(1), "userID"}, "someone-else"))
 		},
 		"unknown basis": func(f *cloudFixture) {
-			f.updateProject(update.ByFieldPath([]string{"members", "friend-contact-1", "basis"}, "gift"))
+			f.updateProject(update.ByFieldPath([]string{"members", f.contact(1), "basis"}, "gift"))
 		},
 		"owner admission missing": func(f *cloudFixture) {
 			r, _ := models4datatug.NewProjectAdmissionRecord(cloudSpace, cloudProject)
@@ -390,7 +390,7 @@ func TestReleaseCloudReservationPropagatesFaults(t *testing.T) {
 			}
 			seen, triggered := 0, false
 			f.service.db = shareFaultDB{DB: f.db, kind: kind, skip: skip, seen: &seen, triggered: &triggered}
-			err := f.service.releaseCloudReservation(context.Background(), cloudFriend, command, f.now)
+			err := f.service.releaseCloudReservation(context.Background(), cloudFriend, "acct-owner", command, f.now)
 			if !triggered {
 				break
 			}
@@ -409,7 +409,7 @@ func TestReleaseCloudReservationPropagatesFaults(t *testing.T) {
 	}
 	qr, _ := models4datatug.NewProtectedProjectQuotaRecord("live", "datatug", "acct-owner")
 	f.setRecord(qr.Key(), &models4datatug.ProtectedProjectQuota{Version: 1, Mode: "live", Product: "datatug", PayerID: "acct-owner", BasisDigest: "x", Revision: 2})
-	if err := f.service.releaseCloudReservation(context.Background(), cloudFriend, command, f.now); err != nil || f.quota(cloudOwner).Allocated != 0 {
+	if err := f.service.releaseCloudReservation(context.Background(), cloudFriend, "acct-owner", command, f.now); err != nil || f.quota(cloudOwner).Allocated != 0 {
 		t.Fatalf("release: %v", err)
 	}
 }
@@ -449,7 +449,7 @@ func TestProtectedCloudGateIgnoresSelfWidenedEdges(t *testing.T) {
 			if _, err := f.join(cloudFriend, f.invite(cloudOwner, "viewer")); err != nil {
 				t.Fatal(err)
 			}
-			contact := cloudContactRef(cloudSpace, "friend-contact-1")
+			contact := cloudContactRef(cloudSpace, f.contact(1))
 			project := f.project(cloudSpace, cloudProject)
 			graph := cloneProjectLinkage(project.WithRelatedAndIDs)
 			_, _ = graph.ApplyDirectedRelationshipAndID(f.now, cloudFriend, coretypes.SpaceID(cloudSpace), contract4linkage.RelationshipItemRolesCommand{ItemRef: contact.ItemRef, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{role}}})
@@ -473,5 +473,91 @@ func TestCloudGateRefusesCloudProjectsNeitherPrivateNorProtected(t *testing.T) {
 	f.updateProject(update.ByFieldPath([]string{"access"}, "public"))
 	if _, err := f.service.ListSharedProjectQueries(context.Background(), cloudOwner, cloudSpace, cloudProject); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("public cloud project: %v", err)
+	}
+}
+
+func TestCloudProjectInviteIdempotentAcrossBothTransactions(t *testing.T) {
+	f := newCloudFixture(t)
+	command := CloudProjectInviteCommand{SpaceID: cloudSpace, ProjectID: cloudProject, OperationID: "op-retry"}
+	raw := f.service.db
+	seen, triggered := 0, false
+	f.service.db = shareFaultDB{DB: raw, kind: "Update", seen: &seen, triggered: &triggered}
+	if _, err := f.service.CreateCloudProjectInvite(userCtx(cloudOwner), command); !errors.Is(err, errInjected) || !triggered {
+		t.Fatalf("failed second transaction: %v", err)
+	}
+	f.service.db = raw
+	first, err := f.service.CreateCloudProjectInvite(userCtx(cloudOwner), command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := f.service.CreateCloudProjectInvite(userCtx(cloudOwner), command)
+	if err != nil || again != first || f.invites.seq != 1 || len(f.invites.contacts) != 1 {
+		t.Fatalf("retry wrote a second contact or invite: %+v %+v seq=%d", first, again, f.invites.seq)
+	}
+	if f.contact(1) != models4datatug.CloudInviteContactID(cloudProject, "op-retry") {
+		t.Fatalf("contact %q is not derived from the operation", f.contact(1))
+	}
+	// Once that invite is accepted, the operation cannot mint another.
+	f.seedPro(cloudFriend, f.now.Add(24*time.Hour), nil)
+	if _, err := f.join(cloudFriend, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.CreateCloudProjectInvite(userCtx(cloudOwner), command); !errors.Is(err, ErrSharedProjectConflict) {
+		t.Fatalf("reused operation after acceptance: %v", err)
+	}
+	// An archived project takes no invites.
+	f.updateProject(update.ByFieldPath([]string{"archived"}, &models4datatug.Created{At: f.now}))
+	if _, err := f.service.CreateCloudProjectInvite(userCtx(cloudOwner), CloudProjectInviteCommand{SpaceID: cloudSpace, ProjectID: cloudProject, OperationID: "op-archived"}); !errors.Is(err, ErrCloudProjectUnavailable) {
+		t.Fatalf("archived invite: %v", err)
+	}
+}
+
+func TestCloudProjectSlotEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	// The owner's view counts an expired slot as free.
+	f := newCloudFixture(t)
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(5))
+	f.updateProject(update.ByFieldPath([]string{"quotaSlot"}, &models4datatug.CloudProjectQuotaSlot{InviteID: "gone", UserID: "x", ReservedAt: f.now.Add(-time.Hour)}))
+	f.invite(cloudOwner, "viewer")
+	if access := f.access(cloudOwner); access.Pending[0].WouldJoin != "allowed" {
+		t.Fatalf("an expired slot still counted: %+v", access.Pending)
+	}
+
+	// An expired slot on a project that already has an admission is cleared without a refund.
+	g := newCloudFixture(t)
+	g.seedPro(cloudOwner, g.now.Add(24*time.Hour), count(0))
+	if _, err := g.join(cloudFriend, g.invite(cloudOwner, "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	g.updateProject(update.ByFieldPath([]string{"quotaSlot"}, &models4datatug.CloudProjectQuotaSlot{InviteID: "gone", UserID: "x", ReservedAt: g.now.Add(-time.Hour)}))
+	if _, err := g.join(cloudFriend2, g.invite(cloudOwner, "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	if g.project(cloudSpace, cloudProject).QuotaSlot != nil || g.quota(cloudOwner).Allocated != 1 {
+		t.Fatalf("slot=%+v allocated=%d", g.project(cloudSpace, cloudProject).QuotaSlot, g.quota(cloudOwner).Allocated)
+	}
+
+	// A failed quota charge at finalize fails the finalize.
+	for skip := 0; ; skip++ {
+		h := newCloudFixture(t)
+		h.seedPro(cloudOwner, h.now.Add(24*time.Hour), count(0))
+		invite := h.invite(cloudOwner, "viewer")
+		command := CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID, Pin: invite.Pin}
+		if _, _, err := h.service.reserveCloudJoin(ctx, cloudFriend, "acct-friend", "acct-owner", command, h.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.invites.ClaimInvite(userCtx(cloudFriend), cloudSpace, invite.InviteID, invite.Pin); err != nil {
+			t.Fatal(err)
+		}
+		h.updateProject(update.DeleteByFieldPath("quotaSlot"))
+		seen, triggered := 0, false
+		h.service.db = shareFaultDB{DB: h.db, kind: "Update", skip: skip, seen: &seen, triggered: &triggered}
+		_, err := h.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, h.now)
+		if !triggered {
+			break
+		}
+		if err == nil {
+			t.Fatalf("finalize update fault #%d swallowed", skip+1)
+		}
 	}
 }

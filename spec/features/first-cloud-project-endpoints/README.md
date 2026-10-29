@@ -153,9 +153,11 @@ This sequence is written identically in `first-cloud-project-journey` REQ share-
 
 - The caller needs `CanManageAssignments` (owner). The owner's plan is never checked, so any owner, Free or Pro, may invite.
 - The endpoint reuses the Sneat facades in-process:
-  1. contactus `create_member` writes a Space contact with no user linked. That grants nothing, because read authority needs an active contact whose `userID` is the caller.
-  2. invitus creates the invite.
-  3. The endpoint records `invites[<inviteID>] = {contactID, role, createdAt}` on the project document.
+  1. contactus writes a Space contact with no user linked, as `create_member` does (a person with the Space member role). That grants nothing, because read authority needs an active contact whose `userID` is the caller. The contact id is derived from the project and `operationId`.
+  2. invitus creates the invite, or reuses the contact's pending link invite.
+  3. The endpoint records `invites[<inviteID>] = {contactID, role, createdAt, operationID}` on the project document.
+- A retry with the same `operationId` is idempotent across both DataTug transactions: it returns the recorded invite, or, when the second transaction failed, adopts the contact and invite the first attempt wrote. It writes no second contact or invite. Once that invite is accepted, the same `operationId` returns `409`.
+- An archived project refuses invites with `410 project_unavailable`.
 - No role edge is written, no quota is consumed, and access stays `private`.
 - The response is `{inviteID, pin, joinUrl}`. `joinUrl` is `https://<app host>/join/group?id=<inviteID>&project=<projectID>#pin=<pin>`, where `<app host>` is the configured DataTug app origin.
 - The invite text says DataTug: "<owner> invited you to the DataTug project "<title>"".
@@ -174,12 +176,12 @@ Given a valid pin, both responses also carry the project `title`, so the join pa
    - **(a) The joiner holds their own current Pro (or a higher paid plan).** The join is allowed, and the owner's quota is not consumed.
    - **(b) Otherwise, the owner holds current Pro, and the owner's quota allows one more shared project (when no collaborator has yet joined this project under the owner's plan) and one more planless collaborator on this project.** The join is allowed, and that quota is consumed.
    - **(c) Otherwise,** the endpoint returns `402 plan_required` with the plan's `upgradeUrl`. It writes nothing: no Space member, no user link, no role edge, no quota and no access change. The invite stays pending and valid until it is accepted or expires.
-2. On (b), it first reserves the owner-quota slot in a DataTug transaction. The transaction rechecks the quota and writes `quotaReservations[<inviteID>]` on the project document, counted against the owner's quota as if consumed. This happens before the claim, so two joiners racing for the last slot cannot both pass: the second sees the slot taken and gets (c). A failed claim releases the reservation. A reservation that is not finalized is released by the next `join_project` on that project. `join_eligibility` stays free of side effects and treats such a reservation as free.
+2. On (b), it first reserves the owner-quota slot in a DataTug transaction. The transaction rechecks the quota and writes `quotaReservations[<inviteID>] = {userID, reservedAt}` on the project document, counted against the owner's quota as if consumed. When the project's shared-project slot is not yet consumed, the same transaction increments the owner's `protectedProjectQuota.Allocated` and records the project-level `quotaSlot = {inviteID, userID, reservedAt}`. Reservations and the slot carry no plan, payer or subscription data, because every Space member can read the project document; the owner admission lives only in `projectAdmissions`. This happens before the claim, so two joiners racing for the last slot cannot both pass: the second sees the slot taken and gets (c). A failed claim releases the reservation. A reservation that is not finalized is released by the next `join_project` on that project. `join_eligibility` stays free of side effects and treats such a reservation as free.
 3. On (a) or (b), the endpoint does the following and returns `{spaceID, projectID, role}`:
    1. Claims the invite through the invitus claim facade, which links the user and makes them a Space member.
    2. Writes the project–contact role edge from the pending record through the Linkage graph (`NewProjectContactLinkageRecord`, `contract4linkage`).
    3. Removes the pending record.
-   4. On the project's first join, sets `access: "protected"`, records the quota or admission basis, and turns the reservation into consumed quota.
+   4. On the project's first join, sets `access: "protected"` and records the member's basis. The first owner-quota join to finalize, whichever reservation held the slot, builds the owner admission from the owner's *current* plan and quota (re-verifying the owner's Pro; otherwise `402`) and takes over or clears `quotaSlot`. If the slot was already released, it charges the quota itself. A finalize uses and removes only the caller's own reservation, so a Pro user who opens a forwarded link never takes over another joiner's reservation.
    5. Writes the joiner's project brief ([REQ:space-project-listing](#req-space-project-listing)).
 4. `ClaimPersonalInvite` runs its own transaction (`claim_personal_invite.go:81-84`), so steps 3.1–3.4 cannot share one. They are idempotently resumable by `inviteID`: a retry after a crash completes the remaining steps and never charges quota twice.
 5. A member admitted under (a) whose own Pro later ends is not removed. That member's AI and save rights follow [REQ:ai-eligibility](#req-ai-eligibility) and the existing ended-plan rules.
@@ -249,7 +251,7 @@ This feature's builders build this. Client project lists come only from `users/{
 
 - Read `dedicatedSpace` before removing the project record.
 - Remove both sides of every project–contact edge, the project's `relatedIDs` and every member's brief.
-- Remove the project record, its `connections`, `invites` and `quotaReservations`.
+- Remove the project record, its `connections`, `invites`, `quotaReservations` and `quotaSlot`. A `quotaSlot` without an admission also decrements `protectedProjectQuota.Allocated`.
 - Update quota:
   - **Pro:** decrement `protectedProjectQuota.Allocated` and delete `projectAdmissions/{id}`. `CompleteProtectedProjectBasis` must still pass.
   - **Business:** there is no counter to change.

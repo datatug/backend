@@ -3,7 +3,6 @@ package facade4datatug
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"time"
 
@@ -77,21 +76,13 @@ func (s *SharedProjectService) ReadCloudProjectAccess(ctx context.Context, actor
 		return result, err
 	}
 	ownerPayer := s.resolvePayer(ctx, ownerID)
-	var seeded *InitialProtectedProjectBasis
-	for {
+	err = s.withSeededOwnerQuota(ctx, ownerPayer, func(seeded *InitialProtectedProjectBasis) error {
 		result.Members, result.Pending = nil, nil
-		err = s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+		return s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 			return s.readCloudProjectOwnerView(txCtx, tx, &result, spaceID, projectID, ownerPayer, at, seeded)
 		})
-		if !errors.Is(err, errCloudOwnerQuotaMissing) || seeded != nil {
-			return result, err
-		}
-		basis, seedErr := s.seedCloudOwnerBasis(ctx, ownerPayer)
-		if seedErr != nil {
-			return result, seedErr
-		}
-		seeded = &basis
-	}
+	})
+	return result, err
 }
 
 func (s *SharedProjectService) readCloudProjectOwnerView(ctx context.Context, tx dal.ReadTransaction, result *CloudProjectAccess, spaceID, projectID, ownerPayer string, at time.Time, seeded *InitialProtectedProjectBasis) error {
@@ -147,7 +138,12 @@ func (s *SharedProjectService) readCloudProjectOwnerView(ctx context.Context, tx
 		if err != nil {
 			return ErrSharedProjectQueryUnavailable
 		}
-		decision := decideCloudJoin(false, quota, allocated-staleProjectSlots(project.CloudProjectSharing, inviteID, at, s.sharing.ttl), project.CloudProjectSharing, admitted, inviteID, at, s.sharing.ttl)
+		slot := s.cloudSlotState(project.CloudProjectSharing, admitted, inviteID, at)
+		effective := allocated
+		if slot.returnsQuota {
+			effective--
+		}
+		decision := decideCloudJoin(false, quota, effective, project.CloudProjectSharing, slot.held, inviteID, at, s.sharing.ttl)
 		wouldJoin := "allowed"
 		if !decision.allowed {
 			wouldJoin = decision.reason

@@ -12,70 +12,90 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/sneat-co/contactus/backend/dal4contactus"
 	"github.com/sneat-co/contactus/backend/dbo4contactus"
+	"github.com/sneat-co/contactus/backend/dto4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
 func swapInviteFacades(t *testing.T) {
 	t.Helper()
-	member, invite, get, claim := createInviteMember, createInviteToContact, getPersonalInvite, claimPersonalInvite
+	get, create, invite, read, claim := getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite
 	t.Cleanup(func() {
-		createInviteMember, createInviteToContact, getPersonalInvite, claimPersonalInvite = member, invite, get, claim
+		getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite = get, create, invite, read, claim
 	})
 }
 
 func TestProjectInvitesCreateMemberThenLinkInvite(t *testing.T) {
 	swapInviteFacades(t)
 	ctx := facade.NewContextWithUserID(context.Background(), "owner")
-	var memberRequest dal4contactus.CreateMemberRequest
+	var contactRequest dto4contactus.CreateContactRequest
 	var inviteRequest facade4invitus.InviteContactRequest
-	createInviteMember = func(_ facade.ContextWithUser, r dal4contactus.CreateMemberRequest) (dal4contactus.ContactEntry, error) {
-		memberRequest = r
-		return dal4contactus.NewContactEntryWithData("s1", "c1", new(dbo4contactus.ContactDbo)), nil
+	created := 0
+	contactErr := error(record.ErrRecordNotFound)
+	getInviteContact = func(_ context.Context, _ dal.ReadSession, space coretypes.SpaceID, id string) (dal4contactus.ContactEntry, error) {
+		return dal4contactus.NewContactEntry(space, id), contactErr
+	}
+	createInviteContact = func(_ facade.ContextWithUser, _ bool, r dto4contactus.CreateContactRequest) (dal4contactus.ContactEntry, error) {
+		contactRequest = r
+		created++
+		return dal4contactus.NewContactEntryWithData(r.SpaceID, r.ContactID, new(dbo4contactus.ContactDbo)), nil
 	}
 	createInviteToContact = func(_ facade.ContextWithUser, r facade4invitus.InviteContactRequest, remote func() dbmodels.RemoteClientInfo) (facade4invitus.CreateInviteResponse, error) {
 		inviteRequest = r
 		_ = remote()
 		return facade4invitus.CreateInviteResponse{Invite: facade4invitus.NewInviteEntryWithDbo("inv1", &dbo4invitus.InviteDbo{Pin: "4321"})}, nil
 	}
-	ticket, err := ProjectInvites(nil).CreateMemberInvite(ctx, facade4datatug.CloudProjectInviteRequest{SpaceID: "s1", ProjectID: "p1", Message: "Olga invited you"})
-	if err != nil || ticket != (facade4datatug.CloudProjectInviteTicket{InviteID: "inv1", Pin: "4321", ContactID: "c1"}) {
+	request := facade4datatug.CloudProjectInviteRequest{SpaceID: "s1", ProjectID: "p1", ContactID: "dtinv1", Message: "Olga invited you"}
+	ticket, err := ProjectInvites(nil).CreateMemberInvite(ctx, request)
+	if err != nil || ticket != (facade4datatug.CloudProjectInviteTicket{InviteID: "inv1", Pin: "4321", ContactID: "dtinv1"}) || created != 1 {
 		t.Fatalf("ticket = %+v, %v", ticket, err)
 	}
-	if memberRequest.SpaceID != "s1" || memberRequest.UserID != "" || memberRequest.Status != "active" || memberRequest.Title != InvitedFriendTitle {
-		t.Fatalf("member request = %+v", memberRequest)
+	if contactRequest.SpaceID != "s1" || contactRequest.ContactID != "dtinv1" || contactRequest.Status != "active" || contactRequest.Person.Title != InvitedFriendTitle || contactRequest.Person.UserID != "" || len(contactRequest.Roles) != 1 || contactRequest.Roles[0] != "member" {
+		t.Fatalf("contact request = %+v", contactRequest)
 	}
-	if inviteRequest.ContactID != "c1" || inviteRequest.To.Channel != "link" || inviteRequest.To.ContactID != "c1" || inviteRequest.Message != "Olga invited you" || inviteRequest.Send {
+	if inviteRequest.ContactID != "dtinv1" || inviteRequest.To.Channel != "link" || inviteRequest.To.ContactID != "dtinv1" || inviteRequest.Message != "Olga invited you" || inviteRequest.Send {
 		t.Fatalf("invite request = %+v", inviteRequest)
 	}
 	// The real facades validate exactly these requests first.
-	if err := memberRequest.Validate(); err != nil {
-		t.Fatalf("create_member would refuse: %v", err)
+	if err := contactRequest.Validate(); err != nil {
+		t.Fatalf("contactus would refuse: %v", err)
 	}
 	if err := inviteRequest.Validate(); err != nil {
 		t.Fatalf("invitus would refuse: %v", err)
 	}
 
+	// A retry adopts the operation's existing contact and writes no second one.
+	contactErr = nil
+	if again, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); err != nil || again != ticket || created != 1 {
+		t.Fatalf("retry = %+v, %v (contacts created %d)", again, err, created)
+	}
+	boom := errors.New("boom")
+	contactErr = boom
+	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); !errors.Is(err, boom) {
+		t.Fatalf("contact read failure: %v", err)
+	}
+	contactErr = nil
 	createInviteToContact = func(facade.ContextWithUser, facade4invitus.InviteContactRequest, func() dbmodels.RemoteClientInfo) (facade4invitus.CreateInviteResponse, error) {
 		return facade4invitus.CreateInviteResponse{}, nil
 	}
-	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, facade4datatug.CloudProjectInviteRequest{SpaceID: "s1"}); !errors.Is(err, facade4datatug.ErrCloudProjectSharingUnavailable) {
+	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); !errors.Is(err, facade4datatug.ErrCloudProjectSharingUnavailable) {
 		t.Fatalf("empty invite: %v", err)
 	}
-	boom := errors.New("boom")
 	createInviteToContact = func(facade.ContextWithUser, facade4invitus.InviteContactRequest, func() dbmodels.RemoteClientInfo) (facade4invitus.CreateInviteResponse, error) {
 		return facade4invitus.CreateInviteResponse{}, boom
 	}
-	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, facade4datatug.CloudProjectInviteRequest{SpaceID: "s1"}); !errors.Is(err, boom) {
+	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); !errors.Is(err, boom) {
 		t.Fatalf("invite failure: %v", err)
 	}
-	createInviteMember = func(facade.ContextWithUser, dal4contactus.CreateMemberRequest) (dal4contactus.ContactEntry, error) {
+	contactErr = record.ErrRecordNotFound
+	createInviteContact = func(facade.ContextWithUser, bool, dto4contactus.CreateContactRequest) (dal4contactus.ContactEntry, error) {
 		return dal4contactus.ContactEntry{}, boom
 	}
-	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, facade4datatug.CloudProjectInviteRequest{SpaceID: "s1"}); !errors.Is(err, boom) {
-		t.Fatalf("member failure: %v", err)
+	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); !errors.Is(err, boom) {
+		t.Fatalf("contact failure: %v", err)
 	}
 }
 

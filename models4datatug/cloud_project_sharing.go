@@ -25,6 +25,8 @@ type CloudProjectSharing struct {
 	// QuotaReservations hold the owner's quota for a join between the
 	// reservation and the invite claim, keyed by invite ID.
 	QuotaReservations map[string]*CloudProjectQuotaReservation `json:"quotaReservations,omitempty" firestore:"quotaReservations,omitempty"`
+	// QuotaSlot is set while the owner's project slot is held for an unfinalized join.
+	QuotaSlot *CloudProjectQuotaSlot `json:"quotaSlot,omitempty" firestore:"quotaSlot,omitempty"`
 	// Members records the join basis of each admitted collaborator by contact ID.
 	Members map[string]*CloudProjectMember `json:"members,omitempty" firestore:"members,omitempty"`
 }
@@ -37,16 +39,23 @@ type CloudProjectInvite struct {
 	OperationID string    `json:"operationID,omitempty" firestore:"operationID,omitempty"`
 }
 
-// CloudProjectQuotaReservation is the quotaReservations[<inviteID>] record.
-// ProjectSlot reports that this reservation holds the owner's shared-project
-// slot (protectedProjectQuota.Allocated was incremented for it). Admission is
-// the owner admission written when that slot is finalized.
+// CloudProjectQuotaReservation is the quotaReservations[<inviteID>] record: the
+// joiner holds one owner-quota collaborator place until the claim finalizes.
+// It carries no plan, payer or subscription data, because every Space member
+// can read the project document.
 type CloudProjectQuotaReservation struct {
-	ContactID   string            `json:"contactID" firestore:"contactID"`
-	UserID      string            `json:"userID" firestore:"userID"`
-	ReservedAt  time.Time         `json:"reservedAt" firestore:"reservedAt"`
-	ProjectSlot bool              `json:"projectSlot,omitempty" firestore:"projectSlot,omitempty"`
-	Admission   *ProjectAdmission `json:"admission,omitempty" firestore:"admission,omitempty"`
+	UserID     string    `json:"userID" firestore:"userID"`
+	ReservedAt time.Time `json:"reservedAt" firestore:"reservedAt"`
+}
+
+// CloudProjectQuotaSlot records that the owner's shared-project slot is held
+// for this project (protectedProjectQuota.Allocated counts it) while no owner
+// admission exists yet. The first owner-quota join to finalize turns it into
+// the admission and clears it.
+type CloudProjectQuotaSlot struct {
+	InviteID   string    `json:"inviteID" firestore:"inviteID"`
+	UserID     string    `json:"userID" firestore:"userID"`
+	ReservedAt time.Time `json:"reservedAt" firestore:"reservedAt"`
 }
 
 // CloudProjectMember is the members[<contactID>] record of an admitted collaborator.
@@ -76,4 +85,14 @@ func CloudOwnerQuotaDigest(ownerID, payerID, spaceID, projectID, inviteID string
 	b, _ := json.Marshal([6]string{"cloud-project-owner-quota/1", ownerID, payerID, spaceID, projectID, inviteID})
 	digest := sha256.Sum256(b)
 	return hex.EncodeToString(digest[:])
+}
+
+// CloudInviteContactID is the Space contact create_invite writes for one
+// client operation. It is derived from the project and the operation ID, so a
+// retry adopts the contact, and with it the invite, that an earlier attempt
+// created instead of writing a second pair.
+func CloudInviteContactID(projectID, operationID string) string {
+	b, _ := json.Marshal([3]string{"cloud-project-invite-contact/1", projectID, operationID})
+	digest := sha256.Sum256(b)
+	return "dtinv" + hex.EncodeToString(digest[:10])
 }

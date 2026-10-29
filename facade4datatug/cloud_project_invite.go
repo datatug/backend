@@ -78,6 +78,13 @@ func (s *SharedProjectService) readCloudInviteAuthority(ctx context.Context, tx 
 	if err != nil {
 		return out, err
 	}
+	if project.Archived != nil {
+		return out, ErrCloudProjectUnavailable
+	}
+	if project.Members[models4datatug.CloudInviteContactID(command.ProjectID, command.OperationID)] != nil {
+		// This operation's invite was already accepted; a new operation ID makes a new invite.
+		return out, ErrSharedProjectConflict
+	}
 	_, parties, err := s.readCloudProjectParties(ctx, tx, cloudProjectRef(command.SpaceID, command.ProjectID), project)
 	if err != nil {
 		return out, err
@@ -98,7 +105,10 @@ func (s *SharedProjectService) readCloudInviteAuthority(ctx context.Context, tx 
 // CreateCloudProjectInvite lets any project owner, Free or Pro, invite a
 // friend. It writes a Space contact with no user linked, a Sneat invite and a
 // pending invites[<inviteID>] record. It checks and consumes no plan or quota,
-// writes no role edge and leaves the project's access unchanged.
+// writes no role edge and leaves the project's access unchanged. It is
+// idempotent by operation ID across both of its transactions: the contact ID
+// is derived from the operation, so a retry after a failed second transaction
+// adopts the contact and invite the first attempt wrote.
 func (s *SharedProjectService) CreateCloudProjectInvite(ctx facade.ContextWithUser, command CloudProjectInviteCommand) (CloudProjectInviteResult, error) {
 	var result CloudProjectInviteResult
 	if !s.sharingReady() || sharedProjectPortAbsent(ctx) || sharedProjectPortAbsent(ctx.User()) || ctx.User().GetUserID() == "" {
@@ -122,14 +132,15 @@ func (s *SharedProjectService) CreateCloudProjectInvite(ctx facade.ContextWithUs
 		}
 		return CloudProjectInviteResult{InviteID: authority.replayInviteID, Pin: state.Pin, JoinURL: s.cloudJoinURL(authority.replayInviteID, command.ProjectID, state.Pin)}, nil
 	}
+	contactID := models4datatug.CloudInviteContactID(command.ProjectID, command.OperationID)
 	ticket, err := s.sharing.invites.CreateMemberInvite(ctx, CloudProjectInviteRequest{
-		SpaceID: command.SpaceID, ProjectID: command.ProjectID, ProjectTitle: authority.title,
+		SpaceID: command.SpaceID, ProjectID: command.ProjectID, ProjectTitle: authority.title, ContactID: contactID,
 		Message: CloudProjectInviteMessage(authority.ownerTitle, authority.title),
 	})
 	if err != nil {
 		return result, err
 	}
-	if models4datatug.ValidateSharedProjectIdentifier(ticket.InviteID) != nil || models4datatug.ValidateSharedProjectIdentifier(ticket.ContactID) != nil || ticket.Pin == "" {
+	if models4datatug.ValidateSharedProjectIdentifier(ticket.InviteID) != nil || ticket.ContactID != contactID || ticket.Pin == "" {
 		return result, ErrCloudProjectSharingUnavailable
 	}
 	at := s.now().UTC()
