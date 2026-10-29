@@ -64,7 +64,7 @@ func (f Facade) DeleteEmptyProject(ctx context.Context, userID, projectID string
 			return ErrProjectNotEmpty
 		}
 		for _, collection := range projectContentCollections {
-			hasContent, err := projectHasDocuments(ctx, tx, projectRecord.Key(), collection)
+			hasContent, err := projectHasContent(ctx, tx, projectRecord.Key(), collection)
 			if err != nil {
 				return err
 			}
@@ -160,10 +160,16 @@ func hasBrief(userExt *models4datatug.UserExt, indexExists bool, projectID strin
 	return store != nil && store.Projects[projectID] != nil
 }
 
-// projectHasDocuments reports whether the project holds any document in the
-// collection; it reads at most one.
-func projectHasDocuments(ctx context.Context, tx dal.ReadwriteTransaction, projectKey *record.Key, collection string) (bool, error) {
-	query := dal.From(dal.NewCollectionRef(collection, "", projectKey)).NewQuery().Limit(1).SelectIntoRecord(func() record.Record {
+// rootQueryFolderID is the root query folder document the web client reads and
+// writes: queries/~ lists the root's queries ("items") and subfolders ("folders").
+const rootQueryFolderID = "~"
+
+// projectHasContent reports whether the project holds content in the
+// collection; it reads at most two documents. Any document is content, except
+// an emptied root query folder (queries/~ with no items and no folders): it
+// stays behind when the last query is removed and holds nothing.
+func projectHasContent(ctx context.Context, tx dal.ReadwriteTransaction, projectKey *record.Key, collection string) (bool, error) {
+	query := dal.From(dal.NewCollectionRef(collection, "", projectKey)).NewQuery().Limit(2).SelectIntoRecord(func() record.Record {
 		return record.NewRecordWithIncompleteKey(collection, reflect.String, &map[string]any{})
 	})
 	reader, err := tx.ExecuteQueryToRecordsReader(ctx, query)
@@ -171,13 +177,35 @@ func projectHasDocuments(ctx context.Context, tx dal.ReadwriteTransaction, proje
 		return false, fmt.Errorf("failed to list project %s: %w", collection, err)
 	}
 	defer func() { _ = reader.Close() }()
-	_, err = reader.Next()
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF):
-		return false, nil
-	default:
-		return false, fmt.Errorf("failed to list project %s: %w", collection, err)
+	for {
+		doc, err := reader.Next()
+		switch {
+		case errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("failed to list project %s: %w", collection, err)
+		case !isEmptyRootQueryFolder(collection, doc):
+			return true, nil
+		}
 	}
+}
+
+func isEmptyRootQueryFolder(collection string, doc record.Record) bool {
+	if collection != projectQueriesCollection || doc.Key().ID != rootQueryFolderID {
+		return false
+	}
+	data, ok := doc.Data().(*map[string]any)
+	if !ok || data == nil {
+		return false
+	}
+	for _, field := range []string{"items", "folders"} {
+		value, present := (*data)[field]
+		if !present || value == nil {
+			continue
+		}
+		if list := reflect.ValueOf(value); list.Kind() != reflect.Slice || list.Len() > 0 {
+			return false
+		}
+	}
+	return true
 }

@@ -93,6 +93,42 @@ func TestFacade_DeleteEmptyProject_refusesProjectWithContent(t *testing.T) {
 		if err := f.DeleteEmptyProject(ctx, testUserID, "p1"); !errors.Is(err, ErrProjectNotEmpty) {
 			t.Fatalf("err = %v, want ErrProjectNotEmpty", err)
 		}
+		if !projectExists(t, db, "p1") {
+			t.Error("a project with an environment index was deleted")
+		}
+	})
+	// The root query folder stays behind when the last query is removed; emptied, it is no content.
+	t.Run("emptied root query folder", func(t *testing.T) {
+		db, f := newProjectWithBriefs(t)
+		set := func(id string, data map[string]any) {
+			docKey := record.NewKeyWithParentAndID(models4datatug.NewProjectKey("p1"), projectQueriesCollection, id)
+			if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Set(ctx, record.NewRecordWithData(docKey, &data))
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		set("~", map[string]any{"id": "~", "items": []any{}, "folders": []any{}})
+		if err := f.DeleteEmptyProject(ctx, testUserID, "p1"); err != nil {
+			t.Fatalf("an emptied root folder blocked the delete: %v", err)
+		}
+		db, f = newProjectWithBriefs(t)
+		for name, data := range map[string]map[string]any{
+			"root with a query":     {"items": []any{map[string]any{"id": "q1"}}},
+			"root with a subfolder": {"folders": []string{"reports"}},
+			"root with odd items":   {"items": "q1"},
+		} {
+			set("~", data)
+			if err := f.DeleteEmptyProject(ctx, testUserID, "p1"); !errors.Is(err, ErrProjectNotEmpty) {
+				t.Fatalf("%s: err = %v, want ErrProjectNotEmpty", name, err)
+			}
+		}
+		// A subfolder document is content even when the root folder is empty.
+		set("~", map[string]any{"items": nil})
+		set("reports", map[string]any{})
+		if err := f.DeleteEmptyProject(ctx, testUserID, "p1"); !errors.Is(err, ErrProjectNotEmpty) {
+			t.Fatalf("subfolder doc: err = %v, want ErrProjectNotEmpty", err)
+		}
 	})
 	for _, collection := range projectContentCollections {
 		t.Run(collection, func(t *testing.T) {
@@ -308,5 +344,17 @@ func TestFacade_ProjectLifecycle_faults(t *testing.T) {
 				t.Errorf("brief changed despite the fault: %+v", brief)
 			}
 		})
+	}
+}
+
+// A root folder document whose data is not a field map is never taken for empty.
+func TestIsEmptyRootQueryFolder_unexpectedData(t *testing.T) {
+	key := record.NewKeyWithParentAndID(models4datatug.NewProjectKey("p1"), projectQueriesCollection, rootQueryFolderID)
+	if isEmptyRootQueryFolder(projectQueriesCollection, record.NewRecordWithData(key, "not a map")) {
+		t.Error("non-map data read as an empty folder")
+	}
+	var nilMap *map[string]any
+	if isEmptyRootQueryFolder(projectQueriesCollection, record.NewRecordWithData(key, nilMap)) {
+		t.Error("nil data read as an empty folder")
 	}
 }
