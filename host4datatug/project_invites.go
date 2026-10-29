@@ -26,15 +26,31 @@ import (
 // friend joins; the claim fills in the friend's own name.
 const InvitedFriendTitle = "Invited friend"
 
+// ProjectJoinInviteGate gates every invite into a dedicated project Space:
+// create_cloud_project stamps it on the Space (SpaceDbo.InviteGate), invitus
+// stamps it on every invite minted there by any route, and Sneat's generic
+// accept_personal_invite refuses those with 403 invite_gated. A friend joins
+// only through join_project, which checks their plan first and claims with
+// AllowGate (founder 2026-10-29: "Gate the invites").
+const ProjectJoinInviteGate = "datatug.project_join"
+
 // The Sneat facades, as seams for tests.
 var (
-	getInviteContact       = dal4contactus.GetContactByID
-	createInviteContact    = facade4contactus.CreateContact
-	createInviteToContact  = facade4invitus.CreateOrReuseInviteToContact
-	getPersonalInvite      = facade4invitus.GetPersonalInviteByID
-	claimPersonalInvite    = facade4invitus.ClaimPersonalInvite
-	remoteClientForInvites = func() dbmodels.RemoteClientInfo { return dbmodels.RemoteClientInfo{} }
+	getInviteContact      = dal4contactus.GetContactByID
+	createInviteContact   = facade4contactus.CreateContact
+	createInviteToContact = facade4invitus.CreateOrReuseInviteToContact
+	getPersonalInvite     = facade4invitus.GetPersonalInviteByID
+	claimPersonalInvite   = facade4invitus.ClaimPersonalInviteWithOptions
 )
+
+// remoteClientForInvites is the request client WithRemoteClient put on the
+// context. invitus stamps it on the invite (created.client) and on a
+// first-time joiner's user record, and refuses a record without it, so an
+// empty value made every real create_invite fail validation.
+func remoteClientForInvites(ctx context.Context) dbmodels.RemoteClientInfo {
+	client, _ := ctx.Value(remoteClientKey{}).(dbmodels.RemoteClientInfo)
+	return client
+}
 
 // ProjectInvites binds DataTug's cloud-project invite port to the contactus
 // create_member and invitus personal-invite facades, called in-process.
@@ -70,12 +86,12 @@ func (p projectInvites) CreateMemberInvite(ctx facade.ContextWithUser, request f
 		}
 	}
 	// invitus reuses the contact's pending link invite from this inviter, so a
-	// retry gets the same invite and pin.
+	// retry gets the same invite and pin. invitus stamps the Space's gate on it.
 	created, err := createInviteToContact(ctx, facade4invitus.InviteContactRequest{
 		ContactRequest: facade4invitus.ContactRequest{SpaceRequest: spaceRequest, ContactID: request.ContactID},
 		To:             dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{Channel: "link", ContactID: request.ContactID, Title: InvitedFriendTitle}},
 		Message:        request.Message,
-	}, remoteClientForInvites)
+	}, func() dbmodels.RemoteClientInfo { return remoteClientForInvites(ctx) })
 	if err != nil {
 		return ticket, err
 	}
@@ -113,8 +129,8 @@ func (p projectInvites) ClaimInvite(ctx facade.ContextWithUser, spaceID, inviteI
 		ClaimInviteRequest: facade4invitus.ClaimInviteRequest{
 			InviteRequest: facade4invitus.InviteRequest{InviteID: inviteID, Pin: pin},
 			Operation:     facade4invitus.InviteClaimOperationAccept,
-			RemoteClient:  remoteClientForInvites(),
+			RemoteClient:  remoteClientForInvites(ctx),
 		},
-	})
+	}, facade4invitus.AllowGate(ProjectJoinInviteGate))
 	return err
 }

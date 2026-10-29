@@ -76,6 +76,9 @@ func (cloudProjectSpaces) PrepareCloudProjectSpace(ctx context.Context, tx dal.R
 	if !slices.Contains(params.Space.Data.Modules, const4datatug.ExtensionID) {
 		params.Space.Data.Modules = append(params.Space.Data.Modules, const4datatug.ExtensionID)
 	}
+	// Gate the Space in its creating transaction, so every invite into it can
+	// be accepted only through join_project (see ProjectJoinInviteGate).
+	params.Space.Data.InviteGate = ProjectJoinInviteGate
 	brief := user.Data.GetUserSpaceInfoByID(params.Space.ID)
 	if brief == nil || brief.UserContactID == "" {
 		return zero, facade4datatug.ErrSharedProjectUnavailable
