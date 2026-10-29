@@ -68,8 +68,16 @@ func validLifecycleDefinition(object datatug.ProjectObjectRef) bool {
 // A missing control record is read too: its creation must conflict with any
 // simultaneous lifecycle/reference transaction. Every participant advances it.
 func readProjectLifecycleState(ctx context.Context, tx dal.ReadTransaction, scope datatug.ProjectLifecycleScope, shards map[byte]bool) (projectLifecycleState, error) {
+	return readProjectLifecycleStateWith(scope, shards, func(id string) (record.Record, *models4datatug.DetectiveDocument, error) {
+		return readDetectiveDocument(ctx, tx, scope.SpaceID, scope.Project, projectLifecycleCollection, id)
+	})
+}
+
+// The reader must resolve each record in the caller's current transaction.
+// Both sequential and bounded batch reads use this identical state validation.
+func readProjectLifecycleStateWith(scope datatug.ProjectLifecycleScope, shards map[byte]bool, read func(string) (record.Record, *models4datatug.DetectiveDocument, error)) (projectLifecycleState, error) {
 	state := projectLifecycleState{buckets: map[byte]projectLifecycleDocument{}, archived: map[datatug.ProjectObjectRef]bool{}, history: map[datatug.ProjectObjectRef]string{}, deleted: map[datatug.ProjectObjectRef]bool{}}
-	r, doc, err := readDetectiveDocument(ctx, tx, scope.SpaceID, scope.Project, projectLifecycleCollection, "control")
+	r, doc, err := read("control")
 	if err != nil {
 		return state, err
 	}
@@ -89,7 +97,7 @@ func readProjectLifecycleState(ctx context.Context, tx dal.ReadTransaction, scop
 		if shards != nil && !shards[shard] {
 			continue
 		}
-		r, doc, err = readDetectiveDocument(ctx, tx, scope.SpaceID, scope.Project, projectLifecycleCollection, "archive-"+string(shard))
+		r, doc, err = read("archive-" + string(shard))
 		if err != nil {
 			return state, err
 		}
@@ -202,6 +210,10 @@ func prepareUnprojectedProjectWrite(ctx context.Context, tx dal.ReadwriteTransac
 	if err != nil {
 		return nil, err
 	}
+	return prepareUnprojectedProjectStateWrite(ctx, tx, scope, at, state)
+}
+
+func prepareUnprojectedProjectStateWrite(ctx context.Context, tx dal.ReadwriteTransaction, scope datatug.ProjectLifecycleScope, at time.Time, state projectLifecycleState) (func() error, error) {
 	if len(state.archived) != 0 || len(state.deleted) != 0 {
 		return nil, datatug.ErrProjectUsageIncomplete
 	}

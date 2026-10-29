@@ -380,6 +380,14 @@ func (tx watchReferenceFaultWrite) Get(ctx context.Context, r record.Record) err
 	}
 	return tx.ReadwriteTransaction.Get(ctx, r)
 }
+func (tx watchReferenceFaultWrite) GetMulti(ctx context.Context, rows []record.Record) error {
+	for _, row := range rows {
+		if err := tx.fault.hit("get", row.Key().Collection()); err != nil {
+			return err
+		}
+	}
+	return tx.ReadwriteTransaction.GetMulti(ctx, rows)
+}
 func (tx watchReferenceFaultWrite) Insert(ctx context.Context, r record.Record, o ...dal.InsertOption) error {
 	if err := tx.fault.hit("insert", r.Key().Collection()); err != nil {
 		return err
