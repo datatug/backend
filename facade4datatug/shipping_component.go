@@ -7,6 +7,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/storage/dalgostore"
 	"io"
@@ -206,6 +207,10 @@ func (s *DetectiveService) InstallShippingComponent(ctx context.Context, actor s
 		if err != nil {
 			return err
 		}
+		persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: space, Project: project, Environment: environment}, at)
+		if err != nil {
+			return err
+		}
 		// This is the final read boundary. Core admits every asset target/capacity
 		// before its first write; all following calls are create-only writes.
 		if err = items.CreateAssets(ctx, bundle.assets); err != nil {
@@ -226,6 +231,9 @@ func (s *DetectiveService) InstallShippingComponent(ctx context.Context, actor s
 			return err
 		}
 		if err = tx.Insert(ctx, rr); err != nil {
+			return err
+		}
+		if err = persistReferences(); err != nil {
 			return err
 		}
 		result = installed.Installation

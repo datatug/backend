@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dal-go/record"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/backend/models4datatug"
@@ -160,9 +159,7 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 			}
 			permitted[sessioncontext.Scope{EnvironmentID: env.EnvironmentID, IdentityDomain: env.IdentityDomain}] = true
 		}
-		digest := sha256.Sum256([]byte(selected.Storage + "\x00" + selected.ProjectID))
-		parent := record.NewKeyWithParentAndID(record.NewKeyWithParentAndID(record.NewKeyWithID("spaces", selected.SpaceID), "ext", "datatug"), "sessionProjects", hex.EncodeToString(digest[:]))
-		repo, err := sessioncontext.NewDALRepository(mounted, parent)
+		repo, err := shared.GuardedSessionRepository(mounted, facade4datatug.SessionOperationScope{Storage: selected.Storage, Project: selected.Project, SpaceID: selected.SpaceID, ProjectID: selected.ProjectID}, actor)
 		if err != nil {
 			return nil, sessioncontext.Principal{}, caps, err
 		}

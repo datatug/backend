@@ -130,6 +130,10 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			if err != nil {
 				return err
 			}
+			persistBirth, err := s.project.prepareHostedLifecycleBirth(txCtx, tx, space, projectID, observedAt, false)
+			if err != nil {
+				return err
+			}
 			if s.demoActivation != nil {
 				command := sha256.Sum256([]byte("datatug.detective-demo-activation.v1:" + digest))
 				activation := contract4spaceus.ReserveCapabilityRequest{
@@ -148,6 +152,11 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			*admission = models4datatug.DetectiveDemoAdmission{Version: 1, SpaceID: space, ProjectID: projectID, ActorID: actor, TemplateCommit: template4datatug.DemoProjectCommit, Environments: []string{"demo"}, CreatedAt: observedAt}
 			if err := tx.Insert(txCtx, projectRecord); err != nil {
 				return err
+			}
+			if persistBirth != nil {
+				if err := persistBirth(); err != nil {
+					return err
+				}
 			}
 			if err := tx.Insert(txCtx, admissionRecord); err != nil {
 				return err

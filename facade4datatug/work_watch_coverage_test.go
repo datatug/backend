@@ -173,7 +173,7 @@ func TestWorkWatchCurrentItemAndDefinitionAuthoritiesAreRechecked(t *testing.T) 
 				if e != nil {
 					t.Fatal(e)
 				}
-				f.action(m.WorkAction{Action: "transition", ItemID: item.Item.ID, ExpectedVersion: item.Item.Version, Status: "archived", Summary: "Retained work"})
+				f.seedArchivedFixture(item.Item.ID)
 				want = ErrDetectiveConflict
 			case "unconfigured check":
 				h.events[0].CheckVersion = "unconfigured"

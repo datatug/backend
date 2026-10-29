@@ -219,8 +219,8 @@ func TestWorkSpecializedAuthorizationAndResolutionStagingFailClosed(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	closed := f.action(m.WorkAction{Action: "transition", ItemID: item.ID, ExpectedVersion: item.Version, Status: "closed", Summary: "Complete"})
-	archived := f.action(m.WorkAction{Action: "transition", ItemID: item.ID, ExpectedVersion: closed.Item.Version, Status: "archived", Summary: "Archive retained evidence"})
+	f.action(m.WorkAction{Action: "transition", ItemID: item.ID, ExpectedVersion: item.Version, Status: "closed", Summary: "Complete"})
+	archived := f.seedArchivedFixture(item.ID)
 	err = f.db.RunReadonlyTransaction(f.ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		_, e := authorizeLegacyWorkMutation(ctx, tx, f.s.project, "actor", f.space, f.project, "case", archived.Item.Case.LegacyCaseID, false)
 		if !errors.Is(e, ErrDetectiveConflict) {

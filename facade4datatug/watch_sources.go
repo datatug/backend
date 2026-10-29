@@ -196,21 +196,29 @@ func watchSourceIDsValid(ids []string) bool {
 	return true
 }
 func (s *CloudWatchService) authorizeEnrollmentSources(ctx context.Context, tx dal.ReadTransaction, user string, scope WatchCloudScope, ids []string) error {
+	_, err := s.authorizedEnrollmentSourceDescriptors(ctx, tx, user, scope, ids)
+	return err
+}
+
+func (s *CloudWatchService) authorizedEnrollmentSourceDescriptors(ctx context.Context, tx dal.ReadTransaction, user string, scope WatchCloudScope, ids []string) ([]WatchSource, error) {
 	if !watchSourceIDsValid(ids) {
-		return watch.ErrInvalid
+		return nil, watch.ErrInvalid
 	}
 	sources, err := s.sourcesInTx(ctx, tx, user, scope)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	available := map[string]bool{}
+	available := map[string]WatchSource{}
 	for _, source := range sources {
-		available[source.ID] = true
+		available[source.ID] = source
 	}
+	selected := make([]WatchSource, 0, len(ids))
 	for _, id := range ids {
-		if !available[id] {
-			return watch.ErrForbidden
+		value, exists := available[id]
+		if !exists {
+			return nil, watch.ErrForbidden
 		}
+		selected = append(selected, value)
 	}
-	return nil
+	return selected, nil
 }

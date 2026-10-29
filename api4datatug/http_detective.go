@@ -12,6 +12,7 @@ import (
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/detectiveai"
 	"github.com/datatug/datatug-core/pkg/incidents"
@@ -446,6 +447,10 @@ func httpPostDetectiveDemoProject(options DetectiveRouteOptions) http.HandlerFun
 }
 
 func detectiveHTTPError(w http.ResponseWriter, err error) {
+	if errors.Is(err, datatug.ErrProjectUsageIncomplete) || errors.Is(err, datatug.ErrProjectObjectReferenced) {
+		projectLifecycleHTTPError(w, err)
+		return
+	}
 	status, code := http.StatusServiceUnavailable, "detective_unavailable"
 	switch {
 	case errors.Is(err, facade4datatug.ErrDetectiveInvalid), errors.Is(err, detective.ErrInvalid), errors.Is(err, detectiveai.ErrInvalid), errors.Is(err, detectiveai.ErrUnsupported):

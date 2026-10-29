@@ -3,6 +3,7 @@ package datatugext
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/datatug/backend/api4datatug"
@@ -12,9 +13,9 @@ import (
 
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
-	// 108 shared-project routes (including favorites list/set), 6 Postmortem routes (4 GET + 2 POST) and 35
+	// 111 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
 	// per environment-mode routes.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 108 + 6 + 35*3})
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 111 + 6 + 35*3})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -38,6 +39,9 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		{method: http.MethodGet, path: "/v0/datatug/entities/all_entities"},
 		{method: http.MethodGet, path: "/v0/datatug/entities/entity"},
 		{method: http.MethodGet, path: "/v0/datatug/environments/all_environments"},
+		{method: http.MethodGet, path: "/v0/datatug/projects/lifecycle/review"},
+		{method: http.MethodGet, path: "/v0/datatug/projects/lifecycle/catalog"},
+		{method: http.MethodPost, path: "/v0/datatug/projects/lifecycle/change"},
 		{method: http.MethodGet, path: "/v0/datatug/projects/query_activity_context"},
 		{method: http.MethodPost, path: "/v0/datatug/projects/query_activity_report"},
 		{method: http.MethodGet, path: "/v0/datatug/detective/state"},
@@ -64,8 +68,12 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		}
 		response := httptest.NewRecorder()
 		handler(response, httptest.NewRequest(route.method, route.path, nil))
-		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != "no-store" {
-			t.Errorf("unconfigured extension route %s returned status=%d headers=%v; want fail-closed 503 with no-store", key, response.Code, response.Header())
+		expectedCache := "no-store"
+		if strings.Contains(route.path, "/projects/lifecycle/") {
+			expectedCache = "no-store, no-transform"
+		}
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != expectedCache {
+			t.Errorf("unconfigured extension route %s returned status=%d headers=%v; want fail-closed 503 with %s", key, response.Code, response.Header(), expectedCache)
 		}
 	}
 }

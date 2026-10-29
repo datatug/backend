@@ -10,12 +10,12 @@ require (
 	github.com/bots-go-framework/bots-api-telegram v0.15.25
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
-	github.com/dal-go/dalgo v0.95.3
+	github.com/dal-go/dalgo v0.95.4
 	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-cli v0.122.1-0.20261026203021-04959c650f9a
-	github.com/datatug/datatug-core v0.123.1-0.20261027171727-eb71af666e04
+	github.com/datatug/datatug-cli v0.128.0
+	github.com/datatug/datatug-core v0.125.1
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.2
@@ -64,8 +64,8 @@ require (
 	github.com/dal-go/dalgo2http v0.4.0 // indirect
 	github.com/dal-go/dalgo2mysql v0.2.2 // indirect
 	github.com/dal-go/dalgo2postgres v0.9.4 // indirect
-	github.com/dal-go/dalgo2sql v0.30.0 // indirect
-	github.com/dal-go/dalgo2sqlite v0.4.8 // indirect
+	github.com/dal-go/dalgo2sql v0.31.0 // indirect
+	github.com/dal-go/dalgo2sqlite v0.5.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.37.0 // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect

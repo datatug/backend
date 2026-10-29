@@ -77,6 +77,13 @@ func refreshDemoTemplate(ctx context.Context, tx dal.ReadwriteTransaction, admis
 			return err
 		}
 	}
+	persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: space, Project: project}, at.UTC())
+	if err != nil {
+		return err
+	}
+	if err := persistReferences(); err != nil {
+		return err
+	}
 	for _, r := range append(staleQueries, staleDocs...) {
 		if err := tx.Delete(ctx, r.Key()); err != nil {
 			return err

@@ -78,8 +78,12 @@ func TestEnvironmentHostedInvalidScopeAndIDCollision(t *testing.T) {
 func TestEnvironmentHostedDemoAdmissionAndReceiptTamper(t *testing.T) {
 	ctx := context.Background()
 	db, s, state := hostedEnvironmentFixture(t)
+	projectRecord, linked := models4datatug.NewSharedLinkedProjectRecord(*state.Scope.SpaceID, state.Scope.ProjectID)
+	if err := db.Get(ctx, projectRecord); err != nil || linked.Created == nil {
+		t.Fatalf("project creation metadata: %v", err)
+	}
 	demoRecord, demo := models4datatug.NewDetectiveDemoAdmissionRecord(*state.Scope.SpaceID, state.Scope.ProjectID)
-	*demo = models4datatug.DetectiveDemoAdmission{Version: 1, SpaceID: *state.Scope.SpaceID, ProjectID: state.Scope.ProjectID, TemplateCommit: template4datatug.DemoProjectCommit, Environments: []string{"training"}}
+	*demo = models4datatug.DetectiveDemoAdmission{Version: 1, SpaceID: *state.Scope.SpaceID, ProjectID: state.Scope.ProjectID, ActorID: "actor", CreatedAt: linked.Created.At, TemplateCommit: template4datatug.DemoProjectCommit, Environments: []string{"training"}}
 	set := func(r record.Record) {
 		t.Helper()
 		if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, r) }); err != nil {

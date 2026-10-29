@@ -8,8 +8,29 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
+
+// Retained records from older versions remain readable and immutable. This
+// fixture writes that historical state without invoking today's archive command.
+func seedLegacyArchivedCase(t *testing.T, service *DetectiveService, space, project string, old detective.Case) detective.Case {
+	t.Helper()
+	next := old
+	next.Status = "archived"
+	after, _, err := detective.UpdateCase(old, next, "actor", service.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = service.project.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(space, project, models4datatug.DetectiveCasesCollection, after.ID)
+		return writeDetectiveDocument(ctx, tx, r, doc, space, project, models4datatug.DetectiveCasesCollection, after.ID, after.Version, after, service.now())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return after
+}
 
 func TestHostedCaseEventsFailClosedForScopeCursorAndDamagedHistory(t *testing.T) {
 	db, project := sharedProjectQueryServiceFixture(t)
@@ -126,6 +147,13 @@ func TestHostedCaseRetainsLinkedRunAndPagedEventsThroughLongLifecycle(t *testing
 		candidate.Status, candidate.ClosureReason = transition.status, transition.reason
 		operation := fmt.Sprintf("history-%s-%d", transition.status, current.Version)
 		updated, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: operation, IfMatch: current.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "update-case", Case: &candidate}})
+		if transition.status == "archived" {
+			if !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
+				t.Fatalf("unverified archive accepted: %v", err)
+			}
+			current = seedLegacyArchivedCase(t, service, ref.SpaceID, ref.ProjectID, current)
+			continue
+		}
 		if err != nil || updated.Case == nil || updated.Case.Status != transition.status || len(updated.Case.RunRefs) != 1 {
 			t.Fatalf("%s Case transition: %+v %v", transition.status, updated.Case, err)
 		}

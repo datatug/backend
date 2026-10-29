@@ -9,6 +9,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
 
@@ -312,6 +313,10 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 		}
 		at := s.project.now().UTC()
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: at}
+		u.persistReferences, e = prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: m.FirestoreStoreID, SpaceID: r.SpaceID, Project: r.ProjectID}, at)
+		if e != nil {
+			return e
+		}
 		var item m.WorkItem
 		create := r.Action == "create" && !correlated && !replay
 		if create {
@@ -414,7 +419,7 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 		contextIDs := []string{}
 		if r.Action != "sync" && len(remote.events) == 1 {
 			if buffer == nil {
-				repo, e := s.contextRepository(item.SpaceID, item.ProjectID)
+				repo, e := s.guardedContextRepository(actor, item.SpaceID, item.ProjectID)
 				if e == nil {
 					buffer, e = repo.BufferInTransaction(tx)
 				}
@@ -477,6 +482,11 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 		}
 		if e = u.put(ctx, workWatchReceiptsCollection, receiptID, 1, workWatchReceipt{actor, r.OperationID, digest, id}); e != nil {
 			return e
+		}
+		if buffer != nil {
+			if e = buffer.PrepareFlush(ctx); e != nil {
+				return e
+			}
 		}
 		if e = u.flush(ctx); e != nil {
 			return e

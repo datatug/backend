@@ -309,6 +309,9 @@ func prepareWorkResolve(ctx context.Context, tx dal.ReadwriteTransaction, scope 
 	item.Version++
 	item.UpdatedAt = at
 	u := &workUnit{tx: tx, space: scope.space, project: scope.project, at: at}
+	if err := u.prepareReferences(ctx, scope.actor); err != nil {
+		return nil, err
+	}
 	if err := u.put(ctx, m.WorkItemsCollection, item.ID, item.Version, item); err != nil {
 		return nil, err
 	}

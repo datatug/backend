@@ -12,6 +12,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-cli/pkg/watch"
 	"github.com/datatug/datatug-cli/pkg/watchdaemon"
+	"github.com/datatug/datatug-core/pkg/dto"
 )
 
 // This public API base is deployment authority, never an incoming Host header,
@@ -88,6 +89,59 @@ func (s *CloudWatchService) requireEnrollmentCoordination(ctx context.Context, t
 	}
 	if value == nil {
 		return watch.ErrConflict
+	}
+	return nil
+}
+
+// Asynchronous queue scope is routing metadata, not current target authority.
+// Re-resolve the declared environment in the final tick transaction, including
+// the pinned virtual demo and operator-owned execution environment provider.
+func (s *CloudWatchService) requireCurrentWatchEnvironment(ctx context.Context, tx dal.ReadTransaction, scope WatchCloudScope) error {
+	if s == nil || s.detective == nil || scope.Validate() != nil {
+		return watch.ErrForbidden
+	}
+	root, metadata := models4datatug.NewSharedEnvironmentMetadataRecord(scope.SpaceID, scope.ProjectID)
+	if err := tx.Get(ctx, root); err != nil {
+		return err
+	}
+	envs, err := readHostedEnvironments(ctx, tx, dto.EnvironmentScope{StoreID: models4datatug.FirestoreStoreID, SpaceID: &scope.SpaceID, ProjectID: scope.ProjectID}, metadata.EnvironmentOrder)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, environment := range envs {
+		found = found || environment.ID == scope.Environment
+	}
+	demoRecord, _ := models4datatug.NewDetectiveDemoAdmissionRecord(scope.SpaceID, scope.ProjectID)
+	if err = tx.Get(ctx, demoRecord); err != nil && !record.IsNotFound(err) {
+		return err
+	}
+	// Detective's owning admission uses the demo's separate declared grant;
+	// paid configuration cannot manufacture an alternate grant after its loss.
+	if !demoRecord.Exists() && s.detective.paidEnvironments != nil {
+		bindings, err := s.detective.paidEnvironments.ReadProjectEnvironments(ctx, tx, scope.SpaceID, scope.ProjectID)
+		if err != nil {
+			return err
+		}
+		if len(bindings) > 100 {
+			return watch.ErrCapacity
+		}
+		seen := map[string]bool{}
+		for _, binding := range bindings {
+			if binding.SpaceID != scope.SpaceID || binding.ProjectID != scope.ProjectID || !detectiveID(binding.Name) || seen[binding.Name] || len(binding.Sources)+len(binding.NativeSources) == 0 || len(binding.Sources) > 100 || len(binding.NativeSources) > 1 || validateHostedSourceBindings(binding.Sources) != nil {
+				return watch.ErrForbidden
+			}
+			for _, id := range binding.NativeSources {
+				if id != models4datatug.ShippingSourceID {
+					return watch.ErrForbidden
+				}
+			}
+			seen[binding.Name] = true
+			found = found || binding.Name == scope.Environment
+		}
+	}
+	if !found {
+		return watch.ErrForbidden
 	}
 	return nil
 }

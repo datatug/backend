@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
 
@@ -203,6 +204,13 @@ func (s *DetectiveService) KnowledgeAction(ctx context.Context, actor string, re
 			next = old
 			next.Version++
 			next.Handoffs = append(append([]HostedKnowledgeHandoff(nil), old.Handoffs...), *response.Export)
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
+		if err := persistReferences(); err != nil {
+			return err
 		}
 		if err := writeDetectiveDocument(txCtx, tx, r, doc, request.SpaceID, request.Project, models4datatug.DetectiveKnowledgeCollection, id, next.Version, next, at); err != nil {
 			return err

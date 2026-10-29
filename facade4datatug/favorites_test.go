@@ -14,7 +14,7 @@ import (
 
 func TestFavoritesIsolationAndIdempotency(t *testing.T) {
 	ctx := context.Background()
-	f := NewFacade(sneatcoretesting.NewMemoryDB(), nil)
+	f := NewFacade(sneatcoretesting.NewMemoryDB(), nil).WithFavoriteTargetAdmission(favoriteTargetFixture)
 	p := m.FavoriteProject{StoreID: "github.com", ProjectID: "repo@org@folder"}
 	board := m.Favorite{Type: "board", ID: "northwind"}
 	items, e := f.SetFavorite(ctx, "alice", p, board, true)
@@ -74,7 +74,7 @@ func (favoritesUnavailableDB) Get(context.Context, record.Record) error {
 func TestFavoritesReadsAndCapacity(t *testing.T) {
 	ctx := context.Background()
 	db := sneatcoretesting.NewMemoryDB()
-	f := NewFacade(db, nil)
+	f := NewFacade(db, nil).WithFavoriteTargetAdmission(favoriteTargetFixture)
 	p := m.FavoriteProject{StoreID: "github.com", ProjectID: "p"}
 	for _, test := range []struct {
 		actor   string
@@ -135,7 +135,7 @@ func TestFavoritesAddsToAnExistingNullItemCollection(t *testing.T) {
 	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, r) }); err != nil {
 		t.Fatal(err)
 	}
-	f := NewFacade(db, nil)
+	f := NewFacade(db, nil).WithFavoriteTargetAdmission(favoriteTargetFixture)
 	item := m.Favorite{Type: "board", ID: "northwind"}
 	items, err := f.SetFavorite(ctx, "alice", p, item, true)
 	if err != nil || len(items) != 1 || items[0].ID != item.ID {
@@ -145,4 +145,10 @@ func TestFavoritesAddsToAnExistingNullItemCollection(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Type != "board" || items[0].CreatedAt.IsZero() {
 		t.Fatalf("persisted null collection repair: %v %v", items, err)
 	}
+}
+
+// Only persistence/isolation tests use this port double. Production authority
+// and generation tests exercise SharedProjectService.PrepareFavoriteTarget.
+func favoriteTargetFixture(ctx context.Context, _ dal.ReadwriteTransaction, _ string, _ m.FavoriteProject, _ m.Favorite) (func() error, error) {
+	return func() error { return ctx.Err() }, nil
 }

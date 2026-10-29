@@ -81,7 +81,14 @@ func readHostedEnvironments(ctx context.Context, tx dal.ReadTransaction, scope d
 		return nil, err
 	}
 	if demoRecord.Exists() {
-		if demo.Version != 1 || demo.SpaceID != *scope.SpaceID || demo.ProjectID != scope.ProjectID || demo.TemplateCommit != template4datatug.DemoProjectCommit {
+		if demo.Version != 1 || demo.SpaceID != *scope.SpaceID || demo.ProjectID != scope.ProjectID || demo.TemplateCommit != template4datatug.DemoProjectCommit || demo.ActorID == "" || demo.CreatedAt.IsZero() {
+			return nil, ErrEnvironmentInvalid
+		}
+		projectRecord, linked := models4datatug.NewSharedLinkedProjectRecord(*scope.SpaceID, scope.ProjectID)
+		if err := tx.Get(ctx, projectRecord); err != nil {
+			return nil, err
+		}
+		if linked.Access != models4datatug.AccessProtected || linked.Storage == models4datatug.GithubStoreID || len(linked.UserIDs) != 0 || linked.GitHub != nil || linked.Created == nil || !linked.Created.At.Equal(demo.CreatedAt) {
 			return nil, ErrEnvironmentInvalid
 		}
 		for _, id := range demo.Environments {
@@ -291,6 +298,18 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 		result.AfterStateDigest = environmentDigest([]any{after.Environments, after.SavedOrder, after.Order})
 		result.Status = "committed"
 		*receipt = models4datatug.EnvironmentOperation{Version: 1, ActorID: actor, Scope: scope, Binding: binding, Result: result}
+		lifecycleScope := datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: *scope.SpaceID, Project: scope.ProjectID}
+		// The order is a permutation of already-owned membership metadata.
+		// Creation introduces an empty environment, with no source references.
+		var persistReferences func() error
+		if create != nil {
+			persistReferences, err = PrepareProjectReferenceWrite(ctx, tx, lifecycleScope, datatug.ProjectObjectRef{Kind: "environment", ID: create.ID}, nil, at)
+		} else {
+			persistReferences, err = prepareReferencePreservingProjectWrite(ctx, tx, lifecycleScope, at)
+		}
+		if err != nil {
+			return err
+		}
 		if create != nil {
 			store, storeErr := dalgostore.NewProjectItemsStore(tx, scope.ProjectID, root.Key(), dalgostore.WithEnvironmentOrder(metadata.EnvironmentOrder))
 			if storeErr == nil {
@@ -305,6 +324,9 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 			fields = append(fields, update.ByFieldName("environmentOrder", metadata.EnvironmentOrder))
 		}
 		if err = tx.Update(ctx, root.Key(), fields); err != nil {
+			return err
+		}
+		if err = persistReferences(); err != nil {
 			return err
 		}
 		return tx.Insert(ctx, receiptRecord)
