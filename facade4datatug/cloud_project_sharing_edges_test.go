@@ -224,7 +224,7 @@ func TestCloudProjectPartiesFailClosed(t *testing.T) {
 		"malformed graph": {func(f *cloudFixture) {
 			f.updateProject(update.ByFieldPath([]string{"related", "contactus", "contacts", "owner-contact", "rolesToItem"}, map[string]any{"owner": map[string]any{"created": map[string]any{"at": "2026-10-06T13:00:00Z", "by": "x"}}}))
 		}, ErrSharedProjectConflict},
-		"not a cloud project": {func(f *cloudFixture) { f.updateProject(update.ByFieldPath([]string{"dedicatedSpace"}, false)) }, ErrSharedProjectUnauthorized},
+		"not a cloud project": {func(f *cloudFixture) { f.updateProject(update.ByFieldPath([]string{"connectionCatalog"}, "")) }, ErrSharedProjectUnauthorized},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -368,11 +368,11 @@ func TestCloudProjectAIEligibilityFallsBackForOtherProjects(t *testing.T) {
 	if _, err := f.service.ReadSharedProjectAIEligibility(ctx, cloudOwner, cloudSpace, "missing"); err == nil {
 		t.Fatal("missing project")
 	}
-	f.updateProject(update.ByFieldPath([]string{"dedicatedSpace"}, false))
+	f.updateProject(update.ByFieldPath([]string{"connectionCatalog"}, ""))
 	if _, err := f.service.ReadSharedProjectAIEligibility(ctx, cloudOwner, cloudSpace, cloudProject); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("legacy private project keeps the existing refusal: %v", err)
 	}
-	f.updateProject(update.ByFieldPath([]string{"dedicatedSpace"}, true), update.ByFieldPath([]string{"userIDs"}, []string{"x"}))
+	f.updateProject(update.ByFieldPath([]string{"connectionCatalog"}, models4datatug.ConnectionCatalogOwn), update.ByFieldPath([]string{"userIDs"}, []string{"x"}))
 	if _, err := f.service.ReadSharedProjectAIEligibility(ctx, cloudOwner, cloudSpace, cloudProject); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("malformed cloud project: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestReleaseCloudReservationPropagatesFaults(t *testing.T) {
 				t.Fatal(err)
 			}
 			seen, triggered := 0, false
-			f.service.db = cloudFaultDB{DB: f.db, kind: kind, skip: skip, seen: &seen, triggered: &triggered}
+			f.service.db = shareFaultDB{DB: f.db, kind: kind, skip: skip, seen: &seen, triggered: &triggered}
 			err := f.service.releaseCloudReservation(context.Background(), cloudFriend, command, f.now)
 			if !triggered {
 				break
@@ -411,5 +411,67 @@ func TestReleaseCloudReservationPropagatesFaults(t *testing.T) {
 	f.setRecord(qr.Key(), &models4datatug.ProtectedProjectQuota{Version: 1, Mode: "live", Product: "datatug", PayerID: "acct-owner", BasisDigest: "x", Revision: 2})
 	if err := f.service.releaseCloudReservation(context.Background(), cloudFriend, command, f.now); err != nil || f.quota(cloudOwner).Allocated != 0 {
 		t.Fatalf("release: %v", err)
+	}
+}
+
+// run_query and the other unchanged gates stay refused on a protected cloud
+// project, for its owner and its members alike.
+func TestProtectedCloudProjectRefusesServerExecution(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(0))
+	if _, err := f.join(cloudFriend, f.invite(cloudOwner, "contributor")); err != nil {
+		t.Fatal(err)
+	}
+	if f.project(cloudSpace, cloudProject).Access != models4datatug.AccessProtected {
+		t.Fatal("project should be protected")
+	}
+	if err := f.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+		for _, user := range []string{cloudOwner, cloudFriend} {
+			if err := refusePrivateProjectExecution(ctx, tx, user, cloudSpace, cloudProject); !errors.Is(err, ErrDetectiveUnauthorized) {
+				t.Fatalf("run_query for %s: %v", user, err)
+			}
+			if _, err := f.service.readSharedProjectQueryAccess(ctx, tx, user, cloudSpace, cloudProject, false); !errors.Is(err, ErrSharedProjectUnauthorized) {
+				t.Fatalf("unchanged gate for %s: %v", user, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A member who widens their own edge, or adds owner to it, is admitted by no gate.
+func TestProtectedCloudGateIgnoresSelfWidenedEdges(t *testing.T) {
+	for role, want := range map[string]error{"contributor": ErrSharedProjectUnauthorized, "owner": ErrSharedProjectConflict} {
+		t.Run(role, func(t *testing.T) {
+			f := newCloudFixture(t)
+			f.seedPro(cloudFriend, f.now.Add(24*time.Hour), nil)
+			if _, err := f.join(cloudFriend, f.invite(cloudOwner, "viewer")); err != nil {
+				t.Fatal(err)
+			}
+			contact := cloudContactRef(cloudSpace, "friend-contact-1")
+			project := f.project(cloudSpace, cloudProject)
+			graph := cloneProjectLinkage(project.WithRelatedAndIDs)
+			_, _ = graph.ApplyDirectedRelationshipAndID(f.now, cloudFriend, coretypes.SpaceID(cloudSpace), contract4linkage.RelationshipItemRolesCommand{ItemRef: contact.ItemRef, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{role}}})
+			f.updateProject(update.ByFieldPath([]string{"related"}, graph.Related), update.ByFieldPath([]string{"relatedIDs"}, graph.RelatedIDs))
+			r, _ := models4datatug.NewProjectContactLinkageRecord(contact)
+			stored := new(cloudTestContact)
+			if err := f.db.Get(context.Background(), record.NewRecordWithData(r.Key(), stored)); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = stored.ApplyDirectedRelationshipAndID(f.now, cloudFriend, coretypes.SpaceID(cloudSpace), contract4linkage.RelationshipItemRolesCommand{ItemRef: cloudProjectRef(cloudSpace, cloudProject).ItemRef, Add: &contract4linkage.RolesCommand{RolesToItem: []string{role}}})
+			f.setRecord(r.Key(), stored)
+			if _, err := f.service.SaveSharedProjectQuery(context.Background(), cloudFriend, cloudSpace, sharedQuerySaveRequest(cloudProject, "save-1")); !errors.Is(err, want) {
+				t.Fatalf("save after self-added %s: %v", role, err)
+			}
+		})
+	}
+}
+
+func TestCloudGateRefusesCloudProjectsNeitherPrivateNorProtected(t *testing.T) {
+	f := newCloudFixture(t)
+	f.updateProject(update.ByFieldPath([]string{"access"}, "public"))
+	if _, err := f.service.ListSharedProjectQueries(context.Background(), cloudOwner, cloudSpace, cloudProject); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("public cloud project: %v", err)
 	}
 }

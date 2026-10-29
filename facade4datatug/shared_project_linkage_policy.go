@@ -116,6 +116,12 @@ func (p *PaidProjectLinkagePolicy) authorizeProject(ctx context.Context, tx dal.
 	if err := tx.Get(ctx, r); err != nil {
 		return err
 	}
+	if project.IsCloudProject() {
+		// A cloud project's role edges, private or protected, are written only
+		// by create_cloud_project and join_project. A generic Linkage mutation
+		// must never mint a second owner, or let a member raise their own role.
+		return ErrSharedProjectConflict
+	}
 	if project.Access != models4datatug.AccessProtected {
 		// This paid protected-contact policy adds no cap or contact-role requirement
 		// to public/owner-only private projects. Their existing platform ACL remains.

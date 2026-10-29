@@ -52,6 +52,8 @@ func authenticateCloudSharing(t *testing.T, user string, decodeErr error) {
 			*body = CreateCloudProjectInviteRequest{Storage: "firestore", SpaceID: "s1", Project: "p1", OperationID: "op1", Role: "contributor", Channel: "link"}
 		case *JoinCloudProjectRequest:
 			*body = JoinCloudProjectRequest{Storage: "firestore", SpaceID: "s1", Project: "p1", InviteID: "inv1", Pin: "4321"}
+		case *CloudProjectJoinEligibilityRequest:
+			body.JoinCloudProjectRequest = JoinCloudProjectRequest{Storage: "firestore", SpaceID: "s1", Project: "p1", InviteID: "inv1", Pin: "4321"}
 		}
 		return facade.NewContextWithUser(context.Background(), userWithID{id: user}), nil
 	}
@@ -71,7 +73,7 @@ func serveCloudSharing(handler http.HandlerFunc, method, target string) *httptes
 }
 
 const (
-	cloudEligibilityTarget = "/v0/datatug/projects/join_eligibility?storage=firestore&spaceID=s1&project=p1&inviteID=inv1&pin=4321"
+	cloudEligibilityTarget = "/v0/datatug/projects/join_eligibility"
 	cloudAccessTarget      = "/v0/datatug/projects/project_access?storage=firestore&spaceID=s1&project=p1"
 )
 
@@ -84,7 +86,7 @@ func cloudSharingHandlers(options CloudProjectSharingRouteOptions) map[string]st
 		method, target string
 	}{
 		"create_invite":    {httpPostCreateCloudProjectInvite(options), http.MethodPost, "/v0/datatug/projects/create_invite"},
-		"join_eligibility": {httpGetCloudProjectJoinEligibility(options), http.MethodGet, cloudEligibilityTarget},
+		"join_eligibility": {httpPostCloudProjectJoinEligibility(options), http.MethodPost, cloudEligibilityTarget},
 		"join_project":     {httpPostJoinCloudProject(options), http.MethodPost, "/v0/datatug/projects/join_project"},
 		"project_access":   {httpGetCloudProjectAccess(options), http.MethodGet, cloudAccessTarget},
 	}
@@ -125,9 +127,7 @@ func TestCloudProjectSharingRoutesServeAuthenticatedCallers(t *testing.T) {
 func TestCloudProjectSharingRoutesRejectInvalidLocators(t *testing.T) {
 	handlers := cloudSharingHandlers(CloudProjectSharingRouteOptions{Service: &fakeCloudSharingService{}})
 	for _, c := range []struct{ route, target, code string }{
-		{"join_eligibility", "/x?storage=github.com&spaceID=s1&project=p1&inviteID=i", "invalid_store"},
-		{"join_eligibility", "/x?storage=firestore&spaceID=s1&project=../p&inviteID=i", "invalid_project"},
-		{"join_eligibility", "/x?storage=firestore&spaceID=s1&project=p1", "invalid_invite"},
+		{"project_access", "/x?storage=github.com&spaceID=s1&project=p1", "invalid_store"},
 		{"project_access", "/x?storage=firestore&spaceID=&project=p1", "invalid_project"},
 	} {
 		w := serveCloudSharing(handlers[c.route].handler, http.MethodGet, c.target)
@@ -141,13 +141,15 @@ func TestCloudProjectSharingRoutesRejectInvalidLocators(t *testing.T) {
 		&JoinCloudProjectRequest{Storage: "github.com"},
 		&JoinCloudProjectRequest{Storage: "firestore", SpaceID: "s1", Project: "p1"},
 		&JoinCloudProjectRequest{Storage: "firestore", SpaceID: "s1", Project: "p1", InviteID: "i1"},
+		&CloudProjectJoinEligibilityRequest{JoinCloudProjectRequest{Storage: "firestore", SpaceID: "s1", Project: "p1"}},
 	} {
 		if request.Validate() == nil {
 			t.Fatalf("%+v validated", request)
 		}
 	}
 	if (&CreateCloudProjectInviteRequest{Storage: "firestore", SpaceID: "s1", Project: "p1", OperationID: "o"}).Validate() != nil ||
-		(&JoinCloudProjectRequest{Storage: "firestore", SpaceID: "s1", Project: "p1", InviteID: "i1", Pin: "1"}).Validate() != nil {
+		(&JoinCloudProjectRequest{Storage: "firestore", SpaceID: "s1", Project: "p1", InviteID: "i1", Pin: "1"}).Validate() != nil ||
+		(&CloudProjectJoinEligibilityRequest{JoinCloudProjectRequest{Storage: "firestore", SpaceID: "s1", Project: "p1", InviteID: "i1"}}).Validate() != nil {
 		t.Fatal("valid requests refused")
 	}
 }
@@ -183,9 +185,24 @@ func TestCloudProjectSharingErrorsMapToStableCodes(t *testing.T) {
 func TestCloudProjectSharingRoutesAreRegistered(t *testing.T) {
 	routes := map[string]bool{}
 	RegisterHttpRoutesWithOptions(func(method, path string, _ http.HandlerFunc) { routes[method+" "+path] = true }, nil, RouteOptions{})
-	for _, route := range []string{"POST /v0/datatug/projects/create_invite", "GET /v0/datatug/projects/join_eligibility", "POST /v0/datatug/projects/join_project", "GET /v0/datatug/projects/project_access"} {
+	for _, route := range []string{"POST /v0/datatug/projects/create_invite", "POST /v0/datatug/projects/join_eligibility", "POST /v0/datatug/projects/join_project", "GET /v0/datatug/projects/project_access"} {
 		if !routes[route] {
 			t.Fatalf("%s is not registered", route)
 		}
+	}
+}
+
+// Contract with the web lane: join_eligibility is POST only, so the pin never
+// travels in a logged query string, and its errors keep {"error":{"code":…}}.
+func TestCloudProjectJoinEligibilityContract(t *testing.T) {
+	routes := map[string]http.HandlerFunc{}
+	RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, nil, RouteOptions{CloudProjectSharing: CloudProjectSharingRouteOptions{Service: &fakeCloudSharingService{err: facade4datatug.ErrSharedProjectUnauthorized}}})
+	if routes["GET /v0/datatug/projects/join_eligibility"] != nil {
+		t.Fatal("join_eligibility must not accept GET")
+	}
+	authenticateCloudSharing(t, "u1", nil)
+	w := serveCloudSharing(routes["POST /v0/datatug/projects/join_eligibility"], http.MethodPost, cloudEligibilityTarget)
+	if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != `{"error":{"code":"project_denied"}}` {
+		t.Fatalf("error body = %d %s", w.Code, w.Body)
 	}
 }

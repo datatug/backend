@@ -33,7 +33,8 @@ type CloudProjectSharingRouteOptions struct {
 
 func registerCloudProjectSharingRoutes(handle extension.HTTPHandleFunc, options CloudProjectSharingRouteOptions) {
 	handle(http.MethodPost, "/v0/datatug/projects/create_invite", httpPostCreateCloudProjectInvite(options))
-	handle(http.MethodGet, "/v0/datatug/projects/join_eligibility", httpGetCloudProjectJoinEligibility(options))
+	// POST only: the pin travels in the body, never in a logged query string.
+	handle(http.MethodPost, "/v0/datatug/projects/join_eligibility", httpPostCloudProjectJoinEligibility(options))
 	handle(http.MethodPost, "/v0/datatug/projects/join_project", httpPostJoinCloudProject(options))
 	handle(http.MethodGet, "/v0/datatug/projects/project_access", httpGetCloudProjectAccess(options))
 }
@@ -70,7 +71,17 @@ type JoinCloudProjectRequest struct {
 	Pin      string `json:"pin"`
 }
 
-func (r *JoinCloudProjectRequest) Validate() error {
+func (r *JoinCloudProjectRequest) Validate() error { return r.validate(true) }
+
+// CloudProjectJoinEligibilityRequest is the join_eligibility body, the same
+// as join_project's. Without a valid pin the response carries no title.
+type CloudProjectJoinEligibilityRequest struct {
+	JoinCloudProjectRequest
+}
+
+func (r *CloudProjectJoinEligibilityRequest) Validate() error { return r.validate(false) }
+
+func (r *JoinCloudProjectRequest) validate(requirePin bool) error {
 	if r.Storage != models4datatug.FirestoreStoreID {
 		return validation.NewErrBadRequestFieldValue("storage", "must be firestore")
 	}
@@ -79,7 +90,7 @@ func (r *JoinCloudProjectRequest) Validate() error {
 			return validation.NewErrBadRequestFieldValue(field.name, err.Error())
 		}
 	}
-	if r.Pin == "" {
+	if requirePin && r.Pin == "" {
 		return validation.NewErrRecordIsMissingRequiredField("pin")
 	}
 	return nil
@@ -113,24 +124,15 @@ func httpPostCreateCloudProjectInvite(options CloudProjectSharingRouteOptions) h
 	}
 }
 
-func httpGetCloudProjectJoinEligibility(options CloudProjectSharingRouteOptions) http.HandlerFunc {
+func httpPostCloudProjectJoinEligibility(options CloudProjectSharingRouteOptions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if options.Service == nil {
 			sharedProjectError(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
-		query := r.URL.Query()
-		command := facade4datatug.CloudProjectJoinCommand{SpaceID: query.Get("spaceID"), ProjectID: query.Get("project"), InviteID: query.Get("inviteID"), Pin: query.Get("pin")}
-		if code := cloudProjectLocatorError(query.Get("storage"), command.SpaceID, command.ProjectID); code != "" {
-			sharedProjectError(w, http.StatusBadRequest, code)
-			return
-		}
-		if models4datatug.ValidateSharedProjectIdentifier(command.InviteID) != nil {
-			sharedProjectError(w, http.StatusBadRequest, "invalid_invite")
-			return
-		}
-		ctx, err := verifyAuthenticatedRequest(w, r, verify.NoContentAuthRequired)
+		var request CloudProjectJoinEligibilityRequest
+		ctx, err := verifyAuthenticatedRequestAndDecodeBody(w, r, verify.DefaultJsonWithAuthRequired, &request)
 		if err != nil {
 			return
 		}
@@ -139,7 +141,7 @@ func httpGetCloudProjectJoinEligibility(options CloudProjectSharingRouteOptions)
 			sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		result, err := options.Service.CloudProjectJoinEligibility(ctx, actorID, command)
+		result, err := options.Service.CloudProjectJoinEligibility(ctx, actorID, facade4datatug.CloudProjectJoinCommand{SpaceID: request.SpaceID, ProjectID: request.Project, InviteID: request.InviteID, Pin: request.Pin})
 		if err != nil {
 			cloudProjectSharingError(w, err)
 			return

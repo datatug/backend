@@ -436,7 +436,7 @@ func (s *SharedProjectService) finalizeCloudJoin(ctx context.Context, actorID, j
 			return writeProjectBrief(txCtx, tx, userExtRecord, userExt, indexExists,
 				storeIndex{ID: models4datatug.FirestoreStoreID, Type: models4datatug.FirestoreStoreID, Title: models4datatug.FirestoreStoreTitle},
 				models4datatug.SpaceProjectBriefKey(command.SpaceID, command.ProjectID),
-				&models4datatug.ProjectBrief{Title: project.Title, Access: models4datatug.AccessProtected, SpaceID: command.SpaceID, ProjectID: command.ProjectID, Role: role})
+				&models4datatug.ProjectBrief{SpaceID: command.SpaceID, ProjectID: command.ProjectID, Role: role, Title: project.Title})
 		}
 		for _, member := range project.Members {
 			if member != nil && member.InviteID == command.InviteID && member.UserID == actorID {

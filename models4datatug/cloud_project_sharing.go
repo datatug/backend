@@ -77,10 +77,3 @@ func CloudOwnerQuotaDigest(ownerID, payerID, spaceID, projectID, inviteID string
 	digest := sha256.Sum256(b)
 	return hex.EncodeToString(digest[:])
 }
-
-// SpaceProjectBriefKey is the key of a Space project's brief in a user's
-// firestore store index. Identifiers never contain "@", so two Spaces' project
-// IDs cannot collide.
-func SpaceProjectBriefKey(spaceID, projectID string) string {
-	return projectID + "@" + spaceID
-}

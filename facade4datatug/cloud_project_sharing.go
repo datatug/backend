@@ -209,7 +209,7 @@ func readCloudProject(ctx context.Context, tx dal.ReadTransaction, spaceID, proj
 		}
 		return nil, nil, err
 	}
-	if !project.DedicatedSpace || len(project.UserIDs) != 0 || project.GitHub != nil || project.Storage == models4datatug.GithubStoreID ||
+	if !project.IsCloudProject() || len(project.UserIDs) != 0 || project.GitHub != nil || project.Storage == models4datatug.GithubStoreID ||
 		(project.Access != models4datatug.AccessPrivate && project.Access != models4datatug.AccessProtected) {
 		return nil, nil, ErrSharedProjectUnauthorized
 	}

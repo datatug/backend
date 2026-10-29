@@ -214,7 +214,7 @@ func (f *cloudFixture) seedProject(space, project string) {
 	_, _ = contactGraph.ApplyDirectedRelationshipAndID(f.now, cloudOwner, coretypes.SpaceID(space), contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Add: &contract4linkage.RolesCommand{RolesToItem: []string{"owner"}}})
 	if err := f.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		projectRecord, value := models4datatug.NewSharedLinkedProjectRecord(space, project)
-		value.Title, value.Access, value.DedicatedSpace = "My first project", models4datatug.AccessPrivate, true
+		value.Title, value.Access, value.DedicatedSpace, value.ConnectionCatalog = "My first project", models4datatug.AccessPrivate, true, models4datatug.ConnectionCatalogOwn
 		value.Created = &models4datatug.Created{At: f.now}
 		value.WithRelatedAndIDs = projectGraph
 		if err := tx.Set(ctx, record.NewRecordWithData(contactRecord.Key(), &cloudTestContact{WithRelatedAndIDs: contactGraph, UserID: cloudOwner, Active: true, Title: "Olga Owner"})); err != nil {

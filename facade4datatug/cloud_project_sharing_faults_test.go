@@ -12,9 +12,9 @@ import (
 	"github.com/dal-go/record/update"
 )
 
-// cloudFaultDB fails the (skip+1)-th transactional call of one kind and
+// shareFaultDB fails the (skip+1)-th transactional call of one kind and
 // records whether it did.
-type cloudFaultDB struct {
+type shareFaultDB struct {
 	dal.DB
 	kind      string // Get, Update, Insert
 	skip      int
@@ -22,7 +22,7 @@ type cloudFaultDB struct {
 	triggered *bool
 }
 
-func (db cloudFaultDB) fail(kind string) bool {
+func (db shareFaultDB) fail(kind string) bool {
 	if kind != db.kind {
 		return false
 	}
@@ -34,48 +34,48 @@ func (db cloudFaultDB) fail(kind string) bool {
 	return false
 }
 
-func (db cloudFaultDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
+func (db shareFaultDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
 	return db.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		return worker(ctx, cloudFaultROTx{ReadTransaction: tx, db: db})
+		return worker(ctx, shareFaultROTx{ReadTransaction: tx, db: db})
 	}, options...)
 }
 
-func (db cloudFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+func (db shareFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
 	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return worker(ctx, cloudFaultRWTx{ReadwriteTransaction: tx, db: db})
+		return worker(ctx, shareFaultRWTx{ReadwriteTransaction: tx, db: db})
 	}, options...)
 }
 
-type cloudFaultROTx struct {
+type shareFaultROTx struct {
 	dal.ReadTransaction
-	db cloudFaultDB
+	db shareFaultDB
 }
 
-func (tx cloudFaultROTx) Get(ctx context.Context, r record.Record) error {
+func (tx shareFaultROTx) Get(ctx context.Context, r record.Record) error {
 	if tx.db.fail("Get") {
 		return errInjected
 	}
 	return tx.ReadTransaction.Get(ctx, r)
 }
 
-type cloudFaultRWTx struct {
+type shareFaultRWTx struct {
 	dal.ReadwriteTransaction
-	db cloudFaultDB
+	db shareFaultDB
 }
 
-func (tx cloudFaultRWTx) Get(ctx context.Context, r record.Record) error {
+func (tx shareFaultRWTx) Get(ctx context.Context, r record.Record) error {
 	if tx.db.fail("Get") {
 		return errInjected
 	}
 	return tx.ReadwriteTransaction.Get(ctx, r)
 }
-func (tx cloudFaultRWTx) Update(ctx context.Context, key *record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+func (tx shareFaultRWTx) Update(ctx context.Context, key *record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
 	if tx.db.fail("Update") {
 		return errInjected
 	}
 	return tx.ReadwriteTransaction.Update(ctx, key, updates, preconditions...)
 }
-func (tx cloudFaultRWTx) Insert(ctx context.Context, r record.Record, options ...dal.InsertOption) error {
+func (tx shareFaultRWTx) Insert(ctx context.Context, r record.Record, options ...dal.InsertOption) error {
 	if tx.db.fail("Insert") {
 		return errInjected
 	}
@@ -168,7 +168,7 @@ func TestCloudProjectSharingFailsClosedOnEveryDALFault(t *testing.T) {
 				invite := s.setup(f)
 				seen, triggered := 0, false
 				raw := f.service.db
-				f.service.db = cloudFaultDB{DB: raw, kind: kind, skip: skip, seen: &seen, triggered: &triggered}
+				f.service.db = shareFaultDB{DB: raw, kind: kind, skip: skip, seen: &seen, triggered: &triggered}
 				err := s.run(f, invite)
 				if !triggered {
 					break

@@ -125,7 +125,7 @@ Removing a connection is Later.
 
 `GET /v0/datatug/projects/connection_catalog?storage=firestore` decides by the project's `connectionCatalog` field:
 
-- `"own"`: it serves `{format, connections}` built from the project's `connections` map. The response keeps `demo-db.json`'s top-level `format`, and its `ETag` is `connectionsRevision`. A new project returns an empty `connections` list.
+- `"own"`: it serves `{format, connections, connectionsRevision}` built from the project's `connections` map. The response keeps `demo-db.json`'s top-level `format`, and its `ETag` is `connectionsRevision`. The body repeats `connectionsRevision` as an integer, because a cross-origin browser cannot read the `ETag` header; the client sends it as `save_connection`'s `ifMatch`. A new project returns an empty `connections` list.
 - Absent (a legacy Space project): it keeps serving the pinned demo catalog unchanged.
 
 The field is what tells the two cases apart, never whether the map is empty. Read authority is the existing `SharedProjectQueryCapabilities`, as widened by [REQ:private-owner-authority](#req-private-owner-authority).
@@ -161,7 +161,7 @@ This sequence is written identically in `first-cloud-project-journey` REQ share-
 - The invite text says DataTug: "<owner> invited you to the DataTug project "<title>"".
 - `channel: "email"` needs an invitus change, because `send_invite.go:136-138` builds `sneat.app/pwa` links with Sneat copy. invitus must accept a product host and template. Until it does, `channel: "email"` returns `501 email_invites_unavailable`, and `link` works.
 
-**Eligibility.** `GET /v0/datatug/projects/join_eligibility?storage=firestore&spaceID&project&inviteID` is authenticated and has no side effects. It returns:
+**Eligibility.** `POST /v0/datatug/projects/join_eligibility {storage, spaceID, project, inviteID, pin}` is authenticated and has no side effects. It is POST only, so the pin travels in the body and never in a query string that request logs and error breadcrumbs record. Errors keep the `{"error":{"code":…}}` body. It returns:
 
 - `{"allowed": true, "basis": "joiner_pro" | "owner_quota"}`, or
 - `{"allowed": false, "reason": "plan_required", "upgradeUrl": "…"}`.
