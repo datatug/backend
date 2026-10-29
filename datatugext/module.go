@@ -7,6 +7,7 @@ import (
 	"github.com/datatug/backend/api4datatug"
 	"github.com/datatug/backend/const4datatug"
 	"github.com/datatug/backend/facade4datatug"
+	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/extension"
 )
@@ -25,6 +26,7 @@ func Extension(ids facade4datatug.IDGenerator) extension.Config {
 
 // ExtensionWithPlan binds the host's trusted authentication and plan adapters.
 func ExtensionWithPlan(ids facade4datatug.IDGenerator, plan api4datatug.PlanRouteOptions) extension.Config {
+	registerSpaceDataCleanup()
 	return extension.NewExtension(
 		const4datatug.ExtensionID,
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
@@ -37,6 +39,7 @@ func ExtensionWithPlan(ids facade4datatug.IDGenerator, plan api4datatug.PlanRout
 // ExtensionWithOptions is a separate, additive composition surface. Existing
 // hosts using ExtensionWithPlan keep shared creation unregistered.
 func ExtensionWithOptions(ids facade4datatug.IDGenerator, options api4datatug.RouteOptions) extension.Config {
+	registerSpaceDataCleanup()
 	return extension.NewExtension(
 		const4datatug.ExtensionID,
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
@@ -44,4 +47,11 @@ func ExtensionWithOptions(ids facade4datatug.IDGenerator, options api4datatug.Ro
 		}),
 		extension.RegisterSpaceProfile(SpaceProfile),
 	)
+}
+
+// registerSpaceDataCleanup registers DataTug's participant in Core's
+// delete_space, which refuses to delete a Space while any loaded module has
+// none. Registering again replaces it, so every composition may call it.
+func registerSpaceDataCleanup() {
+	facade4spaceus.RegisterSpaceDataCleanupParticipant(coretypes.ExtID(const4datatug.ExtensionID), facade4datatug.SpaceDataCleanupParticipant())
 }
