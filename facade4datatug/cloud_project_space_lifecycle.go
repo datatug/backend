@@ -58,6 +58,12 @@ type CloudProjectSpaceMemberRemover interface {
 // delete that could not finish in its request. The host binds it to its
 // Cloud Tasks delayed work (as it does for watch changes) and, when the task
 // runs, calls SharedProjectService.ResumeCloudProjectDelete with the same ids.
+//
+// ResumeCloudProjectDelete acts as the owner recorded on the receipt without
+// any proof of its caller, so the host's task handler must be internal only:
+// reachable solely by Cloud Tasks with its OIDC token verified, never as a
+// public route. The handler's context must carry the Sneat DB
+// (facade.WithSneatDB), which Core's facades read from it.
 type CloudProjectDeleteResumeQueue interface {
 	EnqueueCloudProjectDeleteResume(ctx context.Context, spaceID, projectID string, delay time.Duration) error
 }
@@ -173,6 +179,10 @@ type CloudProjectDeleteResult struct {
 	// SpaceDeletePending: the dedicated Space is not yet deleted (the port is
 	// unwired, an earlier step is pending, or delete_space refused).
 	SpaceDeletePending bool `json:"spaceDeletePending"`
+	// ResumeQueued: a server follow-up is queued for the pending steps. When a
+	// step is pending and none is queued, calling delete_project again is the
+	// only way to advance it.
+	ResumeQueued bool `json:"resumeQueued"`
 }
 
 // Pending reports whether any step is left.
@@ -318,15 +328,15 @@ func (s *SharedProjectService) DeleteCloudProject(ctx facade.ContextWithUser, co
 		return CloudProjectDeleteResult{}, err
 	}
 	actorID := ctx.User().GetUserID()
-	ownerPayer := ""
+	payer := cloudOwnerPayer{}
 	if s.paid != nil {
-		ownerPayer = s.resolvePayer(ctx, actorID)
+		payer = s.resolveCloudOwnerPayer(ctx, actorID)
 	}
 	at := s.now().UTC()
 	var receiptKey *record.Key
 	var deletion models4datatug.SharedProjectDeletion
 	err := s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) (err error) {
-		receiptKey, deletion, err = s.deleteCloudProjectCore(txCtx, tx, actorID, ownerPayer, command, at)
+		receiptKey, deletion, err = s.deleteCloudProjectCore(txCtx, tx, actorID, payer, command, at)
 		return err
 	})
 	if errors.Is(err, ErrProjectNotFound) {
@@ -338,7 +348,7 @@ func (s *SharedProjectService) DeleteCloudProject(ctx facade.ContextWithUser, co
 	return s.finishCloudProjectDelete(ctx, command.SpaceID, command.ProjectID, receiptKey, deletion), nil
 }
 
-func (s *SharedProjectService) deleteCloudProjectCore(ctx context.Context, tx dal.ReadwriteTransaction, actorID, ownerPayer string, command CloudProjectDeleteCommand, at time.Time) (*record.Key, models4datatug.SharedProjectDeletion, error) {
+func (s *SharedProjectService) deleteCloudProjectCore(ctx context.Context, tx dal.ReadwriteTransaction, actorID string, payer cloudOwnerPayer, command CloudProjectDeleteCommand, at time.Time) (*record.Key, models4datatug.SharedProjectDeletion, error) {
 	var deletion models4datatug.SharedProjectDeletion
 	// Every read precedes the first write (Firestore transaction rule).
 	projectRecord, project, byUser, err := s.readOwnedCloudProject(ctx, tx, actorID, command.SpaceID, command.ProjectID)
@@ -369,7 +379,7 @@ func (s *SharedProjectService) deleteCloudProjectCore(ctx context.Context, tx da
 	if err != nil {
 		return nil, deletion, err
 	}
-	admissionKey, quotaKey, quota, err := s.readCloudProjectQuotaRelease(ctx, tx, command.SpaceID, command.ProjectID, project, ownerPayer)
+	admissionKey, quotaKey, quota, err := s.readCloudProjectQuotaRelease(ctx, tx, command.SpaceID, command.ProjectID, project, payer)
 	if err != nil {
 		return nil, deletion, err
 	}
@@ -470,29 +480,57 @@ func readCloudProjectEdgeRemovals(ctx context.Context, tx dal.ReadwriteTransacti
 	return out, nil
 }
 
+// cloudOwnerPayer is the owner's personal account: an id, none (no account),
+// or a directory failure.
+type cloudOwnerPayer struct {
+	id  string
+	err error
+}
+
+// resolveCloudOwnerPayer asks the directory directly: ResolvePersonalPayer
+// folds every directory error into ErrPersonalAccountUnavailable, which here
+// must stay distinct from a transient failure. The directory answers
+// ErrPersonalAccountUnavailable when the user has no personal account.
+func (s *SharedProjectService) resolveCloudOwnerPayer(ctx context.Context, userID string) cloudOwnerPayer {
+	if s.paid.Directory == nil {
+		return cloudOwnerPayer{}
+	}
+	account, err := s.paid.Directory.PersonalAccount(ctx, userID)
+	switch {
+	case errors.Is(err, ErrPersonalAccountUnavailable):
+		return cloudOwnerPayer{}
+	case err != nil:
+		return cloudOwnerPayer{err: err}
+	case models4datatug.ValidateSharedProjectIdentifier(account.ID) != nil:
+		return cloudOwnerPayer{}
+	}
+	return cloudOwnerPayer{id: account.ID}
+}
+
 // readCloudProjectQuotaRelease reads what deleting the project gives back to
 // the owner's protected-project quota: an owner admission releases its slot;
 // an unadmitted, unconsumed quotaSlot returns its count to the owner's quota.
 // A Business project has no counter, so its quota record is absent.
-func (s *SharedProjectService) readCloudProjectQuotaRelease(ctx context.Context, tx dal.ReadwriteTransaction, spaceID, projectID string, project *models4datatug.SharedLinkedProject, ownerPayer string) (admissionKey, quotaKey *record.Key, quota *models4datatug.ProtectedProjectQuota, err error) {
+func (s *SharedProjectService) readCloudProjectQuotaRelease(ctx context.Context, tx dal.ReadwriteTransaction, spaceID, projectID string, project *models4datatug.SharedLinkedProject, payer cloudOwnerPayer) (admissionKey, quotaKey *record.Key, quota *models4datatug.ProtectedProjectQuota, err error) {
 	admissionRecord, admission := models4datatug.NewProjectAdmissionRecord(spaceID, projectID)
-	var mode, product, payer string
+	var mode, product, payerID string
 	switch err = tx.Get(ctx, admissionRecord); {
 	case err == nil:
 		admissionKey = admissionRecord.Key()
-		mode, product, payer = admission.Mode, admission.Product, admission.PayerID
+		mode, product, payerID = admission.Mode, admission.Product, admission.PayerID
 	case !record.IsNotFound(err):
 		return nil, nil, nil, err
 	case project.QuotaSlot == nil || project.OwnerQuotaMembers() > 0 || s.paid == nil:
 		return nil, nil, nil, nil
-	case ownerPayer == "":
-		// A held slot was reserved on the owner's account: an unresolved
-		// payer is a transient directory failure, retried, never a skipped refund.
+	case payer.err != nil:
+		// A directory failure is retried, never turned into a skipped refund.
 		return nil, nil, nil, ErrSharedProjectUnavailable
+	case payer.id == "":
+		return nil, nil, nil, nil // An owner without an account holds no quota to refund.
 	default:
-		mode, product, payer = s.paid.Mode, s.paid.Product, ownerPayer
+		mode, product, payerID = s.paid.Mode, s.paid.Product, payer.id
 	}
-	quotaRecord, value := models4datatug.NewProtectedProjectQuotaRecord(mode, product, payer)
+	quotaRecord, value := models4datatug.NewProtectedProjectQuotaRecord(mode, product, payerID)
 	if err := tx.Get(ctx, quotaRecord); err != nil {
 		if record.IsNotFound(err) {
 			return admissionKey, nil, nil, nil
@@ -554,9 +592,15 @@ func (s *SharedProjectService) finishCloudProjectDelete(ctx facade.ContextWithUs
 	}
 	actionable := result.PurgePending || result.InvitesRevokePending && lifecycle.invites != nil ||
 		result.MembersRemovePending && lifecycle.members != nil || result.SpaceDeletePending && lifecycle.spaces != nil
+	// The follow-up is counted before it is queued, so a lost counter write
+	// can never make the resumes unbounded; a failed enqueue gives it back.
 	if actionable && lifecycle.resume != nil && deletion.Resumes < cloudDeleteResumes &&
 		s.updateCloudDeletion(ctx, receiptKey, "resumes", deletion.Resumes+1) == nil {
-		_ = lifecycle.resume.EnqueueCloudProjectDeleteResume(ctx, spaceID, projectID, cloudDeleteResumeDelay)
+		if lifecycle.resume.EnqueueCloudProjectDeleteResume(ctx, spaceID, projectID, cloudDeleteResumeDelay) == nil {
+			result.ResumeQueued = true
+		} else {
+			_ = s.updateCloudDeletion(ctx, receiptKey, "resumes", deletion.Resumes)
+		}
 	}
 	return result
 }
@@ -565,26 +609,30 @@ func (s *SharedProjectService) finishCloudProjectDelete(ctx facade.ContextWithUs
 // the Space was found to hold other DataTug data and so is kept.
 func (s *SharedProjectService) runCloudProjectDeleteSteps(ctx facade.ContextWithUser, lifecycle cloudProjectLifecycle, spaceID, projectID string, receiptKey *record.Key, deletion *models4datatug.SharedProjectDeletion) (kept bool) {
 	deadline := lifecycle.clock().Add(lifecycle.deadline)
+	// One cheap read, the cleanup participant's own, before any irreversible
+	// Space step: another project or live DataTug data keeps the Space. An
+	// unreadable answer runs no Space step in this call.
+	spaceSteps := func() bool {
+		if !deletion.DedicatedSpace || deletion.SpaceDeleted {
+			return false
+		}
+		live, err := spaceHoldsLiveDataTugProjects(ctx, s.db, spaceID)
+		kept = kept || live
+		return err == nil && !live
+	}
+	// Invites are revoked first, so nobody joins the Space while the purge runs.
+	if !deletion.InvitesRevoked && lifecycle.invites != nil && spaceSteps() {
+		if _, err := lifecycle.invites.RevokePendingSpaceInvites(ctx, coretypes.SpaceID(spaceID)); err == nil && s.updateCloudDeletion(ctx, receiptKey, "invitesRevoked", true) == nil {
+			deletion.InvitesRevoked = true
+		}
+	}
 	if !deletion.PurgeDone {
 		deletion.PurgeDone = s.purgeCloudProject(ctx, lifecycle, deadline, receiptKey, spaceID, projectID, *deletion)
 	}
-	if !deletion.DedicatedSpace || !deletion.PurgeDone || deletion.SpaceDeleted {
-		return false
-	}
-	// One cheap read, the cleanup participant's own, before any irreversible
-	// Space step: another project or live DataTug data keeps the Space.
-	live, err := spaceHoldsLiveDataTugProjects(ctx, s.db, spaceID)
-	if err != nil {
-		return false
-	}
-	if live {
-		return true
-	}
-	if !deletion.InvitesRevoked && lifecycle.invites != nil {
-		if _, err := lifecycle.invites.RevokePendingSpaceInvites(ctx, coretypes.SpaceID(spaceID)); err != nil || s.updateCloudDeletion(ctx, receiptKey, "invitesRevoked", true) != nil {
-			return false
-		}
-		deletion.InvitesRevoked = true
+	// A failed revoke keeps the remaining Space steps pending. The live check
+	// runs again: a project could have been added during the purge.
+	if kept || !deletion.PurgeDone || !deletion.InvitesRevoked && lifecycle.invites != nil || !spaceSteps() {
+		return kept
 	}
 	if lifecycle.members != nil {
 		for len(deletion.MemberContacts) > 0 {

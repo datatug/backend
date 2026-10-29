@@ -162,3 +162,19 @@ func TestDeletedDedicatedProjectLeavesItsSpaceCleanable(t *testing.T) {
 		t.Fatalf("after delete = %v, %v", empty, err)
 	}
 }
+
+// A sibling module root that sorts first as a string neither hides an orphan
+// behind it nor counts as DataTug data.
+func TestSpaceDataCleanupProbeSkipsSiblingRoots(t *testing.T) {
+	sibling := record.NewKeyWithParentAndID(record.NewKeyWithParentAndID(record.NewKeyWithID("spaces", "space1"), "ext", "datatug-x"), "queries", "q")
+	orphan := record.NewKeyWithParentAndID(record.NewKeyWithParentAndID(models4datatug.SharedProjectExtensionKey("space1"), "projects", "gone"), "queries", "q")
+	db := sneatcoretesting.NewMemoryDB()
+	seedSpaceDoc(t, db, doc(sibling))
+	if empty, err := prepareCleanup(t, db, "space1"); err != nil || !empty {
+		t.Fatalf("sibling only = %v, %v", empty, err)
+	}
+	seedSpaceDoc(t, db, doc(orphan))
+	if empty, err := prepareCleanup(t, db, "space1"); err != nil || empty {
+		t.Fatalf("orphan behind a sibling = %v, %v", empty, err)
+	}
+}

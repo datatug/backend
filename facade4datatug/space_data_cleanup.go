@@ -63,7 +63,7 @@ func (spaceDataCleanupParticipant) PrepareSpaceDataCleanup(ctx context.Context, 
 	// Rows of any purge family at any depth below the root, including rows
 	// whose parent document is gone, which no first-level query can see.
 	for _, collection := range cloudProjectPurgeCollections() {
-		keys, err := cloudPurgeKeys(ctx, tx, cloudSubtreeQuery(collection, root, 1), collection, root.String()+"/")
+		keys, err := cloudSubtreeKeys(ctx, tx, collection, root, 1)
 		if err != nil {
 			return nil, err
 		}

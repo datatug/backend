@@ -174,11 +174,13 @@ func (f *cloudFixture) seedPurgeRows() (purged, kept []*record.Key) {
 		record.NewRecordWithData(change, &WatchChange{ID: "w1", SpaceID: cloudSpace, ProjectID: cloudProject, State: "pending"}),
 		record.NewRecordWithData(other, &WatchChange{ID: "w2", SpaceID: cloudSpace, ProjectID: "other", State: "pending"}))
 	purged = append(purged, change)
-	neighbour, _ := models4datatug.NewSharedProjectRecord(cloudSpace, cloudProject+"x")
+	// Sibling projects whose ids extend ours sort before our subtree when paths
+	// compare as strings ("-" < "/") and after it when they compare by segment.
+	dash, _ := models4datatug.NewSharedProjectRecord(cloudSpace, cloudProject+"-a")
+	neighbour, _ := models4datatug.NewSharedProjectRecord(cloudSpace, cloudProject+"-x")
 	kept = []*record.Key{other, record.NewKeyWithParentAndID(models4datatug.SharedProjectExtensionKey(cloudSpace), models4datatug.QueryActivityReceiptsCollection, "r1"),
-		// A row of the next project in path order ends the subtree read.
-		record.NewKeyWithParentAndID(neighbour.Key(), "queries", "q1")}
-	records = append(records, doc(kept[1]), doc(kept[2]))
+		record.NewKeyWithParentAndID(dash.Key(), "queries", "qa"), record.NewKeyWithParentAndID(neighbour.Key(), "queries", "q1")}
+	records = append(records, doc(kept[1]), doc(kept[2]), doc(kept[3]))
 	f.set(records...)
 	return purged, kept
 }
@@ -266,12 +268,12 @@ func TestCloudProjectDeleteRevokesInvitesAndDeletesTheDedicatedSpace(t *testing.
 		t.Fatal(err)
 	}
 	// A failed revoke stops the Space steps; they stay pending.
-	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{InvitesRevokePending: true, SpaceDeletePending: true}) || invites.calls != 1 || spaces.calls != 0 {
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{InvitesRevokePending: true, SpaceDeletePending: true, ResumeQueued: true}) || invites.calls != 1 || spaces.calls != 0 {
 		t.Fatalf("failing revoke = %+v %d %d", result, invites.calls, spaces.calls)
 	}
 	// A refused delete_space is reported pending.
 	invites.err = nil
-	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{SpaceDeletePending: true}) || invites.calls != 2 || spaces.calls != 1 {
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{SpaceDeletePending: true, ResumeQueued: true}) || invites.calls != 2 || spaces.calls != 1 {
 		t.Fatalf("refused delete_space = %+v %d %d", result, invites.calls, spaces.calls)
 	}
 	spaces.err = nil
@@ -557,7 +559,7 @@ func TestCloudProjectDeleteDeadlineEnqueuesAResume(t *testing.T) {
 		l.clock = func() time.Time { now = now.Add(time.Second); return now }
 	})
 	result := f.mustDelete(cloudOwner)
-	if !result.PurgePending || !result.Pending() || queue.calls != 1 || f.receipt("cmd-"+cloudProject).Deleted.Resumes != 1 {
+	if !result.PurgePending || !result.Pending() || result.InvitesRevokePending || !result.ResumeQueued || queue.calls != 1 || f.receipt("cmd-"+cloudProject).Deleted.Resumes != 1 {
 		t.Fatalf("deadline = %+v, resumes = %d", result, queue.calls)
 	}
 	f.service.lifecycle.deadline = time.Hour
@@ -630,5 +632,99 @@ func TestCloudProjectDeleteWithHeldSlotNeedsThePayer(t *testing.T) {
 	f.service.paid.Directory = failingDirectory{}
 	if _, err := f.delete(cloudOwner, cloudTitle); !errors.Is(err, ErrSharedProjectUnavailable) || !f.exists(f.projectKey()) || f.quota(cloudOwner).Allocated != 1 {
 		t.Fatalf("unresolved payer = %v", err)
+	}
+}
+
+// The subtree read skips siblings on either side of the subtree, pages past
+// them, and leaves the target pending past its skip bound.
+func TestCloudSubtreeKeysIsOrderIndependent(t *testing.T) {
+	f := newCloudFixture(t)
+	root := f.projectKey()
+	sibling := func(id string) *record.Key {
+		r, _ := models4datatug.NewSharedProjectRecord(cloudSpace, id)
+		return record.NewKeyWithParentAndID(r.Key(), "queries", "q")
+	}
+	ours := record.NewKeyWithParentAndID(root, "queries", "q1")
+	records := []record.Record{doc(ours), doc(sibling(cloudProject + "x")), doc(sibling("proj2"))}
+	for i := 0; i < cloudSubtreePage+5; i++ {
+		records = append(records, doc(sibling(fmt.Sprintf("%s-%03d", cloudProject, i))))
+	}
+	f.set(records...)
+	keys, err := cloudSubtreeKeys(context.Background(), f.db, "queries", root, 10)
+	if err != nil || len(keys) != 1 || keys[0].String() != ours.String() {
+		t.Fatalf("subtree = %v, %v", keys, err)
+	}
+	// Past the skip bound the read fails, so the purge keeps the target pending.
+	var many []record.Record
+	for i := 0; i <= cloudSubtreeMaxSkips; i++ {
+		many = append(many, doc(sibling(fmt.Sprintf("%s-b%04d", cloudProject, i))))
+	}
+	f.set(many...)
+	if _, err := cloudSubtreeKeys(context.Background(), f.db, "queries", root, 10); !errors.Is(err, errCloudSubtreeSkips) {
+		t.Fatalf("past the skip bound = %v", err)
+	}
+	f.seedCloudLifecycle()
+	if result := f.mustDelete(cloudOwner); !result.PurgePending || !f.exists(ours) {
+		t.Fatalf("delete past the skip bound = %+v", result)
+	}
+}
+
+// A failed enqueue is not counted against the resume bound.
+func TestCloudProjectDeleteFailedEnqueueIsNotCounted(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	queue := &fakeResumeQueue{err: errInjected}
+	f.service.lifecycle = testLifecycle(func(l *cloudProjectLifecycle) { l.resume, l.spaces = queue, &fakeSpaceDeleter{err: errInjected} })
+	if result := f.mustDelete(cloudOwner); !result.SpaceDeletePending || result.ResumeQueued || queue.calls != 1 || f.receipt("cmd-"+cloudProject).Deleted.Resumes != 0 {
+		t.Fatalf("failed enqueue = %+v, resumes = %d", result, f.receipt("cmd-"+cloudProject).Deleted.Resumes)
+	}
+}
+
+// A project added to the Space while the purge ran keeps it too.
+type addingRevoker struct{ f *cloudFixture }
+
+func (r addingRevoker) RevokePendingSpaceInvites(facade.ContextWithUser, coretypes.SpaceID) (int, error) {
+	other, _ := models4datatug.NewSharedProjectRecord(cloudSpace, "late-project")
+	r.f.set(doc(other.Key()))
+	return 0, nil
+}
+
+func TestCloudProjectDeleteRechecksTheSpaceAfterThePurge(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	spaces := &fakeSpaceDeleter{}
+	f.service.lifecycle = testLifecycle(func(l *cloudProjectLifecycle) { l.invites, l.spaces = addingRevoker{f}, spaces })
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{SpaceKept: true}) || spaces.calls != 0 {
+		t.Fatalf("late project = %+v, %d", result, spaces.calls)
+	}
+}
+
+type fixedDirectory struct {
+	account PersonalAccount
+	err     error
+}
+
+func (d fixedDirectory) PersonalAccount(context.Context, string) (PersonalAccount, error) {
+	return d.account, d.err
+}
+
+// An owner without an account has no quota to refund; the delete goes on.
+func TestCloudProjectDeleteWithHeldSlotAndNoOwnerAccount(t *testing.T) {
+	for name, directory := range map[string]PersonalAccountDirectory{
+		"no account":   fixedDirectory{err: ErrPersonalAccountUnavailable},
+		"invalid id":   fixedDirectory{account: PersonalAccount{ID: "bad/id", Title: "P"}},
+		"no directory": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCloudFixture(t)
+			f.seedCloudLifecycle()
+			f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(1))
+			f.update(f.projectKey(), update.ByFieldPath([]string{"quotaSlot"}, &models4datatug.CloudProjectQuotaSlot{InviteID: "inv9", UserID: cloudFriend, ReservedAt: sharedTestTime}))
+			f.service.paid.Directory = directory
+			f.mustDelete(cloudOwner)
+			if f.exists(f.projectKey()) || f.quota(cloudOwner).Allocated != 1 {
+				t.Fatal("the delete did not complete, or refunded without a payer")
+			}
+		})
 	}
 }

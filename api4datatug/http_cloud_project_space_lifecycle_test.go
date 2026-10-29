@@ -52,7 +52,7 @@ func TestCloudProjectLifecycleSpacePath(t *testing.T) {
 		t.Fatalf("archive without archived = %d %s", w.Code, w.Body.String())
 	}
 	w := lifecycleCall(remove, "?store=firestore", `{"spaceID":"s1","project":"p1","confirmTitle":"My first project"}`)
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"spaceDeleted":true,"spaceKept":false,"purgePending":false,"invitesRevokePending":true,"membersRemovePending":false,"spaceDeletePending":false}` {
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"spaceDeleted":true,"spaceKept":false,"purgePending":false,"invitesRevokePending":true,"membersRemovePending":false,"spaceDeletePending":false,"resumeQueued":false}` {
 		t.Fatalf("delete = %d %s", w.Code, w.Body.String())
 	}
 	if fake.remove != (facade4datatug.CloudProjectDeleteCommand{SpaceID: "s1", ProjectID: "p1", ConfirmTitle: "My first project"}) {

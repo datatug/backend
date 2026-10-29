@@ -3,6 +3,7 @@ package facade4datatug
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"sort"
@@ -108,41 +109,90 @@ func cloudProjectPurgeTargets(spaceID, projectID string, users []string) []cloud
 	}})
 }
 
-func cloudPurgeQuery(collection string, where func(dal.IQueryBuilder) dal.IQueryBuilder, ref dal.CollectionRef) func(context.Context, dal.DB, int) ([]*record.Key, error) {
-	return func(ctx context.Context, db dal.DB, limit int) ([]*record.Key, error) {
-		return cloudPurgeKeys(ctx, db, where(dal.From(ref).NewQuery()).Limit(limit), collection, "")
-	}
-}
-
 // cloudPurgeSubtree reads the first rows of collection at any depth below
-// root: a collection-group query ordered by document path and started at the
-// root, whose subtree is contiguous in that order. The first row outside the
-// subtree ends it.
+// root (cloudSubtreeKeys).
 func cloudPurgeSubtree(collection string, root *record.Key) func(context.Context, dal.DB, int) ([]*record.Key, error) {
 	return func(ctx context.Context, db dal.DB, limit int) ([]*record.Key, error) {
-		return cloudPurgeKeys(ctx, db, cloudSubtreeQuery(collection, root, limit), collection, root.String()+"/")
+		return cloudSubtreeKeys(ctx, db, collection, root, limit)
 	}
 }
 
-func cloudSubtreeQuery(collection string, root *record.Key, limit int) dal.IQueryBuilder {
-	return dal.From(dal.NewCollectionGroupRef(collection, "")).NewQuery().OrderBy(dal.Ascending(dal.DocumentID())).StartFrom(dal.Cursor(root.String())).Limit(limit)
-}
+const (
+	// cloudSubtreePage is the smallest page a subtree read asks for.
+	cloudSubtreePage = 20
+	// cloudSubtreeMaxSkips bounds the sibling rows one subtree read passes over.
+	cloudSubtreeMaxSkips = 1000
+)
 
-func cloudPurgeKeys(ctx context.Context, db dal.QueryExecutor, builder dal.IQueryBuilder, collection, prefix string) ([]*record.Key, error) {
-	rows, err := executeCompleteInventoryQuery(ctx, db, builder.SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithIncompleteKey(collection, reflect.String, &map[string]any{})
-	}))
-	if err != nil {
-		return nil, err
-	}
-	keys := make([]*record.Key, 0, len(rows))
-	for _, row := range rows {
-		if !strings.HasPrefix(row.Key().String(), prefix) {
-			break
+// errCloudSubtreeSkips leaves a subtree read pending: it passed over more
+// sibling rows than cloudSubtreeMaxSkips without reaching the subtree's end.
+var errCloudSubtreeSkips = errors.New("too many sibling rows before the end of the subtree")
+
+// cloudSubtreeKeys returns up to limit rows of collection at any depth below
+// root, including rows whose parent document is gone. It pages through a
+// collection-group query ordered by document path and started at the root.
+// The order is correct whether the backend compares paths segment by
+// segment (Firestore) or as strings (the in-memory database): under either
+// order, a row below the root starts with root+"/"; a row that starts with
+// the root's path but continues otherwise is a sibling (root "p" and sibling
+// "p-a" sort on either side of the subtree depending on the order) and is
+// skipped; the first row that does not start with the root's path at all is
+// past the subtree under both orders, so it ends the read.
+func cloudSubtreeKeys(ctx context.Context, db dal.QueryExecutor, collection string, root *record.Key, limit int) ([]*record.Key, error) {
+	rootPath := root.String()
+	page := max(limit, cloudSubtreePage)
+	var keys []*record.Key
+	skipped := 0
+	after := ""
+	for {
+		builder := dal.From(dal.NewCollectionGroupRef(collection, "")).NewQuery().OrderBy(dal.Ascending(dal.DocumentID()))
+		if after == "" {
+			builder = builder.StartFrom(dal.Cursor(rootPath))
+		} else {
+			builder = builder.StartAfter(dal.Cursor(after))
 		}
-		keys = append(keys, row.Key())
+		rows, err := executeCompleteInventoryQuery(ctx, db, builder.Limit(page).SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithIncompleteKey(collection, reflect.String, &map[string]any{})
+		}))
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			path := row.Key().String()
+			switch {
+			case strings.HasPrefix(path, rootPath+"/"):
+				if keys = append(keys, row.Key()); len(keys) == limit {
+					return keys, nil
+				}
+			case strings.HasPrefix(path, rootPath):
+				if skipped++; skipped > cloudSubtreeMaxSkips {
+					return nil, errCloudSubtreeSkips
+				}
+			default:
+				return keys, nil
+			}
+			after = path
+		}
+		if len(rows) < page || len(keys) > 0 {
+			return keys, nil
+		}
 	}
-	return keys, nil
+}
+
+func cloudPurgeQuery(collection string, where func(dal.IQueryBuilder) dal.IQueryBuilder, ref dal.CollectionRef) func(context.Context, dal.DB, int) ([]*record.Key, error) {
+	return func(ctx context.Context, db dal.DB, limit int) ([]*record.Key, error) {
+		rows, err := executeCompleteInventoryQuery(ctx, db, where(dal.From(ref).NewQuery()).Limit(limit).SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithIncompleteKey(collection, reflect.String, &map[string]any{})
+		}))
+		if err != nil {
+			return nil, err
+		}
+		keys := make([]*record.Key, len(rows))
+		for i, row := range rows {
+			keys[i] = row.Key()
+		}
+		return keys, nil
+	}
 }
 
 // purgeCloudProject deletes the deleted project's remaining records, target
