@@ -22,7 +22,7 @@ require (
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.6.1
 	github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc
-	github.com/sneat-co/sneat-core-modules v0.106.1-0.20261029202108-113568e0b0d3
+	github.com/sneat-co/sneat-core-modules v0.106.1-0.20261029204722-47defb3142f0
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
 	github.com/sneat-co/sneat-go-core v0.72.2
 	github.com/sneat-co/sneat-go-host v0.10.1-0.20261026111041-0968a9268a0f

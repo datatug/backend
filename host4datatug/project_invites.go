@@ -26,10 +26,12 @@ import (
 // friend joins; the claim fills in the friend's own name.
 const InvitedFriendTitle = "Invited friend"
 
-// ProjectJoinInviteGate product-gates every invite create_invite mints
-// (invitus InviteDbo.Gate): Sneat's generic accept_personal_invite refuses it
-// with 403 invite_gated, so the friend can join only through join_project,
-// which checks their plan first (founder 2026-10-29: "Gate the invites").
+// ProjectJoinInviteGate gates every invite into a dedicated project Space:
+// create_cloud_project stamps it on the Space (SpaceDbo.InviteGate), invitus
+// stamps it on every invite minted there by any route, and Sneat's generic
+// accept_personal_invite refuses those with 403 invite_gated. A friend joins
+// only through join_project, which checks their plan first and claims with
+// AllowGate (founder 2026-10-29: "Gate the invites").
 const ProjectJoinInviteGate = "datatug.project_join"
 
 // The Sneat facades, as seams for tests.
@@ -84,13 +86,11 @@ func (p projectInvites) CreateMemberInvite(ctx facade.ContextWithUser, request f
 		}
 	}
 	// invitus reuses the contact's pending link invite from this inviter, so a
-	// retry gets the same invite and pin. Reuse also requires the same gate: an
-	// ungated invite minted before the gate existed is revoked and replaced.
+	// retry gets the same invite and pin. invitus stamps the Space's gate on it.
 	created, err := createInviteToContact(ctx, facade4invitus.InviteContactRequest{
 		ContactRequest: facade4invitus.ContactRequest{SpaceRequest: spaceRequest, ContactID: request.ContactID},
 		To:             dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{Channel: "link", ContactID: request.ContactID, Title: InvitedFriendTitle}},
 		Message:        request.Message,
-		Gate:           ProjectJoinInviteGate,
 	}, func() dbmodels.RemoteClientInfo { return remoteClientForInvites(ctx) })
 	if err != nil {
 		return ticket, err

@@ -58,7 +58,7 @@ func TestProjectInvitesCreateMemberThenLinkInvite(t *testing.T) {
 	if contactRequest.SpaceID != "s1" || contactRequest.ContactID != "dtinv1" || contactRequest.Status != "active" || contactRequest.Person.Title != InvitedFriendTitle || contactRequest.Person.UserID != "" || len(contactRequest.Roles) != 1 || contactRequest.Roles[0] != "member" {
 		t.Fatalf("contact request = %+v", contactRequest)
 	}
-	if inviteRequest.ContactID != "dtinv1" || inviteRequest.To.Channel != "link" || inviteRequest.To.ContactID != "dtinv1" || inviteRequest.Message != "Olga invited you" || inviteRequest.Send || inviteRequest.Gate != ProjectJoinInviteGate {
+	if inviteRequest.ContactID != "dtinv1" || inviteRequest.To.Channel != "link" || inviteRequest.To.ContactID != "dtinv1" || inviteRequest.Message != "Olga invited you" || inviteRequest.Send {
 		t.Fatalf("invite request = %+v", inviteRequest)
 	}
 	// The real facades validate exactly these requests first.

@@ -65,7 +65,7 @@ func TestCloudProjectSpacesCreateRealGroupSpaceAtomically(t *testing.T) {
 	if err := db.Get(ctx, space.Record); err != nil {
 		t.Fatal(err)
 	}
-	if space.Data.Type != coretypes.SpaceTypeGroup || space.Data.Title != "My first project" || !slices.Contains(space.Data.Modules, const4datatug.ExtensionID) || !space.Data.HasUserID(projectActorTestID) {
+	if space.Data.Type != coretypes.SpaceTypeGroup || space.Data.Title != "My first project" || !slices.Contains(space.Data.Modules, const4datatug.ExtensionID) || !space.Data.HasUserID(projectActorTestID) || space.Data.InviteGate != ProjectJoinInviteGate {
 		t.Fatalf("Space = %+v", space.Data.SpaceBrief)
 	}
 	user := dbo4userus.NewUserEntry(projectActorTestID)
