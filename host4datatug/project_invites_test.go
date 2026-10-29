@@ -58,7 +58,7 @@ func TestProjectInvitesCreateMemberThenLinkInvite(t *testing.T) {
 	if contactRequest.SpaceID != "s1" || contactRequest.ContactID != "dtinv1" || contactRequest.Status != "active" || contactRequest.Person.Title != InvitedFriendTitle || contactRequest.Person.UserID != "" || len(contactRequest.Roles) != 1 || contactRequest.Roles[0] != "member" {
 		t.Fatalf("contact request = %+v", contactRequest)
 	}
-	if inviteRequest.ContactID != "dtinv1" || inviteRequest.To.Channel != "link" || inviteRequest.To.ContactID != "dtinv1" || inviteRequest.Message != "Olga invited you" || inviteRequest.Send {
+	if inviteRequest.ContactID != "dtinv1" || inviteRequest.To.Channel != "link" || inviteRequest.To.ContactID != "dtinv1" || inviteRequest.Message != "Olga invited you" || inviteRequest.Send || inviteRequest.Gate != ProjectJoinInviteGate {
 		t.Fatalf("invite request = %+v", inviteRequest)
 	}
 	// The real facades validate exactly these requests first.
@@ -145,8 +145,9 @@ func TestProjectInvitesReadInvite(t *testing.T) {
 func TestProjectInvitesClaimAcceptsWithPin(t *testing.T) {
 	swapInviteFacades(t)
 	var got facade4invitus.ClaimPersonalInviteRequest
-	claimPersonalInvite = func(_ facade.ContextWithUser, r facade4invitus.ClaimPersonalInviteRequest) (facade4invitus.ClaimPersonalInviteResponse, error) {
-		got = r
+	var gotOptions int
+	claimPersonalInvite = func(_ facade.ContextWithUser, r facade4invitus.ClaimPersonalInviteRequest, opts ...facade4invitus.ClaimOption) (facade4invitus.ClaimPersonalInviteResponse, error) {
+		got, gotOptions = r, len(opts)
 		return facade4invitus.ClaimPersonalInviteResponse{}, nil
 	}
 	if err := ProjectInvites(nil).ClaimInvite(facade.NewContextWithUserID(context.Background(), "friend"), "s1", "inv1", "4321"); err != nil {
@@ -154,5 +155,8 @@ func TestProjectInvitesClaimAcceptsWithPin(t *testing.T) {
 	}
 	if got.SpaceID != "s1" || got.InviteID != "inv1" || got.Pin != "4321" || got.Operation != facade4invitus.InviteClaimOperationAccept {
 		t.Fatalf("claim request = %+v", got)
+	}
+	if gotOptions != 1 { // AllowGate(ProjectJoinInviteGate); its effect is pinned by TestProjectInvitesAreGatedToJoinProject
+		t.Fatalf("claim options = %d, want the one AllowGate", gotOptions)
 	}
 }
