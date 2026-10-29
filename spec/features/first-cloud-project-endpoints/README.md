@@ -170,16 +170,17 @@ Given a valid pin, both responses also carry the project `title`, so the join pa
 
 **Join.** `POST /v0/datatug/projects/join_project {storage, spaceID, project, inviteID, pin}` is authenticated.
 
-1. Before any Sneat write, it validates the invite and pin through invitus. It reads the pending record, and decides eligibility from current plans:
+1. Before any Sneat write, it refuses a deleted or archived project with `410 project_unavailable` ([REQ:dedicated-space-mark](#req-dedicated-space-mark)) and validates the invite and pin through invitus. It reads the pending record, and decides eligibility from current plans:
    - **(a) The joiner holds their own current Pro (or a higher paid plan).** The join is allowed, and the owner's quota is not consumed.
    - **(b) Otherwise, the owner holds current Pro, and the owner's quota allows one more shared project (when no collaborator has yet joined this project under the owner's plan) and one more planless collaborator on this project.** The join is allowed, and that quota is consumed.
    - **(c) Otherwise,** the endpoint returns `402 plan_required` with the plan's `upgradeUrl`. It writes nothing: no Space member, no user link, no role edge, no quota and no access change. The invite stays pending and valid until it is accepted or expires.
-2. On (b), it first reserves the owner-quota slot in a DataTug transaction. The transaction rechecks the quota and writes `quotaReservations[<inviteID>]` on the project document, counted against the owner's quota as if consumed. This happens before the claim, so two joiners racing for the last slot cannot both pass: the second sees the slot taken and gets (c). A failed claim releases the reservation. A reservation that is not finalized is released by the next `join_project` or `join_eligibility` on that project.
+2. On (b), it first reserves the owner-quota slot in a DataTug transaction. The transaction rechecks the quota and writes `quotaReservations[<inviteID>]` on the project document, counted against the owner's quota as if consumed. This happens before the claim, so two joiners racing for the last slot cannot both pass: the second sees the slot taken and gets (c). A failed claim releases the reservation. A reservation that is not finalized is released by the next `join_project` on that project. `join_eligibility` stays free of side effects and treats such a reservation as free.
 3. On (a) or (b), the endpoint does the following and returns `{spaceID, projectID, role}`:
    1. Claims the invite through the invitus claim facade, which links the user and makes them a Space member.
    2. Writes the project–contact role edge from the pending record through the Linkage graph (`NewProjectContactLinkageRecord`, `contract4linkage`).
    3. Removes the pending record.
    4. On the project's first join, sets `access: "protected"`, records the quota or admission basis, and turns the reservation into consumed quota.
+   5. Writes the joiner's project brief ([REQ:space-project-listing](#req-space-project-listing)).
 4. `ClaimPersonalInvite` runs its own transaction (`claim_personal_invite.go:81-84`), so steps 3.1–3.4 cannot share one. They are idempotently resumable by `inviteID`: a retry after a crash completes the remaining steps and never charges quota twice.
 5. A member admitted under (a) whose own Pro later ends is not removed. That member's AI and save rights follow [REQ:ai-eligibility](#req-ai-eligibility) and the existing ended-plan rules.
 
@@ -216,26 +217,62 @@ Everyone else gets the existing refusal. Projects not created by `create_cloud_p
 
 The owner's quota under (b) reuses the existing plan limits. `protectedProjects` is the number of the owner's projects with at least one collaborator admitted under the owner's plan. `protectedProjectUsers` is the number of people per project, including the owner.
 
-The counting rule changes: only collaborators admitted under (b) count, and Pro joiners admitted under (a) never do. This PR adds that sentence to `plans-and-ai-metering` REQ plan-record. The Pro numbers stay configuration. See Open Questions.
+The counting rule changes: only collaborators admitted under (b) count, and Pro joiners admitted under (a) never do. This PR adds that sentence to `plans-and-ai-metering` REQ plan-record. The Pro numbers stay configuration and keep their current values: `protectedProjects` 5 and `protectedProjectUsers` 5, including the owner. This is a lead decision, taken under the standing "recommended options are pre-approved" practice (2026-10-29).
+
+### REQ: space-project-listing
+
+This feature's builders build this. Client project lists come only from `users/{uid}/ext/datatug` project briefs. `create_shared_project` writes none (`facade4datatug/shared_project_create.go` has no `writeProjectBrief` call), so a Space project would appear in no list.
+
+- `create_cloud_project` writes the owner's brief in the same transaction.
+- `join_project` writes the joiner's brief in its finalizing step (step 3).
+- Each brief records `{spaceID, projectID, title, role, archived: false}` under a key that includes the `spaceID`, so project ids from two Spaces cannot collide. It uses the existing `writeProjectBrief` field-path update, so concurrent writes do not clobber each other's briefs.
+- `models4datatug.UserExt` gains these brief fields, and its JSON-contract test is updated to match.
+- Archive, restore and delete update or remove the brief of every member (REQ space-project-delete-archive).
 
 ### REQ: dedicated-space-mark
 
-`create_cloud_project` writes `dedicatedSpace: true` on the project record it creates, in the same transaction as the Space. Only this endpoint sets it. A project without the mark, including any project in a Space created another way, never causes its Space to be deleted. This mark is the only part of [REQ:space-project-delete-archive](#req-space-project-delete-archive) that this feature's builders implement.
+`create_cloud_project` writes `dedicatedSpace: true` on the project record it creates, in the same transaction as the Space. Only this endpoint sets it, and the project record is the only place it lives. Spaces carry no dedicated marker: `GroupKind` is general, friends, event or housemates. A project without the mark, including any project in a Space created another way, never causes its Space to be deleted. This feature's builders implement this mark, the brief `archived` flag ([REQ:space-project-listing](#req-space-project-listing)) and `join_project`'s refusal of invites to deleted or archived projects (`410 project_unavailable`, with no writes). The rest of [REQ:space-project-delete-archive](#req-space-project-delete-archive) belongs to the follow-up.
 
 ### REQ: space-project-delete-archive
 
-**Owner.** The `cloud-project-delete-archive` session builds this as its follow-up after `datatug/backend#127` and `datatug/datatug-apps#628` (founder, 2026-10-29: "Yes, hand it over"). This spec only holds the requirement. #127 covers only personal `ext/datatug/projects/{id}`.
+**Owner.** The `cloud-project-delete-archive` session builds this as its follow-up after `datatug/backend#127` and `datatug/datatug-apps#628` (founder, 2026-10-29: "Yes, hand it over"). This spec only holds the requirement. #127 covers only personal `ext/datatug/projects/{id}`. The defaults below are lead decisions, based on that session's research at `origin/main`.
 
-The endpoints build on the existing hosted item-lifecycle model: `facade4datatug/project_lifecycle_service.go`, `SharedProjectLifecycleStore`, which does soft archive and restore with operation receipts, and `/v0/datatug/projects/lifecycle/*`. They are scoped by `storage=firestore`, `spaceID` and `project`.
+**Model.** There is no whole-project lifecycle to reuse. `SharedProjectLifecycleStore` (`facade4datatug/project_lifecycle_service.go`) archives and restores Query, Board and Card items under `project-lifecycle/*` ids, and has no `project` kind. Project-level archive and delete are new work on top of it. Delete is modelled on `markGitHubCreateClosed` (`facade4datatug/github_project_status.go:264-310`), which in one transaction removes the contact edge, the project, the locator and the admission, and decrements quota.
 
-- **Archive and restore.** These need `CanManageAssignments` (owner). Archive sets the project's archived state, so every member's list hides it. Restore clears it. The Space, its members, the role edges and pending invites stay, and access by link keeps working. No quota changes.
-- **Delete.** Owner only, with a `confirmTitle` that must equal the project title. Delete:
-  - removes the project record, its `connections`, `invites` and `quotaReservations`, and its environments and assets;
-  - removes every project role edge, so all members lose project access;
-  - revokes every pending invite through invitus;
-  - releases the owner's shared-project slot and every collaborator slot the project consumed.
-- **The Space on delete.** The Space is deleted only when the project carries `dedicatedSpace: true` and the Space holds no other DataTug project and no other extension data. A missing mark means never delete the Space. `sneat-core-modules` `spaceus` has no Space-delete facade on `origin/main`, so this needs a new one there. Until it exists, the emptied dedicated Space is left in place and DataTug lists ignore it. Spaces carry no billing, because plans belong to users, so there is nothing to cancel.
-- Restoring after delete is out of scope.
+**Authority.** Delete and archive need the project role `owner`. For a dedicated Space, that is also the Space owner. They do not need a live paid plan: an owner whose plan has ended can still delete or archive. The endpoints are scoped by `storage=firestore`, `spaceID` and `project`.
+
+**Archive and restore.** Archive sets the project's archived state and the `archived` flag on every member's brief. Restore clears both. The Space, its members, the role edges and pending invites stay. Access by link keeps working, but `join_project` refuses new joins while the project is archived. Archive releases no quota.
+
+**Delete.** Delete takes a `confirmTitle` that must equal the project title. It runs in two parts.
+
+*Transactional core*, in one transaction:
+
+- Read `dedicatedSpace` before removing the project record.
+- Remove both sides of every project–contact edge, the project's `relatedIDs` and every member's brief.
+- Remove the project record, its `connections`, `invites` and `quotaReservations`.
+- Update quota:
+  - **Pro:** decrement `protectedProjectQuota.Allocated` and delete `projectAdmissions/{id}`. `CompleteProtectedProjectBasis` must still pass.
+  - **Business:** there is no counter to change.
+  - `protectedProjectUsers` is released by deleting the contact graph.
+- Keep the `projectCreates/{sha(commandID)}` receipt and mark it deleted, so a replayed create returns a clear "deleted" result instead of failing `verifyReplay`.
+
+*Resumable batch*, after the core: purge every DataTug collection in `hostedLifecycleCollections()` (`facade4datatug/hosted_project_lifecycle_registry.go:21-33`) for the project. That includes the global rows (`ext/datatug/watchChanges`, `watchScopes`, quick-search state) and per-user favorites.
+
+- Business `queryActivity*` billing evidence is kept.
+- Delete does not refuse because of retained history.
+
+**Invites.** `join_project` refuses invites for deleted or archived projects. Revoking them inside invitus needs a new public invite-revoke facade in `sneat-co/sneat-core-modules`. That is a separate repo and PR, in the follow-up's scope, under that repo's own rules.
+
+**Space removal.**
+
+- The project's Space is deleted only when two things hold:
+  - the project carried `dedicatedSpace: true`;
+  - the Space holds nothing but this project's own data and its own contactus records (`spaces/{s}/ext/contactus/contacts/{id}`, which are removed with the project) and invitus records.
+- A missing mark means never delete the Space.
+- Deleting it needs a new `delete_space` facade in `sneat-co/sneat-core-modules`, because `remove_space_member` refuses to remove the last user. That is in the same separate PR. Until it exists, the emptied Space stays in place, and DataTug lists hide it (it has no brief).
+- Plan records live in account Spaces (`spaces/{accountId}/ext/datatug/plan/current`). A dedicated `group` Space is never an account, so deleting it cancels nothing.
+
+Restoring after delete is out of scope.
 
 ### REQ: board-widget-from-query
 
@@ -259,6 +296,8 @@ Given an authenticated Free user, when `create_cloud_project` is called with tit
 - a `group` Space titled `My first project` exists, with `datatug` in `Modules` and the user as owner, and the user's `spaces` map lists it;
 - the project at `spaces/{spaceID}/ext/datatug/projects/{projectID}` has `access: "private"`, `connectionCatalog: "own"` and an owner role edge to the user's contact;
 - the `dev` environment exists;
+- the project record has `dedicatedSpace: true`;
+- the owner's `users/{uid}/ext/datatug` brief lists the project with its `spaceID`, role `owner` and `archived: false`;
 - no quota record was written.
 
 ### AC: create-idempotent
@@ -299,7 +338,7 @@ Given a Free owner, when `create_invite {role:"viewer", channel:"link"}` is call
 
 Given a Free owner's pending invite and a joiner with current Pro, when the joiner calls `join_project`, then:
 
-- the joiner is a Space member with the `viewer` role edge;
+- the joiner is a Space member with the `viewer` role edge, and the joiner's brief lists the project;
 - the project is `protected`;
 - no owner quota is consumed, and `project_access` shows `basis: "joiner_pro"`;
 - the joiner's `connection_catalog`, `all_queries` and `all_boards` reads succeed, and `save_query` is refused.
@@ -323,22 +362,25 @@ Given a project from `create_cloud_project`, then:
 - a member admitted under a Pro owner's quota is counted on the owner's plan;
 - a stranger gets the existing refusal.
 
+### AC: join-refused-for-unavailable-project
+
+Given a pending invite whose project is then archived or deleted, when the invitee calls `join_project`, then it returns `410 project_unavailable` and writes nothing.
+
 ### AC: space-project-archive-restore
 
-This AC is owned by `cloud-project-delete-archive`. Given a Space project with a member, when the owner archives it, then neither user's list shows it, the member's reads still succeed, and quota is unchanged. Restore reverses it. A non-owner's archive is refused.
+This AC is owned by `cloud-project-delete-archive`. Given a Space project with a member, when the owner archives it, then both briefs carry `archived: true`, the member's reads still succeed, and quota is unchanged. Restore clears the flags. A non-owner's archive is refused. An owner whose Pro has ended can archive.
 
 ### AC: space-project-delete
 
 This AC is owned by `cloud-project-delete-archive`.
 
-Given a `create_cloud_project` project with a member and a pending invite, when the owner deletes it with the matching `confirmTitle`, then:
+Given a Pro owner's `create_cloud_project` project with one member admitted under the owner's quota and one pending invite, when the owner deletes it with the matching `confirmTitle`, then the transactional core:
 
-- the project and its edges are gone, and the member's reads are denied;
-- the invite no longer validates;
-- the owner's quota slots are released;
-- the dedicated Space is deleted, because it held nothing else.
+- removes the project record, both sides of every edge, `relatedIDs`, the member's contact and both briefs;
+- decrements `protectedProjectQuota.Allocated` and deletes `projectAdmissions/{id}`, with `CompleteProtectedProjectBasis` still passing;
+- marks the `projectCreates` receipt deleted, so replaying the create returns "deleted".
 
-Given a project without `dedicatedSpace: true`, or a Space holding other data, the Space stays. A wrong `confirmTitle` or a non-owner caller deletes nothing.
+Then the batch purges every `hostedLifecycleCollections()` row for the project and keeps `queryActivity*`. `join_project` refuses the pending invite. Until the `sneat-core-modules` `delete_space` facade exists, the emptied Space stays and no brief points at it. Once the facade exists, the Space is deleted. Given a project without `dedicatedSpace: true`, the Space stays in every case. A wrong `confirmTitle` or a non-owner caller deletes nothing.
 
 ### AC: no-new-roots
 
@@ -363,7 +405,7 @@ Given the full test run of these endpoints against the in-memory database, then 
 
 ## Open Questions
 
-1. **Pro quota numbers.** This is the same question as Open Question 1 of `first-cloud-project-journey`. Suggested default: keep the current Pro catalogue of 5 shared projects and 5 people per project, including the owner. That allows 4 collaborators without a plan per project, and Pro joiners are never counted. The alternative is one pool across projects, which needs a new limit field.
+None at this time.
 
 ---
 *This document follows the https://specscore.md/feature-specification*
