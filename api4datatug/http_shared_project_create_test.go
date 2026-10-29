@@ -150,7 +150,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 	// Watch adds 35 protocol resources, each with GET, POST and OPTIONS.
 	// Postmortems adds four GET views and two explicit POST commands, and the
 	// Work/Watch bridge adds three distinct Work watch routes.
-	if len(routes) != 117+35*3 {
+	if len(routes) != 119+35*3 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status", "GET /v0/datatug/github/projects/pending-setups"} {
