@@ -199,7 +199,7 @@ func TestConfigAndCatalogFailClosed(t *testing.T) {
 		t.Fatal("unsealed invalid catalog")
 	}
 }
-func TestInvalidMetadataAndLegacySeparation(t *testing.T) {
+func TestInvalidMetadataAndLegacyAlerts(t *testing.T) {
 	for _, names := range [][]string{{"not/a/root"}, {strings.Repeat("a", 1501)}, make([]string, 1001)} {
 		f := setup(t)
 		f.names = names
@@ -217,8 +217,14 @@ func TestInvalidMetadataAndLegacySeparation(t *testing.T) {
 	if err := f.m.o.DB.Get(context.Background(), record.NewRecordWithData(record.NewKeyWithParentAndID(rootKey(), "infrastructureEvidence", "roots-1"), &e)); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.Legacy) != 1 || len(e.Unexpected) != 0 || e.Run == nil || e.Run.Outcome != "pass" {
+	if len(e.Legacy) != 1 || len(e.Unexpected) != 1 || e.Unexpected[0] != e.Legacy[0] || e.Run == nil || e.Run.Outcome != "fail" {
 		t.Fatalf("%+v", e)
+	}
+	if s := f.state(t); s.Status != "unexpected-roots" || len(s.Pending) != 1 || len(s.Pending[0].Unexpected) != 1 || s.Pending[0].Unexpected[0] != e.Legacy[0] {
+		t.Fatalf("legacy root did not queue an alert: %+v", s)
+	}
+	if sent, err := f.m.DeliverPending(context.Background()); err != nil || !sent || len(f.sent) != 1 {
+		t.Fatalf("legacy root alert was not delivered: sent=%v err=%v", sent, err)
 	}
 }
 
