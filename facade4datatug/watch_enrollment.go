@@ -19,8 +19,10 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-cli/pkg/watch"
 	"github.com/datatug/datatug-cli/pkg/watchdaemon"
+	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
 // WatchRunnerEnrollment is private deployment authority. Public responses omit
@@ -119,7 +121,8 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 		if err := s.enrollmentManager(ctx, tx, user, scope); err != nil {
 			return err
 		}
-		if err := s.authorizeEnrollmentSources(ctx, tx, user, scope, request.SourceIDs); err != nil {
+		descriptors, err := s.authorizedEnrollmentSourceDescriptors(ctx, tx, user, scope, request.SourceIDs)
+		if err != nil {
 			return err
 		}
 		projectKey, coordinationPatch, err := s.prepareEnrollmentCoordination(ctx, tx, scope)
@@ -137,7 +140,17 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 				return err
 			}
 			if len(coordinationPatch) != 0 {
+				// Current manager/source admission above proves the exact current
+				// environment. Repair still introduces an active coordination edge,
+				// even when the retained enrollment is expired or revoked.
+				persistReferences, err := PrepareProjectReferenceWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: user, Storage: models4datatug.FirestoreStoreID, SpaceID: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment}, datatug.ProjectObjectRef{Kind: "snapshot", ID: "watch-coordination/" + projectLifecycleHash(scope)}, []datatug.ProjectObjectRef{{Kind: "environment", ID: scope.Environment}}, s.now().UTC())
+				if err != nil {
+					return err
+				}
 				if err = tx.Update(ctx, projectKey, coordinationPatch); err != nil {
+					return err
+				}
+				if err = persistReferences(); err != nil {
 					return err
 				}
 			}
@@ -157,6 +170,14 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 		}
 		at := s.now().UTC()
 		stored = WatchRunnerEnrollment{ID: id, Scope: scope.Scope(), Environment: scope.Environment, OwnerID: user, Capabilities: append([]string{}, request.Capabilities...), SourceIDs: append([]string{}, request.SourceIDs...), TelegramBotID: request.TelegramBotID, TokenHash: hash, RequestHash: digest, Revision: 1, CreatedAt: at, UpdatedAt: at, ExpiresAt: at.Add(30 * 24 * time.Hour)}
+		persistSources, err := prepareWatchEnrollmentSources(ctx, tx, scope, stored, descriptors, at)
+		if err != nil {
+			return err
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: user, Storage: models4datatug.FirestoreStoreID, SpaceID: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment}, at)
+		if err != nil {
+			return err
+		}
 		if len(coordinationPatch) != 0 {
 			if err = tx.Update(ctx, projectKey, coordinationPatch); err != nil {
 				return err
@@ -173,7 +194,13 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 		if err = tx.Insert(ctx, record.NewRecordWithData(key, &stored)); err != nil {
 			return err
 		}
+		if err = persistSources(); err != nil {
+			return err
+		}
 		if err = s.auditEnrollment(ctx, tx, user, stored, "enroll"); err != nil {
+			return err
+		}
+		if err = persistReferences(); err != nil {
 			return err
 		}
 		result = WatchEnrollmentResult{Enrollment: stored, Token: token}
@@ -224,6 +251,18 @@ func (s *CloudWatchService) ChangeEnrollment(ctx context.Context, user string, s
 		if err != nil {
 			return err
 		}
+		lifecycleScope := datatug.ProjectLifecycleScope{ActorID: user, Storage: models4datatug.FirestoreStoreID, SpaceID: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment}
+		var persistReferences func() error
+		if revoke {
+			// Revocation retains every source identity and only removes authority.
+			// Archives must not prevent credential revocation.
+			persistReferences, err = prepareReferencePreservingProjectWrite(ctx, tx, lifecycleScope, s.now().UTC())
+		} else {
+			persistReferences, err = prepareUnprojectedProjectWrite(ctx, tx, lifecycleScope, s.now().UTC())
+		}
+		if err != nil {
+			return err
+		}
 		stored.Revision++
 		stored.UpdatedAt = s.now().UTC()
 		stored.Revoked = revoke
@@ -243,6 +282,9 @@ func (s *CloudWatchService) ChangeEnrollment(ctx context.Context, user string, s
 			action = "revoke"
 		}
 		if err := s.auditEnrollment(ctx, tx, user, stored, action); err != nil {
+			return err
+		}
+		if err = persistReferences(); err != nil {
 			return err
 		}
 		result.Enrollment = stored

@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
@@ -115,7 +116,15 @@ func (s *HostedSessionDetectiveService) deliverHandoff(ctx context.Context, acto
 			}
 			return nil
 		}
-		return writeDetectiveDocument(ctx, tx, record, doc, id.NativeSpaceID, id.NativeProjectID, sessionInputEvidenceCollection, receiptID, 1, evidence, s.options.Detective.now().UTC())
+		at := s.options.Detective.now().UTC()
+		persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: id.NativeSpaceID, Project: id.NativeProjectID}, at)
+		if err != nil {
+			return err
+		}
+		if err = writeDetectiveDocument(ctx, tx, record, doc, id.NativeSpaceID, id.NativeProjectID, sessionInputEvidenceCollection, receiptID, 1, evidence, at); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	if err != nil {
 		if isSessionContentDenied(err) || errors.Is(err, sessioncontext.ErrReadOnly) {
@@ -157,9 +166,21 @@ func (s *HostedSessionDetectiveService) RedactAcceptedPins(ctx context.Context, 
 		if a.SessionFence == nil || a.SessionFence.Identity != accepted.Identity {
 			return ErrDetectiveConflict
 		}
+		if a.SessionPinRedacted && a.SessionPin == nil {
+			return nil
+		}
+		// Privacy redaction removes content, retaining the exact accepted
+		// session/native identities. It cannot introduce a new dependency.
+		persistReferences, err := prepareReferencePreservingProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: scope.SpaceID, Project: scope.ProjectID}, s.options.Detective.now().UTC())
+		if err != nil {
+			return err
+		}
 		a.SessionPin = nil
 		a.SessionPinRedacted = true
-		return tx.Set(ctx, r)
+		if err = tx.Set(ctx, r); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	return next, err
 }

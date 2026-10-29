@@ -165,6 +165,9 @@ func (s *PostmortemService) Generate(ctx context.Context, actor string, r m.Post
 			return ErrDetectiveCapacity
 		}
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+			return referenceErr
+		}
 		if e = u.put(ctx, m.PostmortemCandidatesCollection, out.ID, 1, out); e != nil {
 			return e
 		}

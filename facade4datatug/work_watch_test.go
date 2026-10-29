@@ -247,7 +247,7 @@ func TestWorkWatchPermissionsScopeLifecycleAndReceipts(t *testing.T) {
 	if _, e = f.s.WatchAction(f.ctx, "actor", request); !errors.Is(e, ErrDetectiveConflict) {
 		t.Fatal("payload replay mismatch accepted", e)
 	}
-	archived := f.action(m.WorkAction{Action: "transition", ItemID: item.Item.ID, ExpectedVersion: item.Item.Version, Status: "archived", Summary: "No longer actionable"})
+	archived := f.seedArchivedFixture(item.Item.ID)
 	request = watchCreate(f, "case", "another-correlation")
 	request.SharePersonal = true
 	if _, e = f.s.WatchAction(f.ctx, "actor", request); !errors.Is(e, ErrDetectiveConflict) {

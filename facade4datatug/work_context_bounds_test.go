@@ -53,7 +53,7 @@ func TestWorkContextRefreshIsExplicitAndVersionBound(t *testing.T) {
 	if len(f.context(child.Item.ID).Entries) != 2 || len(f.context(parent.Item.ID).Entries) != 2 {
 		t.Fatal("explicit refresh lost context")
 	}
-	parent = f.action(m.WorkAction{Action: "transition", ItemID: parent.Item.ID, ExpectedVersion: parent.Item.Version, Status: "archived", Summary: "Retain evidence"})
+	parent = f.seedArchivedFixture(parent.Item.ID)
 	request.ExpectedVersion = child.Item.Version
 	request.TargetSessionVersion = f.context(child.Item.ID).Session.Version
 	if _, err := f.request(request); !errors.Is(err, ErrDetectiveConflict) {
@@ -177,12 +177,10 @@ func TestWorkProposalAcceptanceRevalidatesBothHeads(t *testing.T) {
 			} else {
 				command := m.WorkAction{Action: "comment", ItemID: source.Item.ID, ExpectedVersion: source.Item.Version, Comment: "Changed findings"}
 				if mutation == "archive-source" {
-					command.Action = "transition"
-					command.Comment = ""
-					command.Status = "archived"
-					command.Summary = "Retain"
+					source = f.seedArchivedFixture(source.Item.ID)
+				} else {
+					source = f.action(command)
 				}
-				source = f.action(command)
 			}
 			if _, err := f.request(m.WorkAction{Action: "accept-context", ItemID: target.Item.ID, ExpectedVersion: target.Item.Version, ProposalID: proposal.ID}); !errors.Is(err, ErrDetectiveConflict) {
 				t.Fatal("stale proposal accepted", err)

@@ -379,6 +379,10 @@ func httpPostSharedProjectQuery(options SharedProjectQueryRouteOptions) http.Han
 }
 
 func writeSharedProjectQueryError(w http.ResponseWriter, err error) {
+	if errors.Is(err, datatug.ErrProjectUsageIncomplete) || errors.Is(err, datatug.ErrProjectObjectReferenced) {
+		projectLifecycleHTTPError(w, err)
+		return
+	}
 	status, code := http.StatusServiceUnavailable, "shared_query_unavailable"
 	switch {
 	case errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized), errors.Is(err, facade4datatug.ErrBusinessServiceEnded):

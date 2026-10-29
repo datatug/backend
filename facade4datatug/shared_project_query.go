@@ -112,6 +112,9 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 		if stored.Validate() != nil || stored.Query.ValidateCreationMetadata() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID || stored.FolderPath != folderPath || stored.QueryID != queryID {
 			return ErrSharedProjectQueryUnavailable
 		}
+		if err := requireProjectObjectActive(txCtx, tx, spaceID, projectID, hostedQueryObject(folderPath, queryID)); err != nil {
+			return err
+		}
 		queryJSON, _ := json.Marshal(stored.Query)
 		result.Query = queryJSON
 		result.Revision = stored.Revision
@@ -159,7 +162,7 @@ func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, act
 		}
 		defer func() { _ = reader.Close() }()
 		rows := make([]datatug.QueryDefWithFolderPath, 0, maxSharedProjectQueryList)
-		for len(rows) <= maxSharedProjectQueryList {
+		for count := 0; count <= maxSharedProjectQueryList; count++ {
 			row, err := reader.Next()
 			if err != nil {
 				if errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF) {
@@ -172,7 +175,13 @@ func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, act
 			if !ok || stored.Validate() != nil || stored.Query.ValidateCreationMetadata() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID {
 				return ErrSharedProjectQueryUnavailable
 			}
-			rows = append(rows, stored.Query)
+			archived, err := projectObjectArchived(txCtx, tx, spaceID, projectID, hostedQueryObject(stored.FolderPath, stored.QueryID))
+			if err != nil {
+				return err
+			}
+			if !archived {
+				rows = append(rows, stored.Query)
+			}
 		}
 		return ErrSharedProjectQueryUnavailable
 	})
@@ -266,6 +275,14 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		if err := s.verifyQueryProjectWriteService(txCtx, tx, access, acceptedAt); err != nil {
 			return err
 		}
+		queryID := persisted.ID
+		if persisted.FolderPath != datatug.RootSharedFolderName {
+			queryID = persisted.FolderPath + "/" + queryID
+		}
+		persistReferences, err := s.prepareDefinitionWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actorID, Storage: models4datatug.FirestoreStoreID, SpaceID: spaceID, Project: request.ProjectID}, datatug.ProjectObjectRef{Kind: "query", ID: queryID}, &persisted, acceptedAt)
+		if err != nil {
+			return err
+		}
 		*query = models4datatug.SharedProjectQuery{
 			Version: 1, SpaceID: spaceID, ProjectID: request.ProjectID,
 			FolderPath: request.Query.FolderPath, QueryID: request.Query.ID,
@@ -279,6 +296,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		}
 		// A write fence serializes new query references with concurrent catalog
 		// deletions, including a previously absent catalog document.
+		if err := persistReferences(); err != nil {
+			return err
+		}
 		if err := writeDetectiveDocument(txCtx, tx, meaningRecord, meaningStored, spaceID, request.ProjectID, projectMeaningsCollection, projectMeaningsDocumentID, meaningStored.Revision+1, meaningDocument, acceptedAt); err != nil {
 			return err
 		}

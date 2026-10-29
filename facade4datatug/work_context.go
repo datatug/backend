@@ -23,6 +23,10 @@ func sessionProjectHash(project string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (s *WorkService) guardedContextRepository(actor, space, project string) (*sessioncontext.DALRepository, error) {
+	return s.project.GuardedSessionRepository(s.mounted, SessionOperationScope{Storage: m.FirestoreStoreID, Project: project, SpaceID: space, ProjectID: project}, actor)
+}
+
 func workContextPolicy(actor string, item m.WorkItem, envs []m.WorkEnvironment, write bool) sessioncontext.Authorizer {
 	return func(_ context.Context, access sessioncontext.Access) error {
 		if access.Principal.Actor != actor || access.Principal.ProjectID != item.ProjectID {
@@ -106,7 +110,7 @@ func (s *WorkService) contextMutation(ctx context.Context, u *workUnit, actor st
 	if !needed {
 		return nil, nil
 	}
-	repo, e := s.contextRepository(item.SpaceID, item.ProjectID)
+	repo, e := s.guardedContextRepository(actor, item.SpaceID, item.ProjectID)
 	if e != nil {
 		return nil, e
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/detectiveai"
 	"github.com/strongo/aichat/ai"
@@ -134,6 +135,13 @@ func (p hostedAIPorts) Save(ctx context.Context, proposal detectiveai.Proposal) 
 			return detective.ErrConflict
 		}
 		at := p.s.now().UTC()
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: p.scope.Actor, Storage: models4datatug.FirestoreStoreID, SpaceID: p.space, Project: p.scope.Project}, at)
+		if err != nil {
+			return err
+		}
+		if err := persistReferences(); err != nil {
+			return err
+		}
 		if err := writeDetectiveDocument(txCtx, tx, r, doc, p.space, p.scope.Project, models4datatug.DetectiveAIProposalsCollection, proposal.ID, 1, proposal, at); err != nil {
 			return err
 		}
@@ -492,6 +500,13 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 				return ErrDetectiveConflict
 			}
 			pending = append(pending, pendingProposal{proposal: proposal, record: pr, doc: doc})
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, s.now().UTC())
+		if err != nil {
+			return err
+		}
+		if err := persistReferences(); err != nil {
+			return err
 		}
 		for _, item := range pending {
 			if err := writeDetectiveDocument(txCtx, tx, item.record, item.doc, request.SpaceID, request.Project, models4datatug.DetectiveAIProposalsCollection, item.proposal.ID, 1, item.proposal, s.now().UTC()); err != nil {

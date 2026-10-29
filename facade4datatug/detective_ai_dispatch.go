@@ -56,8 +56,15 @@ func (p hostedAIPorts) Dispatch(ctx context.Context, command detectiveai.Command
 			return detectiveai.ErrStale
 		}
 		at := p.s.now().UTC()
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: p.scope.Actor, Storage: models4datatug.FirestoreStoreID, SpaceID: p.space, Project: p.scope.Project}, at)
+		if err != nil {
+			return err
+		}
 		resourceID, audit, err := p.applyConfirmedInTx(txCtx, tx, command, access)
 		if err != nil {
+			return err
+		}
+		if err := persistReferences(); err != nil {
 			return err
 		}
 		result = detectiveai.Receipt{OperationID: command.OperationID, ScopeKey: p.scope.Key, Project: p.scope.Project, Actor: p.scope.Actor, ProposalID: proposal.ID, PayloadDigest: command.Binding.PayloadDigest, ResourceID: resourceID, At: at}

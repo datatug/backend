@@ -13,6 +13,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
 
@@ -70,8 +71,11 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 		if at.IsZero() {
 			return ErrDetectiveUnavailable
 		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		var audit detective.AuditEvent
-		var err error
 		result, audit, err = s.applyActionInTransaction(txCtx, tx, actor, request, at)
 		if err != nil {
 			return detectorError(err)
@@ -89,7 +93,10 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 		result.Receipt = request.OperationID
 		encoded, _ := detectiveJSON(result)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}
-		return tx.Insert(txCtx, rr)
+		if err := tx.Insert(txCtx, rr); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	return result, err
 }
@@ -304,6 +311,9 @@ func (s *DetectiveService) caseActionInTransaction(ctx context.Context, tx dal.R
 		}
 		if !slices.Equal(request.Case.IncidentRefs, old.IncidentRefs) {
 			return result, audit, ErrDetectiveInvalid
+		}
+		if request.Case.Status == "archived" {
+			return result, audit, datatug.ErrProjectUsageIncomplete
 		}
 		next, audit, err = detective.UpdateCase(old, *request.Case, actor, at)
 	case "append-event":

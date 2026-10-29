@@ -173,7 +173,14 @@ func (s *DetectiveService) PublishShippingSource(ctx context.Context, actor stri
 		*r.Data().(*models4datatug.ShippingPublication) = out
 		receipt = models4datatug.ShippingPublicationReceipt{RequestSHA256: digest, Publication: out}
 		*rr.Data().(*models4datatug.ShippingPublicationReceipt) = receipt
+		persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.ProjectID, Environment: request.Environment}, out.At)
+		if err != nil {
+			return err
+		}
 		if err = tx.Set(ctx, r); err != nil {
+			return err
+		}
+		if err = persistReferences(); err != nil {
 			return err
 		}
 		return tx.Insert(ctx, rr)

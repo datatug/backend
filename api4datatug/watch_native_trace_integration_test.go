@@ -99,7 +99,7 @@ func (trace *watchNativeTxTrace) finish(err error) {
 // dynamic collection name is reduced to other rather than exposing its text.
 func watchNativeTraceTable(table string) string {
 	switch table {
-	case "dt_watch_definitions", "dt_watch_observations", "dt_watch_runs", "dt_watch_runners", "dt_watch_subscriptions", "dt_watch_inbox", "dt_watch_outbox", "dt_watch_audit", "dt_watch_operations", "dt_watch_events", "dt_watch_quotas", "watchCoordinators", "watchAccountNamespaces", "watchRunnerEnrollments", "watchChanges", "watchScopes", "watchControl", "users", "spaces", "projects", "detectiveProjects", "detectiveChecks", "detectiveQueries", "queries", "projectMeanings", "environments", "shippingSources", "shippingGenerations", "shippingApplicationBlobs", "shippingRevisions", "none", "multiple":
+	case "dt_watch_definitions", "dt_watch_observations", "dt_watch_runs", "dt_watch_runners", "dt_watch_subscriptions", "dt_watch_inbox", "dt_watch_outbox", "dt_watch_audit", "dt_watch_operations", "dt_watch_events", "dt_watch_quotas", "watchCoordinators", "watchAccountNamespaces", "watchRunnerEnrollments", "watchChanges", "watchScopes", "watchControl", "watchSourceManifests", "watchSourceBindings", "projectLifecycle", "users", "spaces", "projects", "detectiveProjects", "detectiveChecks", "detectiveQueries", "queries", "projectMeanings", "environments", "shippingSources", "shippingGenerations", "shippingApplicationBlobs", "shippingRevisions", "none", "multiple":
 		return table
 	default:
 		return "other"
@@ -120,7 +120,17 @@ func (tx watchNativeTraceRead) GetMulti(ctx context.Context, rows []record.Recor
 	if tx.trace.publication != nil {
 		tx.trace.publication.invalid = true
 	}
-	return tx.trace.step("get_multi", "multiple", func() error { return tx.ReadTransaction.GetMulti(ctx, rows) })
+	table := "multiple"
+	if len(rows) != 0 {
+		table = rows[0].Key().Collection()
+		for _, row := range rows[1:] {
+			if row.Key().Collection() != table {
+				table = "multiple"
+				break
+			}
+		}
+	}
+	return tx.trace.step("get_multi", table, func() error { return tx.ReadTransaction.GetMulti(ctx, rows) })
 }
 
 func (tx watchNativeTraceRead) Exists(ctx context.Context, key *record.Key) (exists bool, err error) {

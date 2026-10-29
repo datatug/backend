@@ -60,6 +60,7 @@ type CloudWatchService struct {
 	sms                 watchdaemon.SMSSender
 	enqueue             func(context.Context, string, time.Duration) error
 	bundleCodec         *watchBundleCodec
+	writeAdmission      *watchProjectWriteAdmission
 }
 
 func NewCloudWatchService(o CloudWatchOptions) (*CloudWatchService, error) {
@@ -76,7 +77,7 @@ func NewCloudWatchService(o CloudWatchOptions) (*CloudWatchService, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &CloudWatchService{db: watchAdmissionDB{o.DB}, detective: o.Detective, identity: o.Identity, now: o.Now, limits: limits, origins: append([]string(nil), o.AllowedOrigins...), projectUIBase: o.ProjectUIBase, coordinatorEndpoint: o.CoordinatorEndpoint, email: o.Email, sms: o.SMS, enqueue: o.Enqueue}, nil
+	return &CloudWatchService{db: watchAdmissionDB{o.DB}, detective: o.Detective, identity: o.Identity, now: o.Now, limits: limits, origins: append([]string(nil), o.AllowedOrigins...), projectUIBase: o.ProjectUIBase, coordinatorEndpoint: o.CoordinatorEndpoint, email: o.Email, sms: o.SMS, enqueue: o.Enqueue, writeAdmission: new(watchProjectWriteAdmission)}, nil
 }
 
 func watchStorageRoot(scope WatchCloudScope) *record.Key {
@@ -127,8 +128,15 @@ func (s *CloudWatchService) storeBeforeDefinition(scope WatchCloudScope, authori
 		return nil, watch.ErrInvalid
 	}
 	project, _ := models4datatug.NewSharedProjectRecord(scope.SpaceID, scope.ProjectID)
-	return watch.NewFirestoreStore(s.db, watch.FirestoreOptions{ProjectKey: project.Key(), StorageRoot: watchStorageRoot(scope), AccountRoot: watchAccountRoot(scope.SpaceID), AccountNamespace: "datatug-cloud", ProjectID: scope.ProjectID,
+	db := s.db
+	if s.writeAdmission != nil {
+		db = watchProjectWriteDB{DB: db, admission: s.writeAdmission, key: [2]string{scope.SpaceID, scope.ProjectID}}
+	}
+	return watch.NewFirestoreStore(db, watch.FirestoreOptions{ProjectKey: project.Key(), StorageRoot: watchStorageRoot(scope), AccountRoot: watchAccountRoot(scope.SpaceID), AccountNamespace: "datatug-cloud", ProjectID: scope.ProjectID,
 		Config: watch.Config{Namespace: scope.SpaceID, Now: s.now, HistoryLimit: 100, EmailDailyLimit: s.limits.EmailPerDay, EmailMinuteLimit: s.limits.EmailPerMinute, SMSDailyLimit: s.limits.SMSPerDay, SMSMinuteLimit: s.limits.SMSPerMinute, TelegramDailyLimit: s.limits.TelegramPerDay, TelegramMinuteLimit: s.limits.TelegramPerMinute, MaxWatchesPerUser: s.limits.WatchesPerUser, MinIntervalSeconds: s.limits.MinIntervalSeconds}, Authorize: authorize,
+		AdmitRetainedWrite: func(ctx context.Context, tx dal.ReadwriteTransaction, namespace, project string, changes []watch.CloudRetainedWrite) (watch.CloudRetainedWritePlan, error) {
+			return s.prepareWatchRetainedWrite(ctx, tx, scope, namespace, project, changes)
+		},
 		AdmitDefinition: func(ctx context.Context, tx dal.ReadTransaction, d watch.Definition, operation string) (string, error) {
 			source, err := s.admitWatchDefinition(ctx, tx, scope, d, operation)
 			if err != nil {

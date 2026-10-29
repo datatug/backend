@@ -13,8 +13,9 @@ import "github.com/dal-go/dalgo/dal"
 // (datatug-cloud, internal/composition), wiring a real adapter per port; tests
 // construct it over an in-memory database with fakes.
 type Facade struct {
-	db  dal.DB
-	ids IDGenerator
+	db              dal.DB
+	ids             IDGenerator
+	favoriteTargets FavoriteTargetAdmission
 }
 
 // NewFacade returns a Facade over the given database and ports.

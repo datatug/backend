@@ -94,15 +94,20 @@ func TestCriterionReplayRefusesValidAlternateSelectedState(t *testing.T) {
 	other := criterionReadOperation(t, s, alternate)
 	scope := hostedIncidentScope{"actor", draft.SpaceID, draft.Project, draft.Environment}
 	assetAssert.NoError(t, validateCriterionState(ctx, scope, other.State))
-	// Original native context is genuinely deleted; the independently accessible
-	// alternate Session/Bag remains valid for this same actor and Incident.
+	// Retained pre-lifecycle history may contain an already-deleted original
+	// context. Current command repositories must refuse that unreviewed deletion;
+	// the independent alternate Session/Bag remains accessible to this actor.
 	nativeScope, _ := SessionOperationScopeFor(s.shippingSessions.options.Mounted, "firestore", draft.Project, draft.SpaceID, draft.Project)
 	_, core, _, p, err := s.shippingSessions.owner(ctx, "actor", nativeScope)
 	assetAssert.NoError(t, err)
 	snapshot, err := core.GetSnapshot(ctx, p, draft.Evidence.Context.SessionID)
 	assetAssert.NoError(t, err)
-	_, err = core.Execute(ctx, p, sessioncontext.Command{OpID: "delete-original", Action: "transitionSession", SessionID: snapshot.Session.ID, ExpectedVersion: snapshot.Session.Version, Transition: "delete"})
-	assetAssert.NoError(t, err)
+	deleteCommand := sessioncontext.Command{OpID: "delete-original", Action: "transitionSession", SessionID: snapshot.Session.ID, ExpectedVersion: snapshot.Session.Version, Transition: "delete"}
+	_, err = core.Execute(ctx, p, deleteCommand)
+	if !errors.Is(err, sessioncontext.ErrUnavailable) {
+		t.Fatalf("unverified session deletion accepted: %v", err)
+	}
+	assetAssert.NoError(t, seedLegacySessionCommand(t, ctx, s.shippingSessions, p, nativeScope, deleteCommand))
 	assetAssert.NoError(t, s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		if e := s.authorizeShippingManifestOpen(ctx, tx, draft.SpaceID, draft.Project, draft.Environment, original.State.Manifest); e == nil {
 			return errors.New("original deleted Session still open")

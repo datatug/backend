@@ -139,7 +139,7 @@ func (s *HostedSessionDetectiveService) owner(ctx context.Context, actor string,
 	if err := s.RequireActiveAccount(ctx, actor); err != nil {
 		return nil, nil, nil, p, err
 	}
-	repo, err := SessionNativeRepository(s.options.Mounted, scope)
+	repo, err := s.options.Detective.project.GuardedSessionRepository(s.options.Mounted, scope, actor)
 	if err != nil {
 		return nil, nil, nil, p, err
 	}
@@ -279,7 +279,7 @@ func (s *HostedSessionDetectiveService) AuthoringService(ctx context.Context, ac
 	if err := s.RequireActiveAccount(ctx, actor); err != nil {
 		return nil, sessioncontext.Principal{}, err
 	}
-	repo, err := SessionNativeRepository(s.options.Mounted, scope)
+	repo, err := s.options.Detective.project.GuardedSessionRepository(s.options.Mounted, scope, actor)
 	if err != nil {
 		return nil, sessioncontext.Principal{}, err
 	}

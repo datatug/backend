@@ -32,6 +32,8 @@ type sharedProjectMeaningWrite struct {
 
 func meaningHTTPError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, datatug.ErrProjectUsageIncomplete), errors.Is(err, datatug.ErrProjectObjectReferenced):
+		projectLifecycleHTTPError(w, err)
 	case errors.Is(err, datatug.ErrMeaningConflict), errors.Is(err, datatug.ErrMeaningOperationConflict):
 		sharedProjectError(w, http.StatusConflict, "meaning_conflict")
 	case errors.Is(err, datatug.ErrMeaningReferenced):

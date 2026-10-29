@@ -78,6 +78,9 @@ func (s *PostmortemService) reconcilePromotion(ctx context.Context, actor string
 			return ErrDetectiveConflict
 		}
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+			return referenceErr
+		}
 		if err = u.put(ctx, "postmortemReconciliations", id, 1, postmortemReconciliationIntent{Actor: actor, ItemID: w.ID, Digest: workHash(r), Original: original}); err != nil {
 			return err
 		}
@@ -118,6 +121,9 @@ func (s *PostmortemService) reconcilePromotion(ctx context.Context, actor string
 			return err
 		}
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+			return referenceErr
+		}
 		if err = u.put(ctx, m.WorkReceiptsCollection, id, 1, postmortemReceipt{Actor: actor, Digest: workHash(r), ItemID: w.ID, Version: w.Version}); err != nil {
 			return err
 		}

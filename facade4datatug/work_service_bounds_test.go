@@ -75,7 +75,7 @@ func TestWorkAdmissionMissingParentsAndReplayIntegrity(t *testing.T) {
 			t.Fatal("invalid inheritance")
 		}
 	}
-	item = f.action(m.WorkAction{Action: "transition", ItemID: item.Item.ID, ExpectedVersion: item.Item.Version, Status: "archived", Summary: "Preserve"})
+	item = f.seedArchivedFixture(item.Item.ID)
 	if _, e := f.request(m.WorkAction{Action: "create", ParentID: item.Item.ID, ParentVersion: item.Item.Version, Inheritance: "snapshot", Draft: &m.WorkDraft{Type: "task", Title: "Child", Priority: "normal"}}); e == nil {
 		t.Fatal("archived parent admitted")
 	}

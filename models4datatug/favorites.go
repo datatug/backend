@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -12,7 +13,7 @@ import (
 	"github.com/dal-go/record"
 )
 
-// FavoriteProject is a soft reference, never evidence of project access.
+// FavoriteProject is a target selector, never evidence of project access.
 // Branch and transport are part of identity: a favorite cannot cross authorities.
 type FavoriteProject struct {
 	StoreID    string `json:"storeId" firestore:"storeId"`
@@ -69,6 +70,46 @@ func (f Favorite) Key() string { return favoriteDigest([]string{f.Type, f.ID}) }
 type Favorites struct {
 	Project FavoriteProject     `json:"project" firestore:"project"`
 	Items   map[string]Favorite `json:"items" firestore:"items"`
+	// This index stays in the existing owner-only document. It is never part
+	// of a public response or proof of target authority. Readers still inspect
+	// Items, including legacy documents that predate the index.
+	ReferenceVersion int      `json:"referenceVersion,omitempty" firestore:"referenceVersion,omitempty"`
+	ReferenceKeys    []string `json:"referenceKeys,omitempty" firestore:"referenceKeys,omitempty"`
+}
+
+func (f *Favorites) ValidateReferenceIndex() error {
+	if f == nil || f.Project.Validate() != nil || len(f.Items) > 500 {
+		return errors.New("invalid favorites document")
+	}
+	keys := make([]string, 0, len(f.Items))
+	for key, item := range f.Items {
+		if item.Validate() != nil || key != item.Key() {
+			return errors.New("invalid favorite reference")
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if f.ReferenceVersion == 0 && len(f.ReferenceKeys) == 0 {
+		return nil // legacy references must still be inventoried
+	}
+	if f.ReferenceVersion != 1 || len(keys) != len(f.ReferenceKeys) {
+		return errors.New("invalid favorites reference index")
+	}
+	for i, key := range keys {
+		if f.ReferenceKeys[i] != key {
+			return errors.New("favorites reference index disagrees with items")
+		}
+	}
+	return nil
+}
+
+func (f *Favorites) RefreshReferenceIndex() {
+	f.ReferenceVersion = 1
+	f.ReferenceKeys = make([]string, 0, len(f.Items))
+	for key := range f.Items {
+		f.ReferenceKeys = append(f.ReferenceKeys, key)
+	}
+	sort.Strings(f.ReferenceKeys)
 }
 
 func NewFavoritesRecord(userID string, project FavoriteProject) (record.Record, *Favorites) {

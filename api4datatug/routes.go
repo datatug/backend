@@ -24,9 +24,9 @@ func RegisterHttpRoutesWithPlan(handle extension.HTTPHandleFunc, ids facade4data
 	registerBaseRoutes(handle, ids, plan, GitHubProjectRouteOptions{})
 }
 
-func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, plan PlanRouteOptions, github GitHubProjectRouteOptions) {
+func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, plan PlanRouteOptions, github GitHubProjectRouteOptions, favoriteAdmission ...facade4datatug.FavoriteTargetAdmission) {
 	handle(http.MethodPost, "/v0/datatug/favorites/list", httpFavorites(false))
-	handle(http.MethodPost, "/v0/datatug/favorites/set", httpFavorites(true))
+	handle(http.MethodPost, "/v0/datatug/favorites/set", httpFavorites(true, favoriteAdmission...))
 	handle(http.MethodPost, "/v0/datatug/projects/create_project", httpPostCreateProjectByStore(ids, github))
 	handle(http.MethodPost, "/v0/datatug/projects/register_github_project", httpPostRegisterGithubProject(ids))
 	handle(http.MethodGet, "/v0/datatug/plan", httpGetPlan(plan))
@@ -35,6 +35,7 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RouteOptions preserve the existing plan binding and explicitly opt a host
 // into the new shared route. Old registration APIs retain their exact routes.
 type RouteOptions struct {
+	ProjectLifecycle      ProjectLifecycleRouteOptions
 	Postmortems           PostmortemRouteOptions
 	Watch                 CloudWatchRouteOptions
 	NativeSemantic        NativeSemanticRouteOptions
@@ -58,6 +59,9 @@ type RouteOptions struct {
 // routes. An unbound shared service returns 503 without authentication/storage
 // effects. Binding this route requires independently reviewed host composition.
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, options RouteOptions) {
+	handle(http.MethodGet, "/v0/datatug/projects/lifecycle/review", httpGetProjectLifecycle(options.ProjectLifecycle, false))
+	handle(http.MethodGet, "/v0/datatug/projects/lifecycle/catalog", httpGetProjectLifecycle(options.ProjectLifecycle, true))
+	handle(http.MethodPost, "/v0/datatug/projects/lifecycle/change", httpPostProjectLifecycle(options.ProjectLifecycle))
 	registerPostmortemRoutes(handle, options.Postmortems)
 	registerCloudWatchRoutes(handle, options.Watch)
 	registerNativeSemanticRoutes(handle, options.NativeSemantic)
@@ -81,7 +85,7 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/shipping/check-run", httpGetShippingRetained(options.Shipping, true))
 	handle(http.MethodGet, "/v0/datatug/shipping/execution", httpGetShippingRetained(options.Shipping, false))
 	handle(http.MethodGet, "/v0/datatug/shipping/revision", httpGetShippingRevision(options.Shipping))
-	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects)
+	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects, favoriteAdmissionForOptions(options))
 	handle(http.MethodGet, "/v0/datatug/projects/create_project/status", httpGetGitHubProjectCreateStatus(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/github/projects/pending-setups", httpGetPendingGitHubProjectSetups(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/query_activity_context", httpGetQueryActivityContext(options.QueryActivity))

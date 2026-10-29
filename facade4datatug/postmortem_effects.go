@@ -102,6 +102,9 @@ func (s *PostmortemService) sendEmail(ctx context.Context, actor string, r m.Pos
 		}
 		budget.Count++
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+			return referenceErr
+		}
 		if e = u.put(ctx, "postmortemEmailBudgets", budgetID, int64(budget.Count), budget); e != nil {
 			return e
 		}
@@ -135,6 +138,9 @@ func (s *PostmortemService) sendEmail(ctx context.Context, actor string, r m.Pos
 			intent.State = state
 			intent.ProviderID = strings.Join(providerIDs, ",")
 			u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+			if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+				return referenceErr
+			}
 			if e = u.put(ctx, m.PostmortemSendsCollection, id, 2, intent); e != nil {
 				return e
 			}
@@ -230,6 +236,9 @@ func (s *PostmortemService) promoteWithMode(ctx context.Context, actor string, r
 		for _, p := range report.Draft.Recommendations {
 			if p.ID == chosen.ID && p.Revision == chosen.Revision && p.Target != nil && workHash(*p.Target) == workHash(target) && p.TargetVersion == version {
 				u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+				if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+					return referenceErr
+				}
 				outcome.State = "saved"
 				if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor), 2, outcome); e != nil {
 					return e
@@ -265,6 +274,9 @@ func (s *PostmortemService) promoteWithMode(ctx context.Context, actor string, r
 		}
 		if !found {
 			u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+			if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+				return referenceErr
+			}
 			link := m.WorkLink{SourceID: w.ID, Relation: "reference", Target: target, CreatedBy: actor, CreatedAt: report.At}
 			link.ID = m.WorkLinkID(link.SourceID, link.Relation, link.Target)
 			if e = u.put(ctx, m.WorkLinksCollection, link.ID, 1, link); e != nil {
@@ -293,6 +305,9 @@ func (s *PostmortemService) promoteWithMode(ctx context.Context, actor string, r
 		w.Status = "draft"
 		w.Lifecycle = "open"
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: report.At}
+		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+			return referenceErr
+		}
 		link := m.WorkLink{SourceID: w.ID, Relation: "reference", Target: target, CreatedBy: actor, CreatedAt: report.At}
 		link.ID = m.WorkLinkID(link.SourceID, link.Relation, link.Target)
 		if e = u.put(ctx, m.WorkLinksCollection, link.ID, 1, link); e != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
@@ -371,6 +372,10 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			}
 		}
 		serverStartedAt = at
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		if request.aiConfirmation != nil {
 			if err := request.aiConfirmation.accept(txCtx, tx, at, runID); err != nil {
 				return err
@@ -433,7 +438,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 		}
 		generation = acceptance.Generation
 		accepted = true
-		return nil
+		return persistReferences()
 	})
 	if err != nil || !accepted {
 		if err != nil {
@@ -752,6 +757,13 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 			return ErrDetectiveConflict
 		}
 		at := s.now().UTC()
+		if at.IsZero() {
+			return ErrDetectiveInvalid
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		if len(snapshots) > 100 {
 			return ErrDetectiveCapacity
 		}
@@ -884,7 +896,10 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 			return err
 		}
 		acceptance.Completed = true
-		return tx.Set(txCtx, acceptRecord)
+		if err := tx.Set(txCtx, acceptRecord); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	return caseLinkStatus, err
 }
