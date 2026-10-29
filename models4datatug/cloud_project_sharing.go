@@ -58,10 +58,11 @@ type CloudProjectQuotaSlot struct {
 	ReservedAt time.Time `json:"reservedAt" firestore:"reservedAt"`
 }
 
-// CloudProjectMember is the members[<contactID>] record of an admitted collaborator.
+// CloudProjectMember is the members[<contactID>] record of an admitted
+// collaborator. It holds no account or payer ID: the gates re-resolve a Pro
+// joiner's personal account on each check.
 type CloudProjectMember struct {
 	UserID   string    `json:"userID" firestore:"userID"`
-	PayerID  string    `json:"payerID,omitempty" firestore:"payerID,omitempty"`
 	Role     string    `json:"role" firestore:"role"`
 	Basis    string    `json:"basis" firestore:"basis"`
 	InviteID string    `json:"inviteID" firestore:"inviteID"`

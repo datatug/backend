@@ -191,20 +191,20 @@ func TestCloudProjectFinalizeRefusesInconsistentState(t *testing.T) {
 	invite := f.invite(cloudOwner, "viewer")
 	command := CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID}
 	ctx := context.Background()
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisJoinerPro, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: "gone"}, f.now); !errors.Is(err, ErrCloudProjectInviteInvalid) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "acct-owner", models4datatug.CloudJoinBasisJoinerPro, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: "gone"}, f.now); !errors.Is(err, ErrCloudProjectInviteInvalid) {
 		t.Fatalf("missing invite: %v", err)
 	}
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisJoinerPro, command, f.now); !errors.Is(err, ErrSharedProjectUnauthorized) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "acct-owner", models4datatug.CloudJoinBasisJoinerPro, command, f.now); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("unclaimed contact: %v", err)
 	}
 	if err := f.invites.ClaimInvite(userCtx(cloudFriend), cloudSpace, invite.InviteID, invite.Pin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); !errors.Is(err, ErrSharedProjectConflict) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); !errors.Is(err, ErrSharedProjectConflict) {
 		t.Fatalf("released reservation: %v", err)
 	}
 	f.updateProject(update.ByFieldPath([]string{"invites", invite.InviteID, "role"}, "admin"))
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisJoinerPro, command, f.now); !errors.Is(err, ErrSharedProjectConflict) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "acct-owner", models4datatug.CloudJoinBasisJoinerPro, command, f.now); !errors.Is(err, ErrSharedProjectConflict) {
 		t.Fatalf("unknown role: %v", err)
 	}
 }
@@ -293,7 +293,7 @@ func TestCloudProjectQueryAccessRefusesBrokenMemberBasis(t *testing.T) {
 		t.Fatalf("forged admission: %v", err)
 	}
 	// A Pro joiner's write check follows that joiner's current plan.
-	access := sharedProjectQueryAccess{cloud: &cloudWriteBasis{basis: models4datatug.CloudJoinBasisJoinerPro, userID: cloudFriend2, payerID: "acct-friend2"}}
+	access := sharedProjectQueryAccess{cloud: &cloudWriteBasis{basis: models4datatug.CloudJoinBasisJoinerPro, userID: cloudFriend2}}
 	if err := f.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
 		return f.service.verifyCloudProjectWrite(ctx, tx, access, f.now)
 	}); !errors.Is(err, ErrSharedProjectUnauthorized) {
@@ -552,7 +552,7 @@ func TestCloudProjectSlotEdgeCases(t *testing.T) {
 		h.updateProject(update.DeleteByFieldPath("quotaSlot"))
 		seen, triggered := 0, false
 		h.service.db = shareFaultDB{DB: h.db, kind: "Update", skip: skip, seen: &seen, triggered: &triggered}
-		_, err := h.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, h.now)
+		_, err := h.service.finalizeCloudJoin(ctx, cloudFriend, "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, h.now)
 		if !triggered {
 			break
 		}

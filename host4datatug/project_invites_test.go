@@ -35,8 +35,10 @@ func TestProjectInvitesCreateMemberThenLinkInvite(t *testing.T) {
 	var inviteRequest facade4invitus.InviteContactRequest
 	created := 0
 	contactErr := error(record.ErrRecordNotFound)
+	adopted := &dbo4contactus.ContactDbo{}
+	adopted.Roles = []string{"member"}
 	getInviteContact = func(_ context.Context, _ dal.ReadSession, space coretypes.SpaceID, id string) (dal4contactus.ContactEntry, error) {
-		return dal4contactus.NewContactEntry(space, id), contactErr
+		return dal4contactus.NewContactEntryWithData(space, id, adopted), contactErr
 	}
 	createInviteContact = func(_ facade.ContextWithUser, _ bool, r dto4contactus.CreateContactRequest) (dal4contactus.ContactEntry, error) {
 		contactRequest = r
@@ -72,6 +74,16 @@ func TestProjectInvitesCreateMemberThenLinkInvite(t *testing.T) {
 	if again, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); err != nil || again != ticket || created != 1 {
 		t.Fatalf("retry = %+v, %v (contacts created %d)", again, err, created)
 	}
+	// A contact that is not create_member's unclaimed member is never adopted.
+	adopted.UserID = "someone"
+	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); !errors.Is(err, facade4datatug.ErrSharedProjectConflict) {
+		t.Fatalf("claimed contact adopted: %v", err)
+	}
+	adopted.UserID, adopted.Roles = "", nil
+	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); !errors.Is(err, facade4datatug.ErrSharedProjectConflict) {
+		t.Fatalf("non-member contact adopted: %v", err)
+	}
+	adopted.Roles = []string{"member"}
 	boom := errors.New("boom")
 	contactErr = boom
 	if _, err := ProjectInvites(nil).CreateMemberInvite(ctx, request); !errors.Is(err, boom) {

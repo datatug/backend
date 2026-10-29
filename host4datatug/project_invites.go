@@ -3,6 +3,7 @@ package host4datatug
 
 import (
 	"context"
+	"slices"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -44,7 +45,13 @@ type projectInvites struct{ db dal.DB }
 func (p projectInvites) CreateMemberInvite(ctx facade.ContextWithUser, request facade4datatug.CloudProjectInviteRequest) (facade4datatug.CloudProjectInviteTicket, error) {
 	var ticket facade4datatug.CloudProjectInviteTicket
 	spaceRequest := dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(request.SpaceID)}
-	if _, err := getInviteContact(ctx, p.db, spaceRequest.SpaceID, request.ContactID); err != nil {
+	if existing, err := getInviteContact(ctx, p.db, spaceRequest.SpaceID, request.ContactID); err == nil {
+		// Adopt only the contact an earlier attempt wrote: a Space member with no
+		// user yet, as create_member leaves it.
+		if existing.Data == nil || existing.Data.UserID != "" || !slices.Contains(existing.Data.Roles, const4contactus.SpaceMemberRoleMember) {
+			return ticket, facade4datatug.ErrSharedProjectConflict
+		}
+	} else {
 		if !record.IsNotFound(err) {
 			return ticket, err
 		}

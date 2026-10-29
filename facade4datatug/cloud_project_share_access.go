@@ -156,7 +156,7 @@ func (s *SharedProjectService) readCloudProjectOwnerView(ctx context.Context, tx
 
 // cloudWriteBasis is the plan a protected cloud project's member writes under.
 type cloudWriteBasis struct {
-	basis, userID, payerID string
+	basis, userID string
 }
 
 // readCloudProjectQueryAccess is the read authority of a protected project
@@ -185,14 +185,14 @@ func (s *SharedProjectService) readCloudProjectQueryAccess(ctx context.Context, 
 		if member == nil || member.UserID != actorID || len(actor.roles) != 1 || actor.roles[0] != member.Role {
 			return zero, ErrSharedProjectUnauthorized
 		}
-		write.basis, write.payerID = member.Basis, member.PayerID
+		write.basis = member.Basis
 		switch member.Basis {
 		case models4datatug.CloudJoinBasisOwnerQuota:
 			if admission == nil {
 				return zero, ErrSharedProjectUnauthorized
 			}
 		case models4datatug.CloudJoinBasisJoinerPro:
-			holder, err := s.readCurrentProHolder(ctx, tx, actorID, member.PayerID, s.now().UTC())
+			holder, err := s.readCurrentProHolder(ctx, tx, actorID, s.resolvePayer(ctx, actorID), s.now().UTC())
 			if err != nil {
 				return zero, err
 			}
@@ -238,7 +238,7 @@ func (s *SharedProjectService) verifyCloudProjectWrite(ctx context.Context, tx d
 	case models4datatug.CloudJoinBasisOwnerQuota:
 		return s.verifyCurrentProjectService(ctx, tx, access.Admission, at)
 	default:
-		holder, err := s.readCurrentProHolder(ctx, tx, access.cloud.userID, access.cloud.payerID, at)
+		holder, err := s.readCurrentProHolder(ctx, tx, access.cloud.userID, s.resolvePayer(ctx, access.cloud.userID), at)
 		if err != nil {
 			return err
 		}

@@ -4,7 +4,9 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -91,7 +93,7 @@ func TestCloudProjectJoinWithJoinerPro(t *testing.T) {
 	}
 	project := f.project(cloudSpace, cloudProject)
 	member := project.Members[f.contact(1)]
-	if project.Access != models4datatug.AccessProtected || member == nil || member.Basis != "joiner_pro" || member.PayerID != "acct-friend" || len(project.Invites) != 0 {
+	if project.Access != models4datatug.AccessProtected || member == nil || member.Basis != "joiner_pro" || len(project.Invites) != 0 || strings.Contains(fmt.Sprint(project.CloudProjectSharing), "acct-") {
 		t.Fatalf("project after join: %+v member=%+v", project.Project, member)
 	}
 	if !hasProjectEdge(t, f, f.contact(1), "viewer") {
@@ -439,11 +441,11 @@ func TestCloudProjectFinalizeRechecksOwnerPlanAndQuota(t *testing.T) {
 	f.updateProject(update.DeleteByFieldPath("quotaSlot"))
 	qr, _ := models4datatug.NewProtectedProjectQuotaRecord("live", "datatug", "acct-owner")
 	f.setRecord(qr.Key(), &models4datatug.ProtectedProjectQuota{Version: 1, Mode: "live", Product: "datatug", PayerID: "acct-owner", BasisDigest: "seeded", Allocated: 5, Revision: 3})
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); !errors.Is(err, ErrCloudProjectPlanRequired) {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); !errors.Is(err, ErrCloudProjectPlanRequired) {
 		t.Fatalf("full quota at finalize: %v", err)
 	}
 	f.setRecord(qr.Key(), &models4datatug.ProtectedProjectQuota{Version: 1, Mode: "live", Product: "datatug", PayerID: "acct-owner", BasisDigest: "seeded", Allocated: 2, Revision: 3})
-	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); err != nil {
+	if _, err := f.service.finalizeCloudJoin(ctx, cloudFriend, "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, command, f.now); err != nil {
 		t.Fatal(err)
 	}
 	if q := f.quota(cloudOwner); q.Allocated != 3 || q.Revision != 4 || f.ownerAdmission().QuotaRevision != 4 {
@@ -458,15 +460,22 @@ func TestCloudProjectFinalizeRechecksOwnerPlanAndQuota(t *testing.T) {
 	if _, _, err := g.service.reserveCloudJoin(ctx, cloudFriend, "acct-friend", "acct-owner", gc, g.now); err != nil {
 		t.Fatal(err)
 	}
-	g.now = g.now.Add(time.Hour)
+	g.now = g.now.Add(2 * time.Minute) // The reservation is still live; the owner's Pro is not.
 	var planRequired *CloudProjectPlanRequiredError
 	if _, err := g.join(cloudFriend, second); !errors.As(err, &planRequired) || g.ownerAdmission() != nil {
 		t.Fatalf("ended owner plan at finalize: %v", err)
 	}
+	// The refused finalize gave back the reservation and its slot.
+	if project := g.project(cloudSpace, cloudProject); len(project.QuotaReservations) != 0 || project.QuotaSlot != nil || g.quota(cloudOwner).Allocated != 0 {
+		t.Fatalf("refused finalize kept quota: %+v allocated=%d", project.CloudProjectSharing, g.quota(cloudOwner).Allocated)
+	}
 	// A missing quota record at finalize fails closed.
 	g.seedPro(cloudOwner, g.now.Add(time.Hour), nil)
+	if _, _, err := g.service.reserveCloudJoin(ctx, cloudFriend, "acct-friend", "acct-owner", gc, g.now); err != nil {
+		t.Fatal(err)
+	}
 	g.deleteRecord(qr.Key())
-	if _, err := g.service.finalizeCloudJoin(ctx, cloudFriend, "", "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, gc, g.now); !errors.Is(err, ErrProtectedProjectQuota) {
+	if _, err := g.service.finalizeCloudJoin(ctx, cloudFriend, "acct-owner", models4datatug.CloudJoinBasisOwnerQuota, gc, g.now); !errors.Is(err, ErrProtectedProjectQuota) {
 		t.Fatalf("missing quota at finalize: %v", err)
 	}
 }
@@ -490,6 +499,53 @@ func TestCloudProjectJoinSeedsMissingOwnerQuota(t *testing.T) {
 	}
 	if q := f.quota(cloudOwner); q == nil || q.Allocated != 1 {
 		t.Fatalf("seeded quota = %+v", q)
+	}
+}
+
+// A stale reservation of the caller's own is decided again from current plans:
+// after the owner's Pro lapsed the retry gets 402 and writes nothing; while the
+// owner is still Pro it is renewed without a second charge.
+func TestCloudProjectStaleOwnReservationIsDecidedAgain(t *testing.T) {
+	for _, ownerStillPro := range []bool{false, true} {
+		f := newCloudFixture(t)
+		paidUntil := f.now.Add(30 * time.Minute)
+		if ownerStillPro {
+			paidUntil = f.now.Add(48 * time.Hour)
+		}
+		f.seedPro(cloudOwner, paidUntil, count(0))
+		invite := f.invite(cloudOwner, "viewer")
+		command := CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID, Pin: invite.Pin}
+		if _, _, err := f.service.reserveCloudJoin(context.Background(), cloudFriend, "acct-friend", "acct-owner", command, f.now); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(24 * time.Hour)
+		before := f.snapshot(f.contact(1))
+		_, err := f.join(cloudFriend, invite)
+		if !ownerStillPro {
+			if !errors.Is(err, ErrCloudProjectPlanRequired) || f.snapshot(f.contact(1)) != before || f.invites.claims != 0 {
+				t.Fatalf("stale own reservation under a lapsed owner: %v", err)
+			}
+			continue
+		}
+		if err != nil || f.quota(cloudOwner).Allocated != 1 || f.ownerAdmission() == nil {
+			t.Fatalf("renewed reservation: %v allocated=%d", err, f.quota(cloudOwner).Allocated)
+		}
+	}
+	// A stale own reservation that is renewed rewrites reservedAt and its slot.
+	g := newCloudFixture(t)
+	g.seedPro(cloudOwner, g.now.Add(48*time.Hour), count(0))
+	invite := g.invite(cloudOwner, "viewer")
+	command := CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID}
+	for range 2 {
+		if _, _, err := g.service.reserveCloudJoin(context.Background(), cloudFriend, "acct-friend", "acct-owner", command, g.now); err != nil {
+			t.Fatal(err)
+		}
+		g.now = g.now.Add(time.Hour)
+	}
+	project := g.project(cloudSpace, cloudProject)
+	renewed := g.now.Add(-time.Hour)
+	if r := project.QuotaReservations[invite.InviteID]; r == nil || !r.ReservedAt.Equal(renewed) || project.QuotaSlot == nil || !project.QuotaSlot.ReservedAt.Equal(renewed) || g.quota(cloudOwner).Allocated != 1 {
+		t.Fatalf("renewal = %+v slot=%+v allocated=%d", r, project.QuotaSlot, g.quota(cloudOwner).Allocated)
 	}
 }
 
