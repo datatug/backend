@@ -62,6 +62,12 @@ func ReadPersonalAccountInTransaction(ctx context.Context, tx dal.ReadTransactio
 	if err != nil {
 		return facade4datatug.PersonalAccount{}, err
 	}
+	// Validate before scanning the briefs: stored data may hold a nil brief
+	// (spaces: {id: null}), which the scan would dereference. Core's owner
+	// check refuses an invalid user anyway.
+	if user.Data == nil || user.Data.Validate() != nil {
+		return facade4datatug.PersonalAccount{}, facade4datatug.ErrPersonalAccountUnavailable
+	}
 	personal := user.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)
 	if len(personal) != 1 {
 		return facade4datatug.PersonalAccount{}, facade4datatug.ErrPersonalAccountUnavailable

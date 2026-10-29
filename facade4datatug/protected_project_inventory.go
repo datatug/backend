@@ -19,6 +19,20 @@ import (
 
 var ErrProtectedProjectInventory = errors.New("protected project inventory could not be proved complete")
 
+// protectedProjectInventoryError keeps the cause of an inventory failure, so
+// logs show it, while callers still match ErrProtectedProjectInventory. A
+// cause that already is one is only annotated.
+func protectedProjectInventoryError(stage string, cause error) error {
+	switch {
+	case cause == nil:
+		return fmt.Errorf("%w: %s", ErrProtectedProjectInventory, stage)
+	case errors.Is(cause, ErrProtectedProjectInventory):
+		return fmt.Errorf("%s: %w", stage, cause)
+	default:
+		return fmt.Errorf("%w: %s: %w", ErrProtectedProjectInventory, stage, cause)
+	}
+}
+
 // DALProtectedProjectInventory uses collection-group scans but accepts records
 // only under the exact spaces/{id}/ext/datatug/projects and
 // spaces/{id}/ext/datatug/projectAdmissions ancestry. Group scans also find
@@ -220,25 +234,25 @@ func sharedProjectInventoryPath(key *record.Key, collection string) (spaceID, pr
 func executeCompleteInventoryQuery(ctx context.Context, query dal.QueryExecutor, q dal.Query) (rows []record.Record, resultErr error) {
 	reader, err := query.ExecuteQueryToRecordsReader(ctx, q)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open inventory query", ErrProtectedProjectInventory)
+		return nil, protectedProjectInventoryError("open inventory query", err)
 	}
 	defer func() {
 		if err := reader.Close(); err != nil && resultErr == nil {
 			rows = nil
-			resultErr = fmt.Errorf("%w: close inventory query", ErrProtectedProjectInventory)
+			resultErr = protectedProjectInventoryError("close inventory query", err)
 		}
 	}()
 	rows = make([]record.Record, 0)
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrProtectedProjectInventory, err)
+			return nil, protectedProjectInventoryError("inventory query canceled", err)
 		}
 		row, err := reader.Next()
 		if err != nil {
 			if errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF) {
 				return rows, nil
 			}
-			return nil, fmt.Errorf("%w: read inventory query", ErrProtectedProjectInventory)
+			return nil, protectedProjectInventoryError("read inventory query", err)
 		}
 		if sharedProjectPortAbsent(row) || sharedProjectPortAbsent(row.Key()) {
 			return nil, ErrProtectedProjectInventory

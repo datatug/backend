@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
 )
@@ -30,6 +31,10 @@ func (d *planDirectory) PersonalAccount(_ context.Context, caller string) (facad
 		return facade4datatug.PersonalAccount{}, errors.New("caller")
 	}
 	return facade4datatug.PersonalAccount{ID: "personal-1", Title: "Example"}, nil
+}
+
+func (d *planDirectory) ReadPersonalAccount(ctx context.Context, _ dal.ReadTransaction, caller string) (facade4datatug.PersonalAccount, error) {
+	return d.PersonalAccount(ctx, caller)
 }
 
 type planStore struct {
