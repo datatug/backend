@@ -108,6 +108,9 @@ type SharedProjectDeletion struct {
 	// Users are the project's members when it was deleted: the purge removes
 	// their per-user favorites of the project.
 	Users []string `json:"users,omitempty" firestore:"users,omitempty"`
+	// MemberContacts are the Space contacts of a dedicated Space's non-owner
+	// members still to be removed from the Space before it is deleted.
+	MemberContacts []string `json:"memberContacts,omitempty" firestore:"memberContacts,omitempty"`
 	// PurgeCursor names the purge target to resume from; PurgeDone is set once
 	// every target was found empty.
 	PurgeCursor    string `json:"purgeCursor,omitempty" firestore:"purgeCursor,omitempty"`

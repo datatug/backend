@@ -63,7 +63,7 @@ func TestCloudProjectDeleteReleasesAdmissionQuotaEdgesAndBriefs(t *testing.T) {
 	friendContact := f.contact(1)
 
 	result := f.mustDelete(cloudOwner)
-	if result != (CloudProjectDeleteResult{PurgePending: false, InvitesRevokePending: true}) {
+	if result != (CloudProjectDeleteResult{PurgePending: false, InvitesRevokePending: true, MembersRemovePending: true}) {
 		t.Fatalf("result = %+v", result)
 	}
 	if f.exists(f.projectKey()) || f.ownerAdmission() != nil || f.brief(cloudOwner) != nil || f.brief(cloudFriend) != nil {
@@ -77,7 +77,7 @@ func TestCloudProjectDeleteReleasesAdmissionQuotaEdgesAndBriefs(t *testing.T) {
 		t.Fatalf("quota = %+v, basis = %+v", quota, f.basis(cloudOwner))
 	}
 	deleted := f.receipt("cmd-" + cloudProject).Deleted
-	if deleted == nil || deleted.ActorID != cloudOwner || !deleted.DedicatedSpace || !deleted.PurgeDone || deleted.InvitesRevoked || deleted.SpaceDeleted || len(deleted.Users) != 2 {
+	if deleted == nil || deleted.ActorID != cloudOwner || !deleted.DedicatedSpace || !deleted.PurgeDone || deleted.InvitesRevoked || deleted.SpaceDeleted || len(deleted.Users) != 2 || len(deleted.MemberContacts) != 1 || deleted.MemberContacts[0] != friendContact {
 		t.Fatalf("deletion mark = %+v", deleted)
 	}
 	if _, err := f.join(cloudFriend2, pending); !errors.Is(err, ErrCloudProjectUnavailable) {
@@ -267,16 +267,69 @@ func TestCloudProjectDeleteKeepsANonDedicatedSpace(t *testing.T) {
 	f := newCloudFixture(t)
 	f.seedCloudLifecycle()
 	f.update(f.projectKey(), update.ByFieldPath([]string{"dedicatedSpace"}, false))
-	invites, spaces := &fakeInviteRevoker{}, &fakeSpaceDeleter{}
-	if err := f.service.ConfigureCloudProjectLifecycle(CloudProjectLifecycleOptions{Invites: invites, Spaces: spaces}); err != nil {
+	f.joinedFriend()
+	invites, members, spaces := &fakeInviteRevoker{}, &fakeMemberRemover{}, &fakeSpaceDeleter{}
+	if err := f.service.ConfigureCloudProjectLifecycle(CloudProjectLifecycleOptions{Invites: invites, Members: members, Spaces: spaces}); err != nil {
 		t.Fatal(err)
 	}
-	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{}) || invites.calls != 0 || spaces.calls != 0 {
-		t.Fatalf("non-dedicated = %+v %d %d", result, invites.calls, spaces.calls)
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{}) || invites.calls != 0 || len(members.removed) != 0 || spaces.calls != 0 {
+		t.Fatalf("non-dedicated = %+v %d %v %d", result, invites.calls, members.removed, spaces.calls)
 	}
 	var nilRevoker *fakeInviteRevoker
-	if err := f.service.ConfigureCloudProjectLifecycle(CloudProjectLifecycleOptions{Invites: nilRevoker}); err != nil || f.service.lifecycle.invites != nil || f.service.lifecycle.spaces != nil {
+	if err := f.service.ConfigureCloudProjectLifecycle(CloudProjectLifecycleOptions{Invites: nilRevoker}); err != nil || f.service.lifecycle.invites != nil || f.service.lifecycle.members != nil || f.service.lifecycle.spaces != nil {
 		t.Fatalf("typed-nil ports were bound: %v", err)
+	}
+}
+
+type fakeMemberRemover struct {
+	failOn  string
+	removed []string
+}
+
+func (m *fakeMemberRemover) RemoveSpaceMember(ctx facade.ContextWithUser, spaceID, contactID string) error {
+	if ctx.User().GetUserID() != cloudOwner || spaceID != cloudSpace || contactID == m.failOn {
+		return errInjected
+	}
+	m.removed = append(m.removed, contactID)
+	return nil
+}
+
+// A dedicated Space's other members are removed through contactus before
+// delete_space; an unwired or failing removal keeps the Space and resumes.
+func TestCloudProjectDeleteRemovesOtherSpaceMembersFirst(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	f.joinedFriend()
+	f.seedPro(cloudFriend2, f.now.Add(24*time.Hour), nil)
+	if _, err := f.join(cloudFriend2, f.invite(cloudOwner, "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	first, second := f.contact(1), f.contact(2)
+	if second < first {
+		first, second = second, first // Members are removed in contact order.
+	}
+	spaces := &fakeSpaceDeleter{}
+	f.service.lifecycle = &cloudProjectLifecycle{batch: cloudPurgeBatch, budget: cloudPurgeBudget, invites: &fakeInviteRevoker{}, spaces: spaces}
+	// Unwired: nobody is removed and the Space is not attempted.
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{MembersRemovePending: true}) || spaces.calls != 0 {
+		t.Fatalf("unwired = %+v, %d", result, spaces.calls)
+	}
+	// Failing on the second member: the first stays removed, the rest pending.
+	members := &fakeMemberRemover{failOn: second}
+	f.service.lifecycle.members = members
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{MembersRemovePending: true}) || spaces.calls != 0 {
+		t.Fatalf("failing = %+v, %d", result, spaces.calls)
+	}
+	if got := f.receipt("cmd-" + cloudProject).Deleted.MemberContacts; len(got) != 1 || got[0] != second {
+		t.Fatalf("remaining = %v", got)
+	}
+	// Resume: only the remaining member is removed, then the Space goes.
+	members.failOn = ""
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{SpaceDeleted: true}) || spaces.calls != 1 {
+		t.Fatalf("resume = %+v, %d", result, spaces.calls)
+	}
+	if len(members.removed) != 2 || members.removed[0] != first || members.removed[1] != second {
+		t.Fatalf("removed = %v", members.removed)
 	}
 }
 
@@ -388,7 +441,7 @@ func TestCloudProjectLifecycleFaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.seedPurgeRows()
-		f.service.lifecycle = &cloudProjectLifecycle{batch: 1, budget: cloudPurgeBudget, invites: &fakeInviteRevoker{}, spaces: &fakeSpaceDeleter{}}
+		f.service.lifecycle = &cloudProjectLifecycle{batch: 1, budget: cloudPurgeBudget, invites: &fakeInviteRevoker{}, members: &fakeMemberRemover{}, spaces: &fakeSpaceDeleter{}}
 		return f
 	}
 	for _, kind := range []string{"Get", "Update", "Delete", "Query", "DBGet", "DBQuery"} {

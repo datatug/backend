@@ -78,7 +78,7 @@ var errArchivedRequired = errors.New("archived is required")
 // project the caller is not a member of; 409 {"error":{"code":"project_not_empty"}}
 // when the project holds queries or environments (archive it instead).
 //
-// Space response: 200 {"spaceDeleted":bool,"purgePending":bool,"invitesRevokePending":bool};
+// Space response: 200 {"spaceDeleted":bool,"purgePending":bool,"invitesRevokePending":bool,"membersRemovePending":bool};
 // 400 confirm_title_mismatch; 404 not_found for a missing project or a
 // non-member; 403 not_owner for a member who is not the owner; 503
 // unavailable when the host has not bound the Space path. Calling it again
