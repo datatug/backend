@@ -92,6 +92,8 @@ type Project struct {
 	Storage               string                 `json:"storage,omitempty" firestore:"storage,omitempty"`
 	Status                string                 `json:"status,omitempty" firestore:"status,omitempty"`
 	GitHub                *GitHubProjectBinding  `json:"github,omitempty" firestore:"github,omitempty"`
+	// Archived is set while the project is archived: kept intact, set aside in lists.
+	Archived *Created `json:"archived,omitempty" firestore:"archived,omitempty"`
 }
 
 // Created holds the creation timestamp of a DataTug record.
