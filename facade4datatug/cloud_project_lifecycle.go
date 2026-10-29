@@ -34,10 +34,18 @@ var (
 // ext/datatug/projects/{projectID}/queries/{folderID}, as the web client reads them.
 const projectQueriesCollection = "queries"
 
+// projectContentCollections are every subcollection a cloud project may hold. A
+// delete must find all of them empty: Firestore does not cascade, so a document
+// left under a deleted project would be orphaned. Extend this list with any new
+// writer under ext/datatug/projects/{projectID}.
+var projectContentCollections = []string{projectQueriesCollection, "folders", "boards", "cards", "entities", "environments"}
+
 // DeleteEmptyProject permanently deletes a personal DataTug cloud project the
 // user is a member of, together with its brief in the user's DataTug index. It
-// refuses with ErrProjectNotEmpty when the project holds queries or
-// environments; a project with content is archived instead (SetProjectArchived).
+// refuses with ErrProjectNotEmpty when the project holds environments or any
+// document in projectContentCollections; a project with content is archived
+// instead (SetProjectArchived). Only the caller's own index brief is removed:
+// a personal project has one member.
 func (f Facade) DeleteEmptyProject(ctx context.Context, userID, projectID string) error {
 	if err := validateLifecycleCall(userID, projectID); err != nil {
 		return err
@@ -55,12 +63,14 @@ func (f Facade) DeleteEmptyProject(ctx context.Context, userID, projectID string
 		if len(project.EnvironmentIndex) > 0 || len(project.EnvironmentOrder) > 0 {
 			return ErrProjectNotEmpty
 		}
-		hasQueries, err := projectHasQueries(ctx, tx, projectRecord.Key())
-		if err != nil {
-			return err
-		}
-		if hasQueries {
-			return ErrProjectNotEmpty
+		for _, collection := range projectContentCollections {
+			hasContent, err := projectHasDocuments(ctx, tx, projectRecord.Key(), collection)
+			if err != nil {
+				return err
+			}
+			if hasContent {
+				return ErrProjectNotEmpty
+			}
 		}
 		if err = tx.Delete(ctx, projectRecord.Key()); err != nil {
 			return fmt.Errorf("failed to delete project record: %w", err)
@@ -150,14 +160,15 @@ func hasBrief(userExt *models4datatug.UserExt, indexExists bool, projectID strin
 	return store != nil && store.Projects[projectID] != nil
 }
 
-// projectHasQueries reports whether any query folder is stored under the project.
-func projectHasQueries(ctx context.Context, tx dal.ReadwriteTransaction, projectKey *record.Key) (bool, error) {
-	query := dal.From(dal.NewCollectionRef(projectQueriesCollection, "", projectKey)).NewQuery().Limit(1).SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithIncompleteKey(projectQueriesCollection, reflect.String, &map[string]any{})
+// projectHasDocuments reports whether the project holds any document in the
+// collection; it reads at most one.
+func projectHasDocuments(ctx context.Context, tx dal.ReadwriteTransaction, projectKey *record.Key, collection string) (bool, error) {
+	query := dal.From(dal.NewCollectionRef(collection, "", projectKey)).NewQuery().Limit(1).SelectIntoRecord(func() record.Record {
+		return record.NewRecordWithIncompleteKey(collection, reflect.String, &map[string]any{})
 	})
 	reader, err := tx.ExecuteQueryToRecordsReader(ctx, query)
 	if err != nil {
-		return false, fmt.Errorf("failed to list project queries: %w", err)
+		return false, fmt.Errorf("failed to list project %s: %w", collection, err)
 	}
 	defer func() { _ = reader.Close() }()
 	_, err = reader.Next()
@@ -167,6 +178,6 @@ func projectHasQueries(ctx context.Context, tx dal.ReadwriteTransaction, project
 	case errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF):
 		return false, nil
 	default:
-		return false, fmt.Errorf("failed to list project queries: %w", err)
+		return false, fmt.Errorf("failed to list project %s: %w", collection, err)
 	}
 }

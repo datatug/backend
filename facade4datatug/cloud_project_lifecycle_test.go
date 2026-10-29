@@ -82,21 +82,42 @@ func TestFacade_DeleteEmptyProject_refusesProjectWithContent(t *testing.T) {
 			t.Error("a project with environments was deleted")
 		}
 	})
-	t.Run("queries", func(t *testing.T) {
+	t.Run("environment index", func(t *testing.T) {
 		db, f := newProjectWithBriefs(t)
-		folderKey := record.NewKeyWithParentAndID(models4datatug.NewProjectKey("p1"), projectQueriesCollection, "~")
+		key := models4datatug.NewProjectKey("p1")
 		if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			return tx.Set(ctx, record.NewRecordWithData(folderKey, &map[string]any{"items": []string{"q1"}}))
+			return tx.Update(ctx, key, []update.Update{update.ByFieldName("environmentIndex", []map[string]any{{"id": "dev"}})})
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.DeleteEmptyProject(ctx, testUserID, "p1"); !errors.Is(err, ErrProjectNotEmpty) {
 			t.Fatalf("err = %v, want ErrProjectNotEmpty", err)
 		}
-		if !projectExists(t, db, "p1") {
-			t.Error("a project with queries was deleted")
-		}
 	})
+	for _, collection := range projectContentCollections {
+		t.Run(collection, func(t *testing.T) {
+			db, f := newProjectWithBriefs(t)
+			put := func(projectID string) {
+				docKey := record.NewKeyWithParentAndID(models4datatug.NewProjectKey(projectID), collection, "~")
+				if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					return tx.Set(ctx, record.NewRecordWithData(docKey, &map[string]any{"items": []string{"x"}}))
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Content under another project never makes p1 non-empty.
+			put("p2")
+			if err := f.DeleteEmptyProject(ctx, testUserID, "p1"); err != nil {
+				t.Fatalf("p2's content blocked deleting p1: %v", err)
+			}
+			if err := f.DeleteEmptyProject(ctx, testUserID, "p2"); !errors.Is(err, ErrProjectNotEmpty) {
+				t.Fatalf("err = %v, want ErrProjectNotEmpty", err)
+			}
+			if !projectExists(t, db, "p2") {
+				t.Errorf("a project with %s was deleted", collection)
+			}
+		})
+	}
 }
 
 func TestFacade_ProjectLifecycle_notFoundAndValidation(t *testing.T) {
@@ -277,6 +298,14 @@ func TestFacade_ProjectLifecycle_faults(t *testing.T) {
 			}
 			if !errors.Is(err, errLifecycleFault) {
 				t.Fatalf("err = %v, want the injected fault", err)
+			}
+			// The transaction rolls back: the project and its brief are as before.
+			if !projectExists(t, db, "p1") {
+				t.Error("project deleted despite the fault")
+			}
+			brief := readIndex(t, db).Stores[models4datatug.FirestoreStoreID].Projects["p1"]
+			if brief == nil || brief.Archived {
+				t.Errorf("brief changed despite the fault: %+v", brief)
 			}
 		})
 	}

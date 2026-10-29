@@ -112,7 +112,7 @@ func TestHttpProjectLifecycle_clientErrors(t *testing.T) {
 		status      int
 		code        string
 	}{
-		"missing project": {"?store=firestore", `{"project":"nope"}`, http.StatusNotFound, "not_found"},
+		"missing project": {"?store=firestore", `{"project":"nope","archived":true}`, http.StatusNotFound, "not_found"},
 		"other store":     {"?store=github.com", `{"project":"p1"}`, http.StatusBadRequest, ""},
 		"no store":        {"", `{"project":"p1"}`, http.StatusBadRequest, ""},
 		"bad project id":  {"?store=firestore", `{"project":"../p1"}`, http.StatusBadRequest, ""},
@@ -128,6 +128,15 @@ func TestHttpProjectLifecycle_clientErrors(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// archive_project without "archived" must not be read as a restore.
+func TestHttpPostArchiveProject_requiresArchived(t *testing.T) {
+	newCloudProject(t)
+	w := lifecycleCall(httpPostArchiveProject(), "?store=firestore", `{"project":"p1"}`)
+	if w.Code != http.StatusBadRequest || errorCode(t, w) != "archived_required" {
+		t.Fatalf("got %d %s, want 400 archived_required", w.Code, w.Body.String())
 	}
 }
 

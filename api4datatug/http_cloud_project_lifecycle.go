@@ -17,9 +17,11 @@ import (
 // CloudProjectLifecycleRequest names the personal cloud project a lifecycle call acts
 // on. The store travels as `?store=firestore`, as for create_project.
 type CloudProjectLifecycleRequest struct {
-	StoreID  string `json:"-"`
-	Project  string `json:"project"`
-	Archived bool   `json:"archived,omitempty"`
+	StoreID string `json:"-"`
+	Project string `json:"project"`
+	// Archived is required by archive_project (true archives, false restores), so
+	// a body that omits it can never silently restore a project.
+	Archived *bool `json:"archived,omitempty"`
 }
 
 // Validate validates the request.
@@ -33,6 +35,8 @@ func (v CloudProjectLifecycleRequest) Validate() error {
 	}
 	return nil
 }
+
+var errArchivedRequired = errors.New("archived is required")
 
 // httpPostDeleteProject deletes an empty personal DataTug cloud project.
 //
@@ -61,7 +65,10 @@ func httpPostDeleteProject() http.HandlerFunc {
 // Response: 204 No Content; 404 {"error":{"code":"not_found"}}.
 func httpPostArchiveProject() http.HandlerFunc {
 	return cloudProjectLifecycleHandler(func(f facade4datatug.Facade, ctx facade.ContextWithUser, request CloudProjectLifecycleRequest) error {
-		return f.SetProjectArchived(ctx, ctx.User().GetUserID(), request.Project, request.Archived)
+		if request.Archived == nil {
+			return errArchivedRequired
+		}
+		return f.SetProjectArchived(ctx, ctx.User().GetUserID(), request.Project, *request.Archived)
 	})
 }
 
@@ -89,6 +96,8 @@ func cloudProjectLifecycleHandler(
 			sharedProjectError(w, http.StatusNotFound, "not_found")
 		case errors.Is(err, facade4datatug.ErrProjectNotEmpty):
 			sharedProjectError(w, http.StatusConflict, "project_not_empty")
+		case errors.Is(err, errArchivedRequired):
+			sharedProjectError(w, http.StatusBadRequest, "archived_required")
 		default:
 			apicore.ReturnError(ctx, w, r, err)
 		}
