@@ -1,0 +1,524 @@
+// Copyright 2026 Sneat.co
+package facade4datatug
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
+	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/facade"
+)
+
+// CloudProjectJoinCommand locates one invite to one cloud project.
+type CloudProjectJoinCommand struct {
+	SpaceID, ProjectID, InviteID, Pin string
+}
+
+func (c CloudProjectJoinCommand) validate(requirePin bool) error {
+	for _, id := range []string{c.SpaceID, c.ProjectID, c.InviteID} {
+		if models4datatug.ValidateSharedProjectIdentifier(id) != nil {
+			return ErrCloudProjectSharingInvalid
+		}
+	}
+	if requirePin && (c.Pin == "" || len(c.Pin) > 64) {
+		return ErrCloudProjectSharingInvalid
+	}
+	return nil
+}
+
+// CloudProjectJoinEligibility is the join_eligibility response.
+type CloudProjectJoinEligibility struct {
+	Allowed    bool   `json:"allowed"`
+	Basis      string `json:"basis,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	UpgradeURL string `json:"upgradeUrl,omitempty"`
+	Title      string `json:"title,omitempty"`
+}
+
+// CloudProjectJoinResult is the project ref join_project returns.
+type CloudProjectJoinResult struct {
+	SpaceID   string `json:"spaceID"`
+	ProjectID string `json:"projectID"`
+	Role      string `json:"role"`
+}
+
+// cloudJoinTarget is what a join reads before deciding anything.
+type cloudJoinTarget struct {
+	title         string
+	owner         *cloudProjectParty
+	invite        *models4datatug.CloudProjectInvite
+	joinedContact string
+	joined        *models4datatug.CloudProjectMember
+}
+
+func (s *SharedProjectService) readCloudJoinTarget(ctx context.Context, tx dal.ReadTransaction, actorID string, command CloudProjectJoinCommand) (cloudJoinTarget, *models4datatug.SharedLinkedProject, error) {
+	var target cloudJoinTarget
+	_, project, err := readCloudProject(ctx, tx, command.SpaceID, command.ProjectID)
+	if err != nil {
+		return target, nil, err
+	}
+	owner, _, err := s.readCloudProjectParties(ctx, tx, cloudProjectRef(command.SpaceID, command.ProjectID), project)
+	if err != nil {
+		return target, nil, err
+	}
+	if project.Archived != nil {
+		return target, nil, ErrCloudProjectUnavailable
+	}
+	if owner.state.UserID == actorID {
+		return target, nil, ErrCloudProjectInviteInvalid
+	}
+	target.title, target.owner = project.Title, owner
+	if invite := project.Invites[command.InviteID]; invite != nil {
+		target.invite = invite
+		return target, project, nil
+	}
+	for contactID, member := range project.Members {
+		if member != nil && member.InviteID == command.InviteID && member.UserID == actorID {
+			target.joinedContact, target.joined = contactID, member
+			return target, project, nil
+		}
+	}
+	return target, nil, ErrCloudProjectInviteInvalid
+}
+
+type cloudJoinEvaluation struct {
+	decision  cloudJoinDecision
+	owner     cloudOwnerQuota
+	admitted  bool
+	allocated int64
+}
+
+// evaluateCloudJoin reads current plans and quota in tx. A Pro owner without a
+// quota record yields errCloudOwnerQuotaMissing unless seeded supplies the
+// complete-inventory basis.
+func (s *SharedProjectService) evaluateCloudJoin(ctx context.Context, tx dal.ReadTransaction, actorID, joinerPayer, ownerPayer string, owner *cloudProjectParty, project *models4datatug.SharedLinkedProject, command CloudProjectJoinCommand, at time.Time, seeded *InitialProtectedProjectBasis) (cloudJoinEvaluation, error) {
+	var out cloudJoinEvaluation
+	joiner, err := s.readCurrentProHolder(ctx, tx, actorID, joinerPayer, at)
+	if err != nil {
+		return out, err
+	}
+	if joiner != nil {
+		out.decision = decideCloudJoin(true, out.owner, 0, project.CloudProjectSharing, false, command.InviteID, at, s.sharing.ttl)
+		return out, nil
+	}
+	if out.owner, err = s.readCloudOwnerQuota(ctx, tx, owner.state.UserID, ownerPayer, at); err != nil {
+		return out, err
+	}
+	if out.owner.access != nil {
+		switch {
+		case out.owner.quota != nil:
+			out.allocated = out.owner.quota.Allocated - staleProjectSlots(project.CloudProjectSharing, command.InviteID, at, s.sharing.ttl)
+		case seeded != nil:
+			out.allocated = seeded.Allocated
+		default:
+			return out, errCloudOwnerQuotaMissing
+		}
+	}
+	if out.admitted, err = cloudProjectAdmitted(ctx, tx, command.SpaceID, command.ProjectID); err != nil {
+		return out, err
+	}
+	out.decision = decideCloudJoin(false, out.owner, out.allocated, project.CloudProjectSharing, out.admitted, command.InviteID, at, s.sharing.ttl)
+	return out, nil
+}
+
+func staleProjectSlots(sharing models4datatug.CloudProjectSharing, inviteID string, at time.Time, ttl time.Duration) int64 {
+	var count int64
+	for id, reservation := range sharing.QuotaReservations {
+		if id != inviteID && reservation != nil && reservation.ProjectSlot && !at.Before(reservation.ReservedAt.Add(ttl)) {
+			count++
+		}
+	}
+	return count
+}
+
+// seedCloudOwnerBasis computes the owner's complete protected-project basis.
+func (s *SharedProjectService) seedCloudOwnerBasis(ctx context.Context, payerID string) (InitialProtectedProjectBasis, error) {
+	basis, err := s.sharing.inventory.CompleteProtectedProjectBasis(ctx, s.paid.Mode, s.paid.Product, payerID)
+	if err != nil || basis.Digest == "" || basis.Allocated < 0 {
+		return InitialProtectedProjectBasis{}, ErrProtectedProjectInventory
+	}
+	return basis, nil
+}
+
+// CloudProjectJoinEligibility answers join_eligibility. It has no side
+// effects: reservations are never written and a stale one counts as free.
+func (s *SharedProjectService) CloudProjectJoinEligibility(ctx context.Context, actorID string, command CloudProjectJoinCommand) (CloudProjectJoinEligibility, error) {
+	var result CloudProjectJoinEligibility
+	if !s.sharingReady() || sharedProjectPortAbsent(ctx) || actorID == "" {
+		return result, ErrCloudProjectSharingUnavailable
+	}
+	if err := command.validate(false); err != nil {
+		return result, err
+	}
+	at := s.now().UTC()
+	var target cloudJoinTarget
+	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) (err error) {
+		target, _, err = s.readCloudJoinTarget(txCtx, tx, actorID, command)
+		return err
+	})
+	if errors.Is(err, ErrCloudProjectUnavailable) {
+		return CloudProjectJoinEligibility{Reason: "project_unavailable"}, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	if target.joined != nil {
+		return CloudProjectJoinEligibility{Allowed: true, Basis: target.joined.Basis, Title: target.title}, nil
+	}
+	if s.verifyCloudInvitePin(ctx, command.SpaceID, command.InviteID, command.Pin, actorID, target.invite.ContactID, at) == nil {
+		result.Title = target.title
+	}
+	joinerPayer, ownerPayer := s.resolvePayer(ctx, actorID), s.resolvePayer(ctx, target.owner.state.UserID)
+	var seeded *InitialProtectedProjectBasis
+	for {
+		var evaluation cloudJoinEvaluation
+		err = s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
+			_, project, err := readCloudProject(txCtx, tx, command.SpaceID, command.ProjectID)
+			if err != nil {
+				return err
+			}
+			evaluation, err = s.evaluateCloudJoin(txCtx, tx, actorID, joinerPayer, ownerPayer, target.owner, project, command, at, seeded)
+			return err
+		})
+		if errors.Is(err, errCloudOwnerQuotaMissing) && seeded == nil {
+			basis, seedErr := s.seedCloudOwnerBasis(ctx, ownerPayer)
+			if seedErr != nil {
+				return CloudProjectJoinEligibility{}, seedErr
+			}
+			seeded = &basis
+			continue
+		}
+		if err != nil {
+			return CloudProjectJoinEligibility{}, err
+		}
+		if evaluation.decision.allowed {
+			result.Allowed, result.Basis = true, evaluation.decision.basis
+		} else {
+			result.Reason, result.UpgradeURL = "plan_required", s.paid.Config.UpgradeURL
+		}
+		return result, nil
+	}
+}
+
+// JoinCloudProject admits the caller through a pending invite (REQ
+// share-and-join, Join). Before any write it refuses a deleted or archived
+// project, validates the invite and pin, and decides eligibility: the joiner's
+// own Pro (no owner quota), else the owner's Pro quota, else
+// ErrCloudProjectPlanRequired with nothing written. Every step after the claim
+// is resumable by invite ID.
+func (s *SharedProjectService) JoinCloudProject(ctx facade.ContextWithUser, command CloudProjectJoinCommand) (CloudProjectJoinResult, error) {
+	var result CloudProjectJoinResult
+	if !s.sharingReady() || sharedProjectPortAbsent(ctx) || sharedProjectPortAbsent(ctx.User()) || ctx.User().GetUserID() == "" {
+		return result, ErrCloudProjectSharingUnavailable
+	}
+	actorID := ctx.User().GetUserID()
+	if err := command.validate(true); err != nil {
+		return result, err
+	}
+	at := s.now().UTC()
+	var target cloudJoinTarget
+	if err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) (err error) {
+		target, _, err = s.readCloudJoinTarget(txCtx, tx, actorID, command)
+		return err
+	}); err != nil {
+		return result, err
+	}
+	if target.joined != nil {
+		return s.finalizeCloudJoin(ctx, actorID, target.joined.PayerID, target.joined.Basis, command, at)
+	}
+	if err := s.verifyCloudInvitePin(ctx, command.SpaceID, command.InviteID, command.Pin, actorID, target.invite.ContactID, at); err != nil {
+		return result, err
+	}
+	joinerPayer, ownerPayer := s.resolvePayer(ctx, actorID), s.resolvePayer(ctx, target.owner.state.UserID)
+	basis, reservedNow, err := s.reserveCloudJoin(ctx, actorID, joinerPayer, ownerPayer, command, at)
+	if errors.Is(err, ErrCloudProjectPlanRequired) {
+		return result, &CloudProjectPlanRequiredError{UpgradeURL: s.paid.Config.UpgradeURL}
+	}
+	if err != nil {
+		return result, err
+	}
+	if err := s.sharing.invites.ClaimInvite(ctx, command.SpaceID, command.InviteID, command.Pin); err != nil {
+		if reservedNow {
+			_ = s.releaseCloudReservation(ctx, actorID, command, at)
+		}
+		return result, err
+	}
+	if basis != models4datatug.CloudJoinBasisJoinerPro {
+		joinerPayer = ""
+	}
+	return s.finalizeCloudJoin(ctx, actorID, joinerPayer, basis, command, at)
+}
+
+// reserveCloudJoin decides the join and, on the owner's quota, reserves the
+// slot in one transaction that rechecks the quota. It reports whether this
+// call wrote the reservation.
+func (s *SharedProjectService) reserveCloudJoin(ctx context.Context, actorID, joinerPayer, ownerPayer string, command CloudProjectJoinCommand, at time.Time) (basis string, reservedNow bool, err error) {
+	var seeded *InitialProtectedProjectBasis
+	for {
+		basis, reservedNow, err = s.reserveCloudJoinOnce(ctx, actorID, joinerPayer, ownerPayer, command, at, seeded)
+		if !errors.Is(err, errCloudOwnerQuotaMissing) || seeded != nil {
+			return basis, reservedNow, err
+		}
+		seedBasis, seedErr := s.seedCloudOwnerBasis(ctx, ownerPayer)
+		if seedErr != nil {
+			return "", false, seedErr
+		}
+		seeded = &seedBasis
+	}
+}
+
+func (s *SharedProjectService) reserveCloudJoinOnce(ctx context.Context, actorID, joinerPayer, ownerPayer string, command CloudProjectJoinCommand, at time.Time, seeded *InitialProtectedProjectBasis) (basis string, reservedNow bool, err error) {
+	var initialize *cloudOwnerQuota
+	err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		initialize, basis, reservedNow = nil, "", false
+		target, project, err := s.readCloudJoinTarget(txCtx, tx, actorID, command)
+		if err != nil {
+			return err
+		}
+		if target.joined != nil {
+			basis = target.joined.Basis
+			return nil
+		}
+		if mine := project.QuotaReservations[command.InviteID]; mine != nil && mine.UserID == actorID {
+			basis = models4datatug.CloudJoinBasisOwnerQuota
+			return nil
+		}
+		evaluation, err := s.evaluateCloudJoin(txCtx, tx, actorID, joinerPayer, ownerPayer, target.owner, project, command, at, seeded)
+		if err != nil {
+			return err
+		}
+		if !evaluation.decision.allowed {
+			return ErrCloudProjectPlanRequired
+		}
+		basis = evaluation.decision.basis
+		if basis == models4datatug.CloudJoinBasisJoinerPro {
+			return nil
+		}
+		if evaluation.owner.quota == nil {
+			// The complete-inventory basis allows this join: seed the owner's
+			// quota first, then reserve in a fresh transaction.
+			initialize = &evaluation.owner
+			return nil
+		}
+		reservation := &models4datatug.CloudProjectQuotaReservation{ContactID: target.invite.ContactID, UserID: actorID, ReservedAt: at, ProjectSlot: evaluation.decision.projectSlot}
+		delta := -staleProjectSlots(project.CloudProjectSharing, command.InviteID, at, s.sharing.ttl)
+		if reservation.ProjectSlot {
+			delta++
+			reservation.Admission = s.cloudOwnerAdmissionDraft(evaluation.owner, target.owner, command, command.InviteID, at)
+		}
+		updates := []update.Update{update.ByFieldPath([]string{"quotaReservations", command.InviteID}, reservation)}
+		for id, other := range project.QuotaReservations {
+			if id != command.InviteID && other != nil && !at.Before(other.ReservedAt.Add(s.sharing.ttl)) {
+				updates = append(updates, update.DeleteByFieldPath("quotaReservations", id))
+			}
+		}
+		projectRecord, _ := models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, command.ProjectID)
+		if err := tx.Update(txCtx, projectRecord.Key(), updates); err != nil {
+			return err
+		}
+		if delta != 0 {
+			quota := evaluation.owner.quota
+			if err := tx.Update(txCtx, evaluation.owner.quotaRecord.Key(), []update.Update{update.ByFieldPath([]string{"Allocated"}, quota.Allocated+delta), update.ByFieldPath([]string{"Revision"}, quota.Revision+1)}); err != nil {
+				return err
+			}
+		}
+		reservedNow = true
+		return nil
+	})
+	if err != nil || initialize == nil {
+		return basis, reservedNow, err
+	}
+	authority := cloudOwnerBasisAuthority{service: s, ownerID: initialize.ownerID, payerID: initialize.payerID, at: at}
+	if err := InitializeProtectedProjectQuota(ctx, s.db, *s.paid, initialize.ownerID, initialize.payerID, *seeded, authority); err != nil && !errors.Is(err, ErrSharedProjectConflict) {
+		return "", false, err
+	}
+	return s.reserveCloudJoinOnce(ctx, actorID, joinerPayer, ownerPayer, command, at, nil)
+}
+
+// cloudOwnerAdmissionDraft is the owner admission the project receives when
+// the reservation holding its slot is finalized.
+func (s *SharedProjectService) cloudOwnerAdmissionDraft(owner cloudOwnerQuota, ownerParty *cloudProjectParty, command CloudProjectJoinCommand, inviteID string, at time.Time) *models4datatug.ProjectAdmission {
+	return &models4datatug.ProjectAdmission{
+		OwnerContact: models4datatug.ProjectOwnerContactProof{Version: 1, Contact: ownerParty.contact, Role: s.ownerLinks.catalog.owner, CatalogVersion: s.ownerLinks.catalog.version},
+		Version:      1, Mode: s.paid.Mode, Product: s.paid.Product, PayerID: owner.payerID, ActorID: owner.ownerID,
+		SpaceID: command.SpaceID, ProjectID: command.ProjectID, CommandID: inviteID,
+		RequestDigest: models4datatug.CloudOwnerQuotaDigest(owner.ownerID, owner.payerID, command.SpaceID, command.ProjectID, inviteID),
+		LimitsVersion: owner.access.limitsVersion, SubscriptionID: owner.access.fence.OwnerSubscriptionID, OwnerGeneration: owner.access.fence.OwnerGeneration,
+		CreatedAt: at, ProfileVersion: s.paid.Version, QuotaBasisDigest: owner.quota.BasisDigest,
+		ProtectedProjectsLimit: owner.access.projectLimit, ProtectedUsersLimit: owner.access.contactLimit, QuotaRevision: owner.quota.Revision + 1,
+	}
+}
+
+// cloudOwnerBasisAuthority proves the owner's current Pro before the owner's
+// quota is seeded from the complete inventory.
+type cloudOwnerBasisAuthority struct {
+	service          *SharedProjectService
+	ownerID, payerID string
+	at               time.Time
+}
+
+func (a cloudOwnerBasisAuthority) VerifyInitialProtectedProjectBasisInTransaction(ctx context.Context, tx dal.ReadwriteTransaction, actor, mode, product, payer string, basis InitialProtectedProjectBasis) error {
+	if actor != a.ownerID || payer != a.payerID || mode != a.service.paid.Mode || product != a.service.paid.Product || basis.Digest == "" {
+		return ErrProtectedProjectQuota
+	}
+	_, err := readCurrentPaidProjectAccess(ctx, tx, *a.service.paid, actor, payer, a.at)
+	return err
+}
+
+// releaseCloudReservation frees the caller's reservation after a failed
+// claim. A released project slot passes to another live reservation on the
+// project, or returns to the owner's quota.
+func (s *SharedProjectService) releaseCloudReservation(ctx context.Context, actorID string, command CloudProjectJoinCommand, at time.Time) error {
+	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, command.ProjectID)
+		if err := tx.Get(txCtx, projectRecord); err != nil {
+			return err
+		}
+		mine := project.QuotaReservations[command.InviteID]
+		if mine == nil || mine.UserID != actorID {
+			return nil
+		}
+		var quotaRecord record.Record
+		var quota *models4datatug.ProtectedProjectQuota
+		if mine.ProjectSlot && mine.Admission != nil {
+			quotaRecord, quota = models4datatug.NewProtectedProjectQuotaRecord(s.paid.Mode, s.paid.Product, mine.Admission.PayerID)
+			if err := tx.Get(txCtx, quotaRecord); err != nil {
+				return err
+			}
+		}
+		updates := []update.Update{update.DeleteByFieldPath("quotaReservations", command.InviteID)}
+		if quota != nil {
+			heir := ""
+			for id, other := range project.QuotaReservations {
+				if id != command.InviteID && other != nil && at.Before(other.ReservedAt.Add(s.sharing.ttl)) && (heir == "" || id < heir) {
+					heir = id
+				}
+			}
+			if heir != "" {
+				draft := *mine.Admission
+				draft.CommandID = heir
+				draft.RequestDigest = models4datatug.CloudOwnerQuotaDigest(draft.ActorID, draft.PayerID, draft.SpaceID, draft.ProjectID, heir)
+				updates = append(updates, update.ByFieldPath([]string{"quotaReservations", heir, "projectSlot"}, true), update.ByFieldPath([]string{"quotaReservations", heir, "admission"}, &draft))
+			} else if quota.Allocated > 0 {
+				if err := tx.Update(txCtx, quotaRecord.Key(), []update.Update{update.ByFieldPath([]string{"Allocated"}, quota.Allocated-1), update.ByFieldPath([]string{"Revision"}, quota.Revision+1)}); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Update(txCtx, projectRecord.Key(), updates)
+	})
+}
+
+// finalizeCloudJoin runs after the claim: it writes the role edge from the
+// pending record, removes the pending record, records the join basis, sets
+// protected on the first join, turns the reservation into consumed quota and
+// writes the joiner's brief. Rerunning it after a crash completes the
+// remaining steps and never charges quota twice.
+func (s *SharedProjectService) finalizeCloudJoin(ctx context.Context, actorID, joinerPayer, basis string, command CloudProjectJoinCommand, at time.Time) (CloudProjectJoinResult, error) {
+	var result CloudProjectJoinResult
+	err := s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		projectRecord, project, err := readCloudProject(txCtx, tx, command.SpaceID, command.ProjectID)
+		if err != nil {
+			return err
+		}
+		userExtRecord, userExt, indexExists, err := readProjectIndex(txCtx, tx, actorID)
+		if err != nil {
+			return err
+		}
+		brief := func(role string) error {
+			result = CloudProjectJoinResult{SpaceID: command.SpaceID, ProjectID: command.ProjectID, Role: role}
+			return writeProjectBrief(txCtx, tx, userExtRecord, userExt, indexExists,
+				storeIndex{ID: models4datatug.FirestoreStoreID, Type: models4datatug.FirestoreStoreID, Title: models4datatug.FirestoreStoreTitle},
+				models4datatug.SpaceProjectBriefKey(command.SpaceID, command.ProjectID),
+				&models4datatug.ProjectBrief{Title: project.Title, Access: models4datatug.AccessProtected, SpaceID: command.SpaceID, ProjectID: command.ProjectID, Role: role})
+		}
+		for _, member := range project.Members {
+			if member != nil && member.InviteID == command.InviteID && member.UserID == actorID {
+				return brief(member.Role)
+			}
+		}
+		invite := project.Invites[command.InviteID]
+		if invite == nil {
+			return ErrCloudProjectInviteInvalid
+		}
+		contactRef := cloudContactRef(command.SpaceID, invite.ContactID)
+		state, err := s.ownerLinks.contacts.ReadCurrentProjectContact(txCtx, sharedProjectReadTransaction{tx}, contactRef)
+		if err != nil {
+			return err
+		}
+		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actorID {
+			return ErrSharedProjectUnauthorized
+		}
+		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
+		if err := tx.Get(txCtx, contactRecord); err != nil {
+			return err
+		}
+		if contactGraph.Validate() != nil || !s.ownerLinks.catalog.allows(invite.Role) {
+			return ErrSharedProjectConflict
+		}
+		reservation := project.QuotaReservations[command.InviteID]
+		if reservation != nil && reservation.UserID == actorID {
+			basis, joinerPayer = models4datatug.CloudJoinBasisOwnerQuota, ""
+		} else if basis != models4datatug.CloudJoinBasisJoinerPro {
+			// The reservation was released as stale; the join must decide again.
+			return ErrSharedProjectConflict
+		}
+		var admission *models4datatug.ProjectAdmission
+		if reservation != nil && reservation.ProjectSlot && reservation.Admission != nil {
+			admitted, err := cloudProjectAdmitted(txCtx, tx, command.SpaceID, command.ProjectID)
+			if err != nil {
+				return err
+			}
+			if !admitted {
+				admission = reservation.Admission
+			}
+		}
+		projectRef := cloudProjectRef(command.SpaceID, command.ProjectID)
+		projectGraph := cloneProjectLinkage(project.WithRelatedAndIDs)
+		_, _ = projectGraph.ApplyDirectedRelationshipAndID(at, actorID, coretypes.SpaceID(command.SpaceID), contract4linkage.RelationshipItemRolesCommand{ItemRef: contactRef.ItemRef, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{invite.Role}}})
+		nextContactGraph := cloneProjectLinkage(*contactGraph)
+		_, _ = nextContactGraph.ApplyDirectedRelationshipAndID(at, actorID, contactRef.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Add: &contract4linkage.RolesCommand{RolesToItem: []string{invite.Role}}})
+		updates := []update.Update{
+			update.ByFieldPath([]string{"related"}, projectGraph.Related),
+			update.ByFieldPath([]string{"relatedIDs"}, projectGraph.RelatedIDs),
+			update.DeleteByFieldPath("invites", command.InviteID),
+			update.ByFieldPath([]string{"members", invite.ContactID}, &models4datatug.CloudProjectMember{
+				UserID: actorID, PayerID: joinerPayer, Role: invite.Role, Basis: basis, InviteID: command.InviteID, JoinedAt: at,
+			}),
+		}
+		if reservation != nil {
+			updates = append(updates, update.DeleteByFieldPath("quotaReservations", command.InviteID))
+		}
+		if project.Access != models4datatug.AccessProtected {
+			updates = append(updates, update.ByFieldPath([]string{"access"}, models4datatug.AccessProtected))
+		}
+		if err := tx.Update(txCtx, projectRecord.Key(), updates); err != nil {
+			return err
+		}
+		if err := tx.Update(txCtx, contactRecord.Key(), []update.Update{update.ByFieldPath([]string{"related"}, nextContactGraph.Related), update.ByFieldPath([]string{"relatedIDs"}, nextContactGraph.RelatedIDs)}); err != nil {
+			return err
+		}
+		if admission != nil {
+			admissionRecord, value := models4datatug.NewProjectAdmissionRecord(command.SpaceID, command.ProjectID)
+			*value = *admission
+			if err := tx.Insert(txCtx, admissionRecord); err != nil {
+				return err
+			}
+		}
+		return brief(invite.Role)
+	})
+	if err != nil {
+		return CloudProjectJoinResult{}, err
+	}
+	return result, nil
+}
+
+func cloudContactRef(spaceID, contactID string) contract4linkage.RelationshipEntityRef {
+	return contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(spaceID), ItemRef: coretypes.ItemRef{ExtID: "contactus", Collection: "contacts", ItemID: contactID}}
+}

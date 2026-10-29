@@ -89,6 +89,8 @@ type sharedProjectQueryAccess struct {
 	CanRun                    bool
 	CanSave                   bool
 	CanManageAssignments      bool
+	// cloud is set for a protected project created by create_cloud_project.
+	cloud *cloudWriteBasis
 }
 
 // ReadSharedProjectQuery authorizes the current assigned project contact in
@@ -365,6 +367,9 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 		return zero, ErrSharedProjectUnauthorized
 	}
 	projectRef := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(spaceID), ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: projectID}}
+	if project.DedicatedSpace {
+		return s.readCloudProjectQueryAccess(ctx, tx, actorID, projectRef, project, requireSave)
+	}
 	admission, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, projectRef, project, configuredBusinessMode(s))
 	if err != nil {
 		return zero, err
@@ -421,6 +426,9 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 func (s *SharedProjectService) verifyQueryProjectWriteService(ctx context.Context, tx dal.ReadTransaction, access sharedProjectQueryAccess, at time.Time) error {
 	if access.Demo {
 		return nil // Current owner/contact authority was checked in this transaction.
+	}
+	if access.cloud != nil {
+		return s.verifyCloudProjectWrite(ctx, tx, access, at)
 	}
 	return s.verifyCurrentProjectService(ctx, tx, access.Admission, at)
 }

@@ -75,6 +75,12 @@ type Project struct {
 	Storage               string                 `json:"storage,omitempty" firestore:"storage,omitempty"`
 	Status                string                 `json:"status,omitempty" firestore:"status,omitempty"`
 	GitHub                *GitHubProjectBinding  `json:"github,omitempty" firestore:"github,omitempty"`
+	// Archived is set while the project is archived: kept intact, set aside in lists.
+	Archived *Created `json:"archived,omitempty" firestore:"archived,omitempty"`
+	// DedicatedSpace marks a project whose Space create_cloud_project created for it.
+	DedicatedSpace bool `json:"dedicatedSpace,omitempty" firestore:"dedicatedSpace,omitempty"`
+	// CloudProjectSharing holds the share-and-join state of a cloud project.
+	CloudProjectSharing
 }
 
 // Created holds the creation timestamp of a DataTug record.
@@ -115,6 +121,11 @@ type ProjectBrief struct {
 	Access     string `json:"access,omitempty" firestore:"access,omitempty"`
 	ProjectAPI string `json:"projectApi,omitempty" firestore:"projectApi,omitempty"`
 	Branch     string `json:"branch,omitempty" firestore:"branch,omitempty"`
+	Archived   bool   `json:"archived,omitempty" firestore:"archived,omitempty"`
+	// SpaceID, ProjectID and Role locate a Space project; personal projects leave them empty.
+	SpaceID   string `json:"spaceID,omitempty" firestore:"spaceID,omitempty"`
+	ProjectID string `json:"projectID,omitempty" firestore:"projectID,omitempty"`
+	Role      string `json:"role,omitempty" firestore:"role,omitempty"`
 }
 
 // NewUserExtKey builds the dalgo key of a user's DataTug index record:
