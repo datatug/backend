@@ -376,7 +376,7 @@ Given a Free owner's pending invite and a joiner with current Pro, when the join
 
 ### AC: join-owner-quota
 
-Given a Pro owner with quota left and a joiner without a plan, when the joiner joins, then quota is consumed once and `basis: "owner_quota"`. Replaying `join_project` charges nothing more. Given the owner's quota is full, `join_eligibility` returns `allowed:false`, and `join_project` returns `402` with no writes.
+Given a Pro owner with quota left and a joiner without a plan, when the joiner joins, then quota is consumed once and `basis: "owner_quota"`. Replaying `join_project` charges nothing more. The same holds for a new Pro owner with no quota record yet: `join_eligibility` and `project_access` answer from the complete inventory without writing, and the join seeds the record. Given the owner's quota is full, `join_eligibility` returns `allowed:false`, and `join_project` returns `402` with no writes.
 
 Given one owner-quota slot left and two joiners without a plan calling `join_project` concurrently, then exactly one joins. The other gets `402` and is not a Space member, and the quota ends exactly full. Given a reservation whose claim failed, the slot is free again for the next join.
 

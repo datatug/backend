@@ -154,10 +154,12 @@ func (i *DALProtectedProjectInventory) CompleteProtectedProjectBasis(ctx context
 	return InitialProtectedProjectBasis{Digest: hex.EncodeToString(digest[:]), Allocated: allocated}, nil
 }
 
+// Each scan declares string document IDs: Firestore's reader refuses to
+// convert a returned ID for a prototype key without an IDKind, which made
+// every non-empty scan, and so the inventory, unprovable on Firestore.
 func (i *DALProtectedProjectInventory) readAllProjectRecords(ctx context.Context) ([]record.Record, error) {
 	query := dal.From(dal.NewCollectionGroupRef(sharedProjectCollection, "")).NewQuery().SelectIntoRecord(func() record.Record {
-		rec, _ := models4datatug.NewSharedProjectRecord("inventory-space", "inventory-project")
-		return rec
+		return record.NewRecordWithIncompleteKey(sharedProjectCollection, reflect.String, new(models4datatug.Project))
 	})
 	return executeCompleteInventoryQuery(ctx, i.query, query)
 }
@@ -171,8 +173,7 @@ func (i *DALProtectedProjectInventory) readSpaces(ctx context.Context) ([]record
 
 func (i *DALProtectedProjectInventory) readAllAdmissionRecords(ctx context.Context) ([]record.Record, error) {
 	query := dal.From(dal.NewCollectionGroupRef(models4datatug.ProjectAdmissionCollection, "")).NewQuery().SelectIntoRecord(func() record.Record {
-		rec, _ := models4datatug.NewProjectAdmissionRecord("inventory-space", "inventory-project")
-		return rec
+		return record.NewRecordWithIncompleteKey(models4datatug.ProjectAdmissionCollection, reflect.String, new(models4datatug.ProjectAdmission))
 	})
 	return executeCompleteInventoryQuery(ctx, i.query, query)
 }

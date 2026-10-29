@@ -39,6 +39,12 @@ func (d personalDirectory) PersonalAccount(ctx context.Context, userID string) (
 	return PersonalAccountForCheckout(ctx, d.db, userID, nil)
 }
 
+// ReadPersonalAccount is the directory's read inside a caller's transaction,
+// which gates already in one use instead of PersonalAccount's own.
+func (personalDirectory) ReadPersonalAccount(ctx context.Context, tx dal.ReadTransaction, userID string) (facade4datatug.PersonalAccount, error) {
+	return ReadPersonalAccountInTransaction(ctx, tx, userID)
+}
+
 type projectAccountOwnerSource interface {
 	ReadAccountOwner(context.Context, dal.ReadTransaction, subscriptions.Mode, string, string) (subscriptions.AccountOwnerFence, error)
 }

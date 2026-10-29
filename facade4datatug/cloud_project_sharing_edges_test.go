@@ -132,6 +132,12 @@ func TestEnableCloudProjectSharingRequiresHostComposition(t *testing.T) {
 	if err := nilService.EnableCloudProjectSharing(CloudProjectSharingOptions{}); !errors.Is(err, ErrCloudProjectSharingUnavailable) {
 		t.Fatal(err)
 	}
+	// A directory that cannot read inside a transaction would leave a joined
+	// Pro member's gates unable to prove the member's payer.
+	f.service.paid.Directory = directoryWithoutTransactionRead{}
+	if err := f.service.EnableCloudProjectSharing(CloudProjectSharingOptions{Invites: invites, AppOrigin: "https://datatug.app", InventoryQuery: f.db}); !errors.Is(err, ErrCloudProjectSharingUnavailable) {
+		t.Fatalf("directory without a transaction read: %v", err)
+	}
 }
 
 func TestCloudProjectInvitePortFailures(t *testing.T) {

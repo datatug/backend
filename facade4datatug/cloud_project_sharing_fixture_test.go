@@ -32,9 +32,9 @@ const (
 
 type cloudTestContact struct {
 	contract4linkage.WithRelatedAndIDs
-	UserID string `json:"userID,omitempty"`
-	Active bool   `json:"active"`
-	Title  string `json:"title,omitempty"`
+	UserID string `json:"userID,omitempty" firestore:"userID,omitempty"`
+	Active bool   `json:"active" firestore:"active"`
+	Title  string `json:"title,omitempty" firestore:"title,omitempty"`
 }
 
 type cloudTestContacts struct{}
@@ -73,6 +73,9 @@ func (cloudTestPlans) PersonalAccount(_ context.Context, user string) (PersonalA
 		return PersonalAccount{}, ErrPersonalAccountUnavailable
 	}
 	return PersonalAccount{ID: "acct-" + user, Title: "Personal"}, nil
+}
+func (p cloudTestPlans) ReadPersonalAccount(ctx context.Context, _ dal.ReadTransaction, user string) (PersonalAccount, error) {
+	return p.PersonalAccount(ctx, user)
 }
 func (cloudTestPlans) VerifyPersonalOwner(_ context.Context, _ dal.ReadTransaction, actor, payer string) error {
 	if payer != "acct-"+actor {
@@ -183,10 +186,16 @@ type cloudFixture struct {
 
 func newCloudFixture(t *testing.T) *cloudFixture {
 	t.Helper()
-	db := sneatcoretesting.NewMemoryDB()
+	return newCloudFixtureWith(t, sneatcoretesting.NewMemoryDB(), cloudTestPlans{})
+}
+
+// newCloudFixtureWith runs the share-and-join fixture on db, resolving
+// personal accounts through directory.
+func newCloudFixtureWith(t *testing.T, db dal.DB, directory PersonalAccountDirectory) *cloudFixture {
+	t.Helper()
 	base, _, _, _, _, _ := validPlanTestService()
 	config := base.Config.(testConfigReader).config
-	options := PaidSharedProjectOptions{Version: "reviewed-1", Mode: "live", Product: "datatug", Config: config, Directory: cloudTestPlans{}, Personal: cloudTestPlans{}, Owner: cloudTestPlans{}, ContactLinks: cloudTestOwnerLinks()}
+	options := PaidSharedProjectOptions{Version: "reviewed-1", Mode: "live", Product: "datatug", Config: config, Directory: directory, Personal: cloudTestPlans{}, Owner: cloudTestPlans{}, ContactLinks: cloudTestOwnerLinks()}
 	f := &cloudFixture{t: t, db: db, now: sharedTestTime}
 	service, err := NewPaidSharedProjectService(db, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return f.now }, options)
 	if err != nil {

@@ -102,10 +102,14 @@ type cloudProjectSharing struct {
 }
 
 // EnableCloudProjectSharing adds the share-and-join commands to a paid
-// service. It needs the paid options for plan reads and the owner links for
-// role edges.
+// service. It needs the paid options for plan reads, a directory that also
+// reads inside a transaction (a joined Pro member's gates), and the owner
+// links for role edges.
 func (s *SharedProjectService) EnableCloudProjectSharing(options CloudProjectSharingOptions) error {
 	if s == nil || s.paid == nil || s.ownerLinks == nil || sharedProjectPortAbsent(options.Invites) {
+		return ErrCloudProjectSharingUnavailable
+	}
+	if _, ok := s.paid.Directory.(PersonalAccountTransactionReader); !ok {
 		return ErrCloudProjectSharingUnavailable
 	}
 	origin := strings.TrimRight(options.AppOrigin, "/")
@@ -229,6 +233,39 @@ func (s *SharedProjectService) resolvePayer(ctx context.Context, userID string) 
 		return ""
 	}
 	return account.ID
+}
+
+// resolvePayerInTransaction is resolvePayer for a gate already inside tx,
+// where the directory's own transaction would be a nested one. It reads the
+// account through tx; "" is a user without a personal account. A directory
+// that cannot read in a transaction leaves the payer unproved: an error,
+// never a guess either way.
+func (s *SharedProjectService) resolvePayerInTransaction(ctx context.Context, tx dal.ReadTransaction, userID string) (string, error) {
+	reader, ok := s.paid.Directory.(PersonalAccountTransactionReader)
+	if !ok {
+		return "", ErrSharedProjectQueryUnavailable
+	}
+	account, err := reader.ReadPersonalAccount(ctx, tx, userID)
+	if errors.Is(err, ErrPersonalAccountUnavailable) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if models4datatug.ValidateSharedProjectIdentifier(account.ID) != nil {
+		return "", nil
+	}
+	return account.ID, nil
+}
+
+// readCurrentProHolderInTransaction is readCurrentProHolder with the payer
+// resolved through tx.
+func (s *SharedProjectService) readCurrentProHolderInTransaction(ctx context.Context, tx dal.ReadTransaction, userID string, at time.Time) (*currentPaidProjectAccess, error) {
+	payerID, err := s.resolvePayerInTransaction(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return s.readCurrentProHolder(ctx, tx, userID, payerID, at)
 }
 
 // readCurrentProHolder returns the user's current personal Pro grants, or nil
