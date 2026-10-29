@@ -81,6 +81,7 @@ type SharedProjectService struct {
 	activation                *sharedProjectActivation
 	recordQueryEditCandidates bool
 	hostedLifecycle           *hostedProjectLifecycleInventory
+	cloudSpaces               CloudProjectSpacePort
 }
 
 func sharedProjectPortAbsent(v any) bool {

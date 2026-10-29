@@ -131,7 +131,7 @@ func (s *SharedProjectService) ReadEnvironmentState(ctx context.Context, actor s
 	}
 	var state *dto.EnvironmentState
 	err = s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		access, err := s.readSharedProjectQueryAccess(ctx, tx, actor, *scope.SpaceID, scope.ProjectID, false)
+		access, err := s.readProjectAccessAdmittingPrivateOwner(ctx, tx, actor, *scope.SpaceID, scope.ProjectID, false)
 		if err != nil {
 			return err
 		}
@@ -211,7 +211,7 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 	digest := environmentDigest([]any{kind, scope, request.IfRevision, name, order, request.OperationID})
 	var result dto.EnvironmentOperationResult
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		access, err := s.readSharedProjectQueryAccess(ctx, tx, actor, *scope.SpaceID, scope.ProjectID, true)
+		access, err := s.readProjectAccessAdmittingPrivateOwner(ctx, tx, actor, *scope.SpaceID, scope.ProjectID, true)
 		if err != nil {
 			return err
 		}
@@ -347,7 +347,7 @@ func (s *SharedProjectService) EnvironmentOperationStatus(ctx context.Context, a
 	}
 	var result dto.EnvironmentOperationResult
 	err = s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		if _, err := s.readSharedProjectQueryAccess(ctx, tx, actor, *scope.SpaceID, scope.ProjectID, false); err != nil {
+		if _, err := s.readProjectAccessAdmittingPrivateOwner(ctx, tx, actor, *scope.SpaceID, scope.ProjectID, false); err != nil {
 			return err
 		}
 		r, op := models4datatug.NewEnvironmentOperationRecord(actor, request.OperationID)

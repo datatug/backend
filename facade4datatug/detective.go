@@ -304,6 +304,9 @@ func admittedHostedQuerySource(access sharedProjectQueryAccess, environment stri
 // Query execution needs current paid service without requiring permission to
 // edit definitions. The demo's separately proved grant remains sufficient.
 func (s *DetectiveService) detectiveExecutionAccess(ctx context.Context, tx dal.ReadTransaction, actor, space, project string) (sharedProjectQueryAccess, error) {
+	if err := refusePrivateProjectExecution(ctx, tx, actor, space, project); err != nil {
+		return sharedProjectQueryAccess{}, err
+	}
 	access, err := s.detectiveAccess(ctx, tx, actor, space, project, false)
 	if err != nil {
 		return access, err

@@ -51,6 +51,9 @@ const (
 
 	// AccessPrivate means only the userIDs listed on the project can read it.
 	AccessPrivate = "private"
+
+	// ConnectionCatalogOwn marks a project that serves its own connections.
+	ConnectionCatalogOwn = "own"
 )
 
 // Project is the data stored in an ext/datatug/projects/{projectID} record.
@@ -60,6 +63,20 @@ type WatchCoordination struct {
 }
 
 type Project struct {
+	// ConnectionCatalog is "own" on a project created by create_cloud_project:
+	// connection_catalog then serves Connections instead of the pinned demo
+	// catalog. Absent means a legacy Space project.
+	ConnectionCatalog string `json:"connectionCatalog,omitempty" firestore:"connectionCatalog,omitempty"`
+	// Connections maps a pinned catalog entry id to that entry's JSON, copied
+	// verbatim from demo-db.json. Entries never carry credentials.
+	Connections map[string]string `json:"connections,omitempty" firestore:"connections,omitempty"`
+	// ConnectionsRevision is the optimistic-concurrency revision of Connections.
+	ConnectionsRevision int64 `json:"connectionsRevision,omitempty" firestore:"connectionsRevision,omitempty"`
+	// DedicatedSpace marks a project whose Space was created for it. Only
+	// create_cloud_project sets it; a project without it never causes its
+	// Space to be deleted.
+	DedicatedSpace bool `json:"dedicatedSpace,omitempty" firestore:"dedicatedSpace,omitempty"`
+
 	Coordination              *datatug.WatchCoordination   `json:"coordination,omitempty" firestore:"coordination,omitempty"`
 	CoordinationByEnvironment map[string]WatchCoordination `json:"coordinationByEnvironment,omitempty" firestore:"coordinationByEnvironment,omitempty"`
 
@@ -113,6 +130,11 @@ type StoreBrief struct {
 
 // ProjectBrief is a brief of one project in a user's DataTug index.
 type ProjectBrief struct {
+	// SpaceID, ProjectID and Role are set on the brief of a Space project.
+	SpaceID   string `json:"spaceID,omitempty" firestore:"spaceID,omitempty"`
+	ProjectID string `json:"projectID,omitempty" firestore:"projectID,omitempty"`
+	Role      string `json:"role,omitempty" firestore:"role,omitempty"`
+
 	Title      string `json:"title" firestore:"title"`
 	Access     string `json:"access,omitempty" firestore:"access,omitempty"`
 	ProjectAPI string `json:"projectApi,omitempty" firestore:"projectApi,omitempty"`
