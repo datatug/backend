@@ -192,7 +192,7 @@ func (s *SharedProjectService) readCloudProjectQueryAccess(ctx context.Context, 
 				return zero, ErrSharedProjectUnauthorized
 			}
 		case models4datatug.CloudJoinBasisJoinerPro:
-			holder, err := s.readCurrentProHolder(ctx, tx, actorID, s.resolvePayer(ctx, actorID), s.now().UTC())
+			holder, err := s.readCurrentProHolderInTransaction(ctx, tx, actorID, s.now().UTC())
 			if err != nil {
 				return zero, err
 			}
@@ -238,7 +238,7 @@ func (s *SharedProjectService) verifyCloudProjectWrite(ctx context.Context, tx d
 	case models4datatug.CloudJoinBasisOwnerQuota:
 		return s.verifyCurrentProjectService(ctx, tx, access.Admission, at)
 	default:
-		holder, err := s.readCurrentProHolder(ctx, tx, access.cloud.userID, s.resolvePayer(ctx, access.cloud.userID), at)
+		holder, err := s.readCurrentProHolderInTransaction(ctx, tx, access.cloud.userID, at)
 		if err != nil {
 			return err
 		}

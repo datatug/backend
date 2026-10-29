@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/sneat-co/sneat-core-modules/auth/facade4auth"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -36,9 +38,46 @@ func PersonalAccountForCheckout(ctx context.Context, db dal.DB, userID string, b
 	if title == "" {
 		// The core signup path may create an untitled personal space. This
 		// display label is not used as authority or a persisted plan fact.
-		title = "Personal account"
+		title = personalAccountTitle
 	}
 	return facade4datatug.PersonalAccount{ID: string(id), Title: title}, nil
+}
+
+// personalAccountTitle labels an account read inside a transaction. It is a
+// display label only; gates use the account ID.
+const personalAccountTitle = "Personal account"
+
+// ReadPersonalAccountInTransaction reads the user's one existing personal
+// space through tx and verifies it as Core's resolver does. It never creates
+// a user or a space: a user without one holds no personal plan
+// (ErrPersonalAccountUnavailable). A storage failure is returned as is.
+func ReadPersonalAccountInTransaction(ctx context.Context, tx dal.ReadTransaction, userID string) (facade4datatug.PersonalAccount, error) {
+	if tx == nil || userID == "" {
+		return facade4datatug.PersonalAccount{}, facade4datatug.ErrPersonalAccountUnavailable
+	}
+	user, err := dal4userus.GetUserByID(ctx, tx, userID)
+	if record.IsNotFound(err) {
+		return facade4datatug.PersonalAccount{}, facade4datatug.ErrPersonalAccountUnavailable
+	}
+	if err != nil {
+		return facade4datatug.PersonalAccount{}, err
+	}
+	personal := user.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)
+	if len(personal) != 1 {
+		return facade4datatug.PersonalAccount{}, facade4datatug.ErrPersonalAccountUnavailable
+	}
+	var spaceID string
+	for id := range personal {
+		spaceID = id
+	}
+	err = facade4spaceus.VerifyPersonalSpaceOwner(ctx, tx, userID, coretypes.SpaceID(spaceID))
+	if errors.Is(err, facade.ErrUnauthorized) {
+		return facade4datatug.PersonalAccount{}, facade4datatug.ErrPersonalAccountUnavailable
+	}
+	if err != nil {
+		return facade4datatug.PersonalAccount{}, err
+	}
+	return facade4datatug.PersonalAccount{ID: spaceID, Title: personalAccountTitle}, nil
 }
 
 // PersonalOwner verifies current ownership inside the caller's transaction.
