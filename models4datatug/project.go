@@ -75,6 +75,8 @@ type Project struct {
 	Storage               string                 `json:"storage,omitempty" firestore:"storage,omitempty"`
 	Status                string                 `json:"status,omitempty" firestore:"status,omitempty"`
 	GitHub                *GitHubProjectBinding  `json:"github,omitempty" firestore:"github,omitempty"`
+	// Archived is set while the project is archived: kept intact, set aside in lists.
+	Archived *Created `json:"archived,omitempty" firestore:"archived,omitempty"`
 }
 
 // Created holds the creation timestamp of a DataTug record.
@@ -115,6 +117,7 @@ type ProjectBrief struct {
 	Access     string `json:"access,omitempty" firestore:"access,omitempty"`
 	ProjectAPI string `json:"projectApi,omitempty" firestore:"projectApi,omitempty"`
 	Branch     string `json:"branch,omitempty" firestore:"branch,omitempty"`
+	Archived   bool   `json:"archived,omitempty" firestore:"archived,omitempty"`
 }
 
 // NewUserExtKey builds the dalgo key of a user's DataTug index record:

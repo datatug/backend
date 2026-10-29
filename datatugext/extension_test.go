@@ -19,7 +19,7 @@ func (fakeIDs) NewID(context.Context) (string, error) { return "proj1234", nil }
 func TestExtension(t *testing.T) {
 	extension.AssertExtension(t, Extension(fakeIDs{}), extension.Expected{
 		ExtID:         const4datatug.ExtensionID,
-		HandlersCount: 5, // Three project routes plus favorites list/set.
+		HandlersCount: 7, // Five project routes (create, register, delete, archive, plan) plus favorites list/set.
 	})
 	routes := make(map[string]http.HandlerFunc)
 	Extension(fakeIDs{}).Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {

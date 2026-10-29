@@ -190,6 +190,8 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		{http.MethodPost, "/v0/datatug/favorites/set"},
 		{http.MethodPost, "/v0/datatug/projects/create_project"},
 		{http.MethodPost, "/v0/datatug/projects/register_github_project"},
+		{http.MethodPost, "/v0/datatug/projects/delete_project"},
+		{http.MethodPost, "/v0/datatug/projects/archive_project"},
 		{http.MethodGet, "/v0/datatug/plan"},
 	}
 	if len(routes) != len(want) {
