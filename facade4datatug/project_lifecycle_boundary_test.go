@@ -262,7 +262,8 @@ func TestProjectReferenceGenerationClosureOwnsContextAndOneCommit(t *testing.T) 
 				case "preserving invalid":
 					persist, err = prepareReferencePreservingProjectWrite(ctx, tx, f.scope, time.Time{})
 				case "nil context":
-					persist, err = state.prepareGeneration(nil, tx, f.scope, sharedTestTime)
+					var missingContext context.Context
+					persist, err = state.prepareGeneration(missingContext, tx, f.scope, sharedTestTime)
 				case "cancelled":
 					cancelCtx, cancel := context.WithCancel(ctx)
 					persist, err = state.prepareGeneration(cancelCtx, tx, f.scope, sharedTestTime)

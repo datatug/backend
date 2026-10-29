@@ -153,7 +153,11 @@ func TestNeutralInventoryBudgetBoundsNativeValueTraversal(t *testing.T) {
 		Value   string
 		private chan int
 	}
-	for _, value := range []any{nil, true, int64(1), float64(1), []byte{1, 2}, []string{"one"}, map[string]any{"native": native{Value: "safe"}}, native{Value: "safe"}, (*native)(nil)} {
+	private := native{Value: "safe", private: make(chan int)}
+	if private.private == nil {
+		t.Fatal("private unsupported-value fixture missing")
+	}
+	for _, value := range []any{nil, true, int64(1), float64(1), []byte{1, 2}, []string{"one"}, map[string]any{"native": private}, private, (*native)(nil)} {
 		remaining := 10000
 		if !chargeNeutralInventoryValue(reflect.ValueOf(value), &remaining, 0) {
 			t.Fatal("bounded native value rejected", reflect.TypeOf(value))

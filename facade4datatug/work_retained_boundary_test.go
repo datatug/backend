@@ -191,7 +191,8 @@ func TestRetainedWorkInventoryCancellationAfterRawReadReturnsNoPrivateRows(t *te
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := readRetainedWorkInventory(nil, nil, scope, nil); err == nil || !reflect.DeepEqual(out, retainedWorkInventory{}) {
+	var missingContext context.Context
+	if out, err := readRetainedWorkInventory(missingContext, nil, scope, nil); err == nil || !reflect.DeepEqual(out, retainedWorkInventory{}) {
 		t.Fatal("unbounded/nil Work source accepted")
 	}
 }

@@ -94,7 +94,7 @@ func TestProjectLifecycleAuthenticationAndBodyResponseBounds(t *testing.T) {
 	store := &lifecycleRouteFixture{}
 	options := ProjectLifecycleRouteOptions{Service: store}
 	setQueryActivityVerifier(t, func(w http.ResponseWriter, _ *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
-		http.Error(w, "unauthorized", 401)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return nil, errors.New("token rejected")
 	})
 	for _, method := range []string{"GET", "POST"} {

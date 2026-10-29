@@ -25,7 +25,7 @@ func TestWatchExistingRunPinRejectsChangedWatchAndParentReadFailure(t *testing.T
 		t.Run(mode, func(t *testing.T) {
 			if err := f.s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, real dal.ReadwriteTransaction) error {
 				current := run
-				var tx dal.ReadwriteTransaction = real
+				var tx = real
 				if mode == "different watch" {
 					current.WatchID = "different"
 				} else {

@@ -376,7 +376,7 @@ func watchAcceptedQueryPin(id string, value WatchBundleQuery) (sessioncontext.De
 		return sessioncontext.DetectiveAcceptedQueryPin{}, watch.ErrInvalid
 	}
 	folder, queryID, err := splitDetectiveQueryID(id)
-	if err != nil || query.ID != queryID || query.FolderPath != folder && !(folder == "~" && query.FolderPath == "") {
+	if err != nil || query.ID != queryID || query.FolderPath != folder && (folder != "~" || query.FolderPath != "") {
 		return sessioncontext.DetectiveAcceptedQueryPin{}, watch.ErrInvalid
 	}
 	if models4datatug.SharedProjectQueryRevision(query) != value.Revision {

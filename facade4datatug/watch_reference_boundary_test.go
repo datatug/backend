@@ -263,7 +263,7 @@ func TestWatchReferenceBindingsRejectMissingCorruptAndUnsupportedSources(t *test
 				t.Fatal(err)
 			}
 			err = f.s.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
-				var read dal.ReadTransaction = tx
+				var read = tx
 				if mode == "binding read" {
 					read = hostedInventoryFaultTx{ReadTransaction: tx, collection: watchSourceBindings, get: true}
 				}
@@ -296,7 +296,7 @@ func TestWatchReferenceDefinitionReusePreservesPinsAndRejectsLegacySubstitution(
 			if err := f.s.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
 				current := d
 				var prior *watch.CloudRetainedDocument
-				var read dal.ReadTransaction = tx
+				var read = tx
 				if mode == "binding read failure" {
 					read = hostedInventoryFaultTx{ReadTransaction: tx, collection: watchSourceBindings, get: true}
 				}
@@ -400,7 +400,7 @@ func TestWatchReferenceRetainedBatchRejectsInvalidRowsAndStorageFailures(t *test
 			err := f.s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 				scope := f.scope
 				namespace := scope.SpaceID
-				var write dal.ReadwriteTransaction = tx
+				var write = tx
 				changes := []watch.CloudRetainedWrite{}
 				defBody, _ := json.Marshal(d)
 				defDoc := &watch.CloudRetainedDocument{Collection: watch.CloudDefinitionCollection, Environment: d.Environment, WatchID: d.ID, Owner: d.Owner, Payload: defBody}

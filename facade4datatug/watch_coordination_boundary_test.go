@@ -15,7 +15,7 @@ func TestWatchQueuedScopeRechecksOwningPaidEnvironmentAndSourceContracts(t *test
 	for _, mode := range []string{"valid", "nil service", "invalid scope", "metadata read", "environment scan", "demo admission read", "provider failure", "provider capacity", "foreign project", "invalid source", "duplicate environment", "unknown native source", "valid native source", "missing environment"} {
 		t.Run(mode, func(t *testing.T) {
 			if err := f.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, real dal.ReadTransaction) error {
-				var tx dal.ReadTransaction = real
+				var tx = real
 				b := binding
 				b.Sources = append([]HostedProjectSourceBinding(nil), binding.Sources...)
 				bindings := []HostedProjectEnvironmentBinding{b}

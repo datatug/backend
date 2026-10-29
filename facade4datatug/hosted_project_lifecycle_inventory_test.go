@@ -58,7 +58,8 @@ func TestHostedLifecycleInventoryRejectsOwningReadFailureWithoutPartial(t *testi
 		})
 	}
 	f := newHostedLifecycleFixture(t)
-	if _, err := f.services.Project.hostedLifecycle.ReadProjectLifecycleInventory(nil, nil, f.scope); !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
+	var missingContext context.Context
+	if _, err := f.services.Project.hostedLifecycle.ReadProjectLifecycleInventory(missingContext, nil, f.scope); !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
 		t.Fatal("nil context/transaction accepted", err)
 	}
 }

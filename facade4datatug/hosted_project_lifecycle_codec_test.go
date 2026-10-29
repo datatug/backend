@@ -63,7 +63,7 @@ func TestHostedLifecycleNativeCodecRealFirestoreQueryAndReceipt(t *testing.T) {
 func TestHostedLifecycleNativeCodecStrictMembersAndShapes(t *testing.T) {
 	raw := map[string]any{"Name": "sample", "Values": []any{map[string]any{"Name": "child"}}, "Array": []any{"one"}, "Labels": map[string]any{"team": map[string]any{"Name": "team"}, "empty": nil}, "Bytes": []byte("opaque"), "At": sharedTestTime, "Optional": nil}
 	var got hostedCodecExample
-	if err := decodeHostedLifecycleNative(raw, &got); err != nil || got.Name != "sample" || got.Labels["team"].Name != "team" || got.Optional != nil || string(got.Bytes) != "opaque" {
+	if err := decodeHostedLifecycleNative(raw, &got); err != nil || got.Name != "sample" || got.Labels["team"].Name != "team" || got.Optional != nil || got.hidden != "" || string(got.Bytes) != "opaque" {
 		t.Fatalf("native member conversion: %+v %v", got, err)
 	}
 	body, err := json.Marshal(got)

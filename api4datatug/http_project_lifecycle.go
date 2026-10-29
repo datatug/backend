@@ -185,11 +185,11 @@ func httpPostProjectLifecycle(options ProjectLifecycleRouteOptions) http.Handler
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 		body, err := io.ReadAll(r.Body)
 		var request projectLifecycleWriteRequest
-		if err != nil || validateUniqueJSONMembers(body) != nil || strictMeaningBody(body, &request) != nil || request.ProjectLifecycleWrite.Validate() != nil {
+		if err != nil || validateUniqueJSONMembers(body) != nil || strictMeaningBody(body, &request) != nil || request.Validate() != nil {
 			projectLifecycleHTTPError(w, datatug.ErrProjectLifecycleInvalid)
 			return
 		}
-		scope, err := request.projectLifecycleScopeRequest.scope(actor)
+		scope, err := request.scope(actor)
 		if err != nil {
 			projectLifecycleHTTPError(w, err)
 			return
