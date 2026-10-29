@@ -130,6 +130,9 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 			if receipt.Validate() != nil || receipt.ActorID != command.ActorID || receipt.SpaceID != spaceID || receipt.CommandID != command.CommandID || receipt.ProjectID != projectID || receipt.RequestDigest != digest {
 				return ErrSharedProjectConflict
 			}
+			if receipt.Deleted != nil {
+				return ErrCloudProjectDeleted
+			}
 			return nil
 		}
 		createdAt := s.now().UTC().Truncate(time.Microsecond)

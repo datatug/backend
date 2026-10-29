@@ -147,3 +147,13 @@ func TestSharedProjectBoundedInput(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedProjectExtensionKeyAndReceiptsCollection(t *testing.T) {
+	if got := SharedProjectExtensionKey("s1").String(); got != "spaces/s1/ext/datatug" {
+		t.Fatalf("SharedProjectExtensionKey = %s", got)
+	}
+	r, _ := NewSharedProjectCreateReceiptRecord("s1", "c1")
+	if r.Key().Collection() != SharedProjectCreateReceiptsCollection || r.Key().Parent().String() != "spaces/s1/ext/datatug" {
+		t.Fatalf("receipt key = %s", r.Key())
+	}
+}
