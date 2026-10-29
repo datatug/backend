@@ -102,6 +102,9 @@ func TestCloudProjectJoinWithJoinerPro(t *testing.T) {
 	if f.quota(cloudOwner) != nil {
 		t.Fatal("a Pro joiner consumed owner quota")
 	}
+	if basis, err := f.service.sharing.inventory.CompleteProtectedProjectBasis(context.Background(), "live", "datatug", "acct-owner"); err != nil || basis.Allocated != 0 {
+		t.Fatalf("a protected cloud project shared only with Pro joiners broke the inventory: %+v, %v", basis, err)
+	}
 	if access := f.access(cloudOwner); len(access.Members) != 2 || access.Members[0].Basis != "joiner_pro" || access.Members[0].Title != "Friend friend" || access.Members[1].Basis != "owner" {
 		t.Fatalf("project_access = %+v", access)
 	}
