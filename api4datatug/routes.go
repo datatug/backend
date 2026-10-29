@@ -29,6 +29,8 @@ func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 	handle(http.MethodPost, "/v0/datatug/favorites/set", httpFavorites(true, favoriteAdmission...))
 	handle(http.MethodPost, "/v0/datatug/projects/create_project", httpPostCreateProjectByStore(ids, github))
 	handle(http.MethodPost, "/v0/datatug/projects/register_github_project", httpPostRegisterGithubProject(ids))
+	handle(http.MethodPost, "/v0/datatug/projects/delete_project", httpPostDeleteProject())
+	handle(http.MethodPost, "/v0/datatug/projects/archive_project", httpPostArchiveProject())
 	handle(http.MethodGet, "/v0/datatug/plan", httpGetPlan(plan))
 }
 
