@@ -354,6 +354,12 @@ func (s *SharedProjectService) SharedProjectQueryCapabilities(ctx context.Contex
 }
 
 func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string, requireSave bool) (sharedProjectQueryAccess, error) {
+	return s.readSharedProjectQueryAccessWith(ctx, tx, actorID, spaceID, projectID, requireSave, nil)
+}
+
+// readSharedProjectQueryAccessWith reuses a project the caller already read in
+// this transaction; nil reads it here.
+func (s *SharedProjectService) readSharedProjectQueryAccessWith(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string, requireSave bool, loaded *models4datatug.SharedLinkedProject) (sharedProjectQueryAccess, error) {
 	var zero sharedProjectQueryAccess
 	if s == nil || s.ownerLinks == nil || sharedProjectPortAbsent(s.ownerLinks.contacts) || sharedProjectPortAbsent(tx) || s.now == nil {
 		return zero, ErrSharedProjectQueryUnavailable
@@ -361,9 +367,13 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 	if demo, found, err := s.readDemoProjectAccess(ctx, tx, actorID, spaceID, projectID, requireSave); found || err != nil {
 		return demo, err
 	}
-	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
-	if err := tx.Get(ctx, projectRecord); err != nil {
-		return zero, err
+	project := loaded
+	if project == nil {
+		var projectRecord record.Record
+		projectRecord, project = models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
+		if err := tx.Get(ctx, projectRecord); err != nil {
+			return zero, err
+		}
 	}
 	if project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 || project.Storage == models4datatug.GithubStoreID || project.GitHub != nil {
 		return zero, ErrSharedProjectUnauthorized

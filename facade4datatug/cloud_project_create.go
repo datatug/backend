@@ -200,7 +200,7 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 		return writeProjectBrief(txCtx, tx, userExtRecord, userExt, indexExists,
 			storeIndex{ID: models4datatug.FirestoreStoreID, Type: models4datatug.FirestoreStoreID, Title: models4datatug.FirestoreStoreTitle},
 			models4datatug.SpaceProjectBriefKey(spaceID, projectID),
-			&models4datatug.ProjectBrief{SpaceID: spaceID, ProjectID: projectID, Role: ownerRole, Title: command.Title, Access: models4datatug.AccessPrivate})
+			&models4datatug.ProjectBrief{SpaceID: spaceID, ProjectID: projectID, Role: ownerRole, Title: command.Title})
 	})
 	if err != nil {
 		return CloudProjectRef{}, err

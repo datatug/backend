@@ -15,6 +15,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
+	"github.com/datatug/datatug-core/pkg/storage/dalgostore"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
@@ -144,7 +145,7 @@ func TestCreateCloudProjectWritesSpaceProjectEnvironmentAndBrief(t *testing.T) {
 		t.Fatal(err)
 	}
 	brief := index.Stores["firestore"].Projects[models4datatug.SpaceProjectBriefKey(ref.SpaceID, ref.ProjectID)]
-	if brief == nil || brief.SpaceID != ref.SpaceID || brief.ProjectID != ref.ProjectID || brief.Role != "owner" || brief.Archived || brief.Title != "My first project" || brief.Access != "private" {
+	if brief == nil || brief.SpaceID != ref.SpaceID || brief.ProjectID != ref.ProjectID || brief.Role != "owner" || brief.Archived || brief.Title != "My first project" || brief.Access != "" {
 		t.Fatalf("brief = %+v", brief)
 	}
 	if recordExists(t, db, func() *record.Key {
@@ -183,6 +184,11 @@ func TestCreateCloudProjectReplayConflictAndAtomicity(t *testing.T) {
 		if recordExists(t, db, key) {
 			t.Fatalf("%s survived the failed transaction", key)
 		}
+	}
+	if environments, err := dalgostore.NewProjectItemsStore(db, projectID, projectRecord.Key()); err != nil {
+		t.Fatal(err)
+	} else if envs, err := environments.LoadEnvironments(context.Background()); err != nil || len(envs) != 0 {
+		t.Fatalf("dev environment survived the failed transaction: %d, %v", len(envs), err)
 	}
 	spaces.applyErr = nil
 	first := mustCreateCloudProject(t, s)
@@ -996,5 +1002,61 @@ func TestProjectConnectionsPinnedCatalogAndPaidServiceFailures(t *testing.T) {
 	}
 	if _, err := detective.ListProjectBoards(ctx, "actor", legacy.SpaceID, legacy.ProjectID, "dev"); !errors.Is(err, ErrDetectiveUnauthorized) {
 		t.Fatalf("legacy boards outside its environments = %v", err)
+	}
+}
+
+// A second owner edge on a private cloud project (only a bypass could write
+// one) admits nobody to the private-owner gate.
+func TestPrivateCloudOwnerGateRequiresASingleOwner(t *testing.T) {
+	db, s, ref := cloudProjectAccessFixture(t)
+	ctx := context.Background()
+	addProjectMember(t, db, ref, "member-contact", "member", "owner")
+	for _, actor := range []string{"member", "actor"} {
+		if _, err := s.ListSharedProjectQueries(ctx, actor, ref.SpaceID, ref.ProjectID); !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("%s with two owners = %v", actor, err)
+		}
+	}
+}
+
+// A second member of the dedicated Space cannot mint an owner edge on a
+// private cloud project through the generic Linkage endpoint.
+func TestLinkageRefusesRoleChangesOnPrivateCloudProject(t *testing.T) {
+	for _, contactSource := range []bool{false, true} {
+		f := newLinkagePolicyFixture(t)
+		r, _ := models4datatug.NewSharedLinkedProjectRecord(string(f.project.SpaceID), f.project.ItemRef.ItemID)
+		paidUpdate(t, f.db, r.Key(), "access", models4datatug.AccessPrivate)
+		paidUpdate(t, f.db, r.Key(), "connectionCatalog", models4datatug.ConnectionCatalogOwn)
+		f.addContact("member-contact", "member", true)
+		if err := f.change("member-contact", []string{"role-a"}, nil, contactSource, true, nil); !errors.Is(err, ErrSharedProjectConflict) {
+			t.Fatalf("contact source %v: private cloud project role change = %v", contactSource, err)
+		}
+		if f.authority.managerCalls != 0 {
+			t.Fatal("refused mutation reached the role manager")
+		}
+		_, project := models4datatug.NewSharedLinkedProjectRecord(string(f.project.SpaceID), f.project.ItemRef.ItemID)
+		if err := f.db.Get(context.Background(), record.NewRecordWithData(r.Key(), project)); err != nil {
+			t.Fatal(err)
+		}
+		roles, err := readProjectContactRoles(f.project.SpaceID, project.WithRelatedAndIDs, f.service.ownerLinks.catalog)
+		if err != nil || len(roles[contactFixtureRef(string(f.project.SpaceID), "member-contact")]) != 0 {
+			t.Fatalf("member gained roles: %+v, %v", roles, err)
+		}
+		if err := f.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+			_, found, err := f.service.readPrivateCloudOwnerAccess(ctx, tx, "member", string(f.project.SpaceID), f.project.ItemRef.ItemID, false)
+			if !found || !errors.Is(err, ErrSharedProjectUnauthorized) {
+				t.Fatalf("private gate admitted the member: %v, %v", found, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPrivateCloudOwnerGateRefusesUnknownRoles(t *testing.T) {
+	db, s, ref := cloudProjectAccessFixture(t)
+	addProjectMember(t, db, ref, "admin-contact", "admin", "admin")
+	if _, err := s.ListSharedProjectQueries(context.Background(), "actor", ref.SpaceID, ref.ProjectID); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("role outside the catalog = %v", err)
 	}
 }

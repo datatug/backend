@@ -208,3 +208,15 @@ func TestCloudProjectRoutesRegistered(t *testing.T) {
 
 // cloudProjectRouteCount is the number of routes registerCloudProjectRoutes adds.
 const cloudProjectRouteCount = 2
+
+func TestConnectionCatalogOlderServiceKeepsCapabilitiesGate(t *testing.T) {
+	verifySharedQueryActor(t)
+	denied := &sharedQueryRouteServiceFake{err: facade4datatug.ErrSharedProjectUnauthorized}
+	if w := getCatalog(httpGetSharedProjectConnectionCatalog(SharedProjectQueryRouteOptions{Service: denied})); w.Code != http.StatusForbidden || denied.calls != 1 {
+		t.Fatalf("older service denial = %d after %d calls", w.Code, denied.calls)
+	}
+	own := &ownCatalogQueryFake{}
+	if w := getCatalog(httpGetSharedProjectConnectionCatalog(SharedProjectQueryRouteOptions{Service: own})); w.Code != http.StatusOK || own.calls != 0 {
+		t.Fatalf("own-catalog service ran the capabilities gate too: %d calls", own.calls)
+	}
+}

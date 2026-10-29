@@ -21,32 +21,71 @@ import (
 // non-disclosing denial.
 func (s *SharedProjectService) readPrivateCloudOwnerAccess(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string, requireSave bool) (sharedProjectQueryAccess, bool, error) {
 	var zero sharedProjectQueryAccess
-	if s == nil || s.ownerLinks == nil || sharedProjectPortAbsent(s.ownerLinks.contacts) || sharedProjectPortAbsent(tx) || s.now == nil {
+	if !s.privateCloudOwnerConfigured(tx) {
 		return zero, false, nil
 	}
-	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
-	if err := tx.Get(ctx, projectRecord); err != nil {
-		if record.IsNotFound(err) {
-			return zero, false, nil
-		}
-		return zero, true, err
-	}
-	if project.Access != models4datatug.AccessPrivate || !project.IsCloudProject() {
-		return zero, false, nil
-	}
-	if len(project.UserIDs) != 0 || project.Storage == models4datatug.GithubStoreID || project.GitHub != nil {
-		return zero, true, ErrSharedProjectUnauthorized
-	}
-	projectRef := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(spaceID), ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: projectID}}
-	access, roles, err := s.resolveActorProjectAccess(ctx, tx, actorID, projectRef, project, nil)
+	project, err := readOptionalSharedLinkedProject(ctx, tx, spaceID, projectID)
 	if err != nil {
 		return zero, true, err
 	}
+	if !isPrivateCloudProject(project) {
+		return zero, false, nil
+	}
+	access, err := s.privateCloudOwnerAccess(ctx, tx, actorID, spaceID, projectID, project, requireSave)
+	return access, true, err
+}
+
+func (s *SharedProjectService) privateCloudOwnerConfigured(tx dal.ReadTransaction) bool {
+	return s != nil && s.ownerLinks != nil && !sharedProjectPortAbsent(s.ownerLinks.contacts) && !sharedProjectPortAbsent(tx) && s.now != nil
+}
+
+// readOptionalSharedLinkedProject returns nil, nil for a missing project.
+func readOptionalSharedLinkedProject(ctx context.Context, tx dal.ReadTransaction, spaceID, projectID string) (*models4datatug.SharedLinkedProject, error) {
+	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
+	if err := tx.Get(ctx, projectRecord); err != nil {
+		if record.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return project, nil
+}
+
+func isPrivateCloudProject(project *models4datatug.SharedLinkedProject) bool {
+	return project != nil && project.Access == models4datatug.AccessPrivate && project.IsCloudProject()
+}
+
+// privateCloudOwnerAccess requires the project's single owner: a second
+// contact holding the owner role (which only a bypass could write) admits
+// nobody.
+func (s *SharedProjectService) privateCloudOwnerAccess(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string, project *models4datatug.SharedLinkedProject, requireSave bool) (sharedProjectQueryAccess, error) {
+	var zero sharedProjectQueryAccess
+	if len(project.UserIDs) != 0 || project.Storage == models4datatug.GithubStoreID || project.GitHub != nil {
+		return zero, ErrSharedProjectUnauthorized
+	}
+	projectRef := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(spaceID), ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: projectID}}
+	rolesByContact, err := readProjectContactRoles(projectRef.SpaceID, project.WithRelatedAndIDs, s.ownerLinks.catalog)
+	if err != nil {
+		return zero, err
+	}
+	owners := 0
+	for _, roles := range rolesByContact {
+		if slices.Contains(roles, s.ownerLinks.catalog.owner) {
+			owners++
+		}
+	}
+	if owners != 1 {
+		return zero, ErrSharedProjectUnauthorized
+	}
+	access, roles, err := s.resolveActorProjectAccess(ctx, tx, actorID, projectRef, project, nil)
+	if err != nil {
+		return zero, err
+	}
 	if access == nil || !slices.Contains(roles, s.ownerLinks.catalog.owner) || !access.CanRun || requireSave && !access.CanSave {
-		return zero, true, ErrSharedProjectUnauthorized
+		return zero, ErrSharedProjectUnauthorized
 	}
 	access.PrivateOwner = true
-	return *access, true, nil
+	return *access, nil
 }
 
 // readProjectAccessAdmittingPrivateOwner is readSharedProjectQueryAccess
@@ -54,11 +93,19 @@ func (s *SharedProjectService) readPrivateCloudOwnerAccess(ctx context.Context, 
 // lists use it: project summary, capabilities, connection catalog, queries,
 // boards and the project's own environments. Detective, Work, Watch and
 // shipping keep the unchanged gate, so they stay unavailable on such projects.
+// The project is read once and handed to whichever gate applies.
 func (s *SharedProjectService) readProjectAccessAdmittingPrivateOwner(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string, requireSave bool) (sharedProjectQueryAccess, error) {
-	if access, found, err := s.readPrivateCloudOwnerAccess(ctx, tx, actorID, spaceID, projectID, requireSave); found || err != nil {
-		return access, err
+	if !s.privateCloudOwnerConfigured(tx) {
+		return s.readSharedProjectQueryAccess(ctx, tx, actorID, spaceID, projectID, requireSave)
 	}
-	return s.readSharedProjectQueryAccess(ctx, tx, actorID, spaceID, projectID, requireSave)
+	project, err := readOptionalSharedLinkedProject(ctx, tx, spaceID, projectID)
+	if err != nil {
+		return sharedProjectQueryAccess{}, err
+	}
+	if isPrivateCloudProject(project) {
+		return s.privateCloudOwnerAccess(ctx, tx, actorID, spaceID, projectID, project, requireSave)
+	}
+	return s.readSharedProjectQueryAccessWith(ctx, tx, actorID, spaceID, projectID, requireSave, project)
 }
 
 // privateCloudOwnerAssetAccess admits the owner of a private cloud project to

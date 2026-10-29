@@ -16,6 +16,7 @@ import (
 	"github.com/datatug/backend/datatugext"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/storage/dalgostore"
 	"github.com/sneat-co/contactus/backend/dal4contactus"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
@@ -314,4 +315,78 @@ func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
 			t.Fatalf("DataTug key outside the Space: %s", path)
 		}
 	}
+}
+
+// failingApplySpaces applies the real Space writes, then fails, so the whole
+// create transaction must roll back.
+type failingApplySpaces struct {
+	cloudProjectSpaces
+	err error
+}
+
+func (p failingApplySpaces) PrepareCloudProjectSpace(ctx context.Context, tx dal.ReadwriteTransaction, request facade4datatug.CloudProjectSpaceRequest) (facade4datatug.PreparedCloudProjectSpace, error) {
+	prepared, err := p.cloudProjectSpaces.PrepareCloudProjectSpace(ctx, tx, request)
+	if err != nil {
+		return prepared, err
+	}
+	apply := prepared.Apply
+	prepared.Apply = func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := apply(ctx, tx); err != nil {
+			return err
+		}
+		return p.err
+	}
+	return prepared, nil
+}
+
+// AC create-idempotent: a failure after the Space write leaves no Space, no
+// spaces-map entry, no contact, no project and no dev environment; the replay
+// then creates them all.
+func TestCloudProjectCreateRollsBackRealSpaceWrites(t *testing.T) {
+	db, ctx := projectContactFixture(t)
+	s := cloudProjectService(t, db)
+	injected := errors.New("injected failure after the Space write")
+	if err := s.ConfigureCloudProjects(failingApplySpaces{err: injected}); err != nil {
+		t.Fatal(err)
+	}
+	command := facade4datatug.CloudProjectCreateCommand{ActorID: projectActorTestID, CommandID: "atomic", Title: "Atomic"}
+	if _, err := s.CreateCloudProject(ctx, command); !errors.Is(err, injected) {
+		t.Fatalf("injected failure = %v", err)
+	}
+	spaceID := coretypes.SpaceID(CloudProjectSpaces().CloudProjectSpaceID(projectActorTestID, "atomic"))
+	projectID := facade4datatug.CloudProjectID(projectActorTestID, "atomic")
+	assertCreated := func(want bool) {
+		t.Helper()
+		space := dbo4spaceus.NewSpaceEntry(spaceID)
+		spaceErr := db.Get(ctx, space.Record)
+		user := dbo4userus.NewUserEntry(projectActorTestID)
+		if err := db.Get(ctx, user.Record); err != nil {
+			t.Fatal(err)
+		}
+		projectRecord, _ := models4datatug.NewSharedProjectRecord(string(spaceID), projectID)
+		_, project := models4datatug.NewSharedProjectRecord(string(spaceID), projectID)
+		projectErr := db.Get(ctx, record.NewRecordWithData(projectRecord.Key(), project))
+		store, err := dalgostore.NewProjectItemsStore(db, projectID, projectRecord.Key())
+		if err != nil {
+			t.Fatal(err)
+		}
+		envs, err := store.LoadEnvironments(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []bool{spaceErr == nil, user.Data.GetUserSpaceInfoByID(spaceID) != nil, projectErr == nil, len(envs) == 1}
+		for i, exists := range got {
+			if exists != want {
+				t.Fatalf("existence %v, want all %v (Space, spaces map, project, dev env); check %d", got, want, i)
+			}
+		}
+	}
+	assertCreated(false)
+	if err := s.ConfigureCloudProjects(CloudProjectSpaces()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateCloudProject(ctx, command); err != nil {
+		t.Fatal(err)
+	}
+	assertCreated(true)
 }

@@ -72,7 +72,7 @@ func TestUserExtSpaceProjectBriefJSONContract(t *testing.T) {
 			Title: FirestoreStoreTitle,
 			Type:  FirestoreStoreID,
 			Projects: map[string]*ProjectBrief{
-				key: {SpaceID: "space1", ProjectID: "proj1", Role: "owner", Title: "My project", Access: AccessPrivate, Archived: true},
+				key: {SpaceID: "space1", ProjectID: "proj1", Role: "owner", Title: "My project", Archived: true},
 			},
 		},
 	}}
@@ -82,9 +82,20 @@ func TestUserExtSpaceProjectBriefJSONContract(t *testing.T) {
 	}
 	const want = `{"stores":{"firestore":{"title":"DataTug cloud","type":"firestore",` +
 		`"projects":{"space1:proj1":{"spaceID":"space1","projectID":"proj1","role":"owner",` +
-		`"title":"My project","access":"private","archived":true}}}}}`
+		`"title":"My project","archived":true}}}}}`
 	if string(encoded) != want {
 		t.Errorf("user index JSON =\n%s\nwant\n%s", encoded, want)
+	}
+	// archived is absent while false: an absent flag means "not archived".
+	userExt.Stores[FirestoreStoreID].Projects[key].Archived = false
+	encoded, err = json.Marshal(userExt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const active = `{"stores":{"firestore":{"title":"DataTug cloud","type":"firestore",` +
+		`"projects":{"space1:proj1":{"spaceID":"space1","projectID":"proj1","role":"owner","title":"My project"}}}}}`
+	if string(encoded) != active {
+		t.Errorf("active brief JSON =\n%s\nwant\n%s", encoded, active)
 	}
 }
 

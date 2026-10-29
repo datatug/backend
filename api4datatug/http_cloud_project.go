@@ -173,11 +173,17 @@ func httpPostSaveProjectConnection(options CloudProjectRouteOptions) http.Handle
 	}
 }
 
-// writeOwnConnectionCatalog serves a project's own catalog when the service
-// reads one. It reports false for a legacy project or an older service.
+// writeOwnConnectionCatalog authorizes the read once and serves a project's
+// own catalog. It reports false, with the caller authorized, when the project
+// keeps the pinned demo catalog. A service without own catalogs is authorized
+// through SharedProjectQueryCapabilities, as before.
 func writeOwnConnectionCatalog(w http.ResponseWriter, r *http.Request, service SharedProjectQueryRouteService, actorID, spaceID, projectID string) bool {
 	reader, ok := service.(SharedProjectConnectionCatalogReader)
 	if !ok {
+		if _, err := service.SharedProjectQueryCapabilities(r.Context(), actorID, spaceID, projectID); err != nil {
+			writeSharedProjectQueryError(w, err)
+			return true
+		}
 		return false
 	}
 	catalog, err := reader.ReadProjectConnectionCatalog(r.Context(), actorID, spaceID, projectID)

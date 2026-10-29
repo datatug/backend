@@ -220,10 +220,6 @@ func sharedQueryPathSegment(segment string) bool {
 
 func httpGetSharedProjectConnectionCatalog(options SharedProjectQueryRouteOptions) http.HandlerFunc {
 	return withSharedProjectQuery(options, []string{"storage", "spaceID", "project"}, func(w http.ResponseWriter, r *http.Request, actorID, spaceID, projectID, _ string) {
-		if _, err := options.Service.SharedProjectQueryCapabilities(r.Context(), actorID, spaceID, projectID); err != nil {
-			writeSharedProjectQueryError(w, err)
-			return
-		}
 		if writeOwnConnectionCatalog(w, r, options.Service, actorID, spaceID, projectID) {
 			return
 		}
