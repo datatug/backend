@@ -3,6 +3,7 @@ package facade4datatug
 
 import (
 	"context"
+	"errors"
 	"reflect"
 
 	"github.com/dal-go/dalgo/dal"
@@ -12,13 +13,13 @@ import (
 )
 
 // spaceDataCollections are the collections DataTug writes directly under
-// spaces/{spaceID}/ext/datatug, except the create receipts, which are read
-// separately. Any document in one of them is DataTug data the Space must keep:
+// spaces/{spaceID}/ext/datatug, except projects, admissions and the create
+// receipts, which spaceHoldsLiveDataTugProjects reads. Any document in one of them is DataTug data the Space must keep:
 // projects, admissions, an account's plan and quota records, Business
 // queryActivity* billing evidence, query-edit evidence, and the detective and
 // session roots of a project that was not deleted through delete_project.
 var spaceDataCollections = []string{
-	models4datatug.ProjectsCollection, models4datatug.ProjectAdmissionCollection, models4datatug.ProtectedProjectQuotaCollection,
+	models4datatug.ProtectedProjectQuotaCollection,
 	models4datatug.PlanCollection, models4datatug.AIUsageCollection, models4datatug.DetectiveProjectsCollection, "sessionProjects",
 	models4datatug.QueryEditCandidateCollection, models4datatug.QueryActivityContextsCollection, models4datatug.QueryActivityContextQuotasCollection,
 	models4datatug.QueryActivityReceiptsCollection, models4datatug.QueryActivityPendingCollection, models4datatug.QueryActivityPeriodCheckpointsCollection,
@@ -42,12 +43,16 @@ func SpaceDataCleanupParticipant() contract4spaceus.SpaceDataCleanupParticipant 
 type spaceDataCleanupParticipant struct{}
 
 func (spaceDataCleanupParticipant) PrepareSpaceDataCleanup(ctx context.Context, tx dal.ReadwriteTransaction, request contract4spaceus.SpaceDataCleanupRequest) (contract4spaceus.SpaceDataCleanup, error) {
-	root := models4datatug.SharedProjectExtensionKey(string(request.SpaceID))
+	spaceID := string(request.SpaceID)
+	root := models4datatug.SharedProjectExtensionKey(spaceID)
+	live, err := spaceHoldsLiveDataTugProjects(ctx, tx, spaceID)
+	if err != nil || live {
+		return spaceDataCleanup{}, err
+	}
 	for _, collection := range spaceDataCollections {
-		query := dal.From(dal.NewCollectionRef(collection, "", root)).NewQuery().Limit(1).SelectIntoRecord(func() record.Record {
+		rows, err := executeCompleteInventoryQuery(ctx, tx, dal.From(dal.NewCollectionRef(collection, "", root)).NewQuery().Limit(1).SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithIncompleteKey(collection, reflect.String, &map[string]any{})
-		})
-		rows, err := executeCompleteInventoryQuery(ctx, tx, query)
+		}))
 		if err != nil {
 			return nil, err
 		}
@@ -55,19 +60,23 @@ func (spaceDataCleanupParticipant) PrepareSpaceDataCleanup(ctx context.Context, 
 			return spaceDataCleanup{}, nil
 		}
 	}
-	collection := models4datatug.SharedProjectCreateReceiptsCollection
-	query := dal.From(dal.NewCollectionRef(collection, "", root)).NewQuery().Limit(maxSpaceDeletionTombstones + 1).SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithIncompleteKey(collection, reflect.String, new(models4datatug.SharedProjectCreateReceipt))
-	})
-	receipts, err := executeCompleteInventoryQuery(ctx, tx, query)
+	// Rows of any purge family at any depth below the root, including rows
+	// whose parent document is gone, which no first-level query can see.
+	for _, collection := range cloudProjectPurgeCollections() {
+		keys, err := cloudPurgeKeys(ctx, tx, cloudSubtreeQuery(collection, root, 1), collection, root.String()+"/")
+		if err != nil {
+			return nil, err
+		}
+		if len(keys) > 0 {
+			return spaceDataCleanup{}, nil
+		}
+	}
+	receipts, err := readSpaceCreateReceipts(ctx, tx, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	if len(receipts) > maxSpaceDeletionTombstones {
-		return spaceDataCleanup{}, nil
-	}
-	for _, row := range receipts {
-		if receipt, _ := row.Data().(*models4datatug.SharedProjectCreateReceipt); receipt == nil || receipt.Deleted == nil || !receipt.Deleted.PurgeDone {
+	for _, receipt := range receipts {
+		if !receipt.Deleted.PurgeDone {
 			return spaceDataCleanup{}, nil
 		}
 	}
@@ -79,6 +88,59 @@ func (spaceDataCleanupParticipant) PrepareSpaceDataCleanup(ctx context.Context, 
 		return nil, err
 	}
 	return spaceDataCleanup{empty: true, root: root}, nil
+}
+
+// errTooManyCreateReceipts stops a receipt read past maxSpaceDeletionTombstones.
+var errTooManyCreateReceipts = errors.New("too many project create receipts")
+
+// readSpaceCreateReceipts reads the Space's project create receipts, at most
+// maxSpaceDeletionTombstones.
+func readSpaceCreateReceipts(ctx context.Context, executor dal.QueryExecutor, spaceID string) ([]*models4datatug.SharedProjectCreateReceipt, error) {
+	collection := models4datatug.SharedProjectCreateReceiptsCollection
+	rows, err := executeCompleteInventoryQuery(ctx, executor, dal.From(dal.NewCollectionRef(collection, "", models4datatug.SharedProjectExtensionKey(spaceID))).NewQuery().Limit(maxSpaceDeletionTombstones+1).SelectIntoRecord(func() record.Record {
+		return record.NewRecordWithIncompleteKey(collection, reflect.String, new(models4datatug.SharedProjectCreateReceipt))
+	}))
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) > maxSpaceDeletionTombstones {
+		return nil, errTooManyCreateReceipts
+	}
+	receipts := make([]*models4datatug.SharedProjectCreateReceipt, len(rows))
+	for i, row := range rows {
+		receipts[i], _ = row.Data().(*models4datatug.SharedProjectCreateReceipt)
+	}
+	return receipts, nil
+}
+
+// spaceHoldsLiveDataTugProjects is the cheap check, shared by the cleanup
+// participant and delete_project, of whether a Space still serves DataTug
+// projects: any project record, any owner admission, or any create receipt
+// whose project was not deleted. Past maxSpaceDeletionTombstones receipts the
+// answer is yes.
+func spaceHoldsLiveDataTugProjects(ctx context.Context, executor dal.QueryExecutor, spaceID string) (bool, error) {
+	root := models4datatug.SharedProjectExtensionKey(spaceID)
+	for _, collection := range []string{models4datatug.ProjectsCollection, models4datatug.ProjectAdmissionCollection} {
+		rows, err := executeCompleteInventoryQuery(ctx, executor, dal.From(dal.NewCollectionRef(collection, "", root)).NewQuery().Limit(1).SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithIncompleteKey(collection, reflect.String, &map[string]any{})
+		}))
+		if err != nil || len(rows) > 0 {
+			return err == nil, err
+		}
+	}
+	receipts, err := readSpaceCreateReceipts(ctx, executor, spaceID)
+	if errors.Is(err, errTooManyCreateReceipts) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, receipt := range receipts {
+		if receipt.Deleted == nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type spaceDataCleanup struct {

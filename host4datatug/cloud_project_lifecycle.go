@@ -2,6 +2,10 @@
 package host4datatug
 
 import (
+	"context"
+	"errors"
+
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/sneat-co/contactus/backend/dto4contactus"
 	"github.com/sneat-co/contactus/backend/facade4contactus"
@@ -34,10 +38,32 @@ func (cloudProjectSpaceMembers) RemoveSpaceMember(ctx facade.ContextWithUser, sp
 
 type cloudProjectSpaceDeleter struct{}
 
-var deleteCoreSpace = facade4spaceus.DeleteSpace
+var (
+	deleteCoreSpace = facade4spaceus.DeleteSpace
+	coreSpaceExists = func(ctx context.Context, spaceID string) (bool, error) {
+		db, err := facade.GetSneatDB(ctx)
+		if err != nil {
+			return false, err
+		}
+		err = db.Get(ctx, record.NewRecordWithData(record.NewKeyWithID("spaces", spaceID), &map[string]any{}))
+		if record.IsNotFound(err) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+)
 
 // DeleteCloudProjectSpace deletes the Space through Core, which refuses
 // unless the caller is its owner and only user and no module holds data in it.
+// Core answers not_owner for a missing Space too: a Space that is already
+// gone, because an earlier call deleted it, is done.
 func (cloudProjectSpaceDeleter) DeleteCloudProjectSpace(ctx facade.ContextWithUser, spaceID string) error {
-	return deleteCoreSpace(ctx, dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(spaceID)})
+	err := deleteCoreSpace(ctx, dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(spaceID)})
+	var refusal *facade4spaceus.DeleteSpaceRefusal
+	if errors.As(err, &refusal) && refusal.Code == facade4spaceus.DeleteSpaceCodeNotOwner {
+		if exists, readErr := coreSpaceExists(ctx, spaceID); readErr == nil && !exists {
+			return nil
+		}
+	}
+	return err
 }

@@ -54,28 +54,49 @@ type CloudProjectSpaceMemberRemover interface {
 	RemoveSpaceMember(ctx facade.ContextWithUser, spaceID, contactID string) error
 }
 
+// CloudProjectDeleteResumeQueue is a PORT for the event-driven follow-up of a
+// delete that could not finish in its request. The host binds it to its
+// Cloud Tasks delayed work (as it does for watch changes) and, when the task
+// runs, calls SharedProjectService.ResumeCloudProjectDelete with the same ids.
+type CloudProjectDeleteResumeQueue interface {
+	EnqueueCloudProjectDeleteResume(ctx context.Context, spaceID, projectID string, delay time.Duration) error
+}
+
 // CloudProjectLifecycleOptions are the host's optional ports. Without them a
-// delete still succeeds: it reports invitesRevokePending or
-// membersRemovePending, and the Space stays.
+// delete still succeeds: it reports the step as pending, and the Space stays.
 type CloudProjectLifecycleOptions struct {
 	Invites CloudProjectSpaceInviteRevoker
 	Members CloudProjectSpaceMemberRemover
 	Spaces  CloudProjectSpaceDeleter
+	Resume  CloudProjectDeleteResumeQueue
 }
 
 const (
 	// cloudPurgeBatch is the most records one purge transaction deletes.
 	cloudPurgeBatch = 100
-	// cloudPurgeBudget is the most purge reads one delete call makes; the rest
-	// resumes on the next call.
-	cloudPurgeBudget = 1000
+	// cloudPurgeBudget is the most purge reads one call makes.
+	cloudPurgeBudget = 20000
+	// cloudDeleteDeadline bounds the work after the core in one call, well
+	// under the request timeout; what is left resumes through the queue.
+	cloudDeleteDeadline = 20 * time.Second
+	// cloudDeleteResumes bounds how many follow-up tasks one delete enqueues.
+	cloudDeleteResumes = 10
+	// cloudDeleteResumeDelay is the delay of each follow-up task.
+	cloudDeleteResumeDelay = time.Minute
 )
 
 type cloudProjectLifecycle struct {
 	invites       CloudProjectSpaceInviteRevoker
 	members       CloudProjectSpaceMemberRemover
 	spaces        CloudProjectSpaceDeleter
+	resume        CloudProjectDeleteResumeQueue
 	batch, budget int
+	deadline      time.Duration
+	clock         func() time.Time
+}
+
+func defaultCloudProjectLifecycle() *cloudProjectLifecycle {
+	return &cloudProjectLifecycle{batch: cloudPurgeBatch, budget: cloudPurgeBudget, deadline: cloudDeleteDeadline, clock: time.Now}
 }
 
 // ConfigureCloudProjectLifecycle binds the host's invite-revoke and
@@ -84,7 +105,7 @@ func (s *SharedProjectService) ConfigureCloudProjectLifecycle(options CloudProje
 	if s == nil || s.ownerLinks == nil {
 		return ErrSharedProjectUnavailable
 	}
-	lifecycle := &cloudProjectLifecycle{batch: cloudPurgeBatch, budget: cloudPurgeBudget}
+	lifecycle := defaultCloudProjectLifecycle()
 	if !sharedProjectPortAbsent(options.Invites) {
 		lifecycle.invites = options.Invites
 	}
@@ -94,13 +115,16 @@ func (s *SharedProjectService) ConfigureCloudProjectLifecycle(options CloudProje
 	if !sharedProjectPortAbsent(options.Spaces) {
 		lifecycle.spaces = options.Spaces
 	}
+	if !sharedProjectPortAbsent(options.Resume) {
+		lifecycle.resume = options.Resume
+	}
 	s.lifecycle = lifecycle
 	return nil
 }
 
 func (s *SharedProjectService) cloudLifecycle() cloudProjectLifecycle {
 	if s.lifecycle == nil {
-		return cloudProjectLifecycle{batch: cloudPurgeBatch, budget: cloudPurgeBudget}
+		return *defaultCloudProjectLifecycle()
 	}
 	return *s.lifecycle
 }
@@ -129,9 +153,14 @@ type CloudProjectDeleteCommand struct {
 }
 
 // CloudProjectDeleteResult is delete_project's 200 response on the Space path.
+// Every *Pending flag names a step that is left; the server resumes it.
 type CloudProjectDeleteResult struct {
 	// SpaceDeleted: the project's dedicated Space was deleted with it.
 	SpaceDeleted bool `json:"spaceDeleted"`
+	// SpaceKept: the dedicated Space still holds another DataTug project or
+	// live DataTug data, so it is treated as shared: no invite is revoked, no
+	// member removed, and the Space stays.
+	SpaceKept bool `json:"spaceKept"`
 	// PurgePending: some of the project's records remain; calling
 	// delete_project again resumes the purge.
 	PurgePending bool `json:"purgePending"`
@@ -141,6 +170,14 @@ type CloudProjectDeleteResult struct {
 	// MembersRemovePending: some of the dedicated Space's other members are
 	// not yet removed from it, so the Space stays.
 	MembersRemovePending bool `json:"membersRemovePending"`
+	// SpaceDeletePending: the dedicated Space is not yet deleted (the port is
+	// unwired, an earlier step is pending, or delete_space refused).
+	SpaceDeletePending bool `json:"spaceDeletePending"`
+}
+
+// Pending reports whether any step is left.
+func (r CloudProjectDeleteResult) Pending() bool {
+	return r.PurgePending || r.InvitesRevokePending || r.MembersRemovePending || r.SpaceDeletePending
 }
 
 // readOwnedCloudProject reads the project and the caller's role. A missing
@@ -189,14 +226,18 @@ func cloudProjectUsers(project *models4datatug.SharedLinkedProject, byUser map[s
 // owner: the recorded members and every other current party.
 func cloudProjectMemberContacts(project *models4datatug.SharedLinkedProject, byUser map[string]*cloudProjectParty, ownerID string) []string {
 	contacts := make(map[string]bool, len(project.Members))
-	for contactID := range project.Members {
-		contacts[contactID] = true
+	for contactID, member := range project.Members {
+		if member != nil && member.UserID != ownerID {
+			contacts[contactID] = true
+		}
 	}
 	for userID, party := range byUser {
 		if userID != ownerID {
 			contacts[party.contact.ItemRef.ItemID] = true
 		}
 	}
+	// The owner's own contact is never removed, whatever a stray entry says.
+	delete(contacts, byUser[ownerID].contact.ItemRef.ItemID)
 	return slices.Sorted(maps.Keys(contacts))
 }
 
@@ -308,7 +349,7 @@ func (s *SharedProjectService) deleteCloudProjectCore(ctx context.Context, tx da
 		return nil, deletion, ErrCloudProjectConfirmTitleMismatch
 	}
 	// The dedicated mark is read before the project record is removed.
-	deletion = models4datatug.SharedProjectDeletion{At: at, ActorID: actorID, DedicatedSpace: project.DedicatedSpace, Users: cloudProjectUsers(project, byUser)}
+	deletion = models4datatug.SharedProjectDeletion{At: at, ActorID: actorID, Title: project.Title, DedicatedSpace: project.DedicatedSpace, Users: cloudProjectUsers(project, byUser)}
 	if project.DedicatedSpace {
 		deletion.MemberContacts = cloudProjectMemberContacts(project, byUser, actorID)
 	}
@@ -391,7 +432,7 @@ func (s *SharedProjectService) readCloudProjectDeletion(ctx context.Context, act
 	if receipt.Deleted == nil || receipt.Deleted.ActorID != actorID {
 		return nil, models4datatug.SharedProjectDeletion{}, ErrProjectNotFound
 	}
-	if receipt.Title != command.ConfirmTitle {
+	if receipt.Deleted.Title != command.ConfirmTitle {
 		return nil, models4datatug.SharedProjectDeletion{}, ErrCloudProjectConfirmTitleMismatch
 	}
 	return receiptRecord.Key(), *receipt.Deleted, nil
@@ -442,8 +483,12 @@ func (s *SharedProjectService) readCloudProjectQuotaRelease(ctx context.Context,
 		mode, product, payer = admission.Mode, admission.Product, admission.PayerID
 	case !record.IsNotFound(err):
 		return nil, nil, nil, err
-	case project.QuotaSlot == nil || project.OwnerQuotaMembers() > 0 || s.paid == nil || ownerPayer == "":
+	case project.QuotaSlot == nil || project.OwnerQuotaMembers() > 0 || s.paid == nil:
 		return nil, nil, nil, nil
+	case ownerPayer == "":
+		// A held slot was reserved on the owner's account: an unresolved
+		// payer is a transient directory failure, retried, never a skipped refund.
+		return nil, nil, nil, ErrSharedProjectUnavailable
 	default:
 		mode, product, payer = s.paid.Mode, s.paid.Product, ownerPayer
 	}
@@ -467,47 +512,91 @@ func (s *SharedProjectService) updateCloudDeletion(ctx context.Context, receiptK
 	})
 }
 
-// finishCloudProjectDelete runs the resumable steps after the transactional
-// core: revoke the dedicated Space's invites, purge, then delete the emptied
-// dedicated Space. Each step that finished is recorded on the receipt.
-func (s *SharedProjectService) finishCloudProjectDelete(ctx facade.ContextWithUser, spaceID, projectID string, receiptKey *record.Key, deletion models4datatug.SharedProjectDeletion) CloudProjectDeleteResult {
-	lifecycle := s.cloudLifecycle()
-	if deletion.DedicatedSpace && !deletion.InvitesRevoked && lifecycle.invites != nil {
-		if _, err := lifecycle.invites.RevokePendingSpaceInvites(ctx, coretypes.SpaceID(spaceID)); err == nil {
-			deletion.InvitesRevoked = true
-			_ = s.updateCloudDeletion(ctx, receiptKey, "invitesRevoked", true)
-		}
+// ResumeCloudProjectDelete is the event-driven follow-up of a delete: the
+// host's task calls it with the ids it enqueued. It acts as the owner who
+// deleted the project, as recorded on the receipt, and enqueues itself again
+// while a step it can do is left, at most cloudDeleteResumes times.
+func (s *SharedProjectService) ResumeCloudProjectDelete(ctx context.Context, spaceID, projectID string) (CloudProjectDeleteResult, error) {
+	if !s.cloudLifecycleReady() || sharedProjectPortAbsent(ctx) {
+		return CloudProjectDeleteResult{}, ErrSharedProjectUnavailable
 	}
-	if !deletion.PurgeDone {
-		deletion.PurgeDone = s.purgeCloudProject(ctx, lifecycle, receiptKey, spaceID, projectID, deletion)
+	if err := validateCloudLifecycleIDs(spaceID, projectID); err != nil {
+		return CloudProjectDeleteResult{}, err
 	}
-	if deletion.DedicatedSpace && deletion.PurgeDone && len(deletion.MemberContacts) > 0 && lifecycle.members != nil {
-		deletion.MemberContacts = s.removeCloudSpaceMembers(ctx, lifecycle.members, receiptKey, spaceID, deletion.MemberContacts)
+	receiptRecord, receipt, err := findCloudProjectReceipt(ctx, s.db, spaceID, projectID)
+	if err != nil {
+		return CloudProjectDeleteResult{}, err
 	}
-	if deletion.DedicatedSpace && deletion.PurgeDone && len(deletion.MemberContacts) == 0 && !deletion.SpaceDeleted && lifecycle.spaces != nil {
-		if lifecycle.spaces.DeleteCloudProjectSpace(ctx, spaceID) == nil {
-			deletion.SpaceDeleted = true
-			_ = s.updateCloudDeletion(ctx, receiptKey, "spaceDeleted", true)
-		}
+	if receipt.Deleted == nil {
+		return CloudProjectDeleteResult{}, ErrProjectNotFound
 	}
-	return CloudProjectDeleteResult{
-		SpaceDeleted:         deletion.SpaceDeleted,
-		PurgePending:         !deletion.PurgeDone,
-		InvitesRevokePending: deletion.DedicatedSpace && !deletion.InvitesRevoked,
-		MembersRemovePending: len(deletion.MemberContacts) > 0,
-	}
+	owner := facade.NewContextWithUserID(ctx, receipt.Deleted.ActorID)
+	return s.finishCloudProjectDelete(owner, spaceID, projectID, receiptRecord.Key(), *receipt.Deleted), nil
 }
 
-// removeCloudSpaceMembers removes the dedicated Space's other members one by
-// one, recording the rest on the receipt after each, and stops at the first
-// failure. It returns the contacts still to remove.
-func (s *SharedProjectService) removeCloudSpaceMembers(ctx facade.ContextWithUser, members CloudProjectSpaceMemberRemover, receiptKey *record.Key, spaceID string, contacts []string) []string {
-	for len(contacts) > 0 {
-		if members.RemoveSpaceMember(ctx, spaceID, contacts[0]) != nil {
-			break
-		}
-		contacts = contacts[1:]
-		_ = s.updateCloudDeletion(ctx, receiptKey, "memberContacts", contacts)
+// finishCloudProjectDelete runs the resumable steps after the transactional
+// core, until done or until the call's deadline: purge; then, for a dedicated
+// Space that holds no other DataTug project or live data, revoke its invites,
+// remove its other members and delete it. Each finished step is recorded on
+// the receipt; a step whose record fails stops the call, so it stays pending.
+// What is left is handed to the resume queue.
+func (s *SharedProjectService) finishCloudProjectDelete(ctx facade.ContextWithUser, spaceID, projectID string, receiptKey *record.Key, deletion models4datatug.SharedProjectDeletion) CloudProjectDeleteResult {
+	lifecycle := s.cloudLifecycle()
+	kept := s.runCloudProjectDeleteSteps(ctx, lifecycle, spaceID, projectID, receiptKey, &deletion)
+	dedicated := deletion.DedicatedSpace && !kept
+	result := CloudProjectDeleteResult{
+		SpaceDeleted:         deletion.SpaceDeleted,
+		SpaceKept:            kept,
+		PurgePending:         !deletion.PurgeDone,
+		InvitesRevokePending: dedicated && !deletion.InvitesRevoked,
+		MembersRemovePending: dedicated && len(deletion.MemberContacts) > 0,
+		SpaceDeletePending:   dedicated && !deletion.SpaceDeleted,
 	}
-	return contacts
+	actionable := result.PurgePending || result.InvitesRevokePending && lifecycle.invites != nil ||
+		result.MembersRemovePending && lifecycle.members != nil || result.SpaceDeletePending && lifecycle.spaces != nil
+	if actionable && lifecycle.resume != nil && deletion.Resumes < cloudDeleteResumes &&
+		s.updateCloudDeletion(ctx, receiptKey, "resumes", deletion.Resumes+1) == nil {
+		_ = lifecycle.resume.EnqueueCloudProjectDeleteResume(ctx, spaceID, projectID, cloudDeleteResumeDelay)
+	}
+	return result
+}
+
+// runCloudProjectDeleteSteps advances deletion in place. It reports whether
+// the Space was found to hold other DataTug data and so is kept.
+func (s *SharedProjectService) runCloudProjectDeleteSteps(ctx facade.ContextWithUser, lifecycle cloudProjectLifecycle, spaceID, projectID string, receiptKey *record.Key, deletion *models4datatug.SharedProjectDeletion) (kept bool) {
+	deadline := lifecycle.clock().Add(lifecycle.deadline)
+	if !deletion.PurgeDone {
+		deletion.PurgeDone = s.purgeCloudProject(ctx, lifecycle, deadline, receiptKey, spaceID, projectID, *deletion)
+	}
+	if !deletion.DedicatedSpace || !deletion.PurgeDone || deletion.SpaceDeleted {
+		return false
+	}
+	// One cheap read, the cleanup participant's own, before any irreversible
+	// Space step: another project or live DataTug data keeps the Space.
+	live, err := spaceHoldsLiveDataTugProjects(ctx, s.db, spaceID)
+	if err != nil {
+		return false
+	}
+	if live {
+		return true
+	}
+	if !deletion.InvitesRevoked && lifecycle.invites != nil {
+		if _, err := lifecycle.invites.RevokePendingSpaceInvites(ctx, coretypes.SpaceID(spaceID)); err != nil || s.updateCloudDeletion(ctx, receiptKey, "invitesRevoked", true) != nil {
+			return false
+		}
+		deletion.InvitesRevoked = true
+	}
+	if lifecycle.members != nil {
+		for len(deletion.MemberContacts) > 0 {
+			rest := deletion.MemberContacts[1:]
+			if lifecycle.members.RemoveSpaceMember(ctx, spaceID, deletion.MemberContacts[0]) != nil || s.updateCloudDeletion(ctx, receiptKey, "memberContacts", rest) != nil {
+				return false
+			}
+			deletion.MemberContacts = rest
+		}
+	}
+	if len(deletion.MemberContacts) == 0 && lifecycle.spaces != nil && lifecycle.spaces.DeleteCloudProjectSpace(ctx, spaceID) == nil {
+		deletion.SpaceDeleted = s.updateCloudDeletion(ctx, receiptKey, "spaceDeleted", true) == nil
+	}
+	return false
 }

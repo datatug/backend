@@ -25,7 +25,7 @@ func hostedLifecycleCollections() []string {
 		m.PostmortemReportsCollection, m.PostmortemRevisionsCollection, m.PostmortemPublicationsCollection, m.PostmortemLinksCollection, m.PostmortemCandidatesCollection, m.PostmortemSendsCollection,
 		"postmortemProposals", "postmortemEvidence", "postmortemPromotions", "postmortemPromotionOutcomes", "postmortemPromotionRequests", "postmortemReconciliations", "postmortemApprovals", "postmortemEmailBudgets",
 		"shippingSources", "shippingGenerations", "shippingRevisions", m.ShippingBlobCollection, "shippingActionReceipts", "shippingPublications", "shippingPublicationReceipts", "shippingEvidenceCapacity", shippingComponentInstallations, shippingComponentReceipts,
-		watchSourceManifests, watchSourceBindings, watchEnrollmentSourceManifests, "watchRunnerEnrollments", watchChangesCollection, watchScopesCollection,
+		watchSourceManifests, watchSourceBindings, watchEnrollmentSourceManifests, "watchRunnerEnrollments", "watchRunnerCapacity", watchChangesCollection, watchScopesCollection,
 		"dt_watch_events", "dt_watch_definitions", "dt_watch_observations", "dt_watch_runs", "dt_watch_runners", "dt_watch_subscriptions", "dt_watch_inbox", "dt_watch_outbox", "dt_watch_audit", "dt_watch_operations", "dt_watch_telegram_links", "dt_watch_telegram_requests", "dt_watch_telegram_providers"}
 	out = append(out, sessioncontext.Collections()...)
 	sort.Strings(out)

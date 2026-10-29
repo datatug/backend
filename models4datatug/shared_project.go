@@ -102,6 +102,8 @@ type SharedProjectCreateReceipt struct {
 type SharedProjectDeletion struct {
 	At      time.Time `json:"at" firestore:"at"`
 	ActorID string    `json:"actorID" firestore:"actorID"`
+	// Title is the project title when it was deleted; a resume must confirm it.
+	Title string `json:"title" firestore:"title"`
 	// DedicatedSpace is the project's mark, read before the project record was
 	// removed. Only a dedicated Space is revoked and deleted with the project.
 	DedicatedSpace bool `json:"dedicatedSpace,omitempty" firestore:"dedicatedSpace,omitempty"`
@@ -117,6 +119,8 @@ type SharedProjectDeletion struct {
 	PurgeDone      bool   `json:"purgeDone,omitempty" firestore:"purgeDone,omitempty"`
 	InvitesRevoked bool   `json:"invitesRevoked,omitempty" firestore:"invitesRevoked,omitempty"`
 	SpaceDeleted   bool   `json:"spaceDeleted,omitempty" firestore:"spaceDeleted,omitempty"`
+	// Resumes counts the follow-up tasks enqueued for this delete.
+	Resumes int `json:"resumes,omitempty" firestore:"resumes,omitempty"`
 }
 
 // SharedProjectCreateReceiptsCollection holds the create receipts of a Space's

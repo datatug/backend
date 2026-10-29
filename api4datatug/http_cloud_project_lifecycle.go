@@ -78,11 +78,11 @@ var errArchivedRequired = errors.New("archived is required")
 // project the caller is not a member of; 409 {"error":{"code":"project_not_empty"}}
 // when the project holds queries or environments (archive it instead).
 //
-// Space response: 200 {"spaceDeleted":bool,"purgePending":bool,"invitesRevokePending":bool,"membersRemovePending":bool};
+// Space response: 200 {"spaceDeleted":bool,"spaceKept":bool,"purgePending":bool,"invitesRevokePending":bool,"membersRemovePending":bool,"spaceDeletePending":bool};
 // 400 confirm_title_mismatch; 404 not_found for a missing project or a
 // non-member; 403 not_owner for a member who is not the owner; 503
 // unavailable when the host has not bound the Space path. Calling it again
-// after a delete resumes a pending purge or Space removal.
+// after a delete resumes any pending step; the server also resumes it.
 func httpPostDeleteProject(options CloudProjectLifecycleRouteOptions) http.HandlerFunc {
 	return cloudProjectLifecycleHandler(options, func(f facade4datatug.Facade, ctx facade.ContextWithUser, request CloudProjectLifecycleRequest) error {
 		return f.DeleteEmptyProject(ctx, ctx.User().GetUserID(), request.Project)

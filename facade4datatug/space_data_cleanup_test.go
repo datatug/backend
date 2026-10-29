@@ -84,6 +84,19 @@ func TestSpaceDataCleanupParticipant(t *testing.T) {
 			}
 		})
 	}
+	for name, key := range map[string]*record.Key{
+		"a project":              record.NewKeyWithParentAndID(root, models4datatug.ProjectsCollection, "p1"),
+		"an admission":           record.NewKeyWithParentAndID(root, models4datatug.ProjectAdmissionCollection, "p1"),
+		"an orphaned nested row": shippingRevisionKey("space1", "gone", "g1", "shippingRevisions", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			seedSpaceDoc(t, db, doc(key))
+			if empty, err := prepareCleanup(t, db, "space1"); err != nil || empty {
+				t.Fatalf("%s = %v, %v", name, empty, err)
+			}
+		})
+	}
 	for name, deleted := range map[string]*models4datatug.SharedProjectDeletion{
 		"a live project's receipt": nil,
 		"a purge still pending":    {ActorID: cloudOwner},
@@ -111,7 +124,7 @@ func TestSpaceDataCleanupParticipant(t *testing.T) {
 		for _, fault := range []struct {
 			kind string
 			skip int
-		}{{"Query", 0}, {"Query", len(spaceDataCollections)}, {"Get", 0}} {
+		}{{"Query", 0}, {"Query", 1}, {"Query", 2}, {"Query", 3}, {"Query", 3 + len(spaceDataCollections)}, {"Query", 3 + len(spaceDataCollections) + len(cloudProjectPurgeCollections())}, {"Get", 0}} {
 			seen, triggered := 0, false
 			db := spaceLifecycleFaultDB{DB: sneatcoretesting.NewMemoryDB(), kind: fault.kind, skip: fault.skip, seen: &seen, triggered: &triggered}
 			if _, err := prepareCleanup(t, db, "space1"); err == nil || !triggered {
@@ -126,16 +139,22 @@ func TestSpaceDataCleanupParticipant(t *testing.T) {
 func TestDeletedDedicatedProjectLeavesItsSpaceCleanable(t *testing.T) {
 	f := newCloudFixture(t)
 	f.seedCloudLifecycle()
-	f.seedPurgeRows()
+	_, kept := f.seedPurgeRows()
 	if empty, err := prepareCleanup(t, f.db, cloudSpace); err != nil || empty {
 		t.Fatalf("before delete = %v, %v", empty, err)
 	}
 	if result := f.mustDelete(cloudOwner); result.PurgePending {
 		t.Fatalf("delete = %+v", result)
 	}
-	// The kept Business evidence would keep the Space; drop it for this check.
+	// The kept Business evidence and the neighbour's row would keep the Space;
+	// drop them for this check.
 	if err := f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return tx.Delete(ctx, record.NewKeyWithParentAndID(models4datatug.SharedProjectExtensionKey(cloudSpace), models4datatug.QueryActivityReceiptsCollection, "r1"))
+		for _, key := range kept[1:] {
+			if err := tx.Delete(ctx, key); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

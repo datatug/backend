@@ -33,6 +33,13 @@ func (f *cloudFixture) basis(user string) InitialProtectedProjectBasis {
 	return basis
 }
 
+// testLifecycle is the default lifecycle with the given changes.
+func testLifecycle(change func(*cloudProjectLifecycle)) *cloudProjectLifecycle {
+	lifecycle := defaultCloudProjectLifecycle()
+	change(lifecycle)
+	return lifecycle
+}
+
 func doc(key *record.Key) record.Record {
 	return record.NewRecordWithData(key, &map[string]any{"v": 1})
 }
@@ -63,7 +70,7 @@ func TestCloudProjectDeleteReleasesAdmissionQuotaEdgesAndBriefs(t *testing.T) {
 	friendContact := f.contact(1)
 
 	result := f.mustDelete(cloudOwner)
-	if result != (CloudProjectDeleteResult{PurgePending: false, InvitesRevokePending: true, MembersRemovePending: true}) {
+	if result != (CloudProjectDeleteResult{InvitesRevokePending: true, MembersRemovePending: true, SpaceDeletePending: true}) {
 		t.Fatalf("result = %+v", result)
 	}
 	if f.exists(f.projectKey()) || f.ownerAdmission() != nil || f.brief(cloudOwner) != nil || f.brief(cloudFriend) != nil {
@@ -148,6 +155,14 @@ func (f *cloudFixture) seedPurgeRows() (purged, kept []*record.Key) {
 		record.NewKeyWithParentAndID(watchGlobalRoot(), watchScopesCollection, watchHash([]string{cloudSpace, cloudProject})),
 		record.NewKeyWithID("projectQuickSearch", qs.Scope{Audience: "private", Storage: "firestore", SpaceID: cloudSpace, Project: cloudProject}.Key()),
 		favorites.Key(),
+		// Nested families, and an orphan whose parent document never existed.
+		record.NewKeyWithParentAndID(project, "shippingSources", models4datatug.ShippingSourceID),
+		shippingKey(cloudSpace, cloudProject, "shippingGenerations", "g1"),
+		shippingRevisionKey(cloudSpace, cloudProject, "g1", "shippingRevisions", 1),
+		shippingRevisionKey(cloudSpace, cloudProject, "g1", models4datatug.ShippingBlobCollection, 1),
+		record.NewKeyWithParentAndID(workActivityParent(cloudSpace, cloudProject, "orphan-item"), models4datatug.WorkActivityCollection, "a1"),
+		record.NewKeyWithParentAndID(detective, "watchRunnerCapacity", "dev"),
+		record.NewKeyWithParentAndID(detective, models4datatug.DetectiveDemoCollection, "admission"),
 	}
 	var records []record.Record
 	for _, key := range purged {
@@ -159,8 +174,11 @@ func (f *cloudFixture) seedPurgeRows() (purged, kept []*record.Key) {
 		record.NewRecordWithData(change, &WatchChange{ID: "w1", SpaceID: cloudSpace, ProjectID: cloudProject, State: "pending"}),
 		record.NewRecordWithData(other, &WatchChange{ID: "w2", SpaceID: cloudSpace, ProjectID: "other", State: "pending"}))
 	purged = append(purged, change)
-	kept = []*record.Key{other, record.NewKeyWithParentAndID(models4datatug.SharedProjectExtensionKey(cloudSpace), models4datatug.QueryActivityReceiptsCollection, "r1")}
-	records = append(records, doc(kept[1]))
+	neighbour, _ := models4datatug.NewSharedProjectRecord(cloudSpace, cloudProject+"x")
+	kept = []*record.Key{other, record.NewKeyWithParentAndID(models4datatug.SharedProjectExtensionKey(cloudSpace), models4datatug.QueryActivityReceiptsCollection, "r1"),
+		// A row of the next project in path order ends the subtree read.
+		record.NewKeyWithParentAndID(neighbour.Key(), "queries", "q1")}
+	records = append(records, doc(kept[1]), doc(kept[2]))
 	f.set(records...)
 	return purged, kept
 }
@@ -169,7 +187,7 @@ func TestCloudProjectDeletePurgeResumesInBoundedBatches(t *testing.T) {
 	f := newCloudFixture(t)
 	f.seedCloudLifecycle()
 	purged, kept := f.seedPurgeRows()
-	f.service.lifecycle = &cloudProjectLifecycle{batch: 1, budget: 25}
+	f.service.lifecycle = testLifecycle(func(l *cloudProjectLifecycle) { l.batch, l.budget = 1, 10 })
 	result := f.mustDelete(cloudOwner)
 	if !result.PurgePending || f.exists(f.projectKey()) {
 		t.Fatalf("first call = %+v", result)
@@ -244,13 +262,19 @@ func TestCloudProjectDeleteRevokesInvitesAndDeletesTheDedicatedSpace(t *testing.
 	f := newCloudFixture(t)
 	f.seedCloudLifecycle()
 	invites, spaces := &fakeInviteRevoker{err: errInjected}, &fakeSpaceDeleter{err: errInjected}
-	if err := f.service.ConfigureCloudProjectLifecycle(CloudProjectLifecycleOptions{Invites: invites, Spaces: spaces}); err != nil {
+	if err := f.service.ConfigureCloudProjectLifecycle(CloudProjectLifecycleOptions{Invites: invites, Spaces: spaces, Resume: &fakeResumeQueue{}}); err != nil {
 		t.Fatal(err)
 	}
-	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{InvitesRevokePending: true}) || invites.calls != 1 || spaces.calls != 1 {
-		t.Fatalf("failing ports = %+v %d %d", result, invites.calls, spaces.calls)
+	// A failed revoke stops the Space steps; they stay pending.
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{InvitesRevokePending: true, SpaceDeletePending: true}) || invites.calls != 1 || spaces.calls != 0 {
+		t.Fatalf("failing revoke = %+v %d %d", result, invites.calls, spaces.calls)
 	}
-	invites.err, spaces.err = nil, nil
+	// A refused delete_space is reported pending.
+	invites.err = nil
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{SpaceDeletePending: true}) || invites.calls != 2 || spaces.calls != 1 {
+		t.Fatalf("refused delete_space = %+v %d %d", result, invites.calls, spaces.calls)
+	}
+	spaces.err = nil
 	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{SpaceDeleted: true}) || invites.calls != 2 || spaces.calls != 2 {
 		t.Fatalf("retry = %+v %d %d", result, invites.calls, spaces.calls)
 	}
@@ -309,15 +333,15 @@ func TestCloudProjectDeleteRemovesOtherSpaceMembersFirst(t *testing.T) {
 		first, second = second, first // Members are removed in contact order.
 	}
 	spaces := &fakeSpaceDeleter{}
-	f.service.lifecycle = &cloudProjectLifecycle{batch: cloudPurgeBatch, budget: cloudPurgeBudget, invites: &fakeInviteRevoker{}, spaces: spaces}
+	f.service.lifecycle = testLifecycle(func(l *cloudProjectLifecycle) { l.invites, l.spaces = &fakeInviteRevoker{}, spaces })
 	// Unwired: nobody is removed and the Space is not attempted.
-	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{MembersRemovePending: true}) || spaces.calls != 0 {
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{MembersRemovePending: true, SpaceDeletePending: true}) || spaces.calls != 0 {
 		t.Fatalf("unwired = %+v, %d", result, spaces.calls)
 	}
 	// Failing on the second member: the first stays removed, the rest pending.
 	members := &fakeMemberRemover{failOn: second}
 	f.service.lifecycle.members = members
-	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{MembersRemovePending: true}) || spaces.calls != 0 {
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{MembersRemovePending: true, SpaceDeletePending: true}) || spaces.calls != 0 {
 		t.Fatalf("failing = %+v, %d", result, spaces.calls)
 	}
 	if got := f.receipt("cmd-" + cloudProject).Deleted.MemberContacts; len(got) != 1 || got[0] != second {
@@ -337,7 +361,7 @@ func TestCloudProjectCreateReplayAfterDeleteReportsDeleted(t *testing.T) {
 	db, s, _ := cloudProjectServiceFixture(t)
 	ref := mustCreateCloudProject(t, s)
 	result, err := s.DeleteCloudProject(userCtx("actor"), CloudProjectDeleteCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, ConfirmTitle: cloudCommand().Title})
-	if err != nil || result != (CloudProjectDeleteResult{InvitesRevokePending: true}) {
+	if err != nil || result != (CloudProjectDeleteResult{InvitesRevokePending: true, SpaceDeletePending: true}) {
 		t.Fatalf("delete = %+v, %v", result, err)
 	}
 	projectRecord, _ := models4datatug.NewSharedLinkedProjectRecord(ref.SpaceID, ref.ProjectID)
@@ -441,7 +465,9 @@ func TestCloudProjectLifecycleFaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.seedPurgeRows()
-		f.service.lifecycle = &cloudProjectLifecycle{batch: 1, budget: cloudPurgeBudget, invites: &fakeInviteRevoker{}, members: &fakeMemberRemover{}, spaces: &fakeSpaceDeleter{}}
+		f.service.lifecycle = testLifecycle(func(l *cloudProjectLifecycle) {
+			l.batch, l.invites, l.members, l.spaces = 1, &fakeInviteRevoker{}, &fakeMemberRemover{}, &fakeSpaceDeleter{}
+		})
 		return f
 	}
 	for _, kind := range []string{"Get", "Update", "Delete", "Query", "DBGet", "DBQuery"} {
@@ -488,5 +514,121 @@ func TestCloudProjectLifecycleFaults(t *testing.T) {
 				t.Fatalf("archive %s fault #%d was swallowed", kind, skip+1)
 			}
 		}
+	}
+}
+
+// Another project in the dedicated Space keeps it: nothing irreversible runs.
+func TestCloudProjectDeleteKeepsASpaceThatServesAnotherProject(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	f.joinedFriend()
+	other, _ := models4datatug.NewSharedProjectRecord(cloudSpace, "other-project")
+	f.set(doc(other.Key()))
+	invites, members, spaces := &fakeInviteRevoker{}, &fakeMemberRemover{}, &fakeSpaceDeleter{}
+	f.service.lifecycle = testLifecycle(func(l *cloudProjectLifecycle) { l.invites, l.members, l.spaces = invites, members, spaces })
+	if result := f.mustDelete(cloudOwner); result != (CloudProjectDeleteResult{SpaceKept: true}) || invites.calls != 0 || len(members.removed) != 0 || spaces.calls != 0 {
+		t.Fatalf("kept = %+v %d %v %d", result, invites.calls, members.removed, spaces.calls)
+	}
+}
+
+type fakeResumeQueue struct {
+	calls int
+	err   error
+}
+
+func (q *fakeResumeQueue) EnqueueCloudProjectDeleteResume(_ context.Context, spaceID, projectID string, delay time.Duration) error {
+	q.calls++
+	if spaceID != cloudSpace || projectID != cloudProject || delay != cloudDeleteResumeDelay {
+		return fmt.Errorf("unexpected resume %s %s %v", spaceID, projectID, delay)
+	}
+	return q.err
+}
+
+// A delete runs until its deadline, hands the rest to the resume queue, and
+// the queued task finishes it acting as the owner who deleted the project.
+func TestCloudProjectDeleteDeadlineEnqueuesAResume(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	f.seedPurgeRows()
+	queue, spaces := &fakeResumeQueue{}, &fakeSpaceDeleter{}
+	now := sharedTestTime
+	f.service.lifecycle = testLifecycle(func(l *cloudProjectLifecycle) {
+		l.batch, l.deadline, l.resume, l.spaces, l.invites = 1, 3*time.Second, queue, spaces, &fakeInviteRevoker{}
+		l.clock = func() time.Time { now = now.Add(time.Second); return now }
+	})
+	result := f.mustDelete(cloudOwner)
+	if !result.PurgePending || !result.Pending() || queue.calls != 1 || f.receipt("cmd-"+cloudProject).Deleted.Resumes != 1 {
+		t.Fatalf("deadline = %+v, resumes = %d", result, queue.calls)
+	}
+	f.service.lifecycle.deadline = time.Hour
+	result, err := f.service.ResumeCloudProjectDelete(context.Background(), cloudSpace, cloudProject)
+	if err != nil || result != (CloudProjectDeleteResult{SpaceDeleted: true}) || result.Pending() || queue.calls != 1 {
+		t.Fatalf("resume = %+v, %v, %d", result, err, queue.calls)
+	}
+}
+
+func TestCloudProjectDeleteResumeIsBounded(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	queue := &fakeResumeQueue{}
+	spaces := &fakeSpaceDeleter{err: errInjected}
+	f.service.lifecycle = testLifecycle(func(l *cloudProjectLifecycle) { l.resume, l.spaces = queue, spaces })
+	// An unwired step is not worth a task; a refusing port is, up to the bound.
+	f.service.lifecycle.spaces = nil
+	if result := f.mustDelete(cloudOwner); !result.SpaceDeletePending || queue.calls != 0 {
+		t.Fatalf("unwired = %+v, %d", result, queue.calls)
+	}
+	f.service.lifecycle.spaces = spaces
+	for i := 0; i < cloudDeleteResumes+3; i++ {
+		if _, err := f.service.ResumeCloudProjectDelete(context.Background(), cloudSpace, cloudProject); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if queue.calls != cloudDeleteResumes {
+		t.Fatalf("enqueued %d times, want %d", queue.calls, cloudDeleteResumes)
+	}
+}
+
+func TestCloudProjectDeleteResumeRefusals(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	for name, tc := range map[string]struct {
+		space, project string
+		want           error
+	}{
+		"bad id":       {"bad/id", cloudProject, ErrSharedProjectInvalid},
+		"no receipt":   {cloudSpace, "missing", ErrProjectNotFound},
+		"live project": {cloudSpace, cloudProject, ErrProjectNotFound},
+	} {
+		if _, err := f.service.ResumeCloudProjectDelete(context.Background(), tc.space, tc.project); !errors.Is(err, tc.want) {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+	var none *SharedProjectService
+	if _, err := none.ResumeCloudProjectDelete(context.Background(), cloudSpace, cloudProject); !errors.Is(err, ErrSharedProjectUnavailable) {
+		t.Errorf("nil service = %v", err)
+	}
+	raw, seen, triggered := f.service.db, 0, false
+	f.service.db = spaceLifecycleFaultDB{DB: raw, kind: "DBQuery", seen: &seen, triggered: &triggered}
+	if _, err := f.service.ResumeCloudProjectDelete(context.Background(), cloudSpace, cloudProject); err == nil {
+		t.Error("a resume that cannot read the receipt succeeded")
+	}
+}
+
+type failingDirectory struct{}
+
+func (failingDirectory) PersonalAccount(context.Context, string) (PersonalAccount, error) {
+	return PersonalAccount{}, errInjected
+}
+
+// A held slot needs the owner's payer: an unresolved one fails retryably.
+func TestCloudProjectDeleteWithHeldSlotNeedsThePayer(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(1))
+	f.update(f.projectKey(), update.ByFieldPath([]string{"quotaSlot"}, &models4datatug.CloudProjectQuotaSlot{InviteID: "inv9", UserID: cloudFriend, ReservedAt: sharedTestTime}))
+	f.service.paid.Directory = failingDirectory{}
+	if _, err := f.delete(cloudOwner, cloudTitle); !errors.Is(err, ErrSharedProjectUnavailable) || !f.exists(f.projectKey()) || f.quota(cloudOwner).Allocated != 1 {
+		t.Fatalf("unresolved payer = %v", err)
 	}
 }
