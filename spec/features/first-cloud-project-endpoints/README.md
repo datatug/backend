@@ -240,6 +240,8 @@ This feature's builders build this. Client project lists come only from `users/{
 
 ### REQ: space-project-delete-archive
 
+**Delete is postponed; archive ships** (founder, 2026-10-29: "Let's postpone delete. Archive only"). The Space-project delete below stays implemented and tested in this repo, but it is not reachable: datatug-cloud binds an archive-only lifecycle service, so a Space `delete_project` answers `503 unavailable`, and the app's Space-project menu offers Archive/Unarchive only (datatug-apps commit `cb9c2d1e`, revertible). Personal-project delete (`datatug/backend#127`) is unchanged. AC space-project-delete is therefore deferred: its tests run here, but no deployment exercises it.
+
 **Owner.** Built on `integration/first-cloud-project` by the `space-project-lifecycle-lane` task. The `cloud-project-delete-archive` session specified it as its follow-up after `datatug/backend#127` and `datatug/datatug-apps#628` (founder, 2026-10-29: "Yes, hand it over"). #127 covers only personal `ext/datatug/projects/{id}`. The defaults below are lead decisions, based on that session's research at `origin/main`.
 
 **Model.** There is no whole-project lifecycle to reuse. `SharedProjectLifecycleStore` (`facade4datatug/project_lifecycle_service.go`) archives and restores Query, Board and Card items under `project-lifecycle/*` ids, and has no `project` kind. Project-level archive and delete are new work on top of it. Delete is modelled on `markGitHubCreateClosed` (`facade4datatug/github_project_status.go:264-310`), which in one transaction removes the contact edge, the project, the locator and the admission, and decrements quota.
@@ -395,11 +397,17 @@ Given a project from `create_cloud_project`, then:
 
 Given a pending invite whose project is then archived or deleted, when the invitee calls `join_project`, then it returns `410 project_unavailable` and writes nothing.
 
+### AC: invite-gated-generic-accept-refused
+
+Given a `create_cloud_project` project, its dedicated Space carries `inviteGate: "datatug.project_join"`. When a Space member mints an invite into that Space through Sneat's public `invite_link_for_member` (or `create_invite_for_member`), then the invite is stamped with the same gate. When a Free friend claims either that invite or one from `create_invite` through `POST /v0/invites/accept_personal_invite`, then the response is `403` with a message starting `forbidden: invite_gated:`, the friend is not a Space member, and DataTug's own pending invite stays pending. When the same friend calls `join_project` on DataTug's invite, then the plan rules of REQ share-and-join decide. Verifies: `host4datatug` `TestPublicInviteLinkIntoProjectSpaceIsGated` and the gate assertions in the create and join tests.
+
 ### AC: space-project-archive-restore
 
 Given a Space project with a member, when the owner archives it, then both briefs carry `archived: true`, the member's reads still succeed, and quota is unchanged. Restore clears the flags. A non-owner's archive is refused. An owner whose Pro has ended can archive.
 
 ### AC: space-project-delete
+
+Deferred: delete is postponed (see REQ space-project-delete-archive); these tests run, but no deployment reaches this path.
 
 Given a Pro owner's `create_cloud_project` project with one member admitted under the owner's quota and one pending invite, when the owner deletes it with the matching `confirmTitle`, then the transactional core:
 
@@ -431,7 +439,10 @@ Given the full test run of these endpoints against the in-memory database, then 
 
 ## Open Questions
 
-None at this time.
+- **Owner-configured SSO joins.** A Pro owner who turns on paid SSO for a project's dedicated Space lets SSO users become Space members without `join_project`, so they skip the owner-quota charge. It is owner-initiated and out of scope for v1. Recommendation: refuse SSO on Spaces whose `inviteGate` is set, or count SSO members against the owner's quota, when SSO meets cloud projects.
+- **Only dedicated project Spaces are gated.** The gate is set by `create_cloud_project` on the Space it creates. A DataTug cloud project in another, ungated Space would not be protected. Today `create_cloud_project` is the only way to create a cloud project, so none exists. Recommendation: any future path that creates a cloud project in an existing Space sets the gate or refuses.
+- **Duplicate gated invites.** invitus' reuse lookup does not match DataTug-created invites, so a member's public `invite_link_for_member` for DataTug's contact mints a second, gated invite instead of reusing it. It cannot be accepted (generic accept refuses it; `join_project` only admits invites recorded on the project), so it is a dead pending invite. Recommendation: fix the reuse lookup in invitus when convenient.
+- **Lapsed Pro keeps direct read.** A member whose own Pro ended keeps Space-level direct read (REQ share-and-join, step 6), accepted for v1 (founder, 2026-10-29).
 
 ---
 *This document follows the https://specscore.md/feature-specification*
