@@ -89,8 +89,11 @@ jobs:
             fi
           done
 
-  paid_shared_project_firestore:
-    name: Paid project and private session Firestore roundtrips
+  google_cloud_logging_firestore:
+    name: Logging adapter coverage and exact native CLI build
+    outputs:
+      binary_sha256: ${{ steps.cli-artifact.outputs.binary_sha256 }}
+      receipt_sha256: ${{ steps.cli-artifact.outputs.receipt_sha256 }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -114,7 +117,9 @@ jobs:
           npm ci --prefix .github/tools/firestore-emulator --ignore-scripts --no-audit --no-fund
           echo "${GITHUB_WORKSPACE}/.github/tools/firestore-emulator/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Verify exact credential routing and mandatory proof failures
-        run: python3 .github/tests/test_backend_credentials.py
+        run: |
+          python3 .github/tests/test_backend_credentials.py
+          python3 .github/tests/test_watch_native_cli_artifact.py
       - name: Mint read-only Sneat Core, Paymentus, Sneat Go Host and Contactus module token
         id: private-module-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -206,6 +211,7 @@ jobs:
           go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli
       - name: Build the exact pinned CLI for the native Watch process journey
         env:
+          GOWORK: 'off'
           GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
           PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
           DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
@@ -219,6 +225,187 @@ jobs:
           [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
           echo "DATATUG_WATCH_NATIVE_BINARY=${GOBIN}/datatug-cli" >> "$GITHUB_ENV"
           echo "DATATUG_WATCH_NATIVE_SOURCE_SHA=${source_sha}" >> "$GITHUB_ENV"
+      - name: Remove module credentials before running repository tests
+        shell: bash
+        run: |
+          rm -f -- "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
+            "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+      - name: Bind the exact CLI artifact to this workflow run and pinned module
+        id: cli-artifact
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          go mod download -json github.com/datatug/datatug-cli > "$RUNNER_TEMP/watch-native-cli-module.json"
+          python3 scripts/watch-native-cli-artifact.py create "$RUNNER_TEMP/watch-native-bin" "$RUNNER_TEMP/watch-native-cli-module.json"
+      - name: Transfer only the bound executable and provenance receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: watch-native-cli-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/watch-native-bin/datatug-cli
+            ${{ runner.temp }}/watch-native-bin/receipt.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Require zero uncovered statements in Google Cloud Logging storage adapters
+        env:
+          GOWORK: 'off'
+          GCLOUD_PROJECT: demo-personal-cloud-logs
+        run: |
+          set -euo pipefail
+          firebase emulators:exec --only firestore --project demo-personal-cloud-logs \
+            --config facade4datatug/testdata/firestore-emulator.json \
+            "go test -tags=integration -race -count=1 ./googlecloudlogs4datatug -coverprofile=$RUNNER_TEMP/googlecloudlogs.cover"
+          go tool cover -func="$RUNNER_TEMP/googlecloudlogs.cover" | tail -n 1
+          awk 'NR>1 && NF>=3 { b=$1; if (!(b in order)) { order[b]=++n; blocks[n]=b }; stmts[b]=$(NF-1)+0; hits[b]+=($NF+0) } END { for (i=1; i<=n; i++) { b=blocks[i]; if (stmts[b]>0 && hits[b]==0) { print b, stmts[b], 0; bad=1 } } if (bad) { print "Google Cloud Logging adapters require zero uncovered statements"; exit 1 } }' "$RUNNER_TEMP/googlecloudlogs.cover"
+
+      - name: Remove ephemeral module credential configuration
+        if: always()
+        shell: bash
+        run: |
+          rm -f -- "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig" \
+            "${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+        # create-github-app-token's post action also revokes on job failure.
+
+  paid_shared_project_firestore:
+    name: Paid project and private session Firestore roundtrips
+    needs: google_cloud_logging_firestore
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # Keep the existing required check authoritative even if the producer
+      # fails or is skipped; a skipped dependency must not become a green gate.
+      - name: Require logging coverage and exact CLI producer success
+        env:
+          PRODUCER_RESULT: ${{ needs.google_cloud_logging_firestore.result }}
+        run: test "$PRODUCER_RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24.21.0'
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install locked Firestore emulator CLI
+        run: |
+          npm ci --prefix .github/tools/firestore-emulator --ignore-scripts --no-audit --no-fund
+          echo "${GITHUB_WORKSPACE}/.github/tools/firestore-emulator/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify exact credential routing and mandatory proof failures
+        run: |
+          python3 .github/tests/test_backend_credentials.py
+          python3 .github/tests/test_watch_native_cli_artifact.py
+      - name: Mint read-only Sneat Core, Paymentus, Sneat Go Host and Contactus module token
+        id: private-module-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li26w131Kv6u3IdM
+          private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
+          owner: sneat-co
+          repositories: sneat-core-modules,paymentus,sneat-go-host,contactus
+          permission-contents: read
+          skip-token-revoke: false
+      - name: Mint read-only DataTug Core installation token
+        id: datatug-module-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li26w131Kv6u3IdM
+          private-key: ${{ secrets.SNEAT_RELEASER_PRIVATE_KEY }}
+          owner: datatug
+          repositories: datatug-core,datatug-cli
+          permission-contents: read
+          skip-token-revoke: false
+      - name: Prove Core and CLI installation and authenticated Git access
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          test -n "${GH_TOKEN:?missing DataTug installation token}"
+          gh api --paginate /installation/repositories --jq '.repositories[].full_name' | \
+            awk '{ count++; if (($0 != "datatug/datatug-core" && $0 != "datatug/datatug-cli") || seen[$0]++) invalid = 1 } END { exit (invalid || count != 2) }'
+          # An explicit auth header makes an invalid token fail even while Core
+          # is public. Run outside checkout to exclude local checkout headers.
+          authorization="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          printf '::add-mask::%s\n' "$authorization"
+          for repository in datatug-core datatug-cli; do
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+              GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $authorization" \
+              GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='' \
+              git -C "$RUNNER_TEMP" ls-remote --exit-code "https://github.com/datatug/${repository}.git" HEAD >/dev/null
+          done
+      - name: Configure ephemeral exact-repository credential helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          config="${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.gitconfig"
+          helper="${RUNNER_TEMP}/datatug-private-modules-${GITHUB_RUN_ID}-${GITHUB_JOB}.credential-helper"
+          : > "$config"
+          cat > "$helper" <<'CREDENTIAL_HELPER'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [ "${1:-}" = get ] || exit 0
+          protocol= host= path=
+          while IFS='=' read -r key value; do
+            case "$key" in
+              protocol) protocol="$value" ;;
+              host) host="$value" ;;
+              path) path="$value" ;;
+            esac
+          done
+          [ "$protocol" = https ] && [ "$host" = github.com ] || exit 0
+          case "$path" in
+            sneat-co/sneat-core-modules|sneat-co/sneat-core-modules.git|sneat-co/paymentus|sneat-co/paymentus.git|sneat-co/sneat-go-host|sneat-co/sneat-go-host.git|sneat-co/contactus|sneat-co/contactus.git)
+              printf 'username=x-access-token\npassword=%s\n' "${PRIVATE_MODULE_READ_TOKEN:?missing private module token}"
+              ;;
+            datatug/datatug-core|datatug/datatug-core.git|datatug/datatug-cli|datatug/datatug-cli.git)
+              printf 'username=x-access-token\npassword=%s\n' "${DATATUG_MODULE_READ_TOKEN:?missing DataTug module token}"
+              ;;
+          esac
+          CREDENTIAL_HELPER
+          chmod 700 "$helper"
+          # Scope Go VCS maintenance controls to this temporary job config.
+          git config --file "$config" maintenance.auto false
+          git config --file "$config" gc.auto 0
+          git config --file "$config" credential.https://github.com.useHttpPath true
+          git config --file "$config" credential.helper ""
+          git config --file "$config" --add credential.helper "$helper"
+          echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
+      - name: Download exact reviewed private module dependencies
+        env:
+          GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli
+          PRIVATE_MODULE_READ_TOKEN: ${{ steps.private-module-token.outputs.token }}
+          DATATUG_MODULE_READ_TOKEN: ${{ steps.datatug-module-token.outputs.token }}
+        run: |
+          go mod download github.com/sneat-co/sneat-core-modules
+          go mod download github.com/sneat-co/paymentus/backend
+          go mod download github.com/sneat-co/sneat-go-host
+          go mod download github.com/sneat-co/contactus/backend
+          go mod download github.com/datatug/datatug-core github.com/datatug/datatug-cli
+      - name: Download the exact same-run CLI artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: watch-native-cli-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/watch-native-bin
+      - name: Verify artifact bytes and provenance before using the native CLI
+        env:
+          GOWORK: 'off'
+          EXPECTED_BINARY_SHA256: ${{ needs.google_cloud_logging_firestore.outputs.binary_sha256 }}
+          EXPECTED_RECEIPT_SHA256: ${{ needs.google_cloud_logging_firestore.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          go mod download -json github.com/datatug/datatug-cli > "$RUNNER_TEMP/watch-native-cli-module.json"
+          python3 scripts/watch-native-cli-artifact.py verify "$RUNNER_TEMP/watch-native-bin" "$RUNNER_TEMP/watch-native-cli-module.json"
       - name: Remove module credentials before running repository tests
         shell: bash
         run: |
@@ -255,18 +442,6 @@ jobs:
             ${{ runner.temp }}/watch-native-evidence/process-events.json
           retention-days: 7
           if-no-files-found: warn
-      - name: Require zero uncovered statements in Google Cloud Logging storage adapters
-        env:
-          GOWORK: 'off'
-          GCLOUD_PROJECT: demo-personal-cloud-logs
-        run: |
-          set -euo pipefail
-          firebase emulators:exec --only firestore --project demo-personal-cloud-logs \
-            --config facade4datatug/testdata/firestore-emulator.json \
-            "go test -tags=integration -race -count=1 ./googlecloudlogs4datatug -coverprofile=$RUNNER_TEMP/googlecloudlogs.cover"
-          go tool cover -func="$RUNNER_TEMP/googlecloudlogs.cover" | tail -n 1
-          awk 'NR>1 && NF>=3 { b=$1; if (!(b in order)) { order[b]=++n; blocks[n]=b }; stmts[b]=$(NF-1)+0; hits[b]+=($NF+0) } END { for (i=1; i<=n; i++) { b=blocks[i]; if (stmts[b]>0 && hits[b]==0) { print b, stmts[b], 0; bad=1 } } if (bad) { print "Google Cloud Logging adapters require zero uncovered statements"; exit 1 } }' "$RUNNER_TEMP/googlecloudlogs.cover"
-
       - name: Remove ephemeral module credential configuration
         if: always()
         shell: bash
