@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
@@ -212,6 +213,13 @@ func (s *DetectiveService) persistSessionProduced(ctx context.Context, actor str
 			nodes = append(nodes, pending{r, d, snapshot})
 		}
 		at := s.now().UTC()
+		if at.IsZero() {
+			return ErrDetectiveInvalid
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		if err := writeDetectiveDocument(ctx, tx, produced, doc, request.SpaceID, request.Project, models4datatug.DetectiveProducedRunsCollection, run.ID, 1, run, at); err != nil {
 			return err
 		}
@@ -222,7 +230,10 @@ func (s *DetectiveService) persistSessionProduced(ctx context.Context, actor str
 			a.ProducedSnapshots = append(a.ProducedSnapshots, node.s.id)
 		}
 		a.ProducedRun = run.ID
-		return tx.Set(ctx, r)
+		if err := tx.Set(ctx, r); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 }
 

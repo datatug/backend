@@ -25,7 +25,7 @@ func (v *favoritesRequest) Validate() error {
 	}
 	return v.Project.Validate()
 }
-func httpFavorites(write bool) http.HandlerFunc {
+func httpFavorites(write bool, admission ...facade4datatug.FavoriteTargetAdmission) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -56,6 +56,9 @@ func httpFavorites(write bool) http.HandlerFunc {
 			return
 		}
 		f := facade4datatug.NewFacade(db, nil)
+		if len(admission) == 1 {
+			f = f.WithFavoriteTargetAdmission(admission[0])
+		}
 		var items []m.Favorite
 		if write {
 			items, err = f.SetFavorite(ctx, actor, request.Project, item, *request.Selected)
@@ -68,6 +71,11 @@ func httpFavorites(write bool) http.HandlerFunc {
 			return
 		}
 		if err != nil {
+			if errors.Is(err, facade4datatug.ErrFavoriteTargetUnavailable) {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": "favorite_target_unavailable"})
+				return
+			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}

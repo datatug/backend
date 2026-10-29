@@ -81,6 +81,9 @@ func (s *PostmortemService) Action(ctx context.Context, actor string, r m.Postmo
 		}
 		at := s.Work.project.now().UTC()
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: at}
+		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+			return referenceErr
+		}
 		if slices.Contains([]string{"approve", "publish", "create-link", "revoke-link", "cancel-promotion"}, r.Action) && !a.access.CanManageAssignments {
 			return ErrDetectiveUnauthorized
 		}

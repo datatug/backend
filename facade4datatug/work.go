@@ -16,6 +16,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -405,10 +406,31 @@ func (s *WorkService) Get(ctx context.Context, actor, space, project, id string)
 
 type workWrite struct{ record record.Record }
 type workUnit struct {
-	tx             dal.ReadwriteTransaction
-	space, project string
-	at             time.Time
-	writes         []workWrite
+	tx                dal.ReadwriteTransaction
+	space, project    string
+	at                time.Time
+	writes            []workWrite
+	persistReferences func() error
+}
+
+// Prepare before any native participant writes. Nested/coupled units can share
+// the same read generation; each persistence closure only writes that fence.
+func (u *workUnit) prepareReferences(ctx context.Context, actor string) error {
+	if u == nil || sharedProjectPortAbsent(u.tx) {
+		return ErrDetectiveUnavailable
+	}
+	if u.at.IsZero() {
+		return ErrDetectiveInvalid
+	}
+	if u.persistReferences != nil {
+		return nil
+	}
+	persist, err := prepareUnprojectedProjectWrite(ctx, u.tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: m.FirestoreStoreID, SpaceID: u.space, Project: u.project}, u.at)
+	if err != nil {
+		return err
+	}
+	u.persistReferences = persist
+	return nil
 }
 
 func (u *workUnit) put(ctx context.Context, collection, id string, version int64, value any) error {
@@ -443,6 +465,11 @@ func (u *workUnit) put(ctx context.Context, collection, id string, version int64
 	return nil
 }
 func (u *workUnit) flush(ctx context.Context) error {
+	if u.persistReferences != nil {
+		if err := u.persistReferences(); err != nil {
+			return err
+		}
+	}
 	for _, w := range u.writes {
 		if e := u.tx.Set(ctx, w.record); e != nil {
 			return e
@@ -552,6 +579,10 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 			return ErrDetectiveUnavailable
 		}
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: at}
+		u.persistReferences, e = prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: m.FirestoreStoreID, SpaceID: r.SpaceID, Project: r.ProjectID}, at)
+		if e != nil {
+			return e
+		}
 		var item m.WorkItem
 		var previous m.WorkItem
 		if r.Action == "create" {
@@ -626,6 +657,11 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 			caps := a.capabilities(actor, &item)
 			if !caps.CanEdit {
 				return ErrDetectiveUnauthorized
+			}
+			// Workflow status edits cannot bypass the full retained-reference
+			// admission required for archive or restore.
+			if r.Action == "transition" && (r.Status == "archived" || item.Lifecycle == "archived") {
+				return datatug.ErrProjectUsageIncomplete
 			}
 			if item.Lifecycle == "archived" && r.Action != "transition" {
 				return ErrDetectiveConflict
@@ -733,6 +769,11 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 		}
 		if e = u.put(ctx, m.WorkReceiptsCollection, receiptID, 1, workReceipt{actor, r.OperationID, digest, id, item.Version, out.ExecutionSessionID}); e != nil {
 			return e
+		}
+		if buffer != nil {
+			if e = buffer.PrepareFlush(ctx); e != nil {
+				return e
+			}
 		}
 		if e = u.flush(ctx); e != nil {
 			return e

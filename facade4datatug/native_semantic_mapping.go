@@ -117,8 +117,15 @@ func (s *DetectiveService) AddNativeSemanticMapping(ctx context.Context, actor s
 			if at.IsZero() {
 				return ErrDetectiveUnavailable
 			}
+			persistReferences, e := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.ProjectID}, at)
+			if e != nil {
+				return e
+			}
 			// Core performs final capacity reads before its first write. No reads follow.
 			if e = store.SaveEntity(ctx, &next); e != nil {
+				return e
+			}
+			if e = persistReferences(); e != nil {
 				return e
 			}
 			if e = writeDetectiveDocument(ctx, tx, rr, doc, request.SpaceID, request.ProjectID, nativeSemanticReceipts, id, 1, receipt, at); e != nil {

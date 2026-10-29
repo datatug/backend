@@ -249,6 +249,10 @@ func (tx watchAuthorityCodecRead) ExecuteQueryToRecordsReader(ctx context.Contex
 	q := query.(dal.StructuredQuery)
 	from := q.From().Base().(dal.CollectionRef)
 	enrollment := from.Name() == "watchRunnerEnrollments"
+	neutralEnrollment := false
+	if enrollment && q.IntoRecord() != nil {
+		_, neutralEnrollment = q.IntoRecord().Data().(*map[string]any)
+	}
 	maps := strings.HasPrefix(from.Name(), "dt_watch_")
 	if enrollment || maps {
 		if q.IntoRecord() == nil {
@@ -263,7 +267,7 @@ func (tx watchAuthorityCodecRead) ExecuteQueryToRecordsReader(ctx context.Contex
 		}
 		query = builder.SelectIntoRecord(func() record.Record {
 			var data any = new(watchAuthorityEnrollmentWire)
-			if maps {
+			if maps || neutralEnrollment {
 				data = new(map[string]any)
 			}
 			return record.NewRecordWithData(record.NewIncompleteKey(from.Name(), reflect.String, from.Parent()), data)
@@ -278,7 +282,7 @@ func (tx watchAuthorityCodecRead) ExecuteQueryToRecordsReader(ctx context.Contex
 	if e != nil {
 		return nil, e
 	}
-	return watchAuthorityCodecReader{r, enrollment, maps}, nil
+	return watchAuthorityCodecReader{r, enrollment && !neutralEnrollment, maps}, nil
 }
 
 type watchAuthorityCodecReader struct {

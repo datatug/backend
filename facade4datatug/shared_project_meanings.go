@@ -136,7 +136,7 @@ func (s *SharedProjectService) changeProjectMeanings(ctx context.Context, actor,
 		}
 		next, ack, err := datatug.ApplyProjectMeaningChange(doc, catalog, request)
 		if err != nil {
-			if errors.Is(err, datatug.ErrMeaningConflict) || errors.Is(err, datatug.ErrMeaningReferenced) || errors.Is(err, datatug.ErrMeaningIncomplete) || errors.Is(err, datatug.ErrMeaningOperationConflict) || errors.Is(err, datatug.ErrMeaningReadOnly) {
+			if errors.Is(err, datatug.ErrProjectUsageIncomplete) || errors.Is(err, datatug.ErrProjectObjectReferenced) || errors.Is(err, datatug.ErrMeaningConflict) || errors.Is(err, datatug.ErrMeaningReferenced) || errors.Is(err, datatug.ErrMeaningIncomplete) || errors.Is(err, datatug.ErrMeaningOperationConflict) || errors.Is(err, datatug.ErrMeaningReadOnly) {
 				return err
 			}
 			return ErrSharedProjectQueryInvalid
@@ -152,6 +152,20 @@ func (s *SharedProjectService) changeProjectMeanings(ctx context.Context, actor,
 		}
 		// A long complete scan cannot extend an expiring paid write grant.
 		if _, err = s.meaningAccess(ctx, tx, actor, space, project, true); err != nil {
+			return err
+		}
+		// Core has verified the actor-scoped receipt and exact request digest.
+		// A lost-response retry acknowledges retained success without new writes.
+		if _, replay := doc.Receipts[request.OperationID]; replay {
+			ack.Receipt = operationID
+			out = ack
+			return nil
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: space, Project: project}, s.now().UTC())
+		if err != nil {
+			return err
+		}
+		if err = persistReferences(); err != nil {
 			return err
 		}
 		if err = writeDetectiveDocument(ctx, tx, r, stored, space, project, projectMeaningsCollection, projectMeaningsDocumentID, stored.Revision+1, next, s.now().UTC()); err != nil {

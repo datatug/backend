@@ -85,6 +85,9 @@ func (s *PostmortemService) beginPromotion(ctx context.Context, actor string, r 
 		}
 		intent := postmortemPromotionIntent{WorkItemID: w.ID, Actor: actor, Digest: workHash(chosen), Operation: op, State: "pending", ProposalID: chosen.ID, ProposalRevision: chosen.Revision, WorkVersion: w.Version, ClientOperationID: r.OperationID, RequestDigest: workHash(r), ReportRevision: report.Revision}
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+			return referenceErr
+		}
 		if e = u.put(ctx, "postmortemPromotionRequests", "pm_"+workHash([]string{actor, r.OperationID}), 1, intent); e != nil {
 			return e
 		}
@@ -128,6 +131,9 @@ func (s *PostmortemService) promotionFailure(ctx context.Context, actor string, 
 		}
 		intent.State = "unknown"
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
+			return referenceErr
+		}
 		if e = u.put(ctx, "postmortemPromotionOutcomes", promotionOutcomeID(operation, actor), 2, intent); e != nil {
 			return e
 		}

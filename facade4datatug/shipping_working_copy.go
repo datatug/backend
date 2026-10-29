@@ -11,6 +11,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 )
 
@@ -324,6 +325,10 @@ func (s *DetectiveService) ShippingAction(ctx context.Context, actor string, r m
 			snapshot.Generations++
 		}
 		// Every authorization/receipt/source/hash/capacity read is complete.
+		persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: r.SpaceID, Project: r.ProjectID}, at)
+		if err != nil {
+			return err
+		}
 		if !unchanged {
 			if err = tx.Insert(ctx, record.NewRecordWithData(shippingRevisionKey(r.SpaceID, r.ProjectID, generation, "shippingRevisions", prepared.Revision), &prepared)); err != nil {
 				return err
@@ -339,6 +344,9 @@ func (s *DetectiveService) ShippingAction(ctx context.Context, actor string, r m
 			return err
 		}
 		if err = tx.Insert(ctx, record.NewRecordWithData(shippingKey(r.SpaceID, r.ProjectID, "shippingActionReceipts", receiptID), &receipt)); err != nil {
+			return err
+		}
+		if err = persistReferences(); err != nil {
 			return err
 		}
 		out = models4datatug.ShippingActionResponse{Receipt: receipt, Current: snapshot.Current}

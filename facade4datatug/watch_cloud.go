@@ -129,6 +129,9 @@ func (s *CloudWatchService) storeBeforeDefinition(scope WatchCloudScope, authori
 	project, _ := models4datatug.NewSharedProjectRecord(scope.SpaceID, scope.ProjectID)
 	return watch.NewFirestoreStore(s.db, watch.FirestoreOptions{ProjectKey: project.Key(), StorageRoot: watchStorageRoot(scope), AccountRoot: watchAccountRoot(scope.SpaceID), AccountNamespace: "datatug-cloud", ProjectID: scope.ProjectID,
 		Config: watch.Config{Namespace: scope.SpaceID, Now: s.now, HistoryLimit: 100, EmailDailyLimit: s.limits.EmailPerDay, EmailMinuteLimit: s.limits.EmailPerMinute, SMSDailyLimit: s.limits.SMSPerDay, SMSMinuteLimit: s.limits.SMSPerMinute, TelegramDailyLimit: s.limits.TelegramPerDay, TelegramMinuteLimit: s.limits.TelegramPerMinute, MaxWatchesPerUser: s.limits.WatchesPerUser, MinIntervalSeconds: s.limits.MinIntervalSeconds}, Authorize: authorize,
+		AdmitRetainedWrite: func(ctx context.Context, tx dal.ReadwriteTransaction, namespace, project string, changes []watch.CloudRetainedWrite) (watch.CloudRetainedWritePlan, error) {
+			return s.prepareWatchRetainedWrite(ctx, tx, scope, namespace, project, changes)
+		},
 		AdmitDefinition: func(ctx context.Context, tx dal.ReadTransaction, d watch.Definition, operation string) (string, error) {
 			source, err := s.admitWatchDefinition(ctx, tx, scope, d, operation)
 			if err != nil {

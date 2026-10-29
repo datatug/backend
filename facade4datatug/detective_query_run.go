@@ -169,6 +169,9 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 		if query.Validate() != nil {
 			return ErrDetectiveUnavailable
 		}
+		if err := requireProjectObjectActive(txCtx, tx, request.SpaceID, request.Project, hostedQueryObject(folder, queryID)); err != nil {
+			return err
+		}
 		if err := validateHostedQueryInputs(query.Query.QueryDef, request.Inputs); err != nil {
 			return err
 		}
@@ -198,6 +201,10 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 				return err
 			}
 		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		if !acceptRecord.Exists() {
 			*acceptance = models4datatug.DetectiveQueryAcceptance{Comparison: comparison, Manifest: manifest, SourcePin: sourcePin, Version: 1, ActorID: actor, SpaceID: request.SpaceID, ProjectID: request.Project, OperationID: request.OperationID, RequestDigest: digest, QueryID: request.QueryID, Revision: revision, SavedQuery: append([]byte(nil), saved...), AcceptedAt: at, ExecutionID: executionID, Generation: 1, LeaseUntil: at.Add(30 * time.Second)}
 			if err := tx.Insert(txCtx, acceptRecord); err != nil {
@@ -208,7 +215,7 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 			}
 		}
 		generation, accepted = acceptance.Generation, true
-		return nil
+		return persistReferences()
 	})
 	// Successful transaction completion can race with request cancellation,
 	// including the receipt-replay path that skips fresh finalization below.
@@ -347,6 +354,13 @@ func (s *DetectiveService) finalizeSavedQuery(ctx context.Context, actor string,
 			return ErrDetectiveConflict
 		}
 		at := s.now().UTC()
+		if at.IsZero() {
+			return ErrDetectiveInvalid
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		persistedInputs := make(map[string]detective.InputValue, len(request.Inputs))
 		for name, input := range request.Inputs {
 			persistedInputs[name] = detective.InputValue{Scalar: input.Scalar, Set: input.Set}
@@ -392,6 +406,9 @@ func (s *DetectiveService) finalizeSavedQuery(ctx context.Context, actor string,
 		}
 		acceptance.Completed = true
 		if err := tx.Set(txCtx, acceptRecord); err != nil {
+			return err
+		}
+		if err := persistReferences(); err != nil {
 			return err
 		}
 		if acceptance.Comparison != nil {

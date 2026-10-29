@@ -56,6 +56,28 @@ type hostedSessionFixture struct {
 	active, content *bool
 }
 
+// Seed a state retained before lifecycle admission existed. Current HTTP/native
+// command repositories deliberately cannot create these unreviewed transitions.
+func seedLegacySessionTransition(t *testing.T, f hostedSessionFixture, command sessioncontext.Command) error {
+	t.Helper()
+	return seedLegacySessionCommand(t, f.ctx, f.bridge, f.principal, f.scope, command)
+}
+func seedLegacySessionCommand(t *testing.T, ctx context.Context, bridge *HostedSessionDetectiveService, principal sessioncontext.Principal, scope SessionOperationScope, command sessioncontext.Command) error {
+	t.Helper()
+	repo, err := SessionNativeRepository(bridge.options.Mounted, scope)
+	if err != nil {
+		return err
+	}
+	legacy, err := sessioncontext.NewNativePinService(repo, func(ctx context.Context, access sessioncontext.Access) error {
+		return bridge.options.AuthorizeContent(ctx, access.Principal.Actor, scope, access.Scope)
+	})
+	if err != nil {
+		return err
+	}
+	_, err = legacy.Execute(ctx, principal, command)
+	return err
+}
+
 func newHostedSessionFixture(t *testing.T) hostedSessionFixture {
 	t.Helper()
 	db, native := demoActivationFixture(t, demoPersonalOwner{}, true)
@@ -462,7 +484,14 @@ func TestHostedSessionDetectiveHandoffRechecksFenceAfterPinRead(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					_, err = f.core.Execute(f.ctx, f.principal, sessioncontext.Command{OpID: "handoff-" + transition, Action: "transitionSession", SessionID: "session", ExpectedVersion: snapshot.Session.Version, Transition: transition})
+					command := sessioncontext.Command{OpID: "handoff-" + transition, Action: "transitionSession", SessionID: "session", ExpectedVersion: snapshot.Session.Version, Transition: transition}
+					if transition == "delete" {
+						// Retained pre-lifecycle deletion may still fence an accepted
+						// handoff. New unreviewed deletion is refused by the host.
+						err = seedLegacySessionTransition(t, f, command)
+					} else {
+						_, err = f.core.Execute(f.ctx, f.principal, command)
+					}
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -524,7 +553,16 @@ func TestHostedSessionDetectiveBoundedRedactionKeepsMetadataAndCaseEvidence(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.core.Execute(f.ctx, f.principal, sessioncontext.Command{OpID: "delete-native-session", Action: "transitionSession", SessionID: "session", ExpectedVersion: snapshot.Session.Version, Transition: "delete"}); err != nil {
+	command := sessioncontext.Command{OpID: "delete-native-session", Action: "transitionSession", SessionID: "session", ExpectedVersion: snapshot.Session.Version, Transition: "delete"}
+	if _, err := f.core.Execute(f.ctx, f.principal, command); !errors.Is(err, sessioncontext.ErrUnavailable) {
+		t.Fatalf("unreviewed session deletion accepted: %v", err)
+	}
+	if current, err := f.core.GetSnapshot(f.ctx, f.principal, "session"); err != nil || current.Session.Version != snapshot.Session.Version || current.Session.State != snapshot.Session.State {
+		t.Fatalf("refused deletion changed session: %+v %v", current.Session, err)
+	}
+	// Exercise compatibility with already-retained deleted/redacted sessions.
+	// This test-only primitive is not a production deletion path.
+	if err := seedLegacySessionTransition(t, f, command); err != nil {
 		t.Fatal(err)
 	}
 	cursor := ""

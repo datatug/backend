@@ -25,12 +25,20 @@ func TestFavoritesHTTPPersistsOnlyVerifiedActor(t *testing.T) {
 	body := `{"expectedActor":"user1","userID":"victim","project":{"storeId":"github.com","projectId":"repo@org@demo"},"type":"board","id":"northwind","selected":true}`
 	for _, write := range []bool{true, false} {
 		w := httptest.NewRecorder()
-		httpFavorites(write)(w, httptest.NewRequest(http.MethodPost, "/v0/datatug/favorites/set", strings.NewReader(body)))
+		httpFavorites(write, func(ctx context.Context, _ dal.ReadwriteTransaction, actor string, project m.FavoriteProject, item m.Favorite) (func() error, error) {
+			if actor != "user1" || project.ProjectID != "repo@org@demo" || item.ID != "northwind" {
+				t.Fatal("incorrect admission scope")
+			}
+			return func() error { return ctx.Err() }, nil
+		})(w, httptest.NewRequest(http.MethodPost, "/v0/datatug/favorites/set", strings.NewReader(body)))
 		if w.Code != 200 {
 			t.Fatalf("response %d %s", w.Code, w.Body.String())
 		}
 		if w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("private response cacheable")
+		}
+		if strings.Contains(w.Body.String(), "referenceVersion") || strings.Contains(w.Body.String(), "referenceKeys") {
+			t.Fatal("private storage metadata leaked")
 		}
 		var response struct {
 			Items []m.Favorite `json:"items"`

@@ -11,6 +11,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
@@ -280,7 +281,7 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 	if len(envs) == 0 {
 		return out, ErrDetectiveUnavailable
 	}
-	repo, err := s.contextRepository(space, project)
+	repo, err := s.guardedContextRepository(actor, space, project)
 	if err != nil {
 		return out, err
 	}
@@ -321,6 +322,10 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 		}
 		at := s.project.now().UTC()
 		u := &workUnit{tx: tx, space: space, project: project, at: at}
+		u.persistReferences, e = prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: m.FirestoreStoreID, SpaceID: space, Project: project}, at)
+		if e != nil {
+			return e
+		}
 		// Repository construction succeeded above and this callback owns a
 		// nonnil DALGO transaction; these are the adapter's only preconditions.
 		buffer, _ := repo.BufferInTransaction(tx)
@@ -528,6 +533,9 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 			control.State = "ready"
 		}
 		if e = u.put(ctx, m.WorkControlCollection, workMigrationControlID, controlVersion+1, control); e != nil {
+			return e
+		}
+		if e = buffer.PrepareFlush(ctx); e != nil {
 			return e
 		}
 		if e = u.flush(ctx); e != nil {

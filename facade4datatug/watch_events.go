@@ -13,6 +13,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-cli/pkg/watch"
 	"github.com/datatug/datatug-cli/pkg/watchdaemon"
+	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
 const watchChangesCollection = "watchChanges"
@@ -266,7 +267,8 @@ func (s *CloudWatchService) finishWatchChange(ctx context.Context, change WatchC
 		}
 		at := s.now().UTC()
 		var tick *WatchChange
-		if !obsolete && scope.Environment != "" {
+		updateScope := !obsolete && scope.Environment != ""
+		if updateScope {
 			if desiredWork {
 				if !next.After(at) {
 					next = at.Add(time.Second)
@@ -290,6 +292,23 @@ func (s *CloudWatchService) finishWatchChange(ctx context.Context, change WatchC
 				active.Enabled = false
 				active.TickID = ""
 			}
+		}
+		lifecycleScope := datatug.ProjectLifecycleScope{ActorID: "watch-coordinator", Storage: models4datatug.FirestoreStoreID, SpaceID: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment}
+		var persistReferences func() error
+		if tick != nil {
+			if err = s.requireCurrentWatchEnvironment(ctx, tx, scope); err != nil {
+				return err
+			}
+			// ResourceID is a wakeup hash, not a Query/Check identity. The new
+			// scheduler source declares only its exact project environment.
+			persistReferences, err = PrepareProjectReferenceWrite(ctx, tx, lifecycleScope, datatug.ProjectObjectRef{Kind: "snapshot", ID: "watch-coordinator/" + projectLifecycleHash(scope)}, []datatug.ProjectObjectRef{{Kind: "environment", ID: scope.Environment}}, at)
+		} else {
+			persistReferences, err = prepareReferencePreservingProjectWrite(ctx, tx, lifecycleScope, at)
+		}
+		if err != nil {
+			return err
+		}
+		if updateScope {
 			if tick != nil {
 				if err := tx.Insert(ctx, watchChangeRecord(tick.ID, tick)); err != nil {
 					return err
@@ -303,6 +322,9 @@ func (s *CloudWatchService) finishWatchChange(ctx context.Context, change WatchC
 		expiresAt := at.Add(7 * 24 * time.Hour)
 		current.ExpiresAt = &expiresAt
 		if err := tx.Set(ctx, watchChangeRecord(change.ID, &current)); err != nil {
+			return err
+		}
+		if err = persistReferences(); err != nil {
 			return err
 		}
 		result.Processed = 1

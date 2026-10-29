@@ -11,6 +11,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/datatug/datatug-core/pkg/investigation"
@@ -143,6 +144,13 @@ func (s *DetectiveService) appendIncidentMessage(ctx context.Context, actor stri
 		mutation = incidents.Mutation{MutationID: "message-" + detectiveRunID(actor, request.OperationID), Incident: ref, ExpectedSeq: request.ExpectedSeq, Event: incidents.EventDraft{At: s.now().UTC(), Actor: incidents.Actor{Kind: incidents.ActorHuman, ID: actor, Via: incidents.ActorViaWeb}, Type: incidents.EventNoteAdded, Assertion: incidents.Assertion{Kind: message.Assertion}, Refs: message.Refs, Payload: body}}
 		if mutation.Validate() != nil {
 			return ErrDetectiveInvalid
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, mutation.Event.At)
+		if err != nil {
+			return err
+		}
+		if err := persistReferences(); err != nil {
+			return err
 		}
 		return writeDetectiveDocument(ctx, tx, r, doc, request.SpaceID, request.Project, models4datatug.DetectiveIncidentIntentsCollection, id, 1, hostedIncidentMessageIntent{Version: 1, Digest: digest, Mutation: mutation}, mutation.Event.At)
 	})

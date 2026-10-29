@@ -8,6 +8,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 )
@@ -57,14 +58,16 @@ func (s *DetectiveService) captureSessionPin(ctx context.Context, actor string, 
 			definition.QueryValidators = append(definition.QueryValidators, validator)
 		}
 		for id := range ids {
-			folder, name, _ := splitDetectiveQueryID(id)
-			r, query := models4datatug.NewSharedProjectQueryRecord(scope.SpaceID, scope.ProjectID, folder, name)
-			_ = tx.Get(ctx, r)
-			raw, _ := json.Marshal(query.Query)
-			_ = admittedHostedQuerySource(access, request.Scope.EnvironmentID, raw)
-			definition.Queries = append(definition.Queries, sessioncontext.DetectiveAcceptedQueryPin{QueryID: id, Revision: query.Revision, DefinitionJSON: raw})
+			accepted, err := s.captureSessionAcceptedQuery(ctx, tx, scope, request.Scope.EnvironmentID, id, access)
+			if err != nil {
+				return err
+			}
+			definition.Queries = append(definition.Queries, accepted)
 		}
-		definition, digest, _ := sessioncontext.CanonicalDetectiveDefinition(ctx, definition)
+		definition, digest, err := sessioncontext.CanonicalDetectiveDefinition(ctx, definition)
+		if err != nil {
+			return err
+		}
 		inputID := "input-" + sessionNativeOperationID(scope, actor, request.OpID)[8:]
 		pin.Reference = apicontract.SessionInputReference{SchemaVersion: 1, StorageID: namespace.StorageID, SpaceID: namespace.SpaceID, DatabaseID: namespace.DatabaseID, ProjectID: namespace.ProjectID, NamespaceID: namespace.NamespaceID, SessionID: request.SessionID, InputSnapshotID: inputID, ContextSetID: request.ExpectedContextSetID, EnvironmentID: request.Scope.EnvironmentID, IdentityDomain: request.Scope.IdentityDomain, DefinitionDigest: digest, Bindings: []apicontract.SessionInputBindingRef{}}
 		pin.Definition = definition
@@ -107,11 +110,16 @@ func (s *DetectiveService) captureSessionPin(ctx context.Context, actor string, 
 			pin.Dispatch.CaseContextDigest = caseContextDigest(currentCase.Context)
 		}
 		action := detective.ActionRequest{Type: "run-check", Project: scope.ProjectID, CheckID: request.CheckID, CaseID: request.CaseID, Environment: request.Scope.EnvironmentID, Inputs: effective, InputReference: &pin.Reference, ExpectedDefinitionDigest: digest, ExpectedCaseContextDigest: pin.Dispatch.CaseContextDigest}
-		payload, _ := detective.ActionOperationPayload(action)
-		binding, _ = detective.BindOperation(scope.ProjectID, actor, "run-check", request.CheckID, payload)
+		binding, err = bindSessionPinOperation(scope.ProjectID, actor, action)
+		if err != nil {
+			return err
+		}
 		pin.Dispatch.NativeRequestDigest = binding.PayloadDigest
 		return nil
 	})
+	if err != nil {
+		return sessioncontext.DetectiveInputPin{}, nil, detective.OperationBinding{}, err
+	}
 	return pin, currentCase, binding, err
 }
 
@@ -210,4 +218,47 @@ func sessionBagInputs(snapshot sessioncontext.Snapshot, request SessionDetective
 		bindings[name] = apicontract.SessionInputBindingRef{InputName: name, Origin: "bag", Entries: []apicontract.SessionInputEntryRef{{BagID: bag.ID, BagVersion: version, EntryID: ref.EntryID, RevisionID: ref.RevisionID}}}
 	}
 	return values, bindings, nil
+}
+
+// The same native query codec serves saved session captures and immutable Watch
+// pins. Native Firestore values still require a fallible JSON encoding boundary.
+func encodeSessionAcceptedQuery(id, revision string, query datatug.QueryDefWithFolderPath) (sessioncontext.DetectiveAcceptedQueryPin, error) {
+	raw, err := json.Marshal(query)
+	if err != nil {
+		return sessioncontext.DetectiveAcceptedQueryPin{}, ErrDetectiveUnavailable
+	}
+	return sessioncontext.DetectiveAcceptedQueryPin{QueryID: id, Revision: revision, DefinitionJSON: raw}, nil
+}
+func (s *DetectiveService) captureSessionAcceptedQuery(ctx context.Context, tx dal.ReadTransaction, scope SessionOperationScope, environment, id string, access sharedProjectQueryAccess) (sessioncontext.DetectiveAcceptedQueryPin, error) {
+	folder, name, err := splitDetectiveQueryID(id)
+	if err != nil {
+		return sessioncontext.DetectiveAcceptedQueryPin{}, ErrDetectiveInvalid
+	}
+	r, query := models4datatug.NewSharedProjectQueryRecord(scope.SpaceID, scope.ProjectID, folder, name)
+	if err = tx.Get(ctx, r); err != nil {
+		return sessioncontext.DetectiveAcceptedQueryPin{}, err
+	}
+	if query.Validate() != nil || query.Query.ValidateCreationMetadata() != nil || query.SpaceID != scope.SpaceID || query.ProjectID != scope.ProjectID || query.FolderPath != folder || query.QueryID != name {
+		return sessioncontext.DetectiveAcceptedQueryPin{}, ErrDetectiveUnavailable
+	}
+	accepted, err := encodeSessionAcceptedQuery(id, query.Revision, query.Query)
+	if err != nil {
+		return sessioncontext.DetectiveAcceptedQueryPin{}, err
+	}
+	if _, err = s.admitExecutionSource(ctx, tx, scope.SpaceID, scope.ProjectID, environment, accepted.DefinitionJSON, access, nil); err != nil {
+		return sessioncontext.DetectiveAcceptedQueryPin{}, err
+	}
+	if folder == "~" {
+		pinned := query.Query
+		pinned.FolderPath = ""
+		return encodeSessionAcceptedQuery(id, query.Revision, pinned)
+	}
+	return accepted, nil
+}
+func bindSessionPinOperation(project, actor string, action detective.ActionRequest) (detective.OperationBinding, error) {
+	payload, err := detective.ActionOperationPayload(action)
+	if err != nil {
+		return detective.OperationBinding{}, err
+	}
+	return detective.BindOperation(project, actor, "run-check", action.CheckID, payload)
 }

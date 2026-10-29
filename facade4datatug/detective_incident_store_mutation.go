@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/incidents"
 )
 
@@ -53,18 +54,32 @@ type stagedIncidentWrite struct {
 	existing bool
 }
 type hostedIncidentAppendStage struct {
-	result incidents.AppendResult
-	writes []stagedIncidentWrite
+	result            incidents.AppendResult
+	writes            []stagedIncidentWrite
+	preparedTx        dal.ReadwriteTransaction
+	persistReferences func() error
 }
 
 func (a *hostedIncidentAppendStage) write(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	if a == nil {
+		return ErrDetectiveUnavailable
+	}
+	if len(a.writes) == 0 {
+		return nil
+	}
+	if a.persistReferences == nil || !sameNativePort(a.preparedTx, tx) {
+		return ErrDetectiveUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, w := range a.writes {
 		// prepareAppendWrites always uses the owning Append Set contract.
 		if err := tx.Set(ctx, w.record); err != nil {
 			return err
 		}
 	}
-	return nil
+	return a.persistReferences()
 }
 
 // stageAppendPayload owns fresh server payload encoding before the same Core
@@ -167,6 +182,15 @@ func (s *HostedIncidentStore) stageAppend(txCtx context.Context, tx dal.ReadTran
 		stage.writes, err = s.prepareAppendWrites(txCtx, tx, scope, event, projection, digest)
 		if err != nil {
 			return err
+		}
+		// Read-only staging is useful for replay verification, but a fresh write
+		// must bind admission to the exact transaction later passed to write.
+		if rw, ok := tx.(dal.ReadwriteTransaction); ok && !sharedProjectPortAbsent(rw) {
+			stage.persistReferences, err = prepareUnprojectedProjectWrite(txCtx, rw, datatug.ProjectLifecycleScope{ActorID: scope.actor, Storage: models4datatug.FirestoreStoreID, SpaceID: scope.space, Project: scope.project}, at)
+			if err != nil {
+				return err
+			}
+			stage.preparedTx = rw
 		}
 		result = incidents.AppendResult{Event: event, Projection: projection}
 		return nil

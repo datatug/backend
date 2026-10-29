@@ -90,6 +90,30 @@ func TestWatchAuthorityUserAndRunnerJourney(t *testing.T) {
 	if _, e = store.FinishRun(ctx, id, completion); e != nil {
 		t.Fatal(e)
 	}
+	if e = f.s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		inventory, err := readRetainedWatchSources(ctx, tx, userStore, f.scope, &projectUsageReadBudget{Documents: 1000, Bytes: 4 << 20})
+		if err != nil {
+			return err
+		}
+		seenEvent, seenRun := false, false
+		for _, source := range inventory.Sources {
+			if source.Event != nil {
+				seenEvent = true
+			}
+			if source.Run != nil {
+				seenRun = true
+				if source.Active {
+					t.Fatal("completed hosted run remained active")
+				}
+			}
+		}
+		if !seenEvent || !seenRun {
+			t.Fatal("hosted execution/event history missing from typed source inventory")
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
 	rotated, e := f.s.ChangeEnrollment(ctx, "actor", f.scope, WatchEnrollmentMutation{ID: created.Enrollment.ID, ExpectedRevision: 1}, false)
 	if e != nil || rotated.Token == "" || rotated.Enrollment.Revision != 2 {
 		t.Fatal(rotated, e)

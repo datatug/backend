@@ -13,6 +13,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/datatug/datatug-core/pkg/investigation"
@@ -340,6 +341,14 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 			}
 			return nil
 		}
+		admittedAt := s.now().UTC()
+		if admittedAt.IsZero() {
+			return ErrDetectiveInvalid
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, admittedAt)
+		if err != nil {
+			return err
+		}
 		if request.Type == "create" && request.CaseID == "" {
 			at := s.now().UTC()
 			result.Receipt = request.OperationID
@@ -349,7 +358,10 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 			}
 			encoded, _ := detectiveJSON(result)
 			*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "incident:create", RequestDigest: digest, Response: encoded, CreatedAt: at}
-			return tx.Insert(txCtx, rr)
+			if err := tx.Insert(txCtx, rr); err != nil {
+				return err
+			}
+			return persistReferences()
 		}
 		caseID := request.CaseID
 		if request.Type == "start-case" {
@@ -448,7 +460,10 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 		}
 		encoded, _ := detectiveJSON(result)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "incident:" + request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}
-		return tx.Insert(txCtx, rr)
+		if err := tx.Insert(txCtx, rr); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	return result, err
 }
@@ -493,11 +508,18 @@ func (s *DetectiveService) acceptIncidentCreate(ctx context.Context, actor strin
 		if mutation.Validate() != nil {
 			return ErrDetectiveInvalid
 		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		intent := hostedIncidentIntent{Version: 1, ActorID: actor, RequestDigest: digest, Mutation: mutation, AcceptedAt: at}
 		if err := writeDetectiveDocument(txCtx, tx, r, doc, request.SpaceID, request.Project, models4datatug.DetectiveIncidentIntentsCollection, id, 1, intent, at); err != nil {
 			return err
 		}
-		return writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-accepted", detective.AuditEvent{ID: request.OperationID + "-accepted", At: at, Actor: actor, Project: request.Project, Action: "incident:create-accepted", CaseID: request.CaseID})
+		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-accepted", detective.AuditEvent{ID: request.OperationID + "-accepted", At: at, Actor: actor, Project: request.Project, Action: "incident:create-accepted", CaseID: request.CaseID}); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	return mutation, err
 }

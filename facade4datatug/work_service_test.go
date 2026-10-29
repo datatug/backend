@@ -2,10 +2,12 @@ package facade4datatug
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
 	"strings"
 	"testing"
@@ -54,6 +56,26 @@ func (f *workTestFixture) action(r m.WorkAction) m.WorkDetail {
 		f.t.Fatalf("%s: %v", r.Action, e)
 	}
 	return v
+}
+
+// seedArchivedFixture models retained legacy data for read/privacy tests.
+// Application archive commands are separately tested to fail without usage proof.
+func (f *workTestFixture) seedArchivedFixture(id string) m.WorkDetail {
+	f.t.Helper()
+	item := f.get(id).Item
+	item.Status, item.Lifecycle = "archived", "archived"
+	item.Version++
+	err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		u := &workUnit{tx: tx, space: f.space, project: f.project, at: sharedTestTime}
+		if err := u.put(ctx, m.WorkItemsCollection, item.ID, item.Version, item); err != nil {
+			return err
+		}
+		return u.flush(ctx)
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return f.get(id)
 }
 func (f *workTestFixture) create(kind string) m.WorkDetail {
 	d := &m.WorkDraft{Type: kind, Title: "Delayed shipment", Priority: "high"}
@@ -121,7 +143,7 @@ func TestWorkCommandsPreserveContextAndIndependentLifecycles(t *testing.T) {
 		t.Fatal("execution replay lost private identity")
 	}
 	child = f.get(child.Item.ID)
-	for _, status := range []string{"closed", "active", "archived", "active"} {
+	for _, status := range []string{"closed", "active"} {
 		child = f.action(m.WorkAction{Action: "transition", ItemID: child.Item.ID, ExpectedVersion: child.Item.Version, Status: status, Summary: "Evidence reviewed"})
 	}
 	task := f.create("task")
@@ -216,7 +238,13 @@ func TestWorkOwnershipAssignmentFiltersAndArchivedFences(t *testing.T) {
 			t.Fatalf("accepted invalid filter %+v", filter)
 		}
 	}
-	assigned = f.action(m.WorkAction{Action: "transition", ItemID: assigned.Item.ID, ExpectedVersion: assigned.Item.Version, Status: "archived", Summary: "Retain evidence"})
+	if _, e = f.request(m.WorkAction{Action: "transition", ItemID: assigned.Item.ID, ExpectedVersion: assigned.Item.Version, Status: "archived", Summary: "Retain evidence"}); !errors.Is(e, datatug.ErrProjectUsageIncomplete) {
+		t.Fatalf("unverified Work archive accepted: %v", e)
+	}
+	if current := f.get(assigned.Item.ID); current.Item.Version != assigned.Item.Version || current.Item.Lifecycle == "archived" {
+		t.Fatal("rejected archive changed Work")
+	}
+	assigned = f.seedArchivedFixture(assigned.Item.ID)
 	if _, e = invoke("developer", m.WorkAction{Action: "comment", ItemID: assigned.Item.ID, ExpectedVersion: assigned.Item.Version, Comment: "mutate archived"}); e == nil {
 		t.Fatal("archived mutation accepted")
 	}

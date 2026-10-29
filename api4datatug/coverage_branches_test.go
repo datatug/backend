@@ -1448,7 +1448,7 @@ func TestComprehensiveRemainingBranches(t *testing.T) {
 	// 8. NewSessionContextRouteOptions.Resolve edge branches
 	memDB := sneatcoretesting.NewMemoryDB()
 	mountedDB := fakeMountedDB{id: "db1", db: memDB, engine: "firestore"}
-	sharedSvc := &facade4datatug.SharedProjectService{}
+	sharedSvc := newSharedHTTPOptions(t, memDB, &sharedHTTPAuthority{issuedAt: time.Now().UTC()}).Service.(*facade4datatug.SharedProjectService)
 	scOpts := NewSessionContextRouteOptions(mountedDB, sharedSvc, createOpts, nil)
 
 	// OpenProjectSnapshot error in Resolve (line 110)
@@ -1602,7 +1602,7 @@ func TestSessionContextCoverageRemaining(t *testing.T) {
 	}
 	memDB := sneatcoretesting.NewMemoryDB()
 	mountedDB := fakeMountedDB{id: "db1", db: memDB, engine: "firestore"}
-	sharedSvc := &facade4datatug.SharedProjectService{}
+	sharedSvc := newSharedHTTPOptions(t, memDB, &sharedHTTPAuthority{issuedAt: time.Now().UTC()}).Service.(*facade4datatug.SharedProjectService)
 	scOptsMismatch := NewSessionContextRouteOptions(mountedDB, sharedSvc, createOptsMismatch, nil)
 	_, _, _, err = scOptsMismatch.Resolve(ctx, "firebase-actor", SessionContextProject{Storage: models4datatug.GithubStoreID, Project: "repo@owner@datatug", Branch: "work"})
 	if !errors.Is(err, sessioncontext.ErrForbidden) {

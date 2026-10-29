@@ -35,6 +35,38 @@ func meaningFixture(t *testing.T) (dal.DB, *SharedProjectService, string, string
 func meaningWrite(id, revision, concept, name string) datatug.ProjectMeaningWrite {
 	return datatug.ProjectMeaningWrite{OperationID: id, IfMatch: revision, Change: datatug.ProjectMeaningAction{Action: "add-entity", ConceptID: concept, Name: name, Description: name + " definition"}}
 }
+
+func TestProjectMeaningsReplayAfterArchiveLeavesCatalogAndFenceUnchanged(t *testing.T) {
+	f := newLifecyclePersistenceFixture(t)
+	catalog, err := f.project.ReadProjectMeanings(f.ctx, f.scope.ActorID, f.scope.SpaceID, f.scope.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := meaningWrite("replay-after-archive", catalog.Revision, "person", "Person")
+	first, err := f.project.ChangeProjectMeanings(f.ctx, f.scope.ActorID, f.scope.SpaceID, f.scope.Project, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.change(f.query, "archive", "unrelated-query-archive")
+	before := map[string]*models4datatug.DetectiveDocument{}
+	for collection, id := range map[string]string{projectLifecycleCollection: "control", projectMeaningsCollection: projectMeaningsDocumentID} {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.Project, collection, id)
+		if err = f.db.Get(f.ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		before[collection] = doc
+	}
+	replay, err := f.project.ChangeProjectMeanings(f.ctx, f.scope.ActorID, f.scope.SpaceID, f.scope.Project, request)
+	if err != nil || replay.Receipt != first.Receipt || !reflect.DeepEqual(replay.Catalog, first.Catalog) {
+		t.Fatalf("retained success not replayable after archive: %+v %v", replay, err)
+	}
+	for collection, id := range map[string]string{projectLifecycleCollection: "control", projectMeaningsCollection: projectMeaningsDocumentID} {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.Project, collection, id)
+		if err = f.db.Get(f.ctx, r); err != nil || !reflect.DeepEqual(doc, before[collection]) {
+			t.Fatalf("replay rewrote %s: %v", collection, err)
+		}
+	}
+}
 func TestProjectMeaningsDurableScopedRevisionReplay(t *testing.T) {
 	_, s, space, project, c := meaningFixture(t)
 	ctx := context.Background()
@@ -123,7 +155,7 @@ func TestProjectMeaningsQueryReferencesGuardFieldAndEntityDeletion(t *testing.T)
 	if _, err = s.SaveSharedProjectQuery(ctx, "actor", space, q); !errors.Is(err, ErrSharedProjectQueryInvalid) {
 		t.Fatalf("missing field accepted: %v", err)
 	}
-	// Removing references through the real query save permits authoritative deletion.
+	// Removing a current query reference is not proof about retained history.
 	q.Query.SemanticModel = nil
 	q.OperationID = "unlink-meaning-query"
 	if _, err = s.SaveSharedProjectQuery(ctx, "actor", space, q); err != nil {
@@ -133,9 +165,20 @@ func TestProjectMeaningsQueryReferencesGuardFieldAndEntityDeletion(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deleted, err := s.ChangeProjectMeanings(ctx, "actor", space, project, datatug.ProjectMeaningWrite{OperationID: "delete-person", IfMatch: c.Revision, Change: datatug.ProjectMeaningAction{Action: "delete-entity", Entity: entity}})
-	if err != nil || len(deleted.Catalog.Entities) != 0 {
-		t.Fatalf("unreferenced delete: %+v %v", deleted, err)
+	if c.LifecycleComplete {
+		t.Fatal("narrow query catalog claimed complete lifecycle coverage")
+	}
+	_, err = s.ChangeProjectMeanings(ctx, "actor", space, project, datatug.ProjectMeaningWrite{OperationID: "delete-person", IfMatch: c.Revision, Change: datatug.ProjectMeaningAction{Action: "delete-entity", Entity: entity}})
+	if !errors.Is(err, datatug.ErrProjectObjectReferenced) {
+		t.Fatalf("entity implicitly deleted its fields: %v", err)
+	}
+	_, err = s.ChangeProjectMeanings(ctx, "actor", space, project, datatug.ProjectMeaningWrite{OperationID: "delete-person-field", IfMatch: c.Revision, Change: datatug.ProjectMeaningAction{Action: "delete-field", Entity: entity, Field: field}})
+	if !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
+		t.Fatalf("unknown retained usage permitted deletion: %v", err)
+	}
+	retained, err := s.ReadProjectMeanings(ctx, "actor", space, project)
+	if err != nil || len(retained.Entities) != 1 || len(retained.Entities[0].Fields) != 1 {
+		t.Fatalf("refusal changed meanings: %+v %v", retained, err)
 	}
 }
 func TestProjectMeaningsIncompleteScanAndAtomicFailure(t *testing.T) {

@@ -20,8 +20,23 @@ func PublicEnvironmentState(ctx context.Context, scope dto.EnvironmentScope, own
 	return publicEnvironmentState(ctx, publicDemoClient(), scope, owner, repo, folder)
 }
 func publicEnvironmentState(ctx context.Context, client *http.Client, scope dto.EnvironmentScope, owner, repo, folder string) (*dto.EnvironmentState, error) {
+	snapshot, resolved, err := openPublicProjectSnapshot(ctx, client, scope, owner, repo, folder)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.EnvironmentState(ctx, "", resolved, false)
+}
+
+// OpenPublicProjectSnapshot proves explicit public repository visibility before
+// opening a pinned tree. It shares the existing unauthenticated bounded reader;
+// it never reuses an actor credential or accepts a project-selected API origin.
+func OpenPublicProjectSnapshot(ctx context.Context, scope dto.EnvironmentScope, owner, repo, folder string) (*ProjectSnapshot, dto.EnvironmentScope, error) {
+	return openPublicProjectSnapshot(ctx, publicDemoClient(), scope, owner, repo, folder)
+}
+
+func openPublicProjectSnapshot(ctx context.Context, client *http.Client, scope dto.EnvironmentScope, owner, repo, folder string) (*ProjectSnapshot, dto.EnvironmentScope, error) {
 	if owner == "" || repo == "" || strings.ContainsAny(owner+repo, "/\\?#") || template4datatug.ValidateFolder(folder) != nil {
-		return nil, ErrInvalidProjectSnapshot
+		return nil, scope, ErrInvalidProjectSnapshot
 	}
 	reader := &publicEnvironmentReader{client: client, base: "https://api.github.com/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)}
 	var identity struct {
@@ -34,14 +49,14 @@ func publicEnvironmentState(ctx context.Context, client *http.Client, scope dto.
 		DefaultBranch string `json:"default_branch"`
 	}
 	if reader.get(ctx, "", &identity) != nil || identity.Private == nil || *identity.Private || identity.ID <= 0 || !strings.EqualFold(identity.Owner.Login, owner) || !strings.EqualFold(identity.Name, repo) {
-		return nil, githubauth4datatug.ErrGitHubRepositoryDenied
+		return nil, scope, githubauth4datatug.ErrGitHubRepositoryDenied
 	}
 	branch := identity.DefaultBranch
 	if scope.Branch != nil {
 		branch = *scope.Branch
 	}
 	if branch == "" || scope.SpaceID != nil {
-		return nil, ErrInvalidProjectSnapshot
+		return nil, scope, ErrInvalidProjectSnapshot
 	}
 	scope.StoreID = "github.com"
 	scope.AuthorityID = "datatug-cloud:github/1"
@@ -52,9 +67,9 @@ func publicEnvironmentState(ctx context.Context, client *http.Client, scope dto.
 	scope.Folder = &folder
 	snapshot, err := OpenProjectSnapshot(ctx, reader, folder, branch)
 	if err != nil {
-		return nil, err
+		return nil, scope, err
 	}
-	return snapshot.EnvironmentState(ctx, "", scope, false)
+	return snapshot, scope, nil
 }
 
 type publicEnvironmentReader struct {

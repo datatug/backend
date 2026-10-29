@@ -632,11 +632,7 @@ func TestHostedIncidentCreateLinkAndStartIndependentCase(t *testing.T) {
 	if err != nil || closeResult.Case == nil {
 		t.Fatalf("close Case: %+v %v", closeResult, err)
 	}
-	archived := *closeResult.Case
-	archived.Status = "archived"
-	if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "archive-before-incident-archive", IfMatch: archived.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "update-case", Case: &archived}}); err != nil {
-		t.Fatalf("archive Case: %v", err)
-	}
+	seedLegacyArchivedCase(t, service, ref.SpaceID, ref.ProjectID, *closeResult.Case)
 	archivePending, err := service.IncidentAction(ctx, "actor", archiveRequest)
 	if err != nil || archivePending.Case != nil || archivePending.CaseLinkStatus != "link-pending" || archivePending.LinkPendingReason != "case-archived" || archivePending.Incident.Ref.IncidentID == "" {
 		t.Fatalf("archive race lost created Incident: %+v %v", archivePending, err)

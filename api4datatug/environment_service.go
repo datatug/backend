@@ -18,6 +18,17 @@ func NewEnvironmentRouteService(hosted *facade4datatug.SharedProjectService, git
 	return &environmentRouteService{hosted: hosted, github: github}
 }
 
+// RebindEnvironmentRouteService replaces only this package's known owning
+// wrapper at startup. It never mutates a wrapper already serving requests and
+// cannot infer ownership of an opaque custom implementation or override port.
+func RebindEnvironmentRouteService(existing EnvironmentRouteService, expectedOldProject, newProject *facade4datatug.SharedProjectService, newGitHubOptions GitHubProjectRouteOptions) (EnvironmentRouteService, error) {
+	current, ok := existing.(*environmentRouteService)
+	if !ok || current == nil || expectedOldProject == nil || newProject == nil || current.hosted != expectedOldProject || current.github.serviceOverride != nil || current.github.Service != nil && current.github.Service != expectedOldProject || newGitHubOptions.Service != newProject || newGitHubOptions.serviceOverride != nil {
+		return nil, facade4datatug.ErrEnvironmentInvalid
+	}
+	return NewEnvironmentRouteService(newProject, newGitHubOptions), nil
+}
+
 type environmentRouteService struct {
 	hosted *facade4datatug.SharedProjectService
 	github GitHubProjectRouteOptions
