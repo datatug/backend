@@ -63,6 +63,9 @@ func TestFacade_CreateProject(t *testing.T) {
 	if project.Created == nil || project.Created.At.IsZero() {
 		t.Error("project created.at must be set")
 	}
+	if project.Storage != models4datatug.FirestoreStoreID {
+		t.Errorf("project storage = %q", project.Storage)
+	}
 
 	// The user's DataTug index: users/{userID}/ext/datatug.
 	userExtRecord, userExt := models4datatug.NewUserExtRecord(testUserID, const4datatug.ExtensionID)
@@ -85,6 +88,9 @@ func TestFacade_CreateProject(t *testing.T) {
 	}
 	if brief.Title != "My project" || brief.Access != models4datatug.AccessPrivate {
 		t.Errorf("project brief = %+v, want title/access of the new project", brief)
+	}
+	if brief.Storage != models4datatug.FirestoreStoreID {
+		t.Errorf("brief storage = %q", brief.Storage)
 	}
 }
 

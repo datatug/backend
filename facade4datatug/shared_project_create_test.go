@@ -104,7 +104,7 @@ func TestSharedProjectCreateReplayAndScopeIsolation(t *testing.T) {
 	}
 	for _, space := range []string{"space", "other-space"} {
 		r, p := models4datatug.NewSharedProjectRecord(space, "same")
-		if err = db.Get(ctx, r); err != nil || p.Title != "Shared" || p.Access != models4datatug.AccessProtected || len(p.UserIDs) != 0 {
+		if err = db.Get(ctx, r); err != nil || p.Title != "Shared" || p.Access != models4datatug.AccessProtected || p.Storage != models4datatug.FirestoreStoreID || len(p.UserIDs) != 0 {
 			t.Fatalf("shared payload %s %+v: %v", space, p, err)
 		}
 	}

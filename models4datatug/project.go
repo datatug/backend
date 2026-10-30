@@ -137,7 +137,9 @@ type ProjectBrief struct {
 	ProjectID string `json:"projectID,omitempty" firestore:"projectID,omitempty"`
 	Role      string `json:"role,omitempty" firestore:"role,omitempty"`
 
-	Title      string `json:"title" firestore:"title"`
+	Title string `json:"title" firestore:"title"`
+	// Storage is the id of the store holding the project: FirestoreStoreID or GithubStoreID.
+	Storage    string `json:"storage,omitempty" firestore:"storage,omitempty"`
 	Access     string `json:"access,omitempty" firestore:"access,omitempty"`
 	ProjectAPI string `json:"projectApi,omitempty" firestore:"projectApi,omitempty"`
 	Branch     string `json:"branch,omitempty" firestore:"branch,omitempty"`
