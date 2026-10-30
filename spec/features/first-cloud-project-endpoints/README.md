@@ -1,12 +1,12 @@
 ---
 format: https://specscore.md/feature-specification
-status: Draft
+status: Implementing
 ---
 
 # Feature: First cloud project endpoints
 
 > [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/first-cloud-project-endpoints?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/first-cloud-project-endpoints?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/first-cloud-project-endpoints?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/first-cloud-project-endpoints?op=request-change) |
-**Status:** Draft
+**Status:** Implementing
 **Source Ideas:** —
 
 **Used by:** [`first-cloud-project-journey`](https://github.com/datatug/datatug-apps/tree/main/spec/features/first-cloud-project-journey) in `datatug/datatug-apps`. That spec holds the user journey, the good result of each stage and the whole-journey end-to-end test. This one holds the server contract.
@@ -170,7 +170,7 @@ This sequence is written identically in `first-cloud-project-journey` REQ share-
 - `{"allowed": true, "basis": "joiner_pro" | "owner_quota"}`, or
 - `{"allowed": false, "reason": "plan_required", "upgradeUrl": "…"}`.
 
-Given a valid pin, both responses also carry the project `title`, so the join page can show it. `join_info` carries no project, and a non-member cannot read the project summary.
+Both responses need the invite's valid pin and also carry the project `title`, so the join page can show it. Without a valid pin (missing, wrong or expired), the response is the same `invite_invalid` refusal as for an unknown invite, so a caller who knows only the ids learns nothing about the owner's plan or quota. A member who already joined through the invite gets `allowed` and their own basis without the pin. `join_info` carries no project, and a non-member cannot read the project summary.
 
 **Join.** `POST /v0/datatug/projects/join_project {storage, spaceID, project, inviteID, pin}` is authenticated.
 
@@ -178,14 +178,15 @@ Given a valid pin, both responses also carry the project `title`, so the join pa
    - **(a) The joiner holds their own current Pro (or a higher paid plan).** The join is allowed, and the owner's quota is not consumed.
    - **(b) Otherwise, the owner holds current Pro, and the owner's quota allows one more shared project (when no collaborator has yet joined this project under the owner's plan) and one more planless collaborator on this project.** The join is allowed, and that quota is consumed.
    - **(c) Otherwise,** the endpoint returns `402 plan_required` with the plan's `upgradeUrl`. It writes nothing: no Space member, no user link, no role edge, no quota and no access change. The invite stays pending and valid until it is accepted or expires.
-2. On (b), it first reserves the owner-quota slot in a DataTug transaction. The transaction rechecks the quota and writes `quotaReservations[<inviteID>] = {userID, reservedAt}` on the project document, counted against the owner's quota as if consumed. When the project's shared-project slot is not yet consumed, the same transaction increments the owner's `protectedProjectQuota.Allocated` and records the project-level `quotaSlot = {inviteID, userID, reservedAt}`. Reservations, the slot and the `members` records carry no plan, account, payer or subscription data, because every Space member can read the project document; the owner admission lives only in `projectAdmissions`, and the gates re-resolve a Pro joiner's personal account on each check. This happens before the claim, so two joiners racing for the last slot cannot both pass: the second sees the slot taken and gets (c). A failed claim, or a finalize refused because the owner's plan or quota no longer covers the join, releases the reservation and its slot. A reservation that is not finalized is released by the next `join_project` on that project. A retry by the same joiner reuses their reservation only while it is live; a stale one is decided again from current plans, so a retry after the owner's Pro lapsed gets `402` and writes nothing. `join_eligibility` stays free of side effects and treats such a reservation as free.
+2. On (b), it first reserves the owner-quota slot in a DataTug transaction. The transaction rechecks the quota and writes `quotaReservations[<inviteID>] = {userID, reservedAt}` on the project document, counted against the owner's quota as if consumed. When the project's shared-project slot is not yet consumed, the same transaction increments the owner's `protectedProjectQuota.Allocated` and records the project-level `quotaSlot = {inviteID, userID, reservedAt}`. Reservations, the slot and the `members` records carry no plan, account, payer or subscription data, because every Space member can read the project document; the owner admission lives only in `projectAdmissions`, and the gates re-resolve a Pro joiner's personal account on each check. This happens before the claim, so two joiners racing for the last slot cannot both pass: the second sees the slot taken and gets (c). A failed claim releases the reservation and its slot. A reservation that is not finalized is released by the next `join_project` on that project. A retry by the same joiner reuses their reservation only while it is live; a stale one is decided again from current plans, so a retry after the owner's Pro lapsed gets `402` and writes nothing, and a joiner who now holds their own Pro joins as `joiner_pro`: their stale reservation and its slot go back to the owner. The finalize keeps the basis this step decided; it never turns a `joiner_pro` join into `owner_quota`. `join_eligibility` stays free of side effects and treats such a reservation as free.
 3. On (a) or (b), the endpoint does the following and returns `{spaceID, projectID, role}`:
    1. Claims the invite through the invitus claim facade, which links the user and makes them a Space member. It is the only claim that passes `AllowGate("datatug.project_join")`.
    2. Writes the project–contact role edge from the pending record through the Linkage graph (`NewProjectContactLinkageRecord`, `contract4linkage`).
    3. Removes the pending record.
    4. On the project's first join, sets `access: "protected"` and records the member's basis. The first owner-quota join to finalize, whichever reservation held the slot, builds the owner admission from the owner's *current* plan and quota (re-verifying the owner's Pro; otherwise `402`) and takes over or clears `quotaSlot`. If the slot was already released, it charges the quota itself. A finalize uses and removes only the caller's own reservation, so a Pro user who opens a forwarded link never takes over another joiner's reservation.
    5. Writes the joiner's project brief ([REQ:space-project-listing](#req-space-project-listing)).
-4. `ClaimPersonalInvite` runs its own transaction (`claim_personal_invite.go:81-84`), so steps 3.1–3.4 cannot share one. They are idempotently resumable by `inviteID`: a retry after a crash completes the remaining steps and never charges quota twice.
+4. `ClaimPersonalInvite` runs its own transaction (`claim_personal_invite.go:81-84`), so steps 3.1–3.4 cannot share one. They are idempotently resumable by `inviteID`: a retry after a crash completes the remaining steps and never charges quota twice. Everything that can refuse without the claim (archived or deleted project, the invite's role, plans and quota) is decided before it. The finalize re-reads the project in its own transaction and refuses with `410 project_unavailable` a project archived since, so an archive that races the join admits no one.
+   **Refused after the claim.** invitus cannot return a claimed invite to pending. A join refused once the caller has claimed the invite, in this call or in an earlier one that did not finish (an archive, a delete, or a lapsed owner plan or quota in between), therefore undoes the claim's effect: the caller leaves the Space through the claimed contact (contactus `remove_space_member`, whose self-removal is "leave the space"), then one DataTug transaction releases the caller's reservation and slot and removes the spent pending invite. The caller gets the refusal and keeps no Space-level read. Leaving comes first, so a failure in either step is returned and a retry repeats both. A fault that is not a refusal leaves the claim in place for the resume above. After the undo the invite is spent: a retry gets `invite_invalid` (or `410` while archived), and the owner invites again.
 5. A member admitted under (a) whose own Pro later ends is not removed. That member's AI and save rights follow [REQ:ai-eligibility](#req-ai-eligibility) and the existing ended-plan rules.
 6. Such a member also keeps Space-level direct read: Space members read `spaces/{s}/ext/datatug/projects/**` under the Firestore rules, which are not changed. This is accepted for v1 until a later change (founder 2026-10-29, Option A: "Gate the invites").
 
@@ -380,6 +381,10 @@ Given a Pro owner with quota left and a joiner without a plan, when the joiner j
 
 Given one owner-quota slot left and two joiners without a plan calling `join_project` concurrently, then exactly one joins. The other gets `402` and is not a Space member, and the quota ends exactly full. Given a reservation whose claim failed, the slot is free again for the next join.
 
+Given a joiner whose own reservation went stale and who now holds Pro, then the join records `basis: "joiner_pro"` and the owner's quota and slot are given back. Given the owner's plan lapses, or the project is archived, between the claim and the finalize, then the joiner gets the refusal, is not a Space member, and holds no member record, role edge, brief, reservation or pending invite; the owner's quota is unchanged. Given `join_eligibility` without the invite's valid pin, then it returns the unknown-invite refusal and no `allowed` or `basis`.
+
+Verifies, in `facade4datatug`: `TestCloudProjectJoinOnOwnerQuota`, `TestCloudProjectJoinRaceForLastSlot` and `TestCloudProjectReservationReleaseAndStaleCleanup` (`cloud_project_sharing_test.go`); `TestCloudProjectStaleOwnReservationYieldsToJoinerPro`, `TestCloudProjectRefusedFinalizeLeavesNoSpaceMember`, `TestCloudProjectUndoneJoinIsRetryable`, `TestCloudProjectEarlierClaimIsUndoneOnRefusal` and `TestCloudProjectJoinEligibilityNeedsTheInvitePin` (`cloud_project_join_races_test.go`). The real leave through contactus is verified by `TestProjectInvitesAreGatedToJoinProject` (`host4datatug/project_invites_gate_test.go`).
+
 ### AC: join-refused-no-side-effects
 
 Given a Free owner and a Free joiner, when the joiner calls `join_project`, then the response is `402 plan_required`. A before-and-after snapshot of every key the facades touch shows no change: no Space member, no user link on the contact, no role edge, no quota and no access change. The invite still validates, and after the joiner gets Pro the same call succeeds.
@@ -395,7 +400,7 @@ Given a project from `create_cloud_project`, then:
 
 ### AC: join-refused-for-unavailable-project
 
-Given a pending invite whose project is then archived or deleted, when the invitee calls `join_project`, then it returns `410 project_unavailable` and writes nothing.
+Given a pending invite whose project is then archived or deleted, when the invitee calls `join_project`, then it returns `410 project_unavailable` and writes nothing. Given the archive lands between the claim and the finalize, then the finalize refuses with `410` and the claim is undone (REQ share-and-join, Join step 4). Verifies: `TestCloudProjectJoinRefusedForUnavailableProject` (`facade4datatug/cloud_project_sharing_test.go`), `TestCloudProjectFinalizeRechecksArchived` and `TestCloudProjectRefusedFinalizeLeavesNoSpaceMember` (`facade4datatug/cloud_project_join_races_test.go`).
 
 ### AC: invite-gated-generic-accept-refused
 
@@ -419,7 +424,7 @@ Then the batch purges every `hostedLifecycleCollections()` row for the project a
 
 ### AC: no-new-roots
 
-Given the full test run of these endpoints against the in-memory database, then the root collection of every written key is in the approved-roots registry (`sneat-co/sneat-go-core` `firestorepolicy/root-collections.json`). Every DataTug-owned key is under `spaces/{spaceID}/ext/datatug/…`. The test lists every written key and fails on any other DataTug-owned path.
+Given the full test run of these endpoints against the in-memory database, then the root collection of every written key is in the approved-roots registry (`sneat-co/sneat-go-core` `firestorepolicy/root-collections.json`). Every DataTug-owned key is under `spaces/{spaceID}/ext/datatug/…`, or is a user's `users/{uid}/ext/datatug` index. The test lists every written key and fails on any other DataTug-owned path. Verifies: `TestCloudProjectWritesOnlyApprovedRoots` (`host4datatug/cloud_project_roots_test.go`) runs `create_cloud_project`, `save_connection`, `create_invite`, `join_project` on the owner's quota, `project_access`, archive and restore, and `delete_project` on the real contactus, invitus and Space facades, and records every insert, set, update and delete.
 
 ## Out of Scope
 
