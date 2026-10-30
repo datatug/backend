@@ -277,3 +277,125 @@ func TestCloudProjectJoinEligibilityNeedsTheInvitePin(t *testing.T) {
 		t.Fatalf("valid pin: %+v, %v", got, err)
 	}
 }
+
+// cloudMemberGates runs every gate that admits a cloud project's member, and
+// returns the names of those that admitted user.
+func (f *cloudFixture) cloudMemberGates(user, operation string) []string {
+	f.t.Helper()
+	ctx := context.Background()
+	var admitted []string
+	gate := func(name string, err error) {
+		if err == nil {
+			admitted = append(admitted, name)
+		}
+	}
+	_, err := f.service.ReadSharedProjectSummary(ctx, user, cloudSpace, cloudProject)
+	gate("summary", err)
+	_, err = f.service.ListSharedProjectQueries(ctx, user, cloudSpace, cloudProject)
+	gate("all_queries", err)
+	_, err = f.service.SaveSharedProjectQuery(ctx, user, cloudSpace, sharedQuerySaveRequest(cloudProject, operation))
+	gate("save_query", err)
+	_, err = f.service.ReadProjectConnectionCatalog(ctx, user, cloudSpace, cloudProject)
+	gate("connection_catalog", err)
+	access, err := f.service.ReadCloudProjectAccess(ctx, user, cloudSpace, cloudProject)
+	if err == nil && access.You != "" {
+		admitted = append(admitted, "project_access")
+	}
+	ai, err := f.service.ReadSharedProjectAIEligibility(ctx, user, cloudSpace, cloudProject)
+	if err == nil && ai.AIAllowed {
+		admitted = append(admitted, "ai_eligibility")
+	}
+	if _, eligible, err := f.service.ReadQuickSearchAccess(ctx, user, cloudSpace, cloudProject, false); err == nil && eligible {
+		admitted = append(admitted, "quick_search")
+	}
+	return admitted
+}
+
+// A member removed from the Space through Sneat keeps their contact, its
+// user link and their role edge; every DataTug gate refuses them all the same.
+func TestCloudProjectRemovedSpaceMemberLosesEveryGate(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(0))
+	invite := f.invite(cloudOwner, "contributor")
+	if _, err := f.join(cloudFriend, invite); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.cloudMemberGates(cloudFriend, "save-1"); len(got) < 6 {
+		t.Fatalf("a joined member was admitted only by %v", got)
+	}
+	if err := removeCloudTestMember(context.Background(), f.db, cloudSpace, f.contact(1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.cloudMemberGates(cloudFriend, "save-2"); len(got) != 0 {
+		t.Fatalf("a removed member was still admitted by %v", got)
+	}
+	if access := f.access(cloudOwner); len(access.Members) != 1 || access.Members[0].Basis != models4datatug.CloudJoinBasisOwner {
+		t.Fatalf("the owner still sees the removed member: %+v", access.Members)
+	}
+	// Replaying the join is refused like an unknown invite, and writes nothing.
+	before := f.snapshot(f.contact(1))
+	if _, err := f.join(cloudFriend, invite); !errors.Is(err, ErrCloudProjectInviteInvalid) || f.snapshot(f.contact(1)) != before {
+		t.Fatalf("replayed join of a removed member: %v", err)
+	}
+	if _, err := f.service.CloudProjectJoinEligibility(context.Background(), cloudFriend, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID}); !errors.Is(err, ErrCloudProjectInviteInvalid) {
+		t.Fatalf("eligibility of a removed member: %v", err)
+	}
+	// Still a member through another contact is no replay of this invite's join.
+	f.addEdge("other-contact", cloudFriend, "contributor", true)
+	if _, err := f.join(cloudFriend, invite); !errors.Is(err, ErrCloudProjectInviteInvalid) {
+		t.Fatalf("replay through another contact: %v", err)
+	}
+	// The owner removed from the Space leaves no owner: every gate refuses.
+	if err := removeCloudTestMember(context.Background(), f.db, cloudSpace, "owner-contact"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.cloudMemberGates(cloudOwner, "save-3"); len(got) != 0 {
+		t.Fatalf("an owner who left the Space was admitted by %v", got)
+	}
+}
+
+// The two windows an undone join leaves: the leave succeeded and the release
+// failed, then the retry finalizes; and a same-user second request undoes
+// after the first finalized. Neither ends with an admitted member.
+func TestCloudProjectUndoWindowsAdmitNoMember(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedPro(cloudFriend, f.now.Add(24*time.Hour), nil)
+	invite := f.invite(cloudOwner, "contributor")
+	seen, triggered := 0, false
+	f.invites.afterClaim = func() {
+		f.archiveProjectRecord()
+		f.service.db = shareFaultDB{DB: f.db, kind: "Update", seen: &seen, triggered: &triggered}
+	}
+	if _, err := f.join(cloudFriend, invite); !errors.Is(err, errInjected) || !triggered || f.invites.leaves != 1 {
+		t.Fatalf("leave then failed release: %v", err)
+	}
+	// The archive is lifted before the retry, so only the membership check
+	// stands between the retry and a finalized member.
+	f.invites.afterClaim, f.service.db = nil, f.db
+	f.updateProject(update.DeleteByFieldPath("archived"))
+	if _, err := f.join(cloudFriend, invite); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatalf("retry after the leave: %v", err)
+	}
+	project := f.project(cloudSpace, cloudProject)
+	if len(project.Members) != 0 || project.Invites[invite.InviteID] != nil || hasProjectEdge(t, f, f.contact(1), "contributor") {
+		t.Fatalf("the retry admitted a member who left: %+v", project.CloudProjectSharing)
+	}
+	if got := f.cloudMemberGates(cloudFriend, "save-1"); len(got) != 0 {
+		t.Fatalf("admitted by %v", got)
+	}
+
+	// A same-user second request refused and undone after the first finalized.
+	g := newCloudFixture(t)
+	g.seedPro(cloudFriend, g.now.Add(24*time.Hour), nil)
+	second := g.invite(cloudOwner, "contributor")
+	if _, err := g.join(cloudFriend, second); err != nil {
+		t.Fatal(err)
+	}
+	command := CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: second.InviteID, Pin: second.Pin}
+	if err := g.service.undoCloudJoinClaim(userCtx(cloudFriend), cloudFriend, "acct-owner", g.contact(1), command, g.now, ErrCloudProjectUnavailable); !errors.Is(err, ErrCloudProjectUnavailable) {
+		t.Fatalf("late undo: %v", err)
+	}
+	if got := g.cloudMemberGates(cloudFriend, "save-1"); len(got) != 0 {
+		t.Fatalf("a member undone by a second request was admitted by %v", got)
+	}
+}

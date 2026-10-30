@@ -164,8 +164,10 @@ func (p *cloudProjectParty) permissions() models4datatug.ProjectRoleDefinition {
 }
 
 // readCloudProjectParties reads every assigned contact of the project that is
-// current and active, verifying both sides of its role edge. The owner is the
-// single party holding the catalog's owner role.
+// current, active and still a Space member, verifying both sides of its role
+// edge. The owner is the single party holding the catalog's owner role. A
+// member removed from the Space through Sneat keeps their contact, user link
+// and role edge, so without the member check they would keep DataTug access.
 func (s *SharedProjectService) readCloudProjectParties(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject) (owner *cloudProjectParty, byUser map[string]*cloudProjectParty, err error) {
 	rolesByContact, err := readProjectContactRoles(ref.SpaceID, project.WithRelatedAndIDs, s.ownerLinks.catalog)
 	if err != nil {
@@ -180,7 +182,7 @@ func (s *SharedProjectService) readCloudProjectParties(ctx context.Context, tx d
 		if err != nil {
 			return nil, nil, ErrSharedProjectQueryUnavailable
 		}
-		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID == "" {
+		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID == "" || !state.SpaceMember {
 			continue
 		}
 		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)

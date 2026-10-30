@@ -63,7 +63,7 @@ func (s *SharedProjectService) readCloudJoinTarget(ctx context.Context, tx dal.R
 	if err != nil {
 		return target, nil, err
 	}
-	owner, _, err := s.readCloudProjectParties(ctx, tx, cloudProjectRef(command.SpaceID, command.ProjectID), project)
+	owner, parties, err := s.readCloudProjectParties(ctx, tx, cloudProjectRef(command.SpaceID, command.ProjectID), project)
 	if err != nil {
 		return target, nil, err
 	}
@@ -82,7 +82,12 @@ func (s *SharedProjectService) readCloudJoinTarget(ctx context.Context, tx dal.R
 		return target, project, nil
 	}
 	for contactID, member := range project.Members {
+		// A member who has since left the Space, or was removed from it, is
+		// no current party and is answered as for an unknown invite.
 		if member != nil && member.InviteID == command.InviteID && member.UserID == actorID {
+			if party := parties[actorID]; party == nil || party.contact.ItemRef.ItemID != contactID {
+				break
+			}
 			target.joinedContact, target.joined = contactID, member
 			return target, project, nil
 		}
@@ -600,7 +605,10 @@ func (s *SharedProjectService) finalizeCloudJoin(ctx context.Context, actorID, o
 		if err != nil {
 			return err
 		}
-		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actorID {
+		// The claim made the caller a Space member through this contact; a
+		// contact that is no longer one (the caller left or was removed, as an
+		// undone join leaves it) admits nobody.
+		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actorID || !state.SpaceMember {
 			return ErrSharedProjectUnauthorized
 		}
 		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)

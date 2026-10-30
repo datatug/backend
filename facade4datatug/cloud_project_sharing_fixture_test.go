@@ -35,6 +35,9 @@ type cloudTestContact struct {
 	UserID string `json:"userID,omitempty" firestore:"userID,omitempty"`
 	Active bool   `json:"active" firestore:"active"`
 	Title  string `json:"title,omitempty" firestore:"title,omitempty"`
+	// Left: the contact lost its Space member role, as Sneat's
+	// remove_space_member leaves it (status and userID stay).
+	Left bool `json:"left,omitempty" firestore:"left,omitempty"`
 }
 
 type cloudTestContacts struct{}
@@ -46,7 +49,7 @@ func (cloudTestContacts) ReadCurrentProjectContact(ctx context.Context, tx dal.R
 	if record.IsNotFound(err) {
 		return ProjectContactState{Ref: ref}, nil
 	}
-	return ProjectContactState{Ref: ref, Exists: err == nil, Active: value.Active, UserID: value.UserID, Title: value.Title}, err
+	return ProjectContactState{Ref: ref, Exists: err == nil, Active: value.Active, UserID: value.UserID, Title: value.Title, SpaceMember: !value.Left}, err
 }
 func (cloudTestContacts) ResolveProjectOwnerContact(context.Context, dal.ReadTransaction, SharedProjectCreateBinding) (contract4linkage.RelationshipEntityRef, error) {
 	return contract4linkage.RelationshipEntityRef{}, ErrSharedProjectUnauthorized
@@ -190,7 +193,16 @@ func (f *fakeCloudInvites) LeaveSpace(ctx facade.ContextWithUser, spaceID, conta
 		return f.leaveErr
 	}
 	delete(f.members, spaceID+"/"+ctx.User().GetUserID())
-	return nil
+	return removeCloudTestMember(ctx, f.db, spaceID, contactID)
+}
+
+// removeCloudTestMember does to the contact what Sneat's remove_space_member
+// does: it drops the member role and keeps status and userID.
+func removeCloudTestMember(ctx context.Context, db dal.DB, spaceID, contactID string) error {
+	r, _ := models4datatug.NewProjectContactLinkageRecord(cloudContactRef(spaceID, contactID))
+	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, r.Key(), []update.Update{update.ByFieldPath([]string{"left"}, true)})
+	})
 }
 
 // member reports whether user is a Space member through a claim.

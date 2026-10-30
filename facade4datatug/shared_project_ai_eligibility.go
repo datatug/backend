@@ -155,7 +155,9 @@ func readCurrentGitHubProjectMember(ctx context.Context, tx dal.ReadTransaction,
 }
 
 func readCurrentProjectMemberForBusinessMode(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID, businessMode string) (*models4datatug.ProjectAdmission, error) {
-	if actorID == "" || project == nil || project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 || sharedProjectPortAbsent(links.contacts) {
+	// A cloud project's members are admitted only by the cloud gates
+	// (readCloudProjectParties), which also require Space membership.
+	if actorID == "" || project == nil || project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 || project.IsCloudProject() || sharedProjectPortAbsent(links.contacts) {
 		return nil, ErrSharedProjectUnauthorized
 	}
 	admission, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, ref, project, businessMode)

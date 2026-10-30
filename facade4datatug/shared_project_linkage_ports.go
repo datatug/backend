@@ -16,7 +16,11 @@ type ProjectContactState struct {
 	Ref            contract4linkage.RelationshipEntityRef
 	Exists, Active bool
 	UserID         string
-	Title          string // Current project contact display name; never authorization evidence.
+	// SpaceMember: the contact holds the Space member role. Sneat's
+	// remove_space_member clears it, in the same transaction as the Space's
+	// userIDs, and keeps status and userID, so cloud-project gates require it.
+	SpaceMember bool
+	Title       string // Current project contact display name; never authorization evidence.
 }
 type CurrentProjectContactPort interface {
 	ReadCurrentProjectContact(context.Context, dal.ReadTransaction, contract4linkage.RelationshipEntityRef) (ProjectContactState, error)
