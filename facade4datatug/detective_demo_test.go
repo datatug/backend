@@ -175,6 +175,10 @@ func TestHostedDemoCasePersistsAndIsIsolated(t *testing.T) {
 	if ref.StoreID != models4datatug.FirestoreStoreID || ref.SpaceID != "space" || ref.ProjectID == "" {
 		t.Fatalf("demo ref %+v", ref)
 	}
+	demoRecord, demoProject := models4datatug.NewSharedLinkedProjectRecord(ref.SpaceID, ref.ProjectID)
+	if err := service.project.db.Get(ctx, demoRecord); err != nil || demoProject.Storage != models4datatug.FirestoreStoreID {
+		t.Fatalf("demo project storage = %q: %v", demoProject.Storage, err)
+	}
 	other, err := service.CreateOrResumeDemo(ctx, "actor", DetectiveDemoProjectRequest{OperationID: "demo-1", SpaceID: "space"})
 	if err != nil || other != ref {
 		t.Fatalf("demo replay %+v, %v", other, err)
