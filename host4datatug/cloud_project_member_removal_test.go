@@ -3,6 +3,7 @@ package host4datatug
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/sneat-co/contactus/backend/dal4contactus"
 	"github.com/sneat-co/contactus/backend/dto4contactus"
 	"github.com/sneat-co/contactus/backend/facade4contactus"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -177,5 +179,143 @@ func TestCloudProjectMemberRoleRestoredByAnotherMemberGrantsNothing(t *testing.T
 	}
 	if got := cloudGatesAdmitting(otherCtx, sharing, otherID, ref); len(got) != 5 {
 		t.Fatalf("the remaining member was admitted only by %v", got)
+	}
+}
+
+// hookedInvites is the real invitus and contactus port with a step run after
+// the claim and a LeaveSpace that can be made to fail.
+type hookedInvites struct {
+	facade4datatug.CloudProjectInvitePort
+	afterClaim func()
+	leaveErr   error
+}
+
+func (h *hookedInvites) ClaimInvite(ctx facade.ContextWithUser, spaceID, inviteID, pin string) error {
+	if err := h.CloudProjectInvitePort.ClaimInvite(ctx, spaceID, inviteID, pin); err != nil {
+		return err
+	}
+	if h.afterClaim != nil {
+		h.afterClaim()
+	}
+	return nil
+}
+
+func (h *hookedInvites) LeaveSpace(ctx facade.ContextWithUser, spaceID, contactID string) error {
+	if h.leaveErr != nil {
+		return h.leaveErr
+	}
+	return h.CloudProjectInvitePort.LeaveSpace(ctx, spaceID, contactID)
+}
+
+// A member removed through Sneat comes back through a new invite, with the real
+// contactus and invitus. From the claim on, when they are back in the Space's
+// userIDs, nothing of the old role remains: not when the finalize is refused
+// and the undo's LeaveSpace fails, and not after a join that completes.
+func TestCloudProjectRejoinThroughSneatHoldsNoOldAccess(t *testing.T) {
+	const friendID = "returning_friend"
+	sharing, ref, oldContact, ownerCtx, friendCtx := joinedCloudFriend(t, friendID)
+	db := mustSneatDB(t, ownerCtx)
+	space := dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(ref.SpaceID)}
+	if err := facade4contactus.RemoveSpaceMember(ownerCtx, dto4contactus.ContactRequest{SpaceRequest: space, ContactID: oldContact}); err != nil {
+		t.Fatal(err)
+	}
+	inSpace := func() bool {
+		t.Helper()
+		entry := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(ref.SpaceID))
+		if err := db.Get(context.Background(), entry.Record); err != nil {
+			t.Fatal(err)
+		}
+		return entry.Data.HasUserID(friendID)
+	}
+	oldAccessGone := func(when string) {
+		t.Helper()
+		if got := cloudGatesAdmitting(friendCtx, sharing, friendID, ref); len(got) != 0 {
+			t.Fatalf("%s: admitted by %v", when, got)
+		}
+		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(ref.SpaceID, ref.ProjectID)
+		if err := db.Get(context.Background(), projectRecord); err != nil {
+			t.Fatal(err)
+		}
+		contactRecord, graph := models4datatug.NewProjectContactLinkageRecord(contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(ref.SpaceID), ItemRef: coretypes.ItemRef{ExtID: "contactus", Collection: "contacts", ItemID: oldContact}})
+		if err := db.Get(context.Background(), contactRecord); err != nil {
+			t.Fatal(err)
+		}
+		if project.Members[oldContact] != nil || len(graph.Related) != 0 {
+			t.Fatalf("%s: old member %+v, contact graph %+v", when, project.Members[oldContact], graph)
+		}
+	}
+	invites := &hookedInvites{CloudProjectInvitePort: ProjectInvites(db)}
+	if err := sharing.EnableCloudProjectSharing(facade4datatug.CloudProjectSharingOptions{Invites: invites, AppOrigin: "https://datatug.app", InventoryQuery: db}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sharing.ConfigureCloudProjectLifecycle(CloudProjectLifecycle()); err != nil {
+		t.Fatal(err)
+	}
+	refused, err := sharing.CreateCloudProjectInvite(ownerCtx, facade4datatug.CloudProjectInviteCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, OperationID: "rejoin-refused", Role: "viewer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := func(archived bool) {
+		t.Helper()
+		if err := sharing.SetCloudProjectArchived(ownerCtx, projectActorTestID, facade4datatug.CloudProjectArchiveCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, Archived: archived}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaveFailed := errors.New("leave failed")
+	claimed := false
+	invites.leaveErr = leaveFailed
+	invites.afterClaim = func() {
+		claimed = true
+		if !inSpace() {
+			t.Fatal("the claim did not put the member back in the Space's userIDs")
+		}
+		oldAccessGone("after the claim")
+		archive(true)
+	}
+	command := facade4datatug.CloudProjectJoinCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, InviteID: refused.InviteID, Pin: refused.Pin}
+	if _, err := sharing.JoinCloudProject(friendCtx, command); !errors.Is(err, leaveFailed) || !claimed {
+		t.Fatalf("refused finalize, failed undo: %v, claimed=%v", err, claimed)
+	}
+	if !inSpace() {
+		t.Fatal("a failed undo should leave the member in the Space")
+	}
+	oldAccessGone("after the failed undo")
+	// The retry repeats the undo, this time for real.
+	invites.leaveErr, invites.afterClaim = nil, nil
+	if _, err := sharing.JoinCloudProject(friendCtx, command); !errors.Is(err, facade4datatug.ErrCloudProjectUnavailable) {
+		t.Fatalf("retried refusal: %v", err)
+	}
+	if inSpace() {
+		t.Fatal("the retried undo left the member in the Space")
+	}
+	archive(false)
+
+	// A join that completes holds the new role only, on the new contact.
+	again, err := sharing.CreateCloudProjectInvite(ownerCtx, facade4datatug.CloudProjectInviteCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, OperationID: "rejoin", Role: "viewer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := sharing.JoinCloudProject(friendCtx, facade4datatug.CloudProjectJoinCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, InviteID: again.InviteID, Pin: again.Pin})
+	if err != nil || result.Role != "viewer" {
+		t.Fatalf("re-join: %+v, %v", result, err)
+	}
+	newMemberOnly := func() {
+		t.Helper()
+		access, err := sharing.ReadCloudProjectAccess(ownerCtx, projectActorTestID, ref.SpaceID, ref.ProjectID)
+		if err != nil || len(access.Members) != 2 {
+			t.Fatalf("members after the re-join = %+v, %v", access.Members, err)
+		}
+		for _, member := range access.Members {
+			if member.ContactID == oldContact {
+				t.Fatalf("the old contact is still a member: %+v", member)
+			}
+			if member.Basis != models4datatug.CloudJoinBasisOwner && (member.Role != "viewer" || member.Basis != models4datatug.CloudJoinBasisOwnerQuota) {
+				t.Fatalf("the re-joined member = %+v", member)
+			}
+		}
+	}
+	newMemberOnly()
+	if access, err := sharing.ReadCloudProjectAccess(friendCtx, friendID, ref.SpaceID, ref.ProjectID); err != nil || access.You != "viewer" {
+		t.Fatalf("the re-joined member's access = %+v, %v", access, err)
 	}
 }

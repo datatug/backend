@@ -467,11 +467,12 @@ func TestCloudProjectRemovedOwnerQuotaMemberFreesTheirPlace(t *testing.T) {
 }
 
 // keyFaultDB fails every Get or Update of one key in its read-write
-// transactions.
+// transactions, after letting skipGets Gets through.
 type keyFaultDB struct {
 	dal.DB
-	key  string
-	kind string // Get or Update
+	key      string
+	kind     string // Get or Update
+	skipGets *int
 }
 
 type keyFaultTx struct {
@@ -486,7 +487,10 @@ func (db keyFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWT
 }
 func (tx keyFaultTx) Get(ctx context.Context, r record.Record) error {
 	if tx.db.kind == "Get" && r.Key().String() == tx.db.key {
-		return errInjected
+		if *tx.db.skipGets == 0 {
+			return errInjected
+		}
+		*tx.db.skipGets--
 	}
 	return tx.ReadwriteTransaction.Get(ctx, r)
 }
@@ -498,7 +502,8 @@ func (tx keyFaultTx) Update(ctx context.Context, key *record.Key, updates []upda
 }
 
 // A re-join that cannot read or rewrite the earlier contact's role edge fails
-// as a fault, writes nothing, and resumes once the fault is gone.
+// as a fault before the claim, writes nothing, and resumes once the fault is
+// gone.
 func TestCloudProjectRejoinFailsClosedOnEarlierContactFaults(t *testing.T) {
 	for _, kind := range []string{"Get", "Update"} {
 		t.Run(kind, func(t *testing.T) {
@@ -513,20 +518,71 @@ func TestCloudProjectRejoinFailsClosedOnEarlierContactFaults(t *testing.T) {
 			}
 			again := f.invite(cloudOwner, "viewer")
 			earlierKey, _ := models4datatug.NewProjectContactLinkageRecord(cloudContactRef(cloudSpace, earlier))
-			// Only the finalize meets the fault: it is armed once the claim ran.
-			f.invites.afterClaim = func() { f.service.db = keyFaultDB{DB: f.db, key: earlierKey.Key().String(), kind: kind} }
-			if _, err := f.join(cloudFriend, again); !errors.Is(err, errInjected) || f.invites.leaves != 0 {
-				t.Fatalf("%s fault on the earlier contact: %v leaves=%d", kind, err, f.invites.leaves)
+			// The parties read comes first and is let through, so the fault
+			// meets the read that removes the earlier member.
+			skipGets := 2
+			f.service.db = keyFaultDB{DB: f.db, key: earlierKey.Key().String(), kind: kind, skipGets: &skipGets}
+			claims := f.invites.claims
+			if _, err := f.join(cloudFriend, again); !errors.Is(err, errInjected) || f.invites.claims != claims || f.invites.leaves != 0 {
+				t.Fatalf("%s fault on the earlier contact: %v claims=%d leaves=%d", kind, err, f.invites.claims-claims, f.invites.leaves)
 			}
 			if project := f.project(cloudSpace, cloudProject); project.Members[earlier] == nil || project.Members[f.contact(2)] != nil || project.Invites[again.InviteID] == nil {
 				t.Fatalf("a faulted re-join wrote: %+v", project.Members)
 			}
-			f.invites.afterClaim, f.service.db = nil, f.db
+			f.service.db = f.db
 			if _, err := f.join(cloudFriend, again); err != nil {
 				t.Fatalf("resumed re-join: %v", err)
 			}
 			if project := f.project(cloudSpace, cloudProject); project.Members[earlier] != nil || project.Members[f.contact(2)] == nil {
 				t.Fatalf("resumed re-join members = %+v", project.Members)
+			}
+		})
+	}
+}
+
+// Between a re-join's claim and its finalize the caller is back in the Space's
+// userIDs. Their old contact must by then hold no edge and no member record, so
+// a refused finalize whose undo fails leaves them with no access, not their old
+// role.
+func TestCloudProjectRejoinHoldsNoOldAccessFromClaimToFinalize(t *testing.T) {
+	for name, seed := range map[string]func(f *cloudFixture){
+		"joiner Pro":  func(f *cloudFixture) { f.seedPro(cloudFriend, f.now.Add(24*time.Hour), nil) },
+		"owner quota": func(f *cloudFixture) { f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(0)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCloudFixture(t)
+			seed(f)
+			if _, err := f.join(cloudFriend, f.invite(cloudOwner, "contributor")); err != nil {
+				t.Fatal(err)
+			}
+			earlier := f.contact(1)
+			if err := removeCloudTestMember(context.Background(), f.db, cloudSpace, earlier); err != nil {
+				t.Fatal(err)
+			}
+			again := f.invite(cloudOwner, "viewer")
+			f.invites.afterClaim = func() {
+				f.t.Helper()
+				if !f.invites.member(cloudSpace, cloudFriend) {
+					t.Fatal("the claim did not put the caller back in the Space")
+				}
+				project := f.project(cloudSpace, cloudProject)
+				if project.Members[earlier] != nil || hasProjectEdge(t, f, earlier, "contributor") || f.contactEdge(earlier) != nil {
+					t.Fatalf("the old member record or edge survived the claim: %+v", project.Members[earlier])
+				}
+				if got := f.cloudMemberGates(cloudFriend, "save-1"); len(got) != 0 {
+					t.Fatalf("the old role admitted the caller after the claim: %v", got)
+				}
+				f.archiveProjectRecord()
+			}
+			f.invites.leaveErr = errInjected
+			if _, err := f.join(cloudFriend, again); !errors.Is(err, errInjected) {
+				t.Fatalf("refused finalize with a failed undo: %v", err)
+			}
+			if !f.invites.member(cloudSpace, cloudFriend) {
+				t.Fatal("the failed undo should leave the caller in the Space")
+			}
+			if got := f.cloudMemberGates(cloudFriend, "save-1"); len(got) != 0 {
+				t.Fatalf("a failed undo left the old access: %v", got)
 			}
 		})
 	}
