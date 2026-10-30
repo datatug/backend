@@ -100,7 +100,7 @@ func TestAccessControlHTTPDomainJourney(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		if response.StatusCode != want {
 			var raw any
 			_ = json.NewDecoder(response.Body).Decode(&raw)

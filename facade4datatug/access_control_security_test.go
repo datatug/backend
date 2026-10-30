@@ -94,6 +94,8 @@ func TestAccessControlRequiresVerifiedClosedCredentialFamilyAtEveryEntry(t *test
 	}
 }
 
+type accessNilContext struct{ context.Context }
+
 func TestAccessControlConstructorProofAndContextBoundaries(t *testing.T) {
 	f := newAccessUnitFixture(t)
 	for _, edit := range []func(*AccessControlOptions){
@@ -134,7 +136,8 @@ func TestAccessControlConstructorProofAndContextBoundaries(t *testing.T) {
 	if _, err := missing.ReadAccessProtection(context.Background(), f.sam, f.scope); !errors.Is(err, ErrAccessControlUnavailable) {
 		t.Fatal(err)
 	}
-	if _, err := f.service.ReadAccessProtection(nil, f.sam, f.scope); !errors.Is(err, ErrAccessControlUnavailable) {
+	var unavailableContext *accessNilContext
+	if _, err := f.service.ReadAccessProtection(unavailableContext, f.sam, f.scope); !errors.Is(err, ErrAccessControlUnavailable) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

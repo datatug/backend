@@ -267,7 +267,8 @@ func (s *AccessControlService) applyDecision(ctx context.Context, tx dal.ReadTra
 	if !at.Before(s.grantExpiry(*stored, policy)) {
 		return ErrAccessControlConflict
 	}
-	if state == dataaccess.Approved {
+	switch state {
+	case dataaccess.Approved:
 		originalExpiry := g.ExpiresAt
 		expiry := originalExpiry
 		if command.ExpiresAt != nil {
@@ -279,7 +280,7 @@ func (s *AccessControlService) applyDecision(ctx context.Context, tx dal.ReadTra
 		maximum := time.Duration(s.delegationSeconds(policy, roles, self)) * time.Second
 		g.ExpiresAt = minAccessTime(expiry, at.Add(maximum), stored.CreatedAt.Add(time.Duration(min(s.options.MaxReadSeconds, policy.Protection.MaxDuration[string(dataaccess.DataRead)]))*time.Second))
 		g.Decision = &dataaccess.Decision{By: actor.Subject, At: at, Note: command.Note, Self: self, Narrowed: !g.ExpiresAt.Equal(originalExpiry)}
-	} else if state == dataaccess.Refused {
+	case dataaccess.Refused:
 		g.Decision = &dataaccess.Decision{By: actor.Subject, At: at, Note: command.Note, Self: self}
 	}
 	g.State, g.Revision = state, g.Revision+1
