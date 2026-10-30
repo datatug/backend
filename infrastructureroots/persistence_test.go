@@ -28,7 +28,7 @@ func infrastructurePersistenceContract(t *testing.T, db dal.DB) {
 	t.Helper()
 	ctx := context.Background()
 	f := setupWithDB(t, db)
-	baseline := append(append([]string(nil), f.m.registry.ApprovedRoots...), f.m.registry.LegacyRoots...)
+	baseline := append([]string(nil), f.m.registry.ApprovedRoots...)
 	f.names = baseline
 	evidence := func() Evidence {
 		t.Helper()
@@ -58,7 +58,7 @@ func infrastructurePersistenceContract(t *testing.T, db dal.DB) {
 		t.Fatal("initial durable state/pins incorrect")
 	}
 	e := evidence()
-	if e.Status != "healthy" || len(e.Legacy) != len(f.m.registry.LegacyRoots) || len(e.Unexpected) != 0 || e.Run == nil || e.Run.ExecutionStatus != "completed" || e.Run.Outcome != "pass" || len(e.Run.Steps) != 1 || len(e.Run.Definition.Steps) != 1 || e.Run.Definition.Steps[0].Validators[0].Expected == nil || e.Run.Definition.Steps[0].Validators[0].Expected.Str != "0" {
+	if e.Status != "healthy" || len(e.Legacy) != 0 || len(e.Unexpected) != 0 || e.Run == nil || e.Run.ExecutionStatus != "completed" || e.Run.Outcome != "pass" || len(e.Run.Steps) != 1 || len(e.Run.Definition.Steps) != 1 || e.Run.Definition.Steps[0].Validators[0].Expected == nil || e.Run.Definition.Steps[0].Validators[0].Expected.Str != "0" {
 		t.Fatalf("baseline evidence did not roundtrip: %+v", e)
 	}
 	if ran, err := f.m.RunDue(ctx); ran || err != nil {
