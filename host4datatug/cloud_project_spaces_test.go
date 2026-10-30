@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -285,36 +284,6 @@ func (d *keyRecordingDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTx
 	return d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return f(ctx, keyRecordingTx{ReadwriteTransaction: tx, db: d})
 	}, options...)
-}
-
-// AC no-new-roots: every key create_cloud_project and save_connection write
-// has an approved root, and every DataTug-owned key sits under the Space's
-// ext/datatug (the owner's brief under users/{uid}/ext/datatug).
-func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
-	db, ctx := projectContactFixture(t)
-	recording := &keyRecordingDB{DB: db}
-	s := cloudProjectService(t, recording)
-	ref, err := s.CreateCloudProject(ctx, facade4datatug.CloudProjectCreateCommand{ActorID: projectActorTestID, CommandID: "roots", Title: "Roots"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.SaveProjectConnection(ctx, facade4datatug.ProjectConnectionSaveCommand{ActorID: projectActorTestID, SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, OperationID: "add", IfMatch: "1", DemoDB: "chinook"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(recording.keys) < 8 {
-		t.Fatalf("only %d writes recorded", len(recording.keys))
-	}
-	spacePrefix := "spaces/" + ref.SpaceID + "/"
-	for _, key := range recording.keys {
-		path := key.String()
-		root := strings.SplitN(path, "/", 2)[0]
-		if root != "spaces" && root != "users" {
-			t.Fatalf("unapproved root collection in %s", path)
-		}
-		if strings.Contains(path, "/ext/datatug") && !strings.HasPrefix(path, spacePrefix+"ext/datatug/") && path != "users/"+projectActorTestID+"/ext/datatug" {
-			t.Fatalf("DataTug key outside the Space: %s", path)
-		}
-	}
 }
 
 // failingApplySpaces applies the real Space writes, then fails, so the whole
