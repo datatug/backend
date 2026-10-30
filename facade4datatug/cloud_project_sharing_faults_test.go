@@ -3,7 +3,6 @@ package facade4datatug
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -177,7 +176,7 @@ func TestCloudProjectSharingFailsClosedOnEveryDALFault(t *testing.T) {
 					t.Errorf("%s: %s fault #%d was swallowed", s.name, kind, skip+1)
 				}
 				if skip > 60 {
-					t.Fatal(fmt.Sprintf("%s: runaway %s faults", s.name, kind))
+					t.Fatalf("%s: runaway %s faults", s.name, kind)
 				}
 			}
 		}

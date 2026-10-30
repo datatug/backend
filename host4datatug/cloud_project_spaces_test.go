@@ -210,7 +210,7 @@ func TestCloudProjectSpacesRefusals(t *testing.T) {
 	if created.SpaceID == "" || created.OwnerContact.ItemRef.Collection != "contacts" {
 		t.Fatalf("prepared = %+v", created)
 	}
-	var _ contract4linkage.RelationshipEntityRef = created.OwnerContact
+	_ = contract4linkage.RelationshipEntityRef(created.OwnerContact)
 }
 
 func TestCloudProjectSpacesRefuseInvalidUser(t *testing.T) {
