@@ -13,9 +13,9 @@ import (
 
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
-	// 111 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
-	// per environment-mode routes, plus the first-cloud-project routes and the 4 share-and-join routes.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4})
+	// 113 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
+	// per environment-mode routes, plus the first-cloud-project routes, 4 share-and-join routes and 9 dormant access routes.
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4 + 9})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -60,6 +60,15 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		{method: http.MethodPost, path: "/v0/datatug/session-context/detective"},
 		{method: http.MethodGet, path: "/v0/datatug/session-context/detective/operations/:clientOpId"},
 		{method: http.MethodPost, path: "/v0/datatug/session-context/detective/reconcile"},
+		{method: http.MethodGet, path: "/v0/datatug/access/protection"},
+		{method: http.MethodGet, path: "/v0/datatug/access/requests"},
+		{method: http.MethodPost, path: "/v0/datatug/access/protection"},
+		{method: http.MethodPost, path: "/v0/datatug/access/requests"},
+		{method: http.MethodPost, path: "/v0/datatug/access/resolve"},
+		{method: http.MethodPost, path: "/v0/datatug/access/read"},
+		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/approve"},
+		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/refuse"},
+		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/revoke"},
 	} {
 		key := route.method + " " + route.path
 		handler := routes[key]
@@ -67,7 +76,7 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 			t.Fatalf("missing extension route %s", key)
 		}
 		response := httptest.NewRecorder()
-		handler(response, httptest.NewRequest(route.method, route.path, nil))
+		handler(response, httptest.NewRequest(route.method, strings.ReplaceAll(route.path, ":id", "fixture"), nil))
 		expectedCache := "no-store"
 		if strings.Contains(route.path, "/projects/lifecycle/") {
 			expectedCache = "no-store, no-transform"
