@@ -235,10 +235,15 @@ func TestCloudProjectPartiesFailClosed(t *testing.T) {
 			}
 		})
 	}
-	// An unclaimed contact with an edge, and a contact edge outside the join flow, are not members.
+	// An unclaimed contact with an edge, and a contact edge outside the join
+	// flow, are not members: edge-user is a user of the Space with a current,
+	// reciprocal edge, but has no members record, so project_access skips them.
 	f := newCloudFixture(t)
 	f.addEdge("c2", "", "viewer", true)
 	f.addEdge("c3", "edge-user", "viewer", true)
+	if err := setCloudTestSpaceUser(context.Background(), f.db, cloudSpace, "edge-user", true); err != nil {
+		t.Fatal(err)
+	}
 	f.invite(cloudOwner, "viewer")
 	f.invite(cloudOwner, "viewer")
 	f.updateProject(update.ByFieldPath([]string{"invites", "nil-invite"}, nil))

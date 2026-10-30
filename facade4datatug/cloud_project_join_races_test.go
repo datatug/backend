@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 )
@@ -461,5 +463,71 @@ func TestCloudProjectRemovedOwnerQuotaMemberFreesTheirPlace(t *testing.T) {
 	}
 	if p := g.project(cloudSpace, cloudProject); len(p.Members) != 1 || hasProjectEdge(t, g, g.contact(1), "viewer") {
 		t.Fatalf("members after the re-join = %+v", p.Members)
+	}
+}
+
+// keyFaultDB fails every Get or Update of one key in its read-write
+// transactions.
+type keyFaultDB struct {
+	dal.DB
+	key  string
+	kind string // Get or Update
+}
+
+type keyFaultTx struct {
+	dal.ReadwriteTransaction
+	db keyFaultDB
+}
+
+func (db keyFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, keyFaultTx{ReadwriteTransaction: tx, db: db})
+	}, options...)
+}
+func (tx keyFaultTx) Get(ctx context.Context, r record.Record) error {
+	if tx.db.kind == "Get" && r.Key().String() == tx.db.key {
+		return errInjected
+	}
+	return tx.ReadwriteTransaction.Get(ctx, r)
+}
+func (tx keyFaultTx) Update(ctx context.Context, key *record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	if tx.db.kind == "Update" && key.String() == tx.db.key {
+		return errInjected
+	}
+	return tx.ReadwriteTransaction.Update(ctx, key, updates, preconditions...)
+}
+
+// A re-join that cannot read or rewrite the earlier contact's role edge fails
+// as a fault, writes nothing, and resumes once the fault is gone.
+func TestCloudProjectRejoinFailsClosedOnEarlierContactFaults(t *testing.T) {
+	for _, kind := range []string{"Get", "Update"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newCloudFixture(t)
+			f.seedPro(cloudFriend, f.now.Add(24*time.Hour), nil)
+			if _, err := f.join(cloudFriend, f.invite(cloudOwner, "viewer")); err != nil {
+				t.Fatal(err)
+			}
+			earlier := f.contact(1)
+			if err := removeCloudTestMember(context.Background(), f.db, cloudSpace, earlier); err != nil {
+				t.Fatal(err)
+			}
+			again := f.invite(cloudOwner, "viewer")
+			earlierKey, _ := models4datatug.NewProjectContactLinkageRecord(cloudContactRef(cloudSpace, earlier))
+			// Only the finalize meets the fault: it is armed once the claim ran.
+			f.invites.afterClaim = func() { f.service.db = keyFaultDB{DB: f.db, key: earlierKey.Key().String(), kind: kind} }
+			if _, err := f.join(cloudFriend, again); !errors.Is(err, errInjected) || f.invites.leaves != 0 {
+				t.Fatalf("%s fault on the earlier contact: %v leaves=%d", kind, err, f.invites.leaves)
+			}
+			if project := f.project(cloudSpace, cloudProject); project.Members[earlier] == nil || project.Members[f.contact(2)] != nil || project.Invites[again.InviteID] == nil {
+				t.Fatalf("a faulted re-join wrote: %+v", project.Members)
+			}
+			f.invites.afterClaim, f.service.db = nil, f.db
+			if _, err := f.join(cloudFriend, again); err != nil {
+				t.Fatalf("resumed re-join: %v", err)
+			}
+			if project := f.project(cloudSpace, cloudProject); project.Members[earlier] != nil || project.Members[f.contact(2)] == nil {
+				t.Fatalf("resumed re-join members = %+v", project.Members)
+			}
+		})
 	}
 }
