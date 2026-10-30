@@ -500,10 +500,14 @@ func (a cloudOwnerBasisAuthority) VerifyInitialProtectedProjectBasisInTransactio
 // owner's quota because no admission or owner-quota member consumed it.
 // Release after a failed claim and the stale cleanup in reserve both use it.
 func (s *SharedProjectService) releaseSlotUpdates(sharing models4datatug.CloudProjectSharing, consumed bool, inviteID string, at time.Time, handOff bool) (updates []update.Update, refund int64) {
+	return cloudSlotReleaseUpdates(sharing, consumed, inviteID, at, handOff, s.sharing.ttl)
+}
+
+func cloudSlotReleaseUpdates(sharing models4datatug.CloudProjectSharing, consumed bool, inviteID string, at time.Time, handOff bool, ttl time.Duration) (updates []update.Update, refund int64) {
 	if handOff && !consumed {
 		heir := ""
 		for id, other := range sharing.QuotaReservations {
-			if id != inviteID && other != nil && at.Before(other.ReservedAt.Add(s.sharing.ttl)) && (heir == "" || id < heir) {
+			if id != inviteID && other != nil && at.Before(other.ReservedAt.Add(ttl)) && (heir == "" || id < heir) {
 				heir = id
 			}
 		}

@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
-	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
@@ -27,25 +27,42 @@ import (
 // test pins the two together). A pending invite with a shorter PIN predates it.
 const projectInviteMinPinDigits = 18
 
+// The plan a cloud project's owner quota is kept under; the host binds the same.
+const (
+	projectQuotaMode    = "live"
+	projectQuotaProduct = "datatug"
+)
+
 // What the sweep did, or in a dry run would do, with one invite.
 const (
 	InvitePinSweepWouldRevoke     = "would_revoke"
 	InvitePinSweepRevoked         = "revoked"
 	InvitePinSweepNoLongerPending = "no_longer_pending"
-	InvitePinSweepNoSpaceOwner    = "no_space_owner"
+	// InvitePinSweepNoSpaceOwner: nobody can revoke it; the invite stays pending.
+	InvitePinSweepNoSpaceOwner = "no_space_owner"
+	// InvitePinSweepForeignGate: another product's invite; the sweep leaves it.
+	InvitePinSweepForeignGate = "foreign_gate"
+	// InvitePinSweepQuotaSlotHeld: a revoked invite still holds the owner's quota
+	// slot, because the project owner's plan account could not be resolved.
+	InvitePinSweepQuotaSlotHeld = "quota_slot_held"
 )
 
 // ProjectInvitePinSweep is the operator's report. It carries IDs and PIN
-// lengths, never a PIN.
+// lengths, never a PIN. The ToRemove and ToRelease counts are what a dry run
+// found and apply would do; the others are what apply did.
 type ProjectInvitePinSweep struct {
-	Applied               bool                          `json:"applied"`
-	ProjectSpaces         int                           `json:"projectSpaces"`
-	UngatedSpaces         []string                      `json:"ungatedSpaces"`
-	Invites               []ProjectInvitePinSweepInvite `json:"invites"`
-	PendingRecordsRemoved int                           `json:"pendingRecordsRemoved"`
+	Applied                bool                          `json:"applied"`
+	ProjectSpaces          int                           `json:"projectSpaces"`
+	UngatedSpaces          []string                      `json:"ungatedSpaces"`
+	Invites                []ProjectInvitePinSweepInvite `json:"invites"`
+	PendingRecordsToRemove int                           `json:"pendingRecordsToRemove"`
+	ReservationsToRelease  int                           `json:"reservationsToRelease"`
+	PendingRecordsRemoved  int                           `json:"pendingRecordsRemoved"`
+	ReservationsReleased   int                           `json:"reservationsReleased"`
+	QuotaReturned          int                           `json:"quotaReturned"`
 }
 
-// ProjectInvitePinSweepInvite is one short-PIN invite the sweep found.
+// ProjectInvitePinSweepInvite is one invite the sweep has something to say about.
 type ProjectInvitePinSweepInvite struct {
 	SpaceID   string `json:"spaceID"`
 	InviteID  string `json:"inviteID"`
@@ -57,17 +74,25 @@ type ProjectInvitePinSweepInvite struct {
 
 // Seams for tests.
 var (
-	readSpaceOwner    = dal4spaceus.ReadSpaceOwnerInSession
-	revokeSpaceInvite = facade4invitus.RevokeSpaceInvites
+	readSpaceOwner        = dal4spaceus.ReadSpaceOwnerInSession
+	revokeSpaceInvite     = facade4invitus.RevokeSpaceInvites
+	resolveQuotaPayer     = personalQuotaPayer
+	releaseRevokedInvites = facade4datatug.ReleaseRevokedCloudInvites
+	readQuotaPayerAccount = ReadPersonalAccountInTransaction
+	sweepNow              = time.Now
 )
 
 // SweepProjectInvitePins finds the pending invites with a short PIN in
 // dedicated project Spaces. Without apply it only reads. With apply it stamps
 // the gate on ungated Spaces, so a member cannot mint another short-PIN invite
 // through Sneat's public routes, revokes those invites through invitus'
-// revoke_space_invites as the Space's owner, and removes the DataTug pending
-// record of every revoked invite, so project_access stops listing it and an
-// operation replay mints a new invite. A rerun finishes what a failed run left.
+// revoke_space_invites as the Space's owner, and clears what DataTug holds for
+// every revoked invite: the pending record, so project_access stops listing it
+// and an operation replay mints a new invite, and an abandoned quota
+// reservation, so the owner's slot does not stay allocated. An invite or Space
+// another product gates is reported and left alone. A Space with no current
+// owner is still stamped, but its invites stay pending and are reported. A
+// rerun finishes what a failed run left.
 func SweepProjectInvitePins(ctx context.Context, db dal.DB, apply bool) (ProjectInvitePinSweep, error) {
 	sweep := ProjectInvitePinSweep{Applied: apply, UngatedSpaces: []string{}, Invites: []ProjectInvitePinSweepInvite{}}
 	inventory, err := facade4datatug.NewDALProtectedProjectInventory(db)
@@ -89,6 +114,10 @@ func SweepProjectInvitePins(ctx context.Context, db dal.DB, apply bool) (Project
 		start = end
 	}
 	return sweep, nil
+}
+
+func foreignInviteGate(gate string) bool {
+	return gate != "" && gate != ProjectJoinInviteGate
 }
 
 func (sweep *ProjectInvitePinSweep) sweepSpace(ctx context.Context, db dal.DB, apply bool, projects []facade4datatug.CloudProjectRef) error {
@@ -117,10 +146,13 @@ func (sweep *ProjectInvitePinSweep) sweepSpace(ctx context.Context, db dal.DB, a
 	if err != nil {
 		return err
 	}
-	var revoked []string
+	var revoked []string // Invites DataTug's records of which are dead.
 	for _, invite := range invites {
+		foreign := foreignInviteGate(space.Data.InviteGate) || foreignInviteGate(invite.Data.Gate)
 		if invite.Data.Status == dbo4invitus.InviteStatusRevoked {
-			revoked = append(revoked, invite.ID)
+			if !foreign {
+				revoked = append(revoked, invite.ID)
+			}
 			continue
 		}
 		if !dbo4invitus.IsPendingLikeInviteStatus(invite.Data.Status) || len(invite.Data.Pin) >= projectInviteMinPinDigits {
@@ -131,6 +163,8 @@ func (sweep *ProjectInvitePinSweep) sweepSpace(ctx context.Context, db dal.DB, a
 			PinDigits: len(invite.Data.Pin), Gated: invite.Data.Gate != "", Outcome: InvitePinSweepWouldRevoke,
 		}
 		switch {
+		case foreign:
+			found.Outcome = InvitePinSweepForeignGate
 		case owner == "":
 			found.Outcome = InvitePinSweepNoSpaceOwner
 		case apply:
@@ -145,20 +179,88 @@ func (sweep *ProjectInvitePinSweep) sweepSpace(ctx context.Context, db dal.DB, a
 				found.Outcome = InvitePinSweepRevoked
 				revoked = append(revoked, invite.ID)
 			}
+		default:
+			revoked = append(revoked, invite.ID) // Counted below as what apply would clear.
 		}
 		sweep.Invites = append(sweep.Invites, found)
 	}
-	if !apply {
+	if len(revoked) == 0 {
 		return nil
 	}
 	for _, project := range projects {
-		removed, err := removePendingInviteRecords(ctx, db, project, revoked)
-		if err != nil {
+		if err := sweep.clearRevoked(ctx, db, apply, project, revoked); err != nil {
 			return err
 		}
-		sweep.PendingRecordsRemoved += removed
 	}
 	return nil
+}
+
+// clearRevoked counts, or with apply clears, what the project holds for revoked
+// invites.
+func (sweep *ProjectInvitePinSweep) clearRevoked(ctx context.Context, db dal.DB, apply bool, ref facade4datatug.CloudProjectRef, inviteIDs []string) error {
+	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(ref.SpaceID, ref.ProjectID)
+	if err := db.Get(ctx, projectRecord); err != nil {
+		return err
+	}
+	if !apply {
+		for _, inviteID := range inviteIDs {
+			if project.Invites[inviteID] != nil {
+				sweep.PendingRecordsToRemove++
+			}
+			if project.QuotaReservations[inviteID] != nil {
+				sweep.ReservationsToRelease++
+			}
+		}
+		return nil
+	}
+	payer := ""
+	if project.QuotaSlot != nil && slices.Contains(inviteIDs, project.QuotaSlot.InviteID) {
+		// The quota is the project owner's, who need not be the Space owner.
+		var err error
+		if payer, err = resolveQuotaPayer(ctx, db, ref.SpaceID, facade4datatug.CloudProjectOwnerContact(ref.SpaceID, project)); err != nil {
+			return err
+		}
+	}
+	released, err := releaseRevokedInvites(ctx, db, ref, inviteIDs, projectQuotaMode, projectQuotaProduct, payer, sweepNow().UTC())
+	if err != nil {
+		return err
+	}
+	sweep.PendingRecordsRemoved += released.PendingRemoved
+	sweep.ReservationsReleased += released.ReservationsReleased
+	sweep.QuotaReturned += released.QuotaReturned
+	if released.HeldInviteID != "" {
+		sweep.Invites = append(sweep.Invites, ProjectInvitePinSweepInvite{
+			SpaceID: ref.SpaceID, InviteID: released.HeldInviteID,
+			Status: string(dbo4invitus.InviteStatusRevoked), Outcome: InvitePinSweepQuotaSlotHeld,
+		})
+	}
+	return nil
+}
+
+// personalQuotaPayer is the plan account of the project owner's contact, or ""
+// when the contact has no user or the user no personal account.
+func personalQuotaPayer(ctx context.Context, db dal.DB, spaceID, contactID string) (string, error) {
+	if contactID == "" {
+		return "", nil
+	}
+	contact, err := getInviteContact(ctx, db, coretypes.SpaceID(spaceID), contactID)
+	if err != nil {
+		if record.IsNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	// Read only: the checkout directory would create a missing personal Space.
+	payer := ""
+	err = db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		account, err := readQuotaPayerAccount(ctx, tx, contact.Data.UserID)
+		if errors.Is(err, facade4datatug.ErrPersonalAccountUnavailable) {
+			return nil // Reported as quota_slot_held; not a fault that stops the sweep.
+		}
+		payer = account.ID
+		return err
+	})
+	return payer, err
 }
 
 // readSpaceInvites reads every invite of a Space. It filters on spaceID alone,
@@ -201,30 +303,4 @@ func currentSpaceOwner(ctx context.Context, db dal.DB, space dbo4spaceus.SpaceEn
 		}
 	}
 	return "", nil
-}
-
-// removePendingInviteRecords removes the project's pending records of invites
-// that were revoked, and reports how many it removed.
-func removePendingInviteRecords(ctx context.Context, db dal.DB, ref facade4datatug.CloudProjectRef, inviteIDs []string) (removed int, err error) {
-	if len(inviteIDs) == 0 {
-		return 0, nil
-	}
-	err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(ref.SpaceID, ref.ProjectID)
-		if err := tx.Get(ctx, projectRecord); err != nil {
-			return err
-		}
-		var updates []update.Update
-		for _, inviteID := range inviteIDs {
-			if project.Invites[inviteID] != nil {
-				updates = append(updates, update.DeleteByFieldPath("invites", inviteID))
-			}
-		}
-		removed = len(updates)
-		if removed == 0 {
-			return nil
-		}
-		return tx.Update(ctx, projectRecord.Key(), updates)
-	})
-	return removed, err
 }

@@ -15,6 +15,8 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/contactus/backend/dal4contactus"
+	"github.com/sneat-co/contactus/backend/dbo4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
@@ -273,12 +275,27 @@ type failingInvitesReader struct {
 func (r failingInvitesReader) Next() (record.Record, error) { return nil, r.err }
 func (failingInvitesReader) Close() error                   { return nil }
 
-// A dry run reports the invite and the ungated Space, writes nothing, and never
-// prints a PIN.
+// setInviteField changes one stored invite field.
+func (f gateFixture) setInviteField(t *testing.T, inviteID, field string, value any) {
+	t.Helper()
+	if err := f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, facade4invitus.NewInviteKey(inviteID), []update.Update{update.ByFieldName(field, value)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A dry run reports what apply would do and writes nothing, not even for an
+// invite already revoked, and it never prints a PIN. A short-PIN invite that is
+// no longer pending is not listed.
 func TestSweepDryRunOnlyReports(t *testing.T) {
 	f := newGateFixture(t)
-	f.ungate(t)
 	old := f.oldInvite(t, "dry-run")
+	revoked := f.oldInvite(t, "already-revoked")
+	accepted := f.oldInvite(t, "accepted")
+	f.setInviteField(t, revoked.InviteID, "status", dbo4invitus.InviteStatusRevoked)
+	f.setInviteField(t, accepted.InviteID, "status", dbo4invitus.InviteStatusAccepted)
+	f.reserve(t, old.InviteID, false)
 	sweep, err := SweepProjectInvitePins(context.Background(), sweepFaultDB{DB: f.db, txErr: errors.New("a dry run wrote")}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -287,15 +304,224 @@ func TestSweepDryRunOnlyReports(t *testing.T) {
 	if sweep.Applied || sweep.ProjectSpaces != 1 || !slices.Equal(sweep.UngatedSpaces, []string{f.ref.SpaceID}) || !slices.Equal(sweep.Invites, []ProjectInvitePinSweepInvite{want}) {
 		t.Fatalf("sweep = %+v", sweep)
 	}
+	if sweep.PendingRecordsToRemove != 2 || sweep.ReservationsToRelease != 1 || sweep.PendingRecordsRemoved != 0 || sweep.ReservationsReleased != 0 {
+		t.Fatalf("counts = %+v", sweep)
+	}
 	encoded, err := json.Marshal(sweep)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), `"pin"`) || strings.Contains(string(encoded), old.Pin) {
+	if strings.Contains(string(encoded), `"pin"`) || strings.Contains(string(encoded), old.Pin+`"`) {
 		t.Fatalf("the report carries a PIN: %s", encoded)
 	}
-	if f.invite(t, old.InviteID).Status != dbo4invitus.InviteStatusPending || f.space(t).Data.InviteGate != "" || f.pendingRecords(t)[old.InviteID] == nil {
+	pending := f.pendingRecords(t)
+	if f.invite(t, old.InviteID).Status != dbo4invitus.InviteStatusPending || f.space(t).Data.InviteGate != "" || pending[old.InviteID] == nil || pending[revoked.InviteID] == nil {
 		t.Fatal("the dry run changed something")
+	}
+}
+
+// reserve seeds what a join that stopped after its reservation leaves: the
+// reservation and, with slot, the project slot held on the owner's quota.
+func (f gateFixture) reserve(t *testing.T, inviteID string, slot bool) {
+	t.Helper()
+	at := time.Now().UTC()
+	updates := []update.Update{update.ByFieldPath([]string{"quotaReservations", inviteID}, &models4datatug.CloudProjectQuotaReservation{UserID: gateFixtureFriend, ReservedAt: at})}
+	if slot {
+		updates = append(updates, update.ByFieldPath([]string{"quotaSlot"}, &models4datatug.CloudProjectQuotaSlot{InviteID: inviteID, UserID: gateFixtureFriend, ReservedAt: at}))
+	}
+	projectRecord, _ := models4datatug.NewSharedLinkedProjectRecord(f.ref.SpaceID, f.ref.ProjectID)
+	if err := f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, projectRecord.Key(), updates)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An invite another product gates is reported and left alone, whether the
+// invite or its Space carries the gate. Revoked ones keep their records too.
+func TestSweepLeavesAnotherProductsInvites(t *testing.T) {
+	ctx := context.Background()
+	check := func(t *testing.T, f gateFixture, inviteID string, gated bool) {
+		t.Helper()
+		sweep, err := SweepProjectInvitePins(ctx, f.db, true)
+		if err != nil || len(sweep.Invites) != 1 || sweep.Invites[0].Outcome != InvitePinSweepForeignGate || sweep.Invites[0].Gated != gated || sweep.PendingRecordsRemoved != 0 {
+			t.Fatalf("sweep = %+v, %v", sweep, err)
+		}
+		if f.invite(t, inviteID).Status != dbo4invitus.InviteStatusPending || f.pendingRecords(t)[inviteID] == nil {
+			t.Fatal("the sweep touched another product's invite")
+		}
+	}
+	t.Run("the invite's gate", func(t *testing.T) {
+		f := newGateFixture(t)
+		old := f.oldInvite(t, "foreign-invite")
+		f.setInviteField(t, old.InviteID, "gate", "other.flow")
+		check(t, f, old.InviteID, true)
+	})
+	t.Run("the Space's gate", func(t *testing.T) {
+		f := newGateFixture(t)
+		old := f.oldInvite(t, "foreign-space")
+		key := f.space(t).Key
+		if err := f.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, key, []update.Update{update.ByFieldName("inviteGate", "other.flow")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		check(t, f, old.InviteID, false)
+		if f.space(t).Data.InviteGate != "other.flow" {
+			t.Fatal("the sweep replaced another product's gate")
+		}
+	})
+	t.Run("a revoked one", func(t *testing.T) {
+		f := newGateFixture(t)
+		old := f.oldInvite(t, "foreign-revoked")
+		f.setInviteField(t, old.InviteID, "gate", "other.flow")
+		f.setInviteField(t, old.InviteID, "status", dbo4invitus.InviteStatusRevoked)
+		sweep, err := SweepProjectInvitePins(ctx, f.db, true)
+		if err != nil || sweep.PendingRecordsRemoved != 0 || f.pendingRecords(t)[old.InviteID] == nil {
+			t.Fatalf("sweep = %+v, %v", sweep, err)
+		}
+	})
+}
+
+// A reservation abandoned on the revoked invite goes with it, and the owner's
+// quota gets its slot back.
+func TestSweepReleasesAnAbandonedReservation(t *testing.T) {
+	ctx := context.Background()
+	realPayer := resolveQuotaPayer
+	t.Cleanup(func() { resolveQuotaPayer = realPayer })
+	const payer = "acct_gate_owner"
+	seedQuota := func(t *testing.T, f gateFixture) *models4datatug.ProtectedProjectQuota {
+		t.Helper()
+		quotaRecord, quota := models4datatug.NewProtectedProjectQuotaRecord(projectQuotaMode, projectQuotaProduct, payer)
+		quota.Version, quota.Mode, quota.Product, quota.PayerID, quota.BasisDigest = 1, projectQuotaMode, projectQuotaProduct, payer, "digest"
+		quota.Allocated, quota.Revision = 1, 1
+		if err := f.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, quotaRecord) }); err != nil {
+			t.Fatal(err)
+		}
+		return quota
+	}
+	t.Run("the slot goes back to the owner's quota", func(t *testing.T) {
+		f := newGateFixture(t)
+		old := f.oldInvite(t, "reserved")
+		f.reserve(t, old.InviteID, true)
+		seedQuota(t, f)
+		var gotContact string
+		resolveQuotaPayer = func(_ context.Context, _ dal.DB, _, contactID string) (string, error) {
+			gotContact = contactID
+			return payer, nil
+		}
+		sweep, err := SweepProjectInvitePins(ctx, f.db, true)
+		if err != nil || sweep.ReservationsReleased != 1 || sweep.QuotaReturned != 1 || sweep.PendingRecordsRemoved != 1 {
+			t.Fatalf("sweep = %+v, %v", sweep, err)
+		}
+		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(f.ref.SpaceID, f.ref.ProjectID)
+		quotaRecord, quota := models4datatug.NewProtectedProjectQuotaRecord(projectQuotaMode, projectQuotaProduct, payer)
+		if err := f.db.Get(ctx, projectRecord); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.Get(ctx, quotaRecord); err != nil {
+			t.Fatal(err)
+		}
+		if gotContact == "" || project.QuotaSlot != nil || project.QuotaReservations[old.InviteID] != nil || quota.Allocated != 0 || quota.Revision != 2 {
+			t.Fatalf("contact %q, slot %+v, reservations %+v, quota %+v", gotContact, project.QuotaSlot, project.QuotaReservations, quota)
+		}
+		rerun, err := SweepProjectInvitePins(ctx, f.db, true)
+		if err != nil || rerun.QuotaReturned != 0 || rerun.ReservationsReleased != 0 {
+			t.Fatalf("rerun = %+v, %v", rerun, err)
+		}
+	})
+	t.Run("without the owner's account the slot is reported, not lost", func(t *testing.T) {
+		f := newGateFixture(t)
+		old := f.oldInvite(t, "held")
+		f.reserve(t, old.InviteID, true)
+		resolveQuotaPayer = func(context.Context, dal.DB, string, string) (string, error) { return "", nil }
+		sweep, err := SweepProjectInvitePins(ctx, f.db, true)
+		if err != nil || len(sweep.Invites) != 2 || sweep.Invites[1].Outcome != InvitePinSweepQuotaSlotHeld || sweep.Invites[1].InviteID != old.InviteID || sweep.ReservationsReleased != 0 {
+			t.Fatalf("sweep = %+v, %v", sweep, err)
+		}
+		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(f.ref.SpaceID, f.ref.ProjectID)
+		if err := f.db.Get(ctx, projectRecord); err != nil {
+			t.Fatal(err)
+		}
+		if project.QuotaSlot == nil || project.QuotaReservations[old.InviteID] == nil {
+			t.Fatal("the held slot was cleared")
+		}
+	})
+	t.Run("a payer fault stops the sweep", func(t *testing.T) {
+		boom := errors.New("boom")
+		f := newGateFixture(t)
+		old := f.oldInvite(t, "payer-fault")
+		f.reserve(t, old.InviteID, true)
+		resolveQuotaPayer = func(context.Context, dal.DB, string, string) (string, error) { return "", boom }
+		if _, err := SweepProjectInvitePins(ctx, f.db, true); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a release fault stops the sweep", func(t *testing.T) {
+		boom := errors.New("boom")
+		realRelease := releaseRevokedInvites
+		t.Cleanup(func() { releaseRevokedInvites = realRelease })
+		releaseRevokedInvites = func(context.Context, dal.DB, facade4datatug.CloudProjectRef, []string, string, string, string, time.Time) (facade4datatug.RevokedCloudInviteRelease, error) {
+			return facade4datatug.RevokedCloudInviteRelease{}, boom
+		}
+		f := newGateFixture(t)
+		f.oldInvite(t, "release-fault")
+		if _, err := SweepProjectInvitePins(ctx, f.db, true); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("the project read faults", func(t *testing.T) {
+		boom := errors.New("boom")
+		f := newGateFixture(t)
+		f.oldInvite(t, "project-fault")
+		db := sweepFaultDB{DB: f.db, getErr: map[string]error{"projects": boom}}
+		if _, err := SweepProjectInvitePins(ctx, db, false); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestPersonalQuotaPayer(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("boom")
+	realGet := getInviteContact
+	t.Cleanup(func() { getInviteContact = realGet })
+	f := newGateFixture(t)
+	const ownerContact = projectContactTestID
+	if payer, err := personalQuotaPayer(ctx, f.db, f.ref.SpaceID, ""); err != nil || payer != "" {
+		t.Fatalf("no contact: %q, %v", payer, err)
+	}
+	if payer, err := personalQuotaPayer(ctx, f.db, f.ref.SpaceID, "nosuchcontact"); err != nil || payer != "" {
+		t.Fatalf("missing contact: %q, %v", payer, err)
+	}
+	getInviteContact = func(context.Context, dal.ReadSession, coretypes.SpaceID, string) (dal4contactus.ContactEntry, error) {
+		return dal4contactus.ContactEntry{}, boom
+	}
+	if _, err := personalQuotaPayer(ctx, f.db, f.ref.SpaceID, "any"); !errors.Is(err, boom) {
+		t.Fatalf("contact fault: %v", err)
+	}
+	getInviteContact = func(_ context.Context, _ dal.ReadSession, space coretypes.SpaceID, id string) (dal4contactus.ContactEntry, error) {
+		contact := new(dbo4contactus.ContactDbo)
+		contact.UserID = projectActorTestID
+		return dal4contactus.NewContactEntryWithData(space, id, contact), nil
+	}
+	if payer, err := personalQuotaPayer(ctx, f.db, f.ref.SpaceID, ownerContact); err != nil || payer != "" {
+		t.Fatalf("no personal account: %q, %v", payer, err)
+	}
+	account, err := PersonalDirectory(f.db).PersonalAccount(f.ownerCtx, projectActorTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payer, err := personalQuotaPayer(ctx, f.db, f.ref.SpaceID, ownerContact); err != nil || payer != account.ID {
+		t.Fatalf("resolved: %q, %v, want %q", payer, err, account.ID)
+	}
+	realRead := readQuotaPayerAccount
+	t.Cleanup(func() { readQuotaPayerAccount = realRead })
+	readQuotaPayerAccount = func(context.Context, dal.ReadTransaction, string) (facade4datatug.PersonalAccount, error) {
+		return facade4datatug.PersonalAccount{}, boom
+	}
+	if _, err := personalQuotaPayer(ctx, f.db, f.ref.SpaceID, ownerContact); !errors.Is(err, boom) {
+		t.Fatalf("storage fault: %v", err)
 	}
 }
 
@@ -374,9 +600,22 @@ func TestSweepRerunFinishesAFailedRun(t *testing.T) {
 	if f.invite(t, old.InviteID).Status != dbo4invitus.InviteStatusRevoked || f.pendingRecords(t)[old.InviteID] == nil {
 		t.Fatal("expected a revoked invite with its pending record")
 	}
+	// Until the rerun, a replay of the operation returns the dead link.
+	command := facade4datatug.CloudProjectInviteCommand{SpaceID: f.ref.SpaceID, ProjectID: f.ref.ProjectID, OperationID: "half-done", Role: "viewer"}
+	dead, err := f.sharing.CreateCloudProjectInvite(f.ownerCtx, command)
+	if err != nil || dead.InviteID != old.InviteID {
+		t.Fatalf("replay before the rerun = %+v, %v", dead, err)
+	}
 	sweep, err := SweepProjectInvitePins(context.Background(), f.db, true)
 	if err != nil || len(sweep.Invites) != 0 || sweep.PendingRecordsRemoved != 1 {
 		t.Fatalf("rerun = %+v, %v", sweep, err)
+	}
+	fresh, err := f.sharing.CreateCloudProjectInvite(f.ownerCtx, command)
+	if err != nil || fresh.InviteID == old.InviteID || len(fresh.Pin) != projectInviteMinPinDigits {
+		t.Fatalf("replay after the rerun = %+v, %v", fresh, err)
+	}
+	if _, err := f.sharing.JoinCloudProject(f.friendCtx, facade4datatug.CloudProjectJoinCommand{SpaceID: f.ref.SpaceID, ProjectID: f.ref.ProjectID, InviteID: fresh.InviteID, Pin: fresh.Pin}); err != nil {
+		t.Fatalf("join_project after the rerun: %v", err)
 	}
 }
 
@@ -411,6 +650,9 @@ func TestSweepOutcomesAndFaults(t *testing.T) {
 		}
 		if f.invite(t, old.InviteID).Status != dbo4invitus.InviteStatusPending || f.pendingRecords(t)[old.InviteID] == nil {
 			t.Fatal("the invite changed without an owner")
+		}
+		if f.space(t).Data.InviteGate != ProjectJoinInviteGate {
+			t.Fatal("a Space with no owner should still be stamped")
 		}
 	})
 	t.Run("an invite claimed meanwhile keeps its pending record", func(t *testing.T) {
@@ -494,16 +736,6 @@ func TestSweepOutcomesAndFaults(t *testing.T) {
 			}
 		})
 	}
-	t.Run("removing the pending record", func(t *testing.T) {
-		f := newGateFixture(t)
-		ref := facade4datatug.CloudProjectRef{SpaceID: f.ref.SpaceID, ProjectID: "no-such-project"}
-		if _, err := removePendingInviteRecords(ctx, f.db, ref, []string{"i"}); !record.IsNotFound(err) {
-			t.Fatalf("missing project: %v", err)
-		}
-		if removed, err := removePendingInviteRecords(ctx, f.db, f.ref, []string{"unknown"}); err != nil || removed != 0 {
-			t.Fatalf("unknown invite: %d, %v", removed, err)
-		}
-	})
 }
 
 // inventoryFault fails the project scan only.
