@@ -26,6 +26,9 @@ var (
 	ErrCloudProjectPlanRequired            = errors.New("joining this cloud project needs a Pro plan")
 	ErrCloudProjectInviteInvalid           = errors.New("cloud project invite is invalid")
 	ErrCloudProjectEmailInvitesUnavailable = errors.New("email invites are unavailable")
+	// ErrCloudProjectInviteAttemptsExceeded refuses a caller who used up their
+	// pin attempts on an invite, whatever pin this call carries.
+	ErrCloudProjectInviteAttemptsExceeded = errors.New("too many pin attempts on this cloud project invite")
 )
 
 // CloudProjectPlanRequiredError is a 402 refusal that carries the plan's upgrade URL.
@@ -403,6 +406,12 @@ func (s *SharedProjectService) verifyCloudInvitePin(ctx context.Context, spaceID
 	if err != nil {
 		return false, ErrCloudProjectInviteInvalid
 	}
+	return checkCloudInvitePin(state, pin, actorID, contactID, at)
+}
+
+// checkCloudInvitePin decides an invite read from invitus against the caller's
+// pin.
+func checkCloudInvitePin(state CloudProjectInviteState, pin, actorID, contactID string, at time.Time) (claimed bool, err error) {
 	if pin == "" || subtle.ConstantTimeCompare([]byte(state.Pin), []byte(pin)) != 1 || state.ContactID != contactID {
 		return false, ErrCloudProjectInviteInvalid
 	}
