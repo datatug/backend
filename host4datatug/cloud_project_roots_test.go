@@ -129,7 +129,8 @@ func rootsSharingService(t *testing.T, db, seed dal.DB, now time.Time) *facade4d
 // database.
 //
 // Known pre-existing exception: the purge deletes projectQuickSearch/{scope},
-// a root the registry does not approve (only legacy). It is listed below, not
+// a root the registry neither approves nor lists as legacy (its legacyRoots
+// has datatugProjectQuickSearch, not projectQuickSearch). It is listed below, not
 // hidden; moving quick-search state under an approved root is the follow-up
 // reported on datatug/backend#130 ("projectQuickSearch root").
 func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
