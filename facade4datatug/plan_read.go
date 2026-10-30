@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 )
 
@@ -20,8 +21,22 @@ type PersonalAccount struct{ ID, Title string }
 
 // PersonalAccountDirectory must prove ownership and provision the personal
 // account through the host. This domain never infers an account from a user ID.
+//
+// It also reads an existing account inside a caller's transaction: a host
+// directory that cannot would silently disable every gate that runs in one
+// (cloud project sharing, a joined Pro member's reads), so the requirement is
+// part of the port and a host lacking it does not compile.
 type PersonalAccountDirectory interface {
 	PersonalAccount(context.Context, string) (PersonalAccount, error)
+	PersonalAccountTransactionReader
+}
+
+// PersonalAccountTransactionReader reads a user's existing personal account
+// inside the caller's transaction and never creates one. A gate that already
+// runs in a transaction needs it: PersonalAccount may open a transaction of
+// its own, which Firestore refuses to nest.
+type PersonalAccountTransactionReader interface {
+	ReadPersonalAccount(ctx context.Context, tx dal.ReadTransaction, userID string) (PersonalAccount, error)
 }
 
 // PlanReader reads only plan/current; an unreadable record falls toward Free.

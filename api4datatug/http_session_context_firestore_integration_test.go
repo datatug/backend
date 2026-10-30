@@ -212,6 +212,9 @@ func (sessionContextAdmissionPorts) ResolveProjectOwnerContact(context.Context, 
 func (sessionContextAdmissionPorts) PersonalAccount(context.Context, string) (facade4datatug.PersonalAccount, error) {
 	return facade4datatug.PersonalAccount{}, errors.New("create not exercised")
 }
+func (sessionContextAdmissionPorts) ReadPersonalAccount(context.Context, dal.ReadTransaction, string) (facade4datatug.PersonalAccount, error) {
+	return facade4datatug.PersonalAccount{}, errors.New("create not exercised")
+}
 func (sessionContextAdmissionPorts) VerifyPersonalOwner(context.Context, dal.ReadTransaction, string, string) error {
 	return errors.New("create not exercised")
 }

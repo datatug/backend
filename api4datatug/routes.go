@@ -21,16 +21,16 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGe
 // RegisterHttpRoutesWithPlan adds the personal plan route with host-injected
 // verification and reads. An unbound route fails closed with 503.
 func RegisterHttpRoutesWithPlan(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, plan PlanRouteOptions) {
-	registerBaseRoutes(handle, ids, plan, GitHubProjectRouteOptions{})
+	registerBaseRoutes(handle, ids, plan, GitHubProjectRouteOptions{}, CloudProjectLifecycleRouteOptions{})
 }
 
-func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, plan PlanRouteOptions, github GitHubProjectRouteOptions, favoriteAdmission ...facade4datatug.FavoriteTargetAdmission) {
+func registerBaseRoutes(handle extension.HTTPHandleFunc, ids facade4datatug.IDGenerator, plan PlanRouteOptions, github GitHubProjectRouteOptions, lifecycle CloudProjectLifecycleRouteOptions, favoriteAdmission ...facade4datatug.FavoriteTargetAdmission) {
 	handle(http.MethodPost, "/v0/datatug/favorites/list", httpFavorites(false))
 	handle(http.MethodPost, "/v0/datatug/favorites/set", httpFavorites(true, favoriteAdmission...))
 	handle(http.MethodPost, "/v0/datatug/projects/create_project", httpPostCreateProjectByStore(ids, github))
 	handle(http.MethodPost, "/v0/datatug/projects/register_github_project", httpPostRegisterGithubProject(ids))
-	handle(http.MethodPost, "/v0/datatug/projects/delete_project", httpPostDeleteProject())
-	handle(http.MethodPost, "/v0/datatug/projects/archive_project", httpPostArchiveProject())
+	handle(http.MethodPost, "/v0/datatug/projects/delete_project", httpPostDeleteProject(lifecycle))
+	handle(http.MethodPost, "/v0/datatug/projects/archive_project", httpPostArchiveProject(lifecycle))
 	handle(http.MethodGet, "/v0/datatug/plan", httpGetPlan(plan))
 }
 
@@ -46,6 +46,7 @@ type RouteOptions struct {
 	Shipping              ShippingRouteOptions
 	Plan                  PlanRouteOptions
 	SharedProjects        SharedProjectRouteOptions
+	CloudProjects         CloudProjectRouteOptions
 	SharedProjectAssets   SharedProjectAssetRouteOptions
 	SharedProjectMeanings SharedProjectMeaningRouteOptions
 	SharedProjectQueries  SharedProjectQueryRouteOptions
@@ -55,6 +56,8 @@ type RouteOptions struct {
 	GitHubAuthorization   GitHubAuthorizationRouteOptions
 	GitHubProjects        GitHubProjectRouteOptions
 	SessionContext        SessionContextRouteOptions
+	CloudProjectSharing   CloudProjectSharingRouteOptions
+	CloudProjectLifecycle CloudProjectLifecycleRouteOptions
 }
 
 // RegisterHttpRoutesWithOptions mounts the shared command as well as legacy
@@ -87,13 +90,15 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/shipping/check-run", httpGetShippingRetained(options.Shipping, true))
 	handle(http.MethodGet, "/v0/datatug/shipping/execution", httpGetShippingRetained(options.Shipping, false))
 	handle(http.MethodGet, "/v0/datatug/shipping/revision", httpGetShippingRevision(options.Shipping))
-	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects, favoriteAdmissionForOptions(options))
+	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects, options.CloudProjectLifecycle, favoriteAdmissionForOptions(options))
 	handle(http.MethodGet, "/v0/datatug/projects/create_project/status", httpGetGitHubProjectCreateStatus(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/github/projects/pending-setups", httpGetPendingGitHubProjectSetups(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/query_activity_context", httpGetQueryActivityContext(options.QueryActivity))
 	handle(http.MethodPost, "/v0/datatug/projects/query_activity_report", httpPostQueryActivityReport(options.QueryActivity))
 	handle(http.MethodPost, "/v0/datatug/projects/create_shared_project", httpPostCreateSharedProject(options.SharedProjects))
+	registerCloudProjectRoutes(handle, options.CloudProjects)
 	handle(http.MethodGet, "/v0/datatug/projects/ai_eligibility", httpGetSharedProjectAIEligibility(options.SharedProjects))
+	registerCloudProjectSharingRoutes(handle, options.CloudProjectSharing)
 	handle(http.MethodGet, "/v0/datatug/projects/branches", httpGetGitHubProjectBranches(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/meanings/catalog", httpGetProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
 	handle(http.MethodPost, "/v0/datatug/meanings/change", httpPostProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))

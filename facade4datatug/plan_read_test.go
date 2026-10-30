@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 )
 
@@ -22,6 +23,10 @@ func (d *testDirectory) PersonalAccount(_ context.Context, caller string) (Perso
 		return PersonalAccount{}, errors.New("unknown caller")
 	}
 	return d.account, d.err
+}
+
+func (d *testDirectory) ReadPersonalAccount(ctx context.Context, _ dal.ReadTransaction, caller string) (PersonalAccount, error) {
+	return d.PersonalAccount(ctx, caller)
 }
 
 type testPlanReader struct {

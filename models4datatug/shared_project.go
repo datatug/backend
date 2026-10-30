@@ -91,7 +91,44 @@ type SharedProjectCreateReceipt struct {
 	Mode          string                   `json:"mode,omitempty" firestore:"mode,omitempty"`
 	Product       string                   `json:"product,omitempty" firestore:"product,omitempty"`
 	GitHub        *GitHubCreateSource      `json:"github,omitempty" firestore:"github,omitempty"`
+	// Deleted marks the receipt of a project that was deleted. The receipt is
+	// kept, so a replayed create reports the deletion instead of creating the
+	// project again, and it carries the resumable purge's progress.
+	Deleted *SharedProjectDeletion `json:"deleted,omitempty" firestore:"deleted,omitempty"`
 }
+
+// SharedProjectDeletion records the deletion of a Space-backed cloud project
+// (first-cloud-project-endpoints REQ space-project-delete-archive).
+type SharedProjectDeletion struct {
+	At      time.Time `json:"at" firestore:"at"`
+	ActorID string    `json:"actorID" firestore:"actorID"`
+	// Title is the project title when it was deleted; a resume must confirm it.
+	Title string `json:"title" firestore:"title"`
+	// DedicatedSpace is the project's mark, read before the project record was
+	// removed. Only a dedicated Space is revoked and deleted with the project.
+	DedicatedSpace bool `json:"dedicatedSpace,omitempty" firestore:"dedicatedSpace,omitempty"`
+	// Users are the project's members when it was deleted: the purge removes
+	// their per-user favorites of the project.
+	Users []string `json:"users,omitempty" firestore:"users,omitempty"`
+	// MemberContacts are the Space contacts of a dedicated Space's non-owner
+	// members still to be removed from the Space before it is deleted.
+	MemberContacts []string `json:"memberContacts,omitempty" firestore:"memberContacts,omitempty"`
+	// PurgeCursor names the purge target to resume from; PurgeDone is set once
+	// every target was found empty.
+	PurgeCursor    string `json:"purgeCursor,omitempty" firestore:"purgeCursor,omitempty"`
+	PurgeDone      bool   `json:"purgeDone,omitempty" firestore:"purgeDone,omitempty"`
+	InvitesRevoked bool   `json:"invitesRevoked,omitempty" firestore:"invitesRevoked,omitempty"`
+	SpaceDeleted   bool   `json:"spaceDeleted,omitempty" firestore:"spaceDeleted,omitempty"`
+	// Resumes counts the follow-up tasks enqueued for this delete.
+	Resumes int `json:"resumes,omitempty" firestore:"resumes,omitempty"`
+}
+
+// SharedProjectCreateReceiptsCollection holds the create receipts of a Space's
+// projects: spaces/{spaceID}/ext/datatug/projectCreates/{sha256(commandID)}.
+const SharedProjectCreateReceiptsCollection = "projectCreates"
+
+// SharedProjectExtensionKey is a Space's DataTug root: spaces/{spaceID}/ext/datatug.
+func SharedProjectExtensionKey(spaceID string) *record.Key { return sharedProjectExtensionKey(spaceID) }
 
 // GitHubCreateSource fixes the selected repository, branch head and pinned
 // template in the admission receipt. Provider credentials are never included.
@@ -173,7 +210,7 @@ func (r SharedProjectCreateReceipt) Validate() error {
 
 func NewSharedProjectCreateReceiptRecord(spaceID, commandID string) (record.Record, *SharedProjectCreateReceipt) {
 	digest := sha256.Sum256([]byte(commandID))
-	key := record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "projectCreates", hex.EncodeToString(digest[:]))
+	key := record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), SharedProjectCreateReceiptsCollection, hex.EncodeToString(digest[:]))
 	receipt := new(SharedProjectCreateReceipt)
 	return record.NewRecordWithData(key, receipt), receipt
 }

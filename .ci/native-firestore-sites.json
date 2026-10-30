@@ -6,7 +6,7 @@
         {
           "file": "api4datatug/http_session_context_firestore_integration_test.go",
           "import": "cloud.google.com/go/firestore",
-          "sha256": "0c7ea2fc8a3456fc9a4b7b85b7f80bd820f42de5a2cd03581c0363c80a9100f3",
+          "sha256": "a9c574874ab859c44f0644b7cfb20315eab6b9bd9de08f9a13fc4523286abdd4",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -16,7 +16,7 @@
         {
           "file": "api4datatug/http_session_context_firestore_integration_test.go",
           "import": "github.com/dal-go/dalgo2firestore",
-          "sha256": "0c7ea2fc8a3456fc9a4b7b85b7f80bd820f42de5a2cd03581c0363c80a9100f3",
+          "sha256": "a9c574874ab859c44f0644b7cfb20315eab6b9bd9de08f9a13fc4523286abdd4",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -106,7 +106,7 @@
         {
           "file": "api4datatug/work_browser_services_test.go",
           "import": "cloud.google.com/go/firestore",
-          "sha256": "3174ef1043fa3ab96dbf9f81a8d4475856a1a1251dae5269ec6c37cdb52da65b",
+          "sha256": "eeeb63661adec8028e82b336a3f3f1a01cd75b747606998a6dac1857fe257c61",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -116,7 +116,7 @@
         {
           "file": "api4datatug/work_browser_services_test.go",
           "import": "firebase.google.com/go/v4",
-          "sha256": "3174ef1043fa3ab96dbf9f81a8d4475856a1a1251dae5269ec6c37cdb52da65b",
+          "sha256": "eeeb63661adec8028e82b336a3f3f1a01cd75b747606998a6dac1857fe257c61",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",

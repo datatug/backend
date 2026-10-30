@@ -35,8 +35,18 @@ func PersonalDirectory(db dal.DB) facade4datatug.PersonalAccountDirectory {
 
 type personalDirectory struct{ db dal.DB }
 
+// The host directory satisfies the whole port, including the in-transaction
+// read that cloud project sharing and a joined member's gates require.
+var _ facade4datatug.PersonalAccountDirectory = personalDirectory{}
+
 func (d personalDirectory) PersonalAccount(ctx context.Context, userID string) (facade4datatug.PersonalAccount, error) {
 	return PersonalAccountForCheckout(ctx, d.db, userID, nil)
+}
+
+// ReadPersonalAccount is the directory's read inside a caller's transaction,
+// which gates already in one use instead of PersonalAccount's own.
+func (personalDirectory) ReadPersonalAccount(ctx context.Context, tx dal.ReadTransaction, userID string) (facade4datatug.PersonalAccount, error) {
+	return ReadPersonalAccountInTransaction(ctx, tx, userID)
 }
 
 type projectAccountOwnerSource interface {

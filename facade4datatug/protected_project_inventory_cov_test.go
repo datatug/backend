@@ -371,21 +371,28 @@ func TestDALProtectedProjectInventory_Limits(t *testing.T) {
 	})
 }
 
+// The inventory keeps each failure's cause, so logs show it.
+var (
+	errCause0 = errors.New("open error")
+	errCause1 = errors.New("close error")
+	errCause2 = errors.New("next failure")
+)
+
 func TestExecuteCompleteInventoryQuery_Errors(t *testing.T) {
 	t.Run("query open error", func(t *testing.T) {
-		exec := newMockInventoryExecutor(nil, errors.New("open error"))
+		exec := newMockInventoryExecutor(nil, errCause0)
 		q := dal.From(dal.NewRootCollectionRef("spaces", "")).NewQuery().SelectIntoRecord(nil)
-		if _, err := executeCompleteInventoryQuery(context.Background(), exec, q); !errors.Is(err, ErrProtectedProjectInventory) {
-			t.Fatalf("expected ErrProtectedProjectInventory on open error, got %v", err)
+		if _, err := executeCompleteInventoryQuery(context.Background(), exec, q); !errors.Is(err, ErrProtectedProjectInventory) || !errors.Is(err, errCause0) {
+			t.Fatalf("expected ErrProtectedProjectInventory with its cause on open error, got %v", err)
 		}
 	})
 
 	t.Run("reader close error", func(t *testing.T) {
-		reader := &mockInventoryReader{closeErr: errors.New("close error")}
+		reader := &mockInventoryReader{closeErr: errCause1}
 		exec := newMockInventoryExecutor(reader, nil)
 		q := dal.From(dal.NewRootCollectionRef("spaces", "")).NewQuery().SelectIntoRecord(nil)
-		if _, err := executeCompleteInventoryQuery(context.Background(), exec, q); !errors.Is(err, ErrProtectedProjectInventory) {
-			t.Fatalf("expected ErrProtectedProjectInventory on close error, got %v", err)
+		if _, err := executeCompleteInventoryQuery(context.Background(), exec, q); !errors.Is(err, ErrProtectedProjectInventory) || !errors.Is(err, errCause1) {
+			t.Fatalf("expected ErrProtectedProjectInventory with its cause on close error, got %v", err)
 		}
 	})
 
@@ -395,17 +402,17 @@ func TestExecuteCompleteInventoryQuery_Errors(t *testing.T) {
 		reader := &mockInventoryReader{rows: []record.Record{record.NewRecordWithData(record.NewKeyWithID("spaces", "s"), new(struct{}))}}
 		exec := newMockInventoryExecutor(reader, nil)
 		q := dal.From(dal.NewRootCollectionRef("spaces", "")).NewQuery().SelectIntoRecord(nil)
-		if _, err := executeCompleteInventoryQuery(ctx, exec, q); !errors.Is(err, ErrProtectedProjectInventory) {
-			t.Fatalf("expected ErrProtectedProjectInventory on cancelled ctx, got %v", err)
+		if _, err := executeCompleteInventoryQuery(ctx, exec, q); !errors.Is(err, ErrProtectedProjectInventory) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected ErrProtectedProjectInventory with its cause on cancelled ctx, got %v", err)
 		}
 	})
 
 	t.Run("reader next unexpected error", func(t *testing.T) {
-		reader := &mockInventoryReader{nextErr: errors.New("next failure")}
+		reader := &mockInventoryReader{nextErr: errCause2}
 		exec := newMockInventoryExecutor(reader, nil)
 		q := dal.From(dal.NewRootCollectionRef("spaces", "")).NewQuery().SelectIntoRecord(nil)
-		if _, err := executeCompleteInventoryQuery(context.Background(), exec, q); !errors.Is(err, ErrProtectedProjectInventory) {
-			t.Fatalf("expected ErrProtectedProjectInventory on next error, got %v", err)
+		if _, err := executeCompleteInventoryQuery(context.Background(), exec, q); !errors.Is(err, ErrProtectedProjectInventory) || !errors.Is(err, errCause2) {
+			t.Fatalf("expected ErrProtectedProjectInventory with its cause on next error, got %v", err)
 		}
 	})
 
@@ -417,6 +424,21 @@ func TestExecuteCompleteInventoryQuery_Errors(t *testing.T) {
 			t.Fatalf("expected ErrProtectedProjectInventory on absent row, got %v", err)
 		}
 	})
+}
+
+func TestProtectedProjectInventoryErrorKeepsTheCause(t *testing.T) {
+	if err := protectedProjectInventoryError("stage", nil); !errors.Is(err, ErrProtectedProjectInventory) || err.Error() != ErrProtectedProjectInventory.Error()+": stage" {
+		t.Fatalf("no cause: %v", err)
+	}
+	inner := protectedProjectInventoryError("open inventory query", errCause0)
+	if !errors.Is(inner, ErrProtectedProjectInventory) || !errors.Is(inner, errCause0) || !strings.Contains(inner.Error(), "open error") {
+		t.Fatalf("foreign cause: %v", inner)
+	}
+	// An inventory failure is annotated, not prefixed with the sentinel twice.
+	outer := protectedProjectInventoryError("seed owner quota basis", inner)
+	if !errors.Is(outer, errCause0) || strings.Count(outer.Error(), ErrProtectedProjectInventory.Error()) != 1 || !strings.HasPrefix(outer.Error(), "seed owner quota basis: ") {
+		t.Fatalf("inventory cause: %v", outer)
+	}
 }
 
 func TestSharedProjectInventoryPath_Direct(t *testing.T) {

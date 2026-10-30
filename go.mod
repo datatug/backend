@@ -22,18 +22,18 @@ require (
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.6.1
 	github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc
-	github.com/sneat-co/sneat-core-modules v0.103.1-0.20261026115450-4503d12adee4
+	github.com/sneat-co/sneat-core-modules v0.107.0
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
-	github.com/sneat-co/sneat-go-core v0.71.16
+	github.com/sneat-co/sneat-go-core v0.72.2
 	github.com/sneat-co/sneat-go-host v0.10.1-0.20261026111041-0968a9268a0f
 	github.com/sneat-dev/wb v0.171.0
-	github.com/strongo/aichat v0.15.1
+	github.com/strongo/aichat v0.15.3
 	github.com/strongo/logus v0.4.8
 	github.com/strongo/strongoapp v0.31.72
 	github.com/strongo/validation v0.0.17
 	golang.org/x/text v0.43.0
 	golang.org/x/time v0.16.0
-	google.golang.org/api v0.308.0
+	google.golang.org/api v0.309.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
@@ -104,9 +104,9 @@ require (
 	github.com/qri-io/jsonschema v0.2.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2 // indirect
-	github.com/sneat-co/sneat-translations v0.10.14 // indirect
+	github.com/sneat-co/sneat-translations v0.10.15 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
-	github.com/strongo/analytics v0.2.10 // indirect
+	github.com/strongo/analytics v0.2.12 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
 	github.com/strongo/delaying v0.2.10 // indirect
 	github.com/strongo/gotwilio v0.0.0-20160123000810-f024bbefe80f // indirect

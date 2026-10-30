@@ -32,6 +32,9 @@ func (s *SharedProjectService) ReadSharedProjectAIEligibility(ctx context.Contex
 	if s == nil || s.paid == nil || s.ownerLinks == nil || sharedProjectPortAbsent(s.ownerLinks.contacts) || sharedProjectPortAbsent(s.db) || s.now == nil || sharedProjectPortAbsent(ctx) || actorID == "" || models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(projectID) != nil {
 		return ProjectAIEligibility{}, ErrProjectAIEligibilityUnavailable
 	}
+	if result, found, err := s.readCloudProjectAIEligibility(ctx, actorID, spaceID, projectID); found || err != nil {
+		return result, err
+	}
 	return s.readProjectAIEligibility(ctx, actorID, spaceID, projectID)
 }
 
@@ -152,7 +155,9 @@ func readCurrentGitHubProjectMember(ctx context.Context, tx dal.ReadTransaction,
 }
 
 func readCurrentProjectMemberForBusinessMode(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID, businessMode string) (*models4datatug.ProjectAdmission, error) {
-	if actorID == "" || project == nil || project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 || sharedProjectPortAbsent(links.contacts) {
+	// A cloud project's members are admitted only by the cloud gates
+	// (readCloudProjectParties), which also require Space membership.
+	if actorID == "" || project == nil || project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 || project.IsCloudProject() || sharedProjectPortAbsent(links.contacts) {
 		return nil, ErrSharedProjectUnauthorized
 	}
 	admission, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, ref, project, businessMode)

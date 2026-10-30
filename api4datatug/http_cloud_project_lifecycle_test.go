@@ -56,7 +56,7 @@ func errorCode(t *testing.T, w *httptest.ResponseRecorder) string {
 
 func TestHttpPostDeleteProject_deletesEmptyProject(t *testing.T) {
 	db := newCloudProject(t)
-	w := lifecycleCall(httpPostDeleteProject(), "?store=firestore", `{"project":"p1"}`)
+	w := lifecycleCall(httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1"}`)
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204; body: %s", w.Code, w.Body.String())
 	}
@@ -76,7 +76,7 @@ func TestHttpPostDeleteProject_refusesProjectWithContent(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	w := lifecycleCall(httpPostDeleteProject(), "?store=firestore", `{"project":"p1"}`)
+	w := lifecycleCall(httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1"}`)
 	if w.Code != http.StatusConflict || errorCode(t, w) != "project_not_empty" {
 		t.Fatalf("got %d %s, want 409 project_not_empty", w.Code, w.Body.String())
 	}
@@ -91,13 +91,13 @@ func TestHttpPostArchiveProject_archivesAndRestores(t *testing.T) {
 		}
 		return ext.Stores[models4datatug.FirestoreStoreID].Projects["p1"]
 	}
-	if w := lifecycleCall(httpPostArchiveProject(), "?store=firestore", `{"project":"p1","archived":true}`); w.Code != http.StatusNoContent {
+	if w := lifecycleCall(httpPostArchiveProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1","archived":true}`); w.Code != http.StatusNoContent {
 		t.Fatalf("archive: %d %s", w.Code, w.Body.String())
 	}
 	if !brief().Archived {
 		t.Error("brief not archived")
 	}
-	if w := lifecycleCall(httpPostArchiveProject(), "?store=firestore", `{"project":"p1","archived":false}`); w.Code != http.StatusNoContent {
+	if w := lifecycleCall(httpPostArchiveProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1","archived":false}`); w.Code != http.StatusNoContent {
 		t.Fatalf("restore: %d %s", w.Code, w.Body.String())
 	}
 	if brief().Archived {
@@ -117,7 +117,7 @@ func TestHttpProjectLifecycle_clientErrors(t *testing.T) {
 		"no store":        {"", `{"project":"p1"}`, http.StatusBadRequest, ""},
 		"bad project id":  {"?store=firestore", `{"project":"../p1"}`, http.StatusBadRequest, ""},
 	} {
-		for handlerName, handler := range map[string]http.HandlerFunc{"delete": httpPostDeleteProject(), "archive": httpPostArchiveProject()} {
+		for handlerName, handler := range map[string]http.HandlerFunc{"delete": httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "archive": httpPostArchiveProject(CloudProjectLifecycleRouteOptions{})} {
 			t.Run(handlerName+"/"+name, func(t *testing.T) {
 				w := lifecycleCall(handler, tc.query, tc.body)
 				if w.Code != tc.status {
@@ -134,7 +134,7 @@ func TestHttpProjectLifecycle_clientErrors(t *testing.T) {
 // archive_project without "archived" must not be read as a restore.
 func TestHttpPostArchiveProject_requiresArchived(t *testing.T) {
 	newCloudProject(t)
-	w := lifecycleCall(httpPostArchiveProject(), "?store=firestore", `{"project":"p1"}`)
+	w := lifecycleCall(httpPostArchiveProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1"}`)
 	if w.Code != http.StatusBadRequest || errorCode(t, w) != "archived_required" {
 		t.Fatalf("got %d %s, want 400 archived_required", w.Code, w.Body.String())
 	}
@@ -163,7 +163,7 @@ func TestHttpProjectLifecycle_serverErrors(t *testing.T) {
 		stubWithContext(t, func(ctx context.Context) context.Context {
 			return facade.WithSneatDBProvider(ctx, func(context.Context) (dal.DB, error) { return nil, errors.New("no database") })
 		})
-		if w := lifecycleCall(httpPostDeleteProject(), "?store=firestore", `{"project":"p1"}`); w.Code < 500 {
+		if w := lifecycleCall(httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1"}`); w.Code < 500 {
 			t.Fatalf("status = %d, want a server error", w.Code)
 		}
 	})
@@ -171,7 +171,7 @@ func TestHttpProjectLifecycle_serverErrors(t *testing.T) {
 		stubWithContext(t, func(ctx context.Context) context.Context {
 			return facade.WithSneatDB(ctx, lifecycleBrokenDB{sneatcoretesting.NewMemoryDB()})
 		})
-		if w := lifecycleCall(httpPostArchiveProject(), "?store=firestore", `{"project":"p1","archived":true}`); w.Code < 500 {
+		if w := lifecycleCall(httpPostArchiveProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1","archived":true}`); w.Code < 500 {
 			t.Fatalf("status = %d, want a server error", w.Code)
 		}
 	})

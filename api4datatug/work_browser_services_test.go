@@ -433,6 +433,9 @@ func (p workPaidPorts) PersonalAccount(ctx context.Context, actor string) (facad
 	}
 	return facade4datatug.PersonalAccount{}, facade4datatug.ErrSharedProjectUnauthorized
 }
+func (p workPaidPorts) ReadPersonalAccount(ctx context.Context, _ dal.ReadTransaction, actor string) (facade4datatug.PersonalAccount, error) {
+	return p.PersonalAccount(ctx, actor)
+}
 func (p workPaidPorts) VerifyPersonalOwner(ctx context.Context, tx dal.ReadTransaction, actor, account string) error {
 	return facade4spaceus.VerifyPersonalSpaceOwner(ctx, tx, actor, coretypes.SpaceID(account))
 }
