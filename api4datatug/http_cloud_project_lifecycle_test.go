@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -54,18 +53,18 @@ func errorCode(t *testing.T, w *httptest.ResponseRecorder) string {
 	return body.Error.Code
 }
 
-func TestHttpPostDeleteProject_deletesEmptyProject(t *testing.T) {
+func TestHttpPostDeleteProject_preservesUnverifiedEmptyProject(t *testing.T) {
 	db := newCloudProject(t)
 	w := lifecycleCall(httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1"}`)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204; body: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusServiceUnavailable || errorCode(t, w) != "references_incomplete" {
+		t.Fatalf("got %d %s, want 503 references_incomplete", w.Code, w.Body.String())
 	}
 	if got := w.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q", got)
 	}
 	r, _ := models4datatug.NewProjectRecord("p1")
-	if err := db.Get(context.Background(), r); !record.IsNotFound(err) {
-		t.Errorf("project still readable: %v", err)
+	if err := db.Get(context.Background(), r); err != nil {
+		t.Errorf("unverified project was removed: %v", err)
 	}
 }
 
@@ -77,8 +76,35 @@ func TestHttpPostDeleteProject_refusesProjectWithContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := lifecycleCall(httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1"}`)
-	if w.Code != http.StatusConflict || errorCode(t, w) != "project_not_empty" {
-		t.Fatalf("got %d %s, want 409 project_not_empty", w.Code, w.Body.String())
+	if w.Code != http.StatusServiceUnavailable || errorCode(t, w) != "references_incomplete" {
+		t.Fatalf("got %d %s, want 503 references_incomplete", w.Code, w.Body.String())
+	}
+}
+
+func TestHttpPostDeleteProject_unverifiedPersonalPathNeverResolvesDatabase(t *testing.T) {
+	for _, body := range []string{`{"project":"p1"}`, `{"project":"p1","spaceID":""}`, `{"project":"p1","archived":true,"confirmTitle":"P1"}`} {
+		t.Run(body, func(t *testing.T) {
+			original := verifyAuthenticatedRequestAndDecodeBody
+			t.Cleanup(func() { verifyAuthenticatedRequestAndDecodeBody = original })
+			databaseCalls := 0
+			verifyAuthenticatedRequestAndDecodeBody = func(w http.ResponseWriter, r *http.Request, _ verify.RequestOptions, request facade.Request) (facade.ContextWithUser, error) {
+				if err := json.NewDecoder(r.Body).Decode(request); err != nil {
+					t.Fatal(err)
+				}
+				if err := request.Validate(); err != nil {
+					t.Fatal(err)
+				}
+				ctx := facade.WithSneatDBProvider(r.Context(), func(context.Context) (dal.DB, error) {
+					databaseCalls++
+					return nil, errors.New("personal deletion must not access storage")
+				})
+				return facade.NewContextWithUser(ctx, facade.NewUserContext("user1")), nil
+			}
+			w := lifecycleCall(httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", body)
+			if w.Code != http.StatusServiceUnavailable || errorCode(t, w) != "references_incomplete" || databaseCalls != 0 {
+				t.Fatalf("got status=%d body=%s databaseCalls=%d", w.Code, w.Body.String(), databaseCalls)
+			}
+		})
 	}
 }
 
@@ -120,6 +146,12 @@ func TestHttpProjectLifecycle_clientErrors(t *testing.T) {
 		for handlerName, handler := range map[string]http.HandlerFunc{"delete": httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "archive": httpPostArchiveProject(CloudProjectLifecycleRouteOptions{})} {
 			t.Run(handlerName+"/"+name, func(t *testing.T) {
 				w := lifecycleCall(handler, tc.query, tc.body)
+				if handlerName == "delete" && name == "missing project" {
+					if w.Code != http.StatusServiceUnavailable || errorCode(t, w) != "references_incomplete" {
+						t.Fatalf("got %d %s, want 503 references_incomplete", w.Code, w.Body.String())
+					}
+					return
+				}
 				if w.Code != tc.status {
 					t.Fatalf("status = %d, want %d; body: %s", w.Code, tc.status, w.Body.String())
 				}
@@ -163,7 +195,7 @@ func TestHttpProjectLifecycle_serverErrors(t *testing.T) {
 		stubWithContext(t, func(ctx context.Context) context.Context {
 			return facade.WithSneatDBProvider(ctx, func(context.Context) (dal.DB, error) { return nil, errors.New("no database") })
 		})
-		if w := lifecycleCall(httpPostDeleteProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1"}`); w.Code < 500 {
+		if w := lifecycleCall(httpPostArchiveProject(CloudProjectLifecycleRouteOptions{}), "?store=firestore", `{"project":"p1","archived":true}`); w.Code < 500 {
 			t.Fatalf("status = %d, want a server error", w.Code)
 		}
 	})
