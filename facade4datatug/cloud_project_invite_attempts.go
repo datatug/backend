@@ -10,9 +10,11 @@ import (
 	"github.com/datatug/backend/models4datatug"
 )
 
-// Invite pins are 4 digits, so answers that tell a right pin from a wrong one
-// are limited per caller and invite. A caller gets this many attempts in a
-// window that starts at their first attempt: about 1 chance in 2,000 a day.
+// An invite into a gated Space has an 18-digit pin since sneat-core-modules
+// v0.107.2, but one minted earlier may still have 4 digits, so answers that
+// tell a right pin from a wrong one are limited per caller and invite. A caller
+// gets this many attempts in a window that starts at their first attempt: about
+// 1 chance in 2,000 a day against a 4-digit pin.
 const (
 	cloudInviteAttemptLimit  = 5
 	cloudInviteAttemptWindow = 24 * time.Hour
