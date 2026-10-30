@@ -31,3 +31,15 @@ func TestQuickSearchDALStoreSurvivesServiceRestart(t *testing.T) {
 		t.Fatal(st, e)
 	}
 }
+
+// The DAL store and FirestoreStore (project-search recovery) share one document,
+// under the approved ext/datatug root.
+func TestQuickSearchStateKeyIsUnderDataTugExtension(t *testing.T) {
+	if got := StateKey("scope").String(); got != "ext/datatug/projectQuickSearch/scope" {
+		t.Fatalf("state key = %s", got)
+	}
+	rec, _ := stateRecord("scope")
+	if got := rec.Key().String(); got != StateKey("scope").String() {
+		t.Fatalf("state record key = %s", got)
+	}
+}

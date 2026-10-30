@@ -153,7 +153,7 @@ func (f *cloudFixture) seedPurgeRows() (purged, kept []*record.Key) {
 		session,
 		record.NewKeyWithParentAndID(session, sessioncontext.Sessions, "s1"),
 		record.NewKeyWithParentAndID(watchGlobalRoot(), watchScopesCollection, watchHash([]string{cloudSpace, cloudProject})),
-		record.NewKeyWithID("projectQuickSearch", qs.Scope{Audience: "private", Storage: "firestore", SpaceID: cloudSpace, Project: cloudProject}.Key()),
+		qs.StateKey(qs.Scope{Audience: "private", Storage: "firestore", SpaceID: cloudSpace, Project: cloudProject}.Key()),
 		favorites.Key(),
 		// Nested families, and an orphan whose parent document never existed.
 		record.NewKeyWithParentAndID(project, "shippingSources", models4datatug.ShippingSourceID),

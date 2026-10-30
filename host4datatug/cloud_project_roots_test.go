@@ -127,12 +127,6 @@ func rootsSharingService(t *testing.T, db, seed dal.DB, now time.Time) *facade4d
 // global ext/datatug, a Space's ext/datatug or a user's ext/datatug. The Sneat
 // facades (contactus, invitus, Space) run for real on the same recorded
 // database.
-//
-// Known pre-existing exception: the purge deletes projectQuickSearch/{scope},
-// a root the registry neither approves nor lists as legacy (its legacyRoots
-// has datatugProjectQuickSearch, not projectQuickSearch). It is listed below, not
-// hidden; moving quick-search state under an approved root is the follow-up
-// reported on datatug/backend#130 ("projectQuickSearch root").
 func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
 	db, ctx := projectContactFixture(t)
 	recording := &keyRecordingDB{DB: db}
@@ -177,7 +171,7 @@ func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
 	purged := []*record.Key{
 		record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "datatug"), "watchChanges", "roots-change"),
 		record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "datatug"), "watchScopes", rootsWatchHash(ref.SpaceID, ref.ProjectID)),
-		record.NewKeyWithID("projectQuickSearch", qs.Scope{Storage: models4datatug.FirestoreStoreID, SpaceID: ref.SpaceID, Project: ref.ProjectID}.Key()),
+		qs.StateKey(qs.Scope{Storage: models4datatug.FirestoreStoreID, SpaceID: ref.SpaceID, Project: ref.ProjectID}.Key()),
 	}
 	favorites, _ := models4datatug.NewFavoritesRecord(projectActorTestID, models4datatug.FavoriteProject{StoreID: models4datatug.FirestoreStoreID, ProjectID: ref.ProjectID, SpaceID: ref.SpaceID})
 	purged = append(purged, favorites.Key())
@@ -211,24 +205,16 @@ func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
 	datatugOwned := regexp.MustCompile(`(^|/)ext/datatug(/|$)`)
 	datatugKey := regexp.MustCompile(`^(ext/datatug/.+|spaces/[^/]+/ext/datatug/.+|users/[^/]+/ext/datatug(/.+)?)$`)
 	seen := map[string]bool{}
-	var exceptions []string
 	for _, key := range recording.keys {
 		path := key.String()
 		root := strings.SplitN(path, "/", 2)[0]
 		seen[root] = true
-		if root == "projectQuickSearch" && slices.Contains(recording.deletes, key) {
-			exceptions = append(exceptions, path) // The known exception above.
-			continue
-		}
 		if !slices.Contains(registry.ApprovedRoots, root) {
 			t.Errorf("unapproved root collection in %s", path)
 		}
 		if datatugOwned.MatchString(path) && !datatugKey.MatchString(path) {
 			t.Errorf("DataTug key outside a Space's or user's ext/datatug: %s", path)
 		}
-	}
-	if len(exceptions) != 1 {
-		t.Errorf("projectQuickSearch exception = %v, want the one purged scope", exceptions)
 	}
 	// The run reached Sneat's own records, not only DataTug's.
 	for _, root := range []string{"spaces", "users", "ext"} {
