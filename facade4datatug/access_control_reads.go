@@ -115,6 +115,7 @@ func (s *AccessControlService) ListAccessRequests(ctx context.Context, actor Acc
 	}
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
+	privilegedRead := false
 	err := s.options.Project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		result.Grants = []AccessGrantView{}
 		roles, _, err := s.projectRoles(ctx, tx, actor, scope.AccessProjectScope)
@@ -130,8 +131,18 @@ func (s *AccessControlService) ListAccessRequests(ctx context.Context, actor Acc
 			return err
 		}
 		canReview := s.options.DecisionsEnabled && s.validProof(actor, s.options.Project.now().UTC()) && s.delegationSeconds(policy, roles, false) > 0
-		values, err := s.listAccessGrants(ctx, tx, actor, scope, !canReview)
+		privilegedRead = canReview
+		queryContext := ctx
+		if canReview {
+			var cancelQuery context.CancelFunc
+			queryContext, cancelQuery = s.actorContext(ctx, actor, true)
+			defer cancelQuery()
+		}
+		values, err := s.listAccessGrants(queryContext, tx, actor, scope, !canReview)
 		if err != nil {
+			return err
+		}
+		if err = s.currentActor(actor, canReview); err != nil {
 			return err
 		}
 		result.ServerTime = s.options.Project.now().UTC()
@@ -141,10 +152,13 @@ func (s *AccessControlService) ListAccessRequests(ctx context.Context, actor Acc
 			}
 			result.Grants = append(result.Grants, s.grantView(actor, value, policy, roles, result.ServerTime))
 		}
-		return s.currentActor(actor, false)
+		return s.currentActor(actor, canReview)
 	})
 	if err == nil {
-		err = s.currentActor(actor, false)
+		err = s.currentActor(actor, privilegedRead)
+	}
+	if err != nil {
+		return AccessGrantList{Grants: []AccessGrantView{}}, err
 	}
 	return result, err
 }
