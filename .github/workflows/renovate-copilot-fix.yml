@@ -12,7 +12,9 @@ name: Renovate Copilot fix
 # Event-driven only; the manual run sweeps pull requests that failed before this existed.
 
 on:
-  workflow_run:
+  # workflow_run runs from the default branch; nothing here checks out
+  # or executes pull request code (the shared action reads run metadata via env only).
+  workflow_run:  # zizmor: ignore[dangerous-triggers]
     workflows: ["Backend CI", "Security"]
     types: [completed]
   workflow_dispatch:
@@ -42,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: sneat-co/cicd/actions/renovate-copilot-fix@main
+      - uses: sneat-co/cicd/actions/renovate-copilot-fix@a638a3971854b5a5720009993816e0912e8c0fd2 # main
         with:
           copilot-trigger-token: ${{ secrets.COPILOT_TRIGGER_TOKEN }}
           check-hint: "go vet ./... && go test ./..."
