@@ -7,12 +7,13 @@ import (
 	"time"
 
 	"github.com/dal-go/record"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 )
 
 const (
 	// ProjectsCollection stores DataTug projects.
-	ProjectsCollection = "datatug_projects"
+	ProjectsCollection = "projects"
 
 	// UsersCollection is the platform's users collection.
 	UsersCollection = "users"
@@ -52,8 +53,16 @@ const (
 	AccessPrivate = "private"
 )
 
-// Project is the data stored in a datatug_projects/{projectID} record.
+// Project is the data stored in an ext/datatug/projects/{projectID} record.
+type WatchCoordination struct {
+	Endpoint  string `json:"endpoint" firestore:"endpoint"`
+	Namespace string `json:"namespace" firestore:"namespace"`
+}
+
 type Project struct {
+	Coordination              *datatug.WatchCoordination   `json:"coordination,omitempty" firestore:"coordination,omitempty"`
+	CoordinationByEnvironment map[string]WatchCoordination `json:"coordinationByEnvironment,omitempty" firestore:"coordinationByEnvironment,omitempty"`
+
 	// Preserve canonical environment metadata through lifecycle serializers that
 	// read and replace this existing project DTO.
 	EnvironmentOrder      []string               `json:"environmentOrder,omitempty" firestore:"environmentOrder"`
@@ -66,6 +75,8 @@ type Project struct {
 	Storage               string                 `json:"storage,omitempty" firestore:"storage,omitempty"`
 	Status                string                 `json:"status,omitempty" firestore:"status,omitempty"`
 	GitHub                *GitHubProjectBinding  `json:"github,omitempty" firestore:"github,omitempty"`
+	// Archived is set while the project is archived: kept intact, set aside in lists.
+	Archived *Created `json:"archived,omitempty" firestore:"archived,omitempty"`
 }
 
 // Created holds the creation timestamp of a DataTug record.
@@ -75,7 +86,7 @@ type Created struct {
 
 // NewProjectKey builds the dalgo key of a project record.
 func NewProjectKey(projectID string) *record.Key {
-	return record.NewKeyWithID(ProjectsCollection, projectID)
+	return record.NewKeyWithParentAndID(GlobalExtensionKey(), ProjectsCollection, projectID)
 }
 
 // NewProjectRecord wraps a fresh Project in its dalgo record, returning both
@@ -106,6 +117,7 @@ type ProjectBrief struct {
 	Access     string `json:"access,omitempty" firestore:"access,omitempty"`
 	ProjectAPI string `json:"projectApi,omitempty" firestore:"projectApi,omitempty"`
 	Branch     string `json:"branch,omitempty" firestore:"branch,omitempty"`
+	Archived   bool   `json:"archived,omitempty" firestore:"archived,omitempty"`
 }
 
 // NewUserExtKey builds the dalgo key of a user's DataTug index record:

@@ -15,6 +15,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 )
@@ -235,6 +236,9 @@ func (s *HostedIncidentStore) Create(ctx context.Context, mutation incidents.Cre
 			result.Replayed = err == nil
 			return err
 		}
+		if _, err = workLegacyAuthority(txCtx, tx, scope.space, scope.project, "incident", "new-incident"); err != nil {
+			return err
+		}
 		counterRecord, counterDoc, err := readDetectiveDocument(txCtx, tx, scope.space, scope.project, models4datatug.DetectiveIncidentCountersCollection, "counter")
 		if err != nil {
 			return err
@@ -252,6 +256,10 @@ func (s *HostedIncidentStore) Create(ctx context.Context, mutation incidents.Cre
 		if at.IsZero() {
 			return ErrDetectiveUnavailable
 		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: scope.actor, Storage: models4datatug.FirestoreStoreID, SpaceID: scope.space, Project: scope.project}, at)
+		if err != nil {
+			return err
+		}
 		payload, err := detectiveJSON(incidents.CreatedPayload{UID: mutation.UID, Title: mutation.Title, Description: mutation.Description, Projects: []incidents.ProjectRef{mutation.PrimaryProject}, Reporter: mutation.Reporter, CanonicalContext: mutation.CanonicalContext})
 		if err != nil {
 			return err
@@ -268,7 +276,7 @@ func (s *HostedIncidentStore) Create(ctx context.Context, mutation incidents.Cre
 			return err
 		}
 		result = incidents.CreateResult{Event: event, Projection: projection}
-		return nil
+		return persistReferences()
 	})
 	return result, err
 }

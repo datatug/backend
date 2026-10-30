@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dal-go/record"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/backend/models4datatug"
@@ -71,15 +70,17 @@ type SessionContextCapabilities struct {
 // catalog fails closed; clients cannot turn arbitrary environment names into grants.
 type SessionContextCatalog func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error)
 type SessionContextRouteOptions struct {
-	Native  *facade4datatug.HostedSessionDetectiveService
-	Resolve func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)
+	workFactory func(func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)) WorkRouteService
+	Work        WorkRouteService
+	Native      *facade4datatug.HostedSessionDetectiveService
+	Resolve     func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)
 }
 
 // NewSessionContextRouteOptions keeps composition in the host narrow. The actual
 // OVDB Firestore mount supplies database identity and transaction owner. Namespace
 // selection is derived only after current project membership has been verified.
 func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, shared *facade4datatug.SharedProjectService, github GitHubProjectRouteOptions, catalog SessionContextCatalog) SessionContextRouteOptions {
-	return SessionContextRouteOptions{Resolve: func(ctx context.Context, actor string, selected SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error) {
+	options := SessionContextRouteOptions{Resolve: func(ctx context.Context, actor string, selected SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error) {
 		var caps SessionContextCapabilities
 		engine, ok := mounted.(interface{ Engine() string })
 		if !ok || engine.Engine() != "firestore" || actor == "" {
@@ -158,9 +159,7 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 			}
 			permitted[sessioncontext.Scope{EnvironmentID: env.EnvironmentID, IdentityDomain: env.IdentityDomain}] = true
 		}
-		digest := sha256.Sum256([]byte(selected.Storage + "\x00" + selected.ProjectID))
-		parent := record.NewKeyWithParentAndID(record.NewKeyWithParentAndID(record.NewKeyWithID("spaces", selected.SpaceID), "ext", "datatug"), "sessionProjects", hex.EncodeToString(digest[:]))
-		repo, err := sessioncontext.NewDALRepository(mounted, parent)
+		repo, err := shared.GuardedSessionRepository(mounted, facade4datatug.SessionOperationScope{Storage: selected.Storage, Project: selected.Project, SpaceID: selected.SpaceID, ProjectID: selected.ProjectID}, actor)
 		if err != nil {
 			return nil, sessioncontext.Principal{}, caps, err
 		}
@@ -188,6 +187,11 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 		}
 		return service, principal, caps, err
 	}}
+	options.workFactory = func(resolve func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)) WorkRouteService {
+		return newSessionWorkService(mounted, shared, resolve)
+	}
+	options.refreshWorkService()
+	return options
 }
 
 func registerSessionContextRoutes(handle extension.HTTPHandleFunc, options SessionContextRouteOptions) {
@@ -370,7 +374,7 @@ func admittedChinookCatalog(body []byte) bool {
 	for _, c := range catalog.Connections {
 		if c.ID == "chinook-sqlite" {
 			count++
-			if c.Dataset != "chinook" || c.Storage != "sqlite" || c.Readiness != "public-api" || c.Source != "https://demodb.dev/ovdb/v1/databases/chinook" || c.FixtureSHA256 != "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15" || c.BrowserFixture.URL != "https://chinook.demodb.dev/data/chinook.sqlite" || c.BrowserFixture.Bytes != 1007616 {
+			if c.Dataset != "chinook" || c.Storage != "sqlite" || c.Readiness != "public-api" || c.Source != "https://demodb.dev/ovdb/v1/databases/chinook" || c.FixtureSHA256 != "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15" || (c.BrowserFixture.URL != "https://chinook.demodb.dev/data/chinook.sqlite" && c.BrowserFixture.URL != "/assets/showcase/chinook.sqlite") || c.BrowserFixture.Bytes != 1007616 {
 				return false
 			}
 		}
@@ -467,4 +471,11 @@ func admittedDemoSessionEnvironments(selected SessionContextProject, admitted []
 		environments[len(environments)-1].QuerySources = []SessionContextQuerySource{{Kind: "public-sqlite", ConnectionID: "chinook-sqlite", DatabaseID: "chinook", FixtureSHA256: "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15"}}
 	}
 	return environments
+}
+
+// Rebind the Work source catalog whenever the host composes a native source adapter.
+func (o *SessionContextRouteOptions) refreshWorkService() {
+	if o.workFactory != nil {
+		o.Work = o.workFactory(o.Resolve)
+	}
 }

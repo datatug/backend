@@ -116,7 +116,7 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 		}
 		for field := range raw {
 			switch field {
-			case "id", "title", "type", "draft", "connectionId", "createdAt", "federation", "semanticModel":
+			case "id", "title", "type", "draft", "connectionId", "createdAt", "federation", "semanticModel", "http":
 			default:
 				return nil, fmt.Errorf("%w: %s", ErrUnsupportedExistingQuery, field)
 			}
@@ -137,7 +137,9 @@ func PreviewQueryMutation(ctx context.Context, request dto.SaveQueryRequest, sna
 			continue
 		}
 		previousBodyCount++
-		if hadPrevious && previousType != "" && name == path.Join(queryDir, query.ID+".query."+strings.ToLower(string(previousType))) {
+		expectedBody := path.Join(queryDir, query.ID+".query."+strings.ToLower(string(previousType)))
+		matchesBody := name == expectedBody || previousType == datatug.QueryTypeTugQL && name == expectedBody+".yaml"
+		if hadPrevious && previousType != "" && matchesBody {
 			previousBody = content
 			previousBodyMatched = true
 		}

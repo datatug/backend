@@ -20,7 +20,7 @@ Firestore emulator or platform bootstrapping is needed.
 | Package | What it is |
 | --- | --- |
 | `const4datatug` | Extension id (`datatug`) |
-| `models4datatug` | DBOs and dalgo key builders: the project record `datatug_projects/{projectID}` and the user's DataTug index `users/{userID}/ext/datatug` |
+| `models4datatug` | DBOs and dalgo key builders: the project record `ext/datatug/projects/{projectID}` and the user's DataTug index `users/{userID}/ext/datatug` |
 | `facade4datatug` | `Facade` (injected `dal.DB` + ports) and the `CreateProject` command; `ports.go` holds the `IDGenerator` port |
 | `api4datatug` | The HTTP layer: `POST /v0/datatug/projects/create_project` |
 | `datatugext` | `Extension(ids)` — the extension config the host composes |
@@ -40,7 +40,7 @@ DataTug cloud store, in one transaction:
 
 1. reads the user's DataTug index **first** — Firestore requires every read in
    a transaction to happen before the first write;
-2. inserts `datatug_projects/{projectID}` — title, private access, the creating
+2. inserts `ext/datatug/projects/{projectID}` — title, private access, the creating
    user, `created.at`;
 3. registers the project brief in the user's index: inserting
    `users/{userID}/ext/datatug` when the user has none, and otherwise updating
@@ -64,8 +64,24 @@ test pins the exact path.
 | --- | --- |
 | HTTP endpoint | `api4datatug` (here) — `POST /v0/datatug/projects/create_project?store=firestore` |
 | Extension config | `datatugext.Extension(ids)` (here) |
-| `IDGenerator` adapter | the host: `sneat-go/pkg/modules/datatug/adapters.go` |
-| Route mounting | the host: `datatugext.Extension(...)` added to `pkg/sneatmain/sneat_main.go`'s `extraModules` |
+| Host | [`datatug/datatug-cloud`](https://github.com/datatug/datatug-cloud), its own Cloud Run service. It is the only host of the DataTug API routes |
+| Composition root | `datatug-cloud/cmd/datatug-cloud/main.go` calls `internal/composition` (`composition.go`), which passes the config to `hostmain.Run` |
+| `IDGenerator` adapter | `datatug-cloud/internal/datatug/adapters.go` (`datatug.IDGenerator()`) |
+| Route mounting | `datatug-cloud/internal/composition/composition.go` appends `datatugext.ExtensionWithOptions(datatug.IDGenerator(), routeOptions)` to `cfg.Extensions`; `internal/composition/datatug.go` (`configureDataTug`) builds the route options |
+
+`sneat-co/sneat-go` does **not** serve the DataTug API routes. It still imports this
+module for two packages only: `checkout4datatug` (the Pro checkout sweep) and
+`host4datatug` (the project-relationship policy).
+
+## Shipping a change
+
+1. Land the change here. Push to `main` auto-tags the next patch version (see
+   [CI & versioning](#ci--versioning)).
+2. Bump `github.com/datatug/backend` in `datatug-cloud`'s `go.mod` and land that.
+3. `datatug-cloud` deploys itself: its `deploy.yml` runs after CI on `main`
+   (`workflow_run`), or by manual dispatch.
+
+Bump `sneat-go` only for changes to `checkout4datatug` or `host4datatug`.
 
 ## Build & test
 

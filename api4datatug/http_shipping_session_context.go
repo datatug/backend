@@ -74,6 +74,7 @@ func WithHostedShippingSessionContext(options SessionContextRouteOptions, mounte
 		caps.Environments = environments
 		return service, principal, caps, nil
 	}
+	options.refreshWorkService()
 	return options, nil
 }
 

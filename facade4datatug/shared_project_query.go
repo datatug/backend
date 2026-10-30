@@ -49,6 +49,9 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 		if err := tx.Get(txCtx, projectRecord); err != nil {
 			return err
 		}
+		if project.Coordination.Validate() != nil {
+			return ErrSharedProjectQueryUnavailable
+		}
 		metadataRecord, metadata := models4datatug.NewSharedEnvironmentMetadataRecord(spaceID, projectID)
 		if err = tx.Get(txCtx, metadataRecord); err != nil {
 			return err
@@ -59,29 +62,33 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 			return err
 		}
 		result, err = json.Marshal(struct {
-			Environments          []dto.EnvironmentBrief `json:"environments,omitempty"`
-			EnvironmentOrder      []string               `json:"environmentOrder,omitempty"`
-			EnvironmentGeneration int64                  `json:"environmentGeneration,omitempty"`
-			ID                    string                 `json:"id"`
-			Title                 string                 `json:"title"`
-			Access                string                 `json:"access"`
-			Storage               string                 `json:"storage"`
-		}{ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
+			Coordination              *datatug.WatchCoordination                  `json:"coordination,omitempty"`
+			CoordinationByEnvironment map[string]models4datatug.WatchCoordination `json:"coordinationByEnvironment,omitempty"`
+			Environments              []dto.EnvironmentBrief                      `json:"environments,omitempty"`
+			EnvironmentOrder          []string                                    `json:"environmentOrder,omitempty"`
+			EnvironmentGeneration     int64                                       `json:"environmentGeneration,omitempty"`
+			ID                        string                                      `json:"id"`
+			Title                     string                                      `json:"title"`
+			Access                    string                                      `json:"access"`
+			Storage                   string                                      `json:"storage"`
+		}{Coordination: project.Coordination, CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
 		return err
 	})
 	return result, err
 }
 
 type sharedProjectQueryAccess struct {
-	builtinDemoCatalogue bool
-	Admission            *models4datatug.ProjectAdmission
-	Demo                 bool
-	TemplateCommit       string
-	Environments         []string
-	EnvironmentSources   map[string][]HostedProjectSourceBinding
-	NativeSources        map[string][]string
-	CanRun               bool
-	CanSave              bool
+	CoordinationByEnvironment map[string]models4datatug.WatchCoordination
+	builtinDemoCatalogue      bool
+	Admission                 *models4datatug.ProjectAdmission
+	Demo                      bool
+	TemplateCommit            string
+	Environments              []string
+	EnvironmentSources        map[string][]HostedProjectSourceBinding
+	NativeSources             map[string][]string
+	CanRun                    bool
+	CanSave                   bool
+	CanManageAssignments      bool
 }
 
 // ReadSharedProjectQuery authorizes the current assigned project contact in
@@ -104,6 +111,9 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 		}
 		if stored.Validate() != nil || stored.Query.ValidateCreationMetadata() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID || stored.FolderPath != folderPath || stored.QueryID != queryID {
 			return ErrSharedProjectQueryUnavailable
+		}
+		if err := requireProjectObjectActive(txCtx, tx, spaceID, projectID, hostedQueryObject(folderPath, queryID)); err != nil {
+			return err
 		}
 		queryJSON, _ := json.Marshal(stored.Query)
 		result.Query = queryJSON
@@ -152,7 +162,7 @@ func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, act
 		}
 		defer func() { _ = reader.Close() }()
 		rows := make([]datatug.QueryDefWithFolderPath, 0, maxSharedProjectQueryList)
-		for len(rows) <= maxSharedProjectQueryList {
+		for count := 0; count <= maxSharedProjectQueryList; count++ {
 			row, err := reader.Next()
 			if err != nil {
 				if errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF) {
@@ -165,7 +175,13 @@ func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, act
 			if !ok || stored.Validate() != nil || stored.Query.ValidateCreationMetadata() != nil || stored.SpaceID != spaceID || stored.ProjectID != projectID {
 				return ErrSharedProjectQueryUnavailable
 			}
-			rows = append(rows, stored.Query)
+			archived, err := projectObjectArchived(txCtx, tx, spaceID, projectID, hostedQueryObject(stored.FolderPath, stored.QueryID))
+			if err != nil {
+				return err
+			}
+			if !archived {
+				rows = append(rows, stored.Query)
+			}
 		}
 		return ErrSharedProjectQueryUnavailable
 	})
@@ -223,6 +239,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 			result = receipt.Result
 			return nil
 		}
+		if err := guardNativePostmortemWrite(txCtx, tx, actorID, spaceID, request.ProjectID, "query", request.OperationID); err != nil {
+			return err
+		}
 		if err := tx.Get(txCtx, queryRecord); err != nil && !record.IsNotFound(err) {
 			return err
 		}
@@ -256,6 +275,14 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		if err := s.verifyQueryProjectWriteService(txCtx, tx, access, acceptedAt); err != nil {
 			return err
 		}
+		queryID := persisted.ID
+		if persisted.FolderPath != datatug.RootSharedFolderName {
+			queryID = persisted.FolderPath + "/" + queryID
+		}
+		persistReferences, err := s.prepareDefinitionWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actorID, Storage: models4datatug.FirestoreStoreID, SpaceID: spaceID, Project: request.ProjectID}, datatug.ProjectObjectRef{Kind: "query", ID: queryID}, &persisted, acceptedAt)
+		if err != nil {
+			return err
+		}
 		*query = models4datatug.SharedProjectQuery{
 			Version: 1, SpaceID: spaceID, ProjectID: request.ProjectID,
 			FolderPath: request.Query.FolderPath, QueryID: request.Query.ID,
@@ -269,6 +296,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		}
 		// A write fence serializes new query references with concurrent catalog
 		// deletions, including a previously absent catalog document.
+		if err := persistReferences(); err != nil {
+			return err
+		}
 		if err := writeDetectiveDocument(txCtx, tx, meaningRecord, meaningStored, spaceID, request.ProjectID, projectMeaningsCollection, projectMeaningsDocumentID, meaningStored.Revision+1, meaningDocument, acceptedAt); err != nil {
 			return err
 		}
@@ -277,6 +307,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 				return err
 			}
 		} else if err := tx.Insert(txCtx, queryRecord); err != nil {
+			return err
+		}
+		if err := writeWatchChange(txCtx, tx, WatchCloudScope{SpaceID: spaceID, ProjectID: request.ProjectID}, "query", request.Query.FolderPath+"/"+request.Query.ID, revision, acceptedAt, actorID, request.OperationID); err != nil {
 			return err
 		}
 		return tx.Insert(txCtx, receiptRecord)
@@ -364,7 +397,7 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), roles) {
 			return zero, ErrSharedProjectConflict
 		}
-		current := sharedProjectQueryAccess{Admission: admission}
+		current := sharedProjectQueryAccess{Admission: admission, CoordinationByEnvironment: project.CoordinationByEnvironment}
 		for _, role := range roles {
 			permission, ok := permissions[role]
 			if !ok {
@@ -372,6 +405,7 @@ func (s *SharedProjectService) readSharedProjectQueryAccess(ctx context.Context,
 			}
 			current.CanRun = current.CanRun || permission.CanRunQueries
 			current.CanSave = current.CanSave || permission.CanSaveShared
+			current.CanManageAssignments = current.CanManageAssignments || permission.CanManageAssignments
 		}
 		if access != nil {
 			return zero, ErrSharedProjectUnauthorized

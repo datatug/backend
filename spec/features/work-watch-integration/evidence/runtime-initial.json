@@ -1,0 +1,59 @@
+{
+  "format": "datatug-work-watch-runtime/v1",
+  "ownerPID": 994300,
+  "endpoint": "http://127.0.0.1:55399",
+  "namespace": "work-watch",
+  "project": "project",
+  "environment": "uat",
+  "binarySHA256": "a215e11287db2a0803eb42eb39bf93319323166ff1977bf947513fbc52045be2",
+  "backendSHA256": "fa8028aa26baaa579e158434d3f22186e1fab3bd2f1107621dc87c97bc39f4be",
+  "runnerCount": 3,
+  "acceptedSource": {
+    "generation": "g-c4cd26920354406d875e4e859e1b851b",
+    "revision": 1,
+    "sha256": "625f4f03b51252b00abb86d1c6a41aaec9a7a60bc39a86f1f8cba01ba55fe852",
+    "fixtureCommit": "38a51dda39d988f2d2bcf23703bd1a969d49f4a3",
+    "fixtureSHA256": "73f0d871607ee5b24de68b5398c25806f556a3126a31e1865fee79b2881977e0",
+    "schemaSHA256": "df7cbb329274eb7b9365c6215ee5083359a43b9ae6f0ee6b3c5f61ef748bedd5",
+    "configuration": 17,
+    "businessClock": "2018-05-20T10:00:00Z",
+    "bytes": 110592,
+    "artifacts": [
+      {
+        "id": "logs/base.jsonl",
+        "sha256": "5814c09c2821dcf5fb7c313d4416fadd71f62519ab8aafe01de0ac6e6a4db65e",
+        "bytes": 6873
+      }
+    ],
+    "actorId": "alice",
+    "acceptedAt": "2026-10-23T12:00:00Z"
+  },
+  "sourceBytesMatchReceipt": true,
+  "watches": [
+    {
+      "id": "order-11045-shared",
+      "lifecycle": "enabled",
+      "mode": "continuous",
+      "events": [
+        {
+          "id": "3c522c4a541c4052501d258169cd8b30a339acccf7fc7e05b5dec76b007ec57b",
+          "kind": "trigger",
+          "outcome": "fail",
+          "runId": "b8f5ce2acdae4eb45c0dbf84ee418aaa638e2c17d88d5d1c22e44931e963fbf9",
+          "occurredAt": "2026-10-24T09:09:15.633672396Z",
+          "checkId": "shipping-carrier-assignment",
+          "checkVersion": "1",
+          "checkRunRef": "run-0b801d97ccdd3140284efea81b56f22f",
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d"
+        }
+      ]
+    },
+    {
+      "id": "order-11045-one-shot",
+      "lifecycle": "enabled",
+      "mode": "one_shot",
+      "events": []
+    }
+  ],
+  "emailSinkFileCount": 2
+}

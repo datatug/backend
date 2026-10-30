@@ -132,6 +132,13 @@ func TestWriteGitHubAssetSnapshotJSONRejectsUnencodableAndOversizedPayloads(t *t
 func TestHostedGitHubCardReadsListAndDetail(t *testing.T) {
 	stubRoutePrincipal(t)
 	options, provider, _ := routeOptions(t, githubauth4datatug.RepositoryRead)
+	tree := provider.repo.tree[:0]
+	for _, entry := range provider.repo.tree {
+		if !strings.HasPrefix(entry.Path, "datatug/cards/") {
+			tree = append(tree, entry)
+		}
+	}
+	provider.repo.tree = tree
 	add := func(path, body string) {
 		content := []byte(body)
 		oid := routeBlobOID(content)

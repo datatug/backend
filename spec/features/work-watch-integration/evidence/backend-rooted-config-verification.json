@@ -1,0 +1,70 @@
+{
+  "formatVersion": 1,
+  "status": "PASS",
+  "sourceBaseCommit": "279d92fd8d19556247a0f42ca33ef3ca44182001",
+  "finding": "G304 at variable os.Open(path) in the private server runtime configuration reader.",
+  "fix": "Open the configured parent directory with os.OpenRoot(filepath.Dir(path)); use the same Root to Lstat and Open only filepath.Base(path). Close both Root and file handles.",
+  "preserved": [
+    "Configured absolute and relative paths remain supported.",
+    "Regular/non-symlink leaf, private file permissions and1MiB limit remain required.",
+    "Missing/unusable parent remains Invalid; file-open failure remains Unavailable.",
+    "Strict JSON, actor mapping, scoped endpoint policy, project authority and all permission guards remain unchanged."
+  ],
+  "tests": {
+    "focused": "TestWorkWatchRuntimeConfigRootedAbsoluteRelativeAndMissingParent plus existing private-mode/symlink/unreadable/HTTP boundary cases: PASS0.035s.",
+    "entireRepositoryCommand": "env GOWORK=off CGO_ENABLED=0 GOMAXPROCS=2 wb run -- go test ./... -count=1 -coverpkg=./... -coverprofile=/tmp/datatug-work-watch-backend-rooted-complete.cover",
+    "wbElapsed": "1m51s",
+    "exitCode": 0,
+    "statements": 28906,
+    "positiveBlocks": 20660,
+    "uncoveredStatements": 0,
+    "providerStatements": 174,
+    "providerUncoveredStatements": 0,
+    "profileSha256": "982eca1d181400927b22efb8ad3e81fec8b27e42e64109b9397c1780267ffb82",
+    "scope": "Entire repository normal-build CI configuration (CGO_ENABLED=0), with merged duplicate profile blocks before checking zero uncovered positive-statement blocks."
+  },
+  "gosec": {
+    "module": "github.com/securego/gosec/v2",
+    "version": "v2.29.1-0.20261009120814-7b1b5cebe007",
+    "moduleSum": "h1:/y6+h+QuFci43Ur/Uvy0HnWsboj1v80j6cPdC1GNT6w=",
+    "provenance": "Installed the exact CI-pinned version; go version -m confirms module version and sum (CLI reports dev because go install does not inject release ldflags).",
+    "environment": {
+      "GOWORK": "off",
+      "CGO_ENABLED": "1",
+      "CC": "/tmp/datatug-work-watch-runtime-zvar2yo2/compiler/ziglang/zig cc",
+      "GOMAXPROCS": "2"
+    },
+    "command": "wb run -- /tmp/datatug-work-watch-security-tools/gosec --exclude-rules=^<regex-escaped-workspace>/githubstore4datatug/project_create_repository.go$:G505 -fmt=json -out /tmp/datatug-work-watch-backend-rooted-gosec.json ./...",
+    "exception": "Only the pre-existing exact Git SHA-1 workspace file G505 exception from security.yml. No new nosec, nolint, scanner or policy exclusions.",
+    "issues": 0,
+    "golangErrors": 0,
+    "exitCode": 0,
+    "stats": {
+      "files": 290,
+      "lines": 58477,
+      "nosec": 12,
+      "found": 0
+    }
+  },
+  "lint": {
+    "version": "Official checksum-verified golangci-lint v2.14.0",
+    "scope": "Entire repository, CGO_ENABLED=0, timeout3m, reporting caps removed.",
+    "issues": 0,
+    "wbElapsed": "2m11s including1m50s queue",
+    "exitCode": 0
+  },
+  "independentReview": {
+    "reviewer": "watch_scout",
+    "status": "PASS, no critical/high findings",
+    "scope": "Reviewed the actual two-file diff, same-root metadata/read anchoring, preserved permissions/error classes, cleanup and meaningful path regression cases."
+  },
+  "sourceSha256": {
+    "facade4datatug/work_watch_provider.go": "4484318c74fd5a5cefa501cc730a026dfa79350d92ba3be0e373b67991af7bff",
+    "facade4datatug/work_watch_security_test.go": "0116cc24efa72db82cfd748a0bc6446793566efcf186b26a3f88339796f1edeb"
+  },
+  "limits": [
+    "No feature, dependency, runtime, browser, push, landing or deployment changes performed.",
+    "govulncheck previously passed in CI; this increment did not change dependencies or claim a new local govulncheck run.",
+    "Accepted positive browser runtime remains pinned to Backend165ea87; normal-build tests and scanner evidence here are separate from browser and integration-tag evidence."
+  ]
+}

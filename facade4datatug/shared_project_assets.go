@@ -94,10 +94,17 @@ func (s *DetectiveService) ListProjectBoards(ctx context.Context, actor, space, 
 				return err
 			}
 			for _, board := range boards {
+				archived, err := projectObjectArchived(ctx, tx, space, project, datatug.ProjectObjectRef{Kind: "board", ID: board.ID})
+				if err != nil {
+					return err
+				}
+				if archived {
+					continue
+				}
 				if err = s.admitBoard(ctx, tx, actor, space, project, environment, board, access); err != nil {
 					return err
 				}
-				out = append(out, datatug.ProjBoardBrief{ProjItemBrief: board.ProjItemBrief, Parameters: board.Parameters, RequiredParams: board.RequiredParams})
+				out = append(out, datatug.ProjBoardBrief{ProjItemBrief: board.ProjItemBrief, Parameters: board.Parameters, RequiredParams: board.RequiredParams, UpdatedAt: board.UpdatedAt})
 			}
 			return nil
 		})
@@ -150,6 +157,13 @@ func (s *DetectiveService) ListProjectCards(ctx context.Context, actor, space, p
 				return err
 			}
 			for _, card := range cards {
+				archived, err := projectObjectArchived(ctx, tx, space, project, datatug.ProjectObjectRef{Kind: "card", ID: card.ID})
+				if err != nil {
+					return err
+				}
+				if archived {
+					continue
+				}
 				if err = s.admitCard(ctx, tx, actor, space, project, environment, card, access); err != nil {
 					// Cell matching reads this list on every grid: a card the actor
 					// cannot admit (a query or source no longer visible, a definition
@@ -347,6 +361,14 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 			if at.IsZero() {
 				return ErrDetectiveUnavailable
 			}
+			// Card persistence stamps CreatedAt. Finalize it before computing the
+			// response/receipt revision, retaining the original request digest above.
+			if card, ok := asset.(*datatug.Card); ok {
+				datatug.StampCardCreatedAt(card, current.card, at)
+				if _, revision, err = projectAssetJSON(kind, card); err != nil {
+					return err
+				}
+			}
 			// The store's own bounded capacity reads also occur before its only write.
 			// Receipt encoding is completed before that write so no later read is needed.
 			receipt := sharedAssetReceipt{Version: 1, Actor: actor, Space: space, Project: condition.ProjectID, Environment: condition.Environment, Kind: kind, Digest: digestString}
@@ -362,6 +384,10 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 			if err != nil || len(encoded) > models4datatug.MaxDetectiveRecordBytes {
 				return ErrDetectiveCapacity
 			}
+			persistReferences, err := s.project.prepareDefinitionWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: space, Project: condition.ProjectID, Environment: condition.Environment}, datatug.ProjectObjectRef{Kind: kind, ID: id}, asset, at)
+			if err != nil {
+				return err
+			}
 			// All rights/source/receipt/condition reads have completed. Core performs
 			// its capacity admission before writing; no read follows that first write.
 			switch value := asset.(type) {
@@ -373,6 +399,11 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 				err = store.SaveCard(ctx, value)
 			}
 			if err != nil {
+				return err
+			}
+			// Save performs its own capacity reads before its physical write. The
+			// prepared fence is write-only, so it can now share the same commit.
+			if err = persistReferences(); err != nil {
 				return err
 			}
 			if err = writeDetectiveDocument(ctx, tx, rr, doc, space, condition.ProjectID, projectAssetReceipts, receiptID, 1, receipt, at); err != nil {
@@ -468,4 +499,14 @@ func normalizeAssetValue[T any](body []byte, value *T) error {
 	}
 	*value = decoded
 	return nil
+}
+
+// Resolve a typed hosted asset through the same fixed owning root. Shared
+// definition/favorite readers preserve constructor and load errors identically.
+func loadHostedProjectAsset(ctx context.Context, tx dal.ReadSession, space, project, kind, id string) (loadedProjectAsset, error) {
+	store, err := assetItemsStore(tx, space, project)
+	if err != nil {
+		return loadedProjectAsset{}, err
+	}
+	return loadProjectAsset(ctx, store, kind, id)
 }

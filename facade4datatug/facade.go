@@ -10,11 +10,12 @@ import "github.com/dal-go/dalgo/dal"
 
 // Facade carries the injected database and ports for the DataTug extension's
 // application commands. The host constructs one Facade at composition time
-// (sneat-go/pkg/modules/datatug), wiring a real adapter per port; tests
+// (datatug-cloud, internal/composition), wiring a real adapter per port; tests
 // construct it over an in-memory database with fakes.
 type Facade struct {
-	db  dal.DB
-	ids IDGenerator
+	db              dal.DB
+	ids             IDGenerator
+	favoriteTargets FavoriteTargetAdmission
 }
 
 // NewFacade returns a Facade over the given database and ports.

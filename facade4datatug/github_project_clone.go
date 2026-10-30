@@ -29,7 +29,11 @@ func (c GitHubProjectCreateCommand) validSource() bool {
 
 func (c GitHubProjectCreateCommand) cloneFiles(ctx context.Context, id string, at time.Time) (map[string][]byte, error) {
 	if c.Source.Project == nil {
-		return template4datatug.CloneDemoProject(c.Source.Binding.Folder, id, c.Title, at)
+		files, err := template4datatug.CloneDemoProject(c.Source.Binding.Folder, id, c.Title, at)
+		if err != nil {
+			return nil, err
+		}
+		return c.checkedCloneProof(files)
 	}
 	files, err := c.ReadSource(ctx)
 	if err != nil {
@@ -50,6 +54,10 @@ func (c GitHubProjectCreateCommand) cloneFiles(ctx context.Context, id string, a
 	for name, content := range files {
 		result[path.Join(c.Source.Binding.Folder, name)] = content
 	}
+	return c.checkedCloneProof(result)
+}
+
+func (c GitHubProjectCreateCommand) checkedCloneProof(result map[string][]byte) (map[string][]byte, error) {
 	// Include operation and source metadata, with 64 KiB reserved for generated
 	// setup files and PR evidence, before paid capacity can be reserved.
 	proof, err := json.Marshal(struct {

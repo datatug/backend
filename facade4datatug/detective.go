@@ -360,12 +360,13 @@ func (s *SharedProjectService) readDemoProjectAccess(ctx context.Context, tx dal
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), assigned) {
 			return zero, true, ErrDetectiveUnauthorized
 		}
-		current := sharedProjectQueryAccess{Demo: true, TemplateCommit: demo.TemplateCommit, Environments: append([]string(nil), demo.Environments...)}
+		current := sharedProjectQueryAccess{CoordinationByEnvironment: linked.CoordinationByEnvironment, Demo: true, TemplateCommit: demo.TemplateCommit, Environments: append([]string(nil), demo.Environments...)}
 		for _, role := range assigned {
 			for _, definition := range models4datatug.ProjectRoleCatalog().Roles {
 				if string(definition.ID) == role {
 					current.CanRun = current.CanRun || definition.CanRunQueries
 					current.CanSave = current.CanSave || definition.CanSaveShared
+					current.CanManageAssignments = current.CanManageAssignments || definition.CanManageAssignments
 				}
 			}
 		}
@@ -533,6 +534,9 @@ func listDetectiveDocumentsWithID(ctx context.Context, tx dal.ReadTransaction, s
 		if !ok || !idOK || doc.Validate(space, project, collection, id) != nil {
 			return ErrDetectiveUnavailable
 		}
+		if err := hydrateWorkDocument(ctx, tx, doc); err != nil {
+			return err
+		}
 		if err := decode(id, doc.Payload); err != nil {
 			return err
 		}
@@ -562,6 +566,11 @@ func readDetectiveDocument(ctx context.Context, tx dal.ReadTransaction, space, p
 	if r.Exists() && doc.Validate(space, project, collection, id) != nil {
 		return nil, nil, ErrDetectiveUnavailable
 	}
+	if r.Exists() {
+		if err := hydrateWorkDocument(ctx, tx, doc); err != nil {
+			return nil, nil, err
+		}
+	}
 	return r, doc, nil
 }
 
@@ -582,11 +591,18 @@ func writeDetectiveDocumentWithExpiry(ctx context.Context, tx dal.ReadwriteTrans
 // prepareDetectiveDocument owns encoding and structural validation before either
 // ordinary document writes or transaction-local Incident staging.
 func prepareDetectiveDocument(doc *models4datatug.DetectiveDocument, space, project, collection, id string, revision int64, payload any, at, expiresAt time.Time) error {
+	workID := doc.WorkItemID
 	b, err := detectiveJSON(payload)
 	if err != nil {
 		return err
 	}
-	*doc = models4datatug.DetectiveDocument{Version: 1, SpaceID: space, ProjectID: project, Kind: collection, ID: id, Revision: revision, Payload: b, UpdatedAt: at, ExpiresAt: expiresAt}
+	if workID != "" {
+		b, err = stripWorkMetadata(collection, b)
+		if err != nil {
+			return err
+		}
+	}
+	*doc = models4datatug.DetectiveDocument{WorkItemID: workID, Version: 1, SpaceID: space, ProjectID: project, Kind: collection, ID: id, Revision: revision, Payload: b, UpdatedAt: at, ExpiresAt: expiresAt}
 	if doc.Validate(space, project, collection, id) != nil {
 		return ErrDetectiveInvalid
 	}

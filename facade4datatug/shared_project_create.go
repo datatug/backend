@@ -80,6 +80,7 @@ type SharedProjectService struct {
 	ownerLinks                *sharedProjectOwnerLinks
 	activation                *sharedProjectActivation
 	recordQueryEditCandidates bool
+	hostedLifecycle           *hostedProjectLifecycleInventory
 }
 
 func sharedProjectPortAbsent(v any) bool {
@@ -241,6 +242,10 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 				return err
 			}
 		}
+		persistLifecycle, err := s.prepareHostedLifecycleBirth(txCtx, tx, command.SpaceID, projectID, observedAt, true)
+		if err != nil {
+			return err
+		}
 		if err := s.applyExplicitCreateActivation(userCtx, txCtx, tx, binding, observedAt); err != nil {
 			return err
 		}
@@ -269,6 +274,11 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 		}
 		if err := tx.Insert(txCtx, receiptRecord); err != nil {
 			return fmt.Errorf("insert shared project create receipt: %w", err)
+		}
+		if persistLifecycle != nil {
+			if err := persistLifecycle(); err != nil {
+				return err
+			}
 		}
 		if admission != nil {
 			if err := admission.writeAllocation(txCtx, tx, binding, projectID, observedAt, ownerPlan.proof); err != nil {

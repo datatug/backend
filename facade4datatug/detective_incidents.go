@@ -13,33 +13,36 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/incidents"
 	"github.com/datatug/datatug-core/pkg/investigation"
 )
 
 type HostedIncidentAction struct {
-	Run              *incidents.CheckRunRef                  `json:"run,omitempty"`
-	Recovery         *incidents.SourceOperationRef           `json:"recovery,omitempty"`
-	HumanNote        string                                  `json:"humanNote,omitempty"`
-	Criterion        *HostedCriterionDraft                   `json:"criterion,omitempty"`
-	CriterionVersion uint64                                  `json:"criterionVersion,omitempty"`
-	Evidence         *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
-	Storage          string                                  `json:"storage"`
-	SpaceID          string                                  `json:"spaceID"`
-	Project          string                                  `json:"project"`
-	OperationID      string                                  `json:"operationId"`
-	IfMatch          int64                                   `json:"ifMatch,omitempty"`
-	ExpectedSeq      *uint64                                 `json:"expectedSeq,omitempty"`
-	Message          *HostedIncidentMessage                  `json:"message,omitempty"`
-	Type             string                                  `json:"type"` // create | link | start-case | append-message
-	CaseID           string                                  `json:"caseId,omitempty"`
-	IncidentRef      string                                  `json:"incidentRef,omitempty"`
-	Environment      string                                  `json:"environment"`
-	Title            string                                  `json:"title,omitempty"`
-	Description      string                                  `json:"description,omitempty"`
-	Context          map[string]detective.InputValue         `json:"context,omitempty"`
-	Case             *detective.Case                         `json:"case,omitempty"`
+	ExpectedWorkVersion int64                                   `json:"expectedWorkVersion,omitempty"`
+	CriteriaAccepted    bool                                    `json:"criteriaAccepted,omitempty"`
+	Run                 *incidents.CheckRunRef                  `json:"run,omitempty"`
+	Recovery            *incidents.SourceOperationRef           `json:"recovery,omitempty"`
+	HumanNote           string                                  `json:"humanNote,omitempty"`
+	Criterion           *HostedCriterionDraft                   `json:"criterion,omitempty"`
+	CriterionVersion    uint64                                  `json:"criterionVersion,omitempty"`
+	Evidence            *models4datatug.ShippingEvidenceRequest `json:"evidence,omitempty"`
+	Storage             string                                  `json:"storage"`
+	SpaceID             string                                  `json:"spaceID"`
+	Project             string                                  `json:"project"`
+	OperationID         string                                  `json:"operationId"`
+	IfMatch             int64                                   `json:"ifMatch,omitempty"`
+	ExpectedSeq         *uint64                                 `json:"expectedSeq,omitempty"`
+	Message             *HostedIncidentMessage                  `json:"message,omitempty"`
+	Type                string                                  `json:"type"` // create | link | start-case | append-message
+	CaseID              string                                  `json:"caseId,omitempty"`
+	IncidentRef         string                                  `json:"incidentRef,omitempty"`
+	Environment         string                                  `json:"environment"`
+	Title               string                                  `json:"title,omitempty"`
+	Description         string                                  `json:"description,omitempty"`
+	Context             map[string]detective.InputValue         `json:"context,omitempty"`
+	Case                *detective.Case                         `json:"case,omitempty"`
 }
 
 type HostedIncidentMessage struct {
@@ -207,7 +210,11 @@ func (s *DetectiveService) LinkedIncidents(ctx context.Context, actor, space, pr
 	if err != nil {
 		return result, err
 	}
-	if len(c.IncidentRefs) > 20 {
+	limit := 20
+	if c.WorkItemID != "" {
+		limit = 200
+	}
+	if len(c.IncidentRefs) > limit {
 		return result, ErrDetectiveCapacity
 	}
 	for _, value := range c.IncidentRefs {
@@ -334,6 +341,14 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 			}
 			return nil
 		}
+		admittedAt := s.now().UTC()
+		if admittedAt.IsZero() {
+			return ErrDetectiveInvalid
+		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, admittedAt)
+		if err != nil {
+			return err
+		}
 		if request.Type == "create" && request.CaseID == "" {
 			at := s.now().UTC()
 			result.Receipt = request.OperationID
@@ -343,7 +358,10 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 			}
 			encoded, _ := detectiveJSON(result)
 			*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "incident:create", RequestDigest: digest, Response: encoded, CreatedAt: at}
-			return tx.Insert(txCtx, rr)
+			if err := tx.Insert(txCtx, rr); err != nil {
+				return err
+			}
+			return persistReferences()
 		}
 		caseID := request.CaseID
 		if request.Type == "start-case" {
@@ -353,6 +371,13 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 		if err != nil {
 			return err
 		}
+		canonical, gateErr := workLegacyAuthority(txCtx, tx, request.SpaceID, request.Project, "case", caseID)
+		if gateErr != nil {
+			return gateErr
+		}
+		if canonical != nil {
+			return ErrDetectiveConflict
+		} // relationships belong to Work
 		at := s.now().UTC()
 		var next detective.Case
 		var audit detective.AuditEvent
@@ -435,7 +460,10 @@ func (s *DetectiveService) IncidentAction(ctx context.Context, actor string, req
 		}
 		encoded, _ := detectiveJSON(result)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: "incident:" + request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}
-		return tx.Insert(txCtx, rr)
+		if err := tx.Insert(txCtx, rr); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	return result, err
 }
@@ -480,11 +508,18 @@ func (s *DetectiveService) acceptIncidentCreate(ctx context.Context, actor strin
 		if mutation.Validate() != nil {
 			return ErrDetectiveInvalid
 		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		intent := hostedIncidentIntent{Version: 1, ActorID: actor, RequestDigest: digest, Mutation: mutation, AcceptedAt: at}
 		if err := writeDetectiveDocument(txCtx, tx, r, doc, request.SpaceID, request.Project, models4datatug.DetectiveIncidentIntentsCollection, id, 1, intent, at); err != nil {
 			return err
 		}
-		return writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-accepted", detective.AuditEvent{ID: request.OperationID + "-accepted", At: at, Actor: actor, Project: request.Project, Action: "incident:create-accepted", CaseID: request.CaseID})
+		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID+"-accepted", detective.AuditEvent{ID: request.OperationID + "-accepted", At: at, Actor: actor, Project: request.Project, Action: "incident:create-accepted", CaseID: request.CaseID}); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	return mutation, err
 }
@@ -496,7 +531,7 @@ func incidentActionShape(r HostedIncidentAction) bool {
 	if r.Type == "resolve" {
 		return resolveActionShape(r)
 	}
-	if r.Run != nil || r.Recovery != nil || r.HumanNote != "" {
+	if r.Run != nil || r.Recovery != nil || r.HumanNote != "" || r.CriteriaAccepted || r.ExpectedWorkVersion != 0 {
 		return false
 	}
 	if r.Type == "criterion-draft" || r.Type == "criterion-finalize" {

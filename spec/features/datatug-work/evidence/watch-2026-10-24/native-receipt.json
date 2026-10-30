@@ -1,0 +1,203 @@
+{
+  "format": "datatug-watch-native-phases/v1",
+  "phases": [
+    {
+      "phase": "missing-assignment",
+      "observations": {
+        "alice": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "alice-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "0386cbd89099ac599edd5eba11c41c3af292cd064b6e736d172cf677cf0edc1d",
+          "lastObservedAt": "2026-10-24T00:12:15.745520519Z",
+          "lastNotifiedAt": "0001-01-01T00:00:00Z",
+          "nextEvaluation": "2026-10-24T00:12:24.721453294Z",
+          "availability": "available"
+        },
+        "bob": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "bob-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "f1f1ca74229beeb0377cf379d3016ec3d0a6da4e97b078d81a10c798d2f1edd2",
+          "lastObservedAt": "2026-10-24T00:12:15.750568785Z",
+          "lastNotifiedAt": "2026-10-24T00:12:15.750568785Z",
+          "nextEvaluation": "2026-10-24T00:12:24.721453294Z",
+          "availability": "available"
+        },
+        "carol": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "carol-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "2db3405e46aff87740a09f3f763138933c4c914690cde0d9f067a2c0067a5a21",
+          "lastObservedAt": "2026-10-24T00:12:15.767565489Z",
+          "lastNotifiedAt": "2026-10-24T00:12:15.767565489Z",
+          "nextEvaluation": "2026-10-24T00:12:24.721453294Z",
+          "availability": "available"
+        }
+      }
+    },
+    {
+      "phase": "correction-alone",
+      "observations": {
+        "alice": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "alice-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "16e225f94ecda88bfe2d701788083ad49e99b740f20ce3782034faa2b195c85c",
+          "lastObservedAt": "2026-10-24T00:12:25.804636291Z",
+          "lastNotifiedAt": "0001-01-01T00:00:00Z",
+          "nextEvaluation": "2026-10-24T00:12:34.748921781Z",
+          "availability": "available"
+        },
+        "bob": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "bob-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "f2ee7a01fcee53c6ab2ba55ace36569fc60d5e2129a2373906929bed5e9f2704",
+          "lastObservedAt": "2026-10-24T00:12:25.8011489Z",
+          "lastNotifiedAt": "2026-10-24T00:12:15.750568785Z",
+          "nextEvaluation": "2026-10-24T00:12:34.748921781Z",
+          "availability": "available"
+        },
+        "carol": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "carol-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "6639a0c32d37407d462051f57f8d28a69f85409634878d7f4d3b1de31688e9f8",
+          "lastObservedAt": "2026-10-24T00:12:25.815440513Z",
+          "lastNotifiedAt": "2026-10-24T00:12:15.767565489Z",
+          "nextEvaluation": "2026-10-24T00:12:34.748921781Z",
+          "availability": "available"
+        }
+      }
+    },
+    {
+      "phase": "replayed-assignment",
+      "observations": {
+        "alice": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "alice-order-11045",
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "e33e80394e07703301a72a98c66781717b08bafb9104236b32dd5c1823196e31",
+          "lastObservedAt": "2026-10-24T00:12:35.854217846Z",
+          "lastNotifiedAt": "2026-10-24T00:12:35.854217846Z",
+          "nextEvaluation": "2026-10-24T00:12:44.767655655Z",
+          "availability": "completed"
+        },
+        "bob": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "bob-order-11045",
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "32c6b67c602fa156093a26c72b1b83e6741c696d8749b285372419f8a888e2af",
+          "lastObservedAt": "2026-10-24T00:12:35.859241665Z",
+          "lastNotifiedAt": "2026-10-24T00:12:35.859241665Z",
+          "nextEvaluation": "2026-10-24T00:12:44.767655655Z",
+          "availability": "available"
+        },
+        "carol": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "carol-order-11045",
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "7c590d4e7905fbc63ad54a970530947334e047e7a867f0d5004fc4cf44e12554",
+          "lastObservedAt": "2026-10-24T00:12:35.863419959Z",
+          "lastNotifiedAt": "2026-10-24T00:12:35.863419959Z",
+          "nextEvaluation": "2026-10-24T00:12:44.767655655Z",
+          "availability": "available"
+        }
+      }
+    },
+    {
+      "phase": "later-failure",
+      "observations": {
+        "alice": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "alice-order-11045",
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "e33e80394e07703301a72a98c66781717b08bafb9104236b32dd5c1823196e31",
+          "lastObservedAt": "2026-10-24T00:12:35.854217846Z",
+          "lastNotifiedAt": "2026-10-24T00:12:35.854217846Z",
+          "nextEvaluation": "2026-10-24T00:12:44.767655655Z",
+          "availability": "completed"
+        },
+        "bob": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "bob-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "75dc22f3802fc221af8fb170801dec06271d9d39085546557ca41f7dd584cdf6",
+          "lastObservedAt": "2026-10-24T00:12:55.993205111Z",
+          "lastNotifiedAt": "2026-10-24T00:12:55.993205111Z",
+          "nextEvaluation": "2026-10-24T00:13:04.80934929Z",
+          "availability": "available"
+        },
+        "carol": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "carol-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "17247742446c0150a424cc1491cde4341763f77e85a2a389c4f07b7d7022a84b",
+          "lastObservedAt": "2026-10-24T00:12:56.002591535Z",
+          "lastNotifiedAt": "2026-10-24T00:12:56.002591535Z",
+          "nextEvaluation": "2026-10-24T00:13:04.80934929Z",
+          "availability": "available"
+        }
+      }
+    },
+    {
+      "phase": "coordinator-restarted",
+      "observations": {
+        "alice": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "alice-order-11045",
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "e33e80394e07703301a72a98c66781717b08bafb9104236b32dd5c1823196e31",
+          "lastObservedAt": "2026-10-24T00:12:35.854217846Z",
+          "lastNotifiedAt": "2026-10-24T00:12:35.854217846Z",
+          "nextEvaluation": "2026-10-24T00:12:44.767655655Z",
+          "availability": "completed"
+        },
+        "bob": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "bob-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "75dc22f3802fc221af8fb170801dec06271d9d39085546557ca41f7dd584cdf6",
+          "lastObservedAt": "2026-10-24T00:12:55.993205111Z",
+          "lastNotifiedAt": "2026-10-24T00:12:55.993205111Z",
+          "nextEvaluation": "2026-10-24T00:13:04.80934929Z",
+          "availability": "available"
+        },
+        "carol": {
+          "sourceFingerprint": "d9f932c3f33076d6c1f5dff8f7e211ceaa66c1ebdd6e8f409426f7694b45848d",
+          "watchId": "carol-order-11045",
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "17247742446c0150a424cc1491cde4341763f77e85a2a389c4f07b7d7022a84b",
+          "lastObservedAt": "2026-10-24T00:12:56.002591535Z",
+          "lastNotifiedAt": "2026-10-24T00:12:56.002591535Z",
+          "nextEvaluation": "2026-10-24T00:13:04.80934929Z",
+          "availability": "available"
+        }
+      }
+    }
+  ],
+  "emailDelivered": 7,
+  "coordinatorRestarted": true,
+  "runnerPIDs": [
+    748906,
+    742377,
+    742378
+  ],
+  "retiredCoordinatorPID": 742376
+}

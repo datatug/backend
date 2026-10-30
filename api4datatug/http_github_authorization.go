@@ -390,6 +390,19 @@ func verifiedFirebaseUID(ctx facade.ContextWithUser) (string, error) {
 	return ctx.User().GetUserID(), nil
 }
 
+// githubAuthorizationStatus maps a GitHub authorization failure to an HTTP
+// status and a stable public error code.
+//
+// Both 409 codes below mean "the user must go through GitHub authorization",
+// but they are distinct app states:
+//   - "github_not_connected": the user has never connected GitHub
+//     (ErrCredentialMissing); the app should offer "Connect GitHub".
+//   - "reauthorization_required": a previously granted connection expired or
+//     was revoked (ErrReauthorizationRequired); the app should offer
+//     "Reconnect GitHub".
+//
+// The diagnostic reasons "credential_missing" and "reauthorization_required"
+// in http_github_project_diagnostic.go follow the same split.
 func githubAuthorizationStatus(err error) (int, string) {
 	err = githubauth4datatug.PublicError(err)
 	switch {
@@ -401,7 +414,9 @@ func githubAuthorizationStatus(err error) (int, string) {
 		return http.StatusForbidden, "actor_mismatch"
 	case errors.Is(err, githubauth4datatug.ErrGitHubRepositoryDenied), errors.Is(err, githubauth4datatug.ErrGitHubPermissionDenied):
 		return http.StatusForbidden, "repository_denied"
-	case errors.Is(err, githubauth4datatug.ErrReauthorizationRequired), errors.Is(err, githubauth4datatug.ErrCredentialMissing):
+	case errors.Is(err, githubauth4datatug.ErrCredentialMissing):
+		return http.StatusConflict, "github_not_connected"
+	case errors.Is(err, githubauth4datatug.ErrReauthorizationRequired):
 		return http.StatusConflict, "reauthorization_required"
 	default:
 		return http.StatusServiceUnavailable, "unavailable"

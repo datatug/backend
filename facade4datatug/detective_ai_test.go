@@ -239,7 +239,7 @@ func TestHostedAIQueryDraftUsesOnlyCurrentAdmittedTemplate(t *testing.T) {
 	queries := embeddedDemoQueries()
 	refBody := HostedAIProjectRef{Storage: "firestore", SpaceID: ref.SpaceID, Project: ref.ProjectID}
 	newDraft := func(selector string) detectiveai.Draft {
-		return detectiveai.Draft{Kind: detectiveai.KindQuery, Title: "New admitted invoice query", Query: &detectiveai.QueryDraft{ID: "detective/ai-invoices", Title: "New admitted invoice query", Type: "DTQL", Text: queries[0].Text, ConnectionID: selector}, Sources: []detectiveai.Provenance{{SourceID: "paste-1", Start: 0, End: 9, Quote: "invoice 7", Confidence: .9}}}
+		return detectiveai.Draft{Kind: detectiveai.KindQuery, Title: "New admitted invoice query", Query: &detectiveai.QueryDraft{ID: "detective/ai-invoices", Title: "New admitted invoice query", Type: "TugQL", Text: queries[0].Text, ConnectionID: selector}, Sources: []detectiveai.Provenance{{SourceID: "paste-1", Start: 0, End: 9, Quote: "invoice 7", Confidence: .9}}}
 	}
 	provider := &hostedAIProvider{draft: newDraft("detective/invoice-list")}
 	generated, err := s.AIGenerate(ctx, "actor", HostedAIGenerate{HostedAIProjectRef: refBody, OperationID: "generate-query", Text: "invoice 7"}, provider)
@@ -298,7 +298,7 @@ func TestHostedAIQueryDraftUsesOnlyCurrentAdmittedTemplate(t *testing.T) {
 		t.Fatalf("foreign source draft: %+v %v", foreign, err)
 	}
 	if _, err := s.AIConfirm(ctx, "actor", HostedAIConfirm{HostedAIProjectRef: refBody, ConfirmRequest: detectiveai.ConfirmRequest{ProposalID: foreign.Proposals[0].ID, Digest: foreign.Proposals[0].Digest, OperationID: "confirm-foreign-query"}}); !errors.Is(err, detectiveai.ErrUnauthorized) {
-		t.Fatalf("foreign DTQL source was saved: %v", err)
+		t.Fatalf("foreign TugQL source was saved: %v", err)
 	}
 	for _, test := range []struct {
 		name  string
@@ -310,9 +310,9 @@ func TestHostedAIQueryDraftUsesOnlyCurrentAdmittedTemplate(t *testing.T) {
 			draft.Query.ID = "detective/ai-ambiguous-source"
 			return draft
 		}()},
-		{name: "malformed-dtql", want: detectiveai.ErrInvalid, draft: func() detectiveai.Draft {
+		{name: "malformed-tugql", want: detectiveai.ErrInvalid, draft: func() detectiveai.Draft {
 			draft := newDraft("detective/invoice-list")
-			draft.Query.ID = "detective/ai-malformed-dtql"
+			draft.Query.ID = "detective/ai-malformed-tugql"
 			draft.Query.Text = "from: ["
 			return draft
 		}()},

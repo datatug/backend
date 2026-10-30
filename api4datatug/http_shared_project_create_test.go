@@ -139,12 +139,18 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 		"POST /v0/datatug/environment/create_environment",
 		"POST /v0/datatug/environments/save_order",
 		"POST /v0/datatug/environments/operation_status",
+		"GET /v0/datatug/projects/lifecycle/review",
+		"GET /v0/datatug/projects/lifecycle/catalog",
+		"POST /v0/datatug/projects/lifecycle/change",
 	} {
 		if routes[path] == nil {
 			t.Errorf("missing qualified asset read route %s", path)
 		}
 	}
-	if len(routes) != 94 {
+	// Watch adds 35 protocol resources, each with GET, POST and OPTIONS.
+	// Postmortems adds four GET views and two explicit POST commands, and the
+	// Work/Watch bridge adds three distinct Work watch routes.
+	if len(routes) != 119+35*3 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status", "GET /v0/datatug/github/projects/pending-setups"} {
@@ -160,6 +166,17 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("unconfigured activity handler status=%d headers=%v", w.Code, w.Header())
 			}
+		}
+	}
+	for _, route := range []string{"GET /v0/datatug/work/items", "GET /v0/datatug/work/item", "GET /v0/datatug/work/context", "GET /v0/datatug/work/activity", "GET /v0/datatug/work/artifact-links", "POST /v0/datatug/work/actions", "GET /v0/datatug/work/migration/plan", "POST /v0/datatug/work/migration", "GET /v0/datatug/work/watch-events", "POST /v0/datatug/work/watch-actions", "POST /v0/datatug/work/watch-coordination"} {
+		handler := routes[route]
+		if handler == nil {
+			t.Fatalf("missing Work route %s", route)
+		}
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(strings.SplitN(route, " ", 2)[0], strings.SplitN(route, " ", 2)[1], nil))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unconfigured Work route status=%d", w.Code)
 		}
 	}
 	h := routes["POST /v0/datatug/projects/create_shared_project"]

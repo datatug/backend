@@ -2,6 +2,7 @@ package api4datatug
 
 import (
 	"encoding/json"
+	"github.com/datatug/backend/template4datatug"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +10,7 @@ import (
 )
 
 func TestGitHubCreateRequestRefusesUnknownNestedFields(t *testing.T) {
-	valid := `{"title":"Queries","spaceID":"space","operationId":"op","github":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	valid := `{"title":"Queries","spaceID":"space","operationId":"op","github":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for _, body := range []string{
 		strings.Replace(valid, `"folder":"datatug"`, `"folder":"datatug","accessToken":"secret"`, 1),
 		strings.Replace(valid, `"title":"Queries"`, `"title":"Queries","unknownMetadata":{"bounds":[1,2]}`, 1),
@@ -27,7 +28,7 @@ func TestGitHubCreateRequestRefusesUnknownNestedFields(t *testing.T) {
 }
 
 func TestGitHubCreateRequestAcceptsLegacyOperationIdAliasButRejectsAmbiguity(t *testing.T) {
-	base := `{"title":"Queries","spaceID":"space","github":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	base := `{"title":"Queries","spaceID":"space","github":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for key := range map[string]bool{"operationID": true, "operationId": true} {
 		body := strings.Replace(base, `"title":"Queries"`, `"title":"Queries","`+key+`":"op"`, 1)
 		var req CreateGitHubProjectRequest
@@ -43,7 +44,7 @@ func TestGitHubCreateRequestAcceptsLegacyOperationIdAliasButRejectsAmbiguity(t *
 }
 
 func TestGitHubCreateRequestValidationRejectsUnsafeOrUnboundFields(t *testing.T) {
-	validJSON := `{"title":"Queries","spaceID":"space","operationID":"op","github":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	validJSON := `{"title":"Queries","spaceID":"space","operationID":"op","github":{"repositoryID":123,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for name, body := range map[string]string{
 		"missing title":         strings.Replace(validJSON, `"title":"Queries",`, "", 1),
 		"missing space":         strings.Replace(validJSON, `"spaceID":"space",`, "", 1),
@@ -53,7 +54,7 @@ func TestGitHubCreateRequestValidationRejectsUnsafeOrUnboundFields(t *testing.T)
 		"missing branch":        strings.Replace(validJSON, `"branch":"work"`, `"branch":""`, 1),
 		"missing expected head": strings.Replace(validJSON, `"expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`, `"expectedBranchHead":""`, 1),
 		"wrong template ID":     strings.Replace(validJSON, `"demo-project-1"`, `"other-template"`, 1),
-		"wrong template commit": strings.Replace(validJSON, `436350d41371103be11144ffa346c605f85e1342`, strings.Repeat("b", 40), 1),
+		"wrong template commit": strings.Replace(validJSON, ``+template4datatug.DemoProjectCommit+``, strings.Repeat("b", 40), 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var request CreateGitHubProjectRequest

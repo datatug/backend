@@ -1,0 +1,16 @@
+wb run: admitted (queue empty)
+=== RUN   TestWorkWatchCoordinationFirestoreHTTPActivationUsesCurrentManagerAndPreservesManifest
+--- PASS: TestWorkWatchCoordinationFirestoreHTTPActivationUsesCurrentManagerAndPreservesManifest (0.12s)
+=== RUN   TestWorkWatchCoordinationHTTPStrictScopeAndVerifiedActor
+--- PASS: TestWorkWatchCoordinationHTTPStrictScopeAndVerifiedActor (0.00s)
+=== RUN   TestWorkWatchCoordinationHTTPRequiresAuthenticationAndOptionalPort
+--- PASS: TestWorkWatchCoordinationHTTPRequiresAuthenticationAndOptionalPort (0.00s)
+=== RUN   TestWorkHTTPStrictEnvelopeAndVerifiedIdentity
+--- PASS: TestWorkHTTPStrictEnvelopeAndVerifiedIdentity (0.00s)
+=== RUN   TestWorkHTTPOptionalRoutesAndRegistration
+--- PASS: TestWorkHTTPOptionalRoutesAndRegistration (0.00s)
+=== RUN   TestWorkHTTPAdmissionAndSafeErrors
+--- PASS: TestWorkHTTPAdmissionAndSafeErrors (0.00s)
+PASS
+ok  	github.com/datatug/backend/api4datatug	0.142s
+wb run: done in 11s (exit 0)

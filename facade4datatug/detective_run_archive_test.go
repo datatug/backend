@@ -8,6 +8,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
 
@@ -82,7 +83,7 @@ func (e *caseMutationDuringQueryExecutor) ExecuteSavedQuery(ctx context.Context,
 	return e.delegate.ExecuteSavedQuery(ctx, request)
 }
 
-func TestHostedCompletedRunSurvivesCaseArchivalDuringSourceExecution(t *testing.T) {
+func TestHostedCompletedRunRetainsEvidenceWhenUnverifiedArchiveIsRejected(t *testing.T) {
 	_, project := sharedProjectQueryServiceFixture(t)
 	executor := &caseMutationDuringQueryExecutor{delegate: &detectiveFixtureExecutor{}}
 	service, err := NewDetectiveService(project, executor)
@@ -115,17 +116,17 @@ func TestHostedCompletedRunSurvivesCaseArchivalDuringSourceExecution(t *testing.
 		}
 		archived := *response.Case
 		archived.Status = "archived"
-		if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "archive-run-case-archive", IfMatch: archived.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "update-case", Case: &archived}}); err != nil {
-			t.Fatalf("archive during execution: %v", err)
+		if _, err := service.Action(ctx, "actor", HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "archive-run-case-archive", IfMatch: archived.Version, ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "update-case", Case: &archived}}); !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
+			t.Fatalf("unverified archive during execution: %v", err)
 		}
 	}
 	request := HostedDetectiveAction{Storage: "firestore", SpaceID: ref.SpaceID, OperationID: "archive-during-run", ActionRequest: detective.ActionRequest{Project: ref.ProjectID, Type: "run-check", CheckID: check.ID, CaseID: caseValue.ID, Environment: "demo"}}
 	completed, err := service.Action(ctx, "actor", request)
-	if err != nil || completed.Run == nil || completed.Run.ExecutionStatus != "completed" || completed.CaseLinkStatus != "case-archived" || executor.calls != 1 {
+	if err != nil || completed.Run == nil || completed.Run.ExecutionStatus != "completed" || completed.CaseLinkStatus != "linked" || executor.calls != 1 {
 		t.Fatalf("completed source evidence lost after Case archival: run=%+v calls=%d err=%v", completed.Run, executor.calls, err)
 	}
 	replayed, err := service.Action(ctx, "actor", request)
-	if err != nil || replayed.Run == nil || replayed.Run.ID != completed.Run.ID || replayed.CaseLinkStatus != "case-archived" || executor.calls != 1 {
+	if err != nil || replayed.Run == nil || replayed.Run.ID != completed.Run.ID || replayed.CaseLinkStatus != "linked" || executor.calls != 1 {
 		t.Fatalf("lost-ack replay re-executed source: first=%+v replay=%+v calls=%d err=%v", completed.Run, replayed.Run, executor.calls, err)
 	}
 	if len(completed.Run.Steps) != 1 || completed.Run.Steps[0].Execution == nil {
@@ -135,7 +136,7 @@ func TestHostedCompletedRunSurvivesCaseArchivalDuringSourceExecution(t *testing.
 		t.Fatalf("completed query evidence not retained: %+v %v", result, err)
 	}
 	state, err := service.State(ctx, "actor", ref.SpaceID, ref.ProjectID, "")
-	if err != nil || len(state.Runs) != 1 || state.Runs[0].ID != completed.Run.ID || state.Cases[0].Status != "archived" || len(state.Cases[0].RunRefs) != 0 {
+	if err != nil || len(state.Runs) != 1 || state.Runs[0].ID != completed.Run.ID || state.Cases[0].Status != "closed" || len(state.Cases[0].RunRefs) != 1 {
 		t.Fatalf("completed evidence not retained in state: %+v %v", state, err)
 	}
 }

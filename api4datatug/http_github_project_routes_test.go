@@ -428,7 +428,7 @@ func TestHostedGitHubSaveRouteBoundsUnknownLengthAndAvoidsSharedBodyDecoder(t *t
 		return nil, errors.New("forbidden")
 	}
 	options, provider, service := routeOptions(t, githubauth4datatug.RepositoryWrite)
-	valid := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"DTQL","text":"SELECT CustomerId FROM chinook.Customer"}}`
+	valid := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"TugQL","text":"SELECT CustomerId FROM chinook.Customer"}}`
 	w := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/v0/datatug/queries/save_query", strings.NewReader(valid))
 	request.ContentLength = -1
@@ -472,7 +472,7 @@ func TestHostedGitHubCreateRoutePassesVerifiedActorAndSelectedHead(t *testing.T)
 		}
 		return &routeCreateRepo{}, nil
 	}
-	body := `{"title":"Owned","spaceID":"space","operationId":"create-1","billingIntent":"space_business","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	body := `{"title":"Owned","spaceID":"space","operationId":"create-1","billingIntent":"space_business","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	w := httptest.NewRecorder()
 	httpPostCreateGitHubProject(options)(w, httptest.NewRequest(http.MethodPost, "/v0/datatug/projects/create_project?store=github.com", strings.NewReader(body)))
 	if w.Code != http.StatusCreated || service.createCalls != 1 || service.createCommand.ActorID != "firebase-actor" || service.createCommand.BillingIntent != facade4datatug.BillingIntentSpaceBusiness || service.createCommand.Source.ExpectedHead != routeHead {
@@ -542,7 +542,7 @@ func TestHostedGitHubSaveMapsRevisionConflictWithoutLeakingQuery(t *testing.T) {
 	stubRoutePrincipal(t)
 	options, _, service := routeOptions(t, githubauth4datatug.RepositoryWrite)
 	service.saveErr = dto.ErrQueryRevisionConflict
-	body := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"DTQL","text":"SECRET_QUERY_BODY"}}`
+	body := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"TugQL","text":"SECRET_QUERY_BODY"}}`
 	w := httptest.NewRecorder()
 	httpPostGitHubSaveQuery(options)(w, httptest.NewRequest(http.MethodPost, "/v0/datatug/queries/save_query", strings.NewReader(body)))
 	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "SECRET_QUERY_BODY") || service.saveCalls != 1 {
@@ -622,7 +622,7 @@ func TestHostedGitHubRoutesRefuseConfiguredProviderWithoutPaidService(t *testing
 func TestHostedGitHubSaveRejectsUnknownFieldsAndLostAuthorityWithoutMutation(t *testing.T) {
 	stubRoutePrincipal(t)
 	options, provider, service := routeOptions(t, githubauth4datatug.RepositoryWrite)
-	valid := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"DTQL","text":"SELECT 1"}}`
+	valid := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"TugQL","text":"SELECT 1"}}`
 	for _, tc := range []struct {
 		name, body string
 		before     func()
@@ -653,7 +653,7 @@ func TestHostedGitHubSaveRejectsUnknownFieldsAndLostAuthorityWithoutMutation(t *
 }
 
 func TestHostedGitHubCreateRejectsUnknownInputAndUnavailableApp(t *testing.T) {
-	valid := `{"title":"Owned","spaceID":"space","operationId":"create-1","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	valid := `{"title":"Owned","spaceID":"space","operationId":"create-1","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for _, body := range []string{
 		strings.Replace(valid, `"branch":"work"`, `"branch":"work","unhandledGrant":"x"`, 1),
 		strings.Replace(valid, `"title":"Owned"`, `"title":"Owned","unknown":"x"`, 1),
@@ -704,7 +704,7 @@ func TestHostedGitHubCreateMapsProviderAndAdmissionFailures(t *testing.T) {
 		}
 		return githubTestUserContext(r), nil
 	}
-	body := `{"title":"Owned","spaceID":"space","operationId":"create-1","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	body := `{"title":"Owned","spaceID":"space","operationId":"create-1","github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for _, tc := range []struct {
 		name               string
 		authErr, createErr error
@@ -767,26 +767,6 @@ func TestHostedGitHubPrivateReadsRefuseWrongManifestAndMissingQueryBody(t *testi
 			}
 		}, http.StatusNotFound},
 		{"invalid query ID", "/v0/datatug/queries/query_revision?storage=github.com&project=repo@owner@datatug&branch=work&id=/absolute", func(*routeRepo) {}, http.StatusBadRequest},
-		{"missing connection catalog", "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
-			for i, entry := range r.tree {
-				if entry.Path == "datatug/connections/demo-db.json" {
-					r.tree = append(r.tree[:i], r.tree[i+1:]...)
-					break
-				}
-			}
-		}, http.StatusNotFound},
-		{"invalid connection catalog", "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
-			for i, entry := range r.tree {
-				if entry.Path == "datatug/connections/demo-db.json" {
-					content := []byte(`not json`)
-					oid := routeBlobOID(content)
-					r.blobs[oid] = content
-					r.tree[i].OID = oid
-					r.tree[i].Size = int64(len(content))
-					break
-				}
-			}
-		}, http.StatusUnprocessableEntity},
 		{"corrupted project summary JSON", "/v0/datatug/projects/project_summary?storage=github.com&project=repo@owner@datatug&branch=work", func(r *routeRepo) {
 			for i, entry := range r.tree {
 				if entry.Path == "datatug/datatug-project.json" {
@@ -836,7 +816,7 @@ func TestHostedGitHubPrivateReadsRefuseWrongManifestAndMissingQueryBody(t *testi
 
 func TestHostedGitHubSaveReturnsTypedRetryAndUnsupportedErrors(t *testing.T) {
 	stubRoutePrincipal(t)
-	body := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"DTQL","text":"SELECT 1"}}`
+	body := `{"storage":"github.com","project":"repo@owner@datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"TugQL","text":"SELECT 1"}}`
 	for _, tc := range []struct {
 		name   string
 		err    error
@@ -871,7 +851,7 @@ func TestHostedGitHubSaveRejectsEmptyOversizedAndUnconfiguredRequestsBeforeProvi
 	}{
 		{"empty body", "", 0, http.StatusBadRequest},
 		{"known oversized body", "{}", maxSaveGitHubQueryRequestBytes + 1, http.StatusRequestEntityTooLarge},
-		{"missing selected project", `{"storage":"github.com","project":"bad","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"DTQL","text":"SELECT 1"}}`, -1, http.StatusBadRequest},
+		{"missing selected project", `{"storage":"github.com","project":"bad","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","operationId":"save-1","ifNoneMatch":true,"query":{"folderPath":"~","id":"customers","title":"Customers","type":"TugQL","text":"SELECT 1"}}`, -1, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/v0/datatug/queries/save_query", strings.NewReader(tc.body))
@@ -905,7 +885,7 @@ func TestGitHubProjectCreateRequestsWorkflowScopeOnlyWhenPlanNeedsMutation(t *te
 		}
 		return githubTestUserContext(r), nil
 	}
-	body := `{"title":"Owned","spaceID":"space","operationID":"create-new","ciEnabled":true,"github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"436350d41371103be11144ffa346c605f85e1342"}}`
+	body := `{"title":"Owned","spaceID":"space","operationID":"create-new","ciEnabled":true,"github":{"repositoryID":91,"owner":"owner","name":"repo","folder":"datatug","branch":"work","expectedBranchHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"template":{"id":"demo-project-1","commit":"` + template4datatug.DemoProjectCommit + `"}}`
 	for _, test := range []struct {
 		name       string
 		ciEnabled  bool
@@ -960,5 +940,77 @@ func TestGitHubProjectCreateRequestsWorkflowScopeOnlyWhenPlanNeedsMutation(t *te
 				t.Fatalf("workflow scope preflight used head %q instead of the immutable requested base", preflightRepo.preflightHead)
 			}
 		})
+	}
+}
+
+func TestHostedGitHubConnectionCatalogMergesEveryFileAndReportsBadOnes(t *testing.T) {
+	stubRoutePrincipal(t)
+	const path = "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+		skip  string
+	}{
+		{"two files merged", map[string]string{
+			"datatug/connections/demo-db.json":  `{"format":"datatug-demo-connections/v1","comparisonFixtures":[],"connections":[{"id":"chinook-sqlite"}]}`,
+			"datatug/connections/shipping.json": `{"connections":[{"id":"shipping-sqlite"}]}`,
+		}, []string{"chinook-sqlite", "shipping-sqlite"}, `"format":"datatug-demo-connections/v1"`},
+		{"malformed file is reported", map[string]string{
+			"datatug/connections/demo-db.json":  `{"connections":[{"id":"chinook-sqlite"}]}`,
+			"datatug/connections/shipping.json": `not json`,
+		}, []string{"chinook-sqlite"}, `"skippedFiles":[{"file":"connections/shipping.json","error":"invalid_json"}]`},
+		{"no connection files", map[string]string{}, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options, provider, _ := routeOptions(t, githubauth4datatug.RepositoryRead)
+			kept := provider.repo.tree[:0]
+			for _, entry := range provider.repo.tree {
+				if !strings.HasPrefix(entry.Path, "datatug/connections/") {
+					kept = append(kept, entry)
+				}
+			}
+			provider.repo.tree = kept
+			for name, body := range tc.files {
+				content := []byte(body)
+				oid := routeBlobOID(content)
+				provider.repo.blobs[oid] = content
+				provider.repo.tree = append(provider.repo.tree, githubauth4datatug.GitHubTreeEntry{Path: name, Type: "blob", OID: oid, Mode: "100644", Size: int64(len(content))})
+			}
+			w := httptest.NewRecorder()
+			httpGetGitHubConnectionCatalog(options)(w, httptest.NewRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			var got struct {
+				Connections []struct{ ID string } `json:"connections"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Connections) != len(tc.want) {
+				t.Fatalf("body=%s err=%v", w.Body.String(), err)
+			}
+			for i, id := range tc.want {
+				if got.Connections[i].ID != id {
+					t.Fatalf("body=%s", w.Body.String())
+				}
+			}
+			if tc.skip != "" && !strings.Contains(w.Body.String(), tc.skip) {
+				t.Fatalf("missing %s in %s", tc.skip, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestHostedGitHubConnectionCatalogFailsClosedOnCorruptedFile(t *testing.T) {
+	stubRoutePrincipal(t)
+	options, provider, _ := routeOptions(t, githubauth4datatug.RepositoryRead)
+	for i, entry := range provider.repo.tree {
+		if entry.Path == "datatug/connections/demo-db.json" {
+			provider.repo.tree[i].Size++
+		}
+	}
+	w := httptest.NewRecorder()
+	httpGetGitHubConnectionCatalog(options)(w, httptest.NewRequest(http.MethodGet, "/v0/datatug/projects/connection_catalog?storage=github.com&project=repo@owner@datatug&branch=work", nil))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_project") {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 }

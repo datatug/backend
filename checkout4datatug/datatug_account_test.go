@@ -127,10 +127,10 @@ func TestCheckoutPersonalAccountRejectsUnprovedContextAndReaderFault(t *testing.
 	if _, err := resolver.ResolveCheckoutAccountForMode(ctx, subscriptions.ModeTest, "buyer", product); !errors.Is(err, subscriptions.ErrAccountNotAdmin) {
 		t.Fatalf("missing verified Firebase user: %v", err)
 	}
-	// A verified user with a mismatched auth-account fails the core resolver's
-	// fresh provider check; no personal space is created on this path.
+	// A verified principal without a canonical linked account cannot bootstrap
+	// a personal space. A provider UID is sufficient; this fixture has none.
 	sneatauth.GetUserInfo = func(context.Context, string) (*sneatauth.AuthUserInfo, error) {
-		return &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: "buyer"}, ProviderUserInfo: []*sneatauth.AuthProviderUserInfo{{UID: "google-buyer", ProviderID: "google.com"}}}, nil
+		return &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: "buyer"}, ProviderUserInfo: []*sneatauth.AuthProviderUserInfo{{ProviderID: "google.com"}}}, nil
 	}
 	if _, err := resolver.ResolveCheckoutAccountForMode(ctx, subscriptions.ModeTest, "buyer", product); !errors.Is(err, subscriptions.ErrAccountNotAdmin) {
 		t.Fatalf("incomplete bootstrap was accepted: %v", err)
@@ -175,5 +175,78 @@ func TestVerifiedBootstrapRejectsAmbiguousAndIncompleteFirebaseIdentities(t *tes
 		if got, err := verifiedBootstrap(ctx, "buyer"); err != nil || got.AuthAccount.ID == "" {
 			t.Fatalf("single provider identity %+v: %+v %v", provider, got, err)
 		}
+	}
+}
+
+func TestCheckoutPersonalAccountVerifiedProviderUIDAuthority(t *testing.T) {
+	registerContactusForPersonalAccountTests()
+	previous := sneatauth.GetUserInfo
+	t.Cleanup(func() { sneatauth.GetUserInfo = previous })
+	for _, tc := range []struct {
+		name, actor, provider string
+		admitted              bool
+	}{
+		{"verified UID without email", "buyer", "google.com", true},
+		{"wrong principal", "other", "google.com", false},
+		{"unknown provider", "buyer", "unknown-provider", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sneatauth.GetUserInfo = func(context.Context, string) (*sneatauth.AuthUserInfo, error) {
+				return &sneatauth.AuthUserInfo{
+					AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: tc.actor},
+					ProviderUserInfo:     []*sneatauth.AuthProviderUserInfo{{ProviderID: tc.provider, UID: "verified-provider-id"}},
+				}, nil
+			}
+			resolver := checkoutAccountResolver{db: sneatcoretesting.NewMemoryDB(), activity: &fakeLiveSubscription{}}
+			account, err := resolver.ResolveCheckoutAccountForMode(checkoutRequestContext(), subscriptions.ModeTest, "buyer", subscriptions.ProductSpec{Family: "datatug", AccountKind: subscriptions.AccountKindPersonal})
+			if tc.admitted {
+				if err != nil || account.ID == "" {
+					t.Fatalf("verified provider UID rejected: %+v %v", account, err)
+				}
+			} else if !errors.Is(err, subscriptions.ErrAccountNotAdmin) {
+				t.Fatalf("unproved account admitted: %+v %v", account, err)
+			}
+		})
+	}
+}
+
+// The host proof is only a bootstrap candidate. Core must re-read the verified
+// provider before creating records; a changed identity or read fault closes the
+// payable checkout instead of trusting the earlier snapshot.
+func TestCheckoutPersonalAccountRejectsBootstrapRevalidationFailure(t *testing.T) {
+	registerContactusForPersonalAccountTests()
+	previous := sneatauth.GetUserInfo
+	t.Cleanup(func() { sneatauth.GetUserInfo = previous })
+	for _, fault := range []string{"provider identity changed", "Admin read failed"} {
+		t.Run(fault, func(t *testing.T) {
+			reads := 0
+			sneatauth.GetUserInfo = func(context.Context, string) (*sneatauth.AuthUserInfo, error) {
+				reads++
+				providerUID := "original-provider"
+				if reads == 2 {
+					if fault == "Admin read failed" {
+						return nil, errors.New("verified provider temporarily unavailable")
+					}
+					providerUID = "changed-provider"
+				}
+				return &sneatauth.AuthUserInfo{
+					AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: "buyer"},
+					ProviderUserInfo:     []*sneatauth.AuthProviderUserInfo{{ProviderID: "google.com", UID: providerUID}},
+				}, nil
+			}
+			live := &fakeLiveSubscription{}
+			resolver := checkoutAccountResolver{db: sneatcoretesting.NewMemoryDB(), activity: live}
+			product := subscriptions.ProductSpec{Family: "datatug", AccountKind: subscriptions.AccountKindPersonal}
+			account, err := resolver.ResolveCheckoutAccountForMode(checkoutRequestContext(), subscriptions.ModeTest, "buyer", product)
+			if !errors.Is(err, subscriptions.ErrAccountNotAdmin) || account.ID != "" || reads != 2 || live.mode != "" {
+				t.Fatalf("stale bootstrap reached payable account: account=%+v err=%v providerReads=%d activityMode=%q", account, err, reads, live.mode)
+			}
+			// A fresh, matching verified provider can retry normally. The failed
+			// attempt must not create a guessed account or poison owner state.
+			account, err = resolver.ResolveCheckoutAccountForMode(checkoutRequestContext(), subscriptions.ModeTest, "buyer", product)
+			if err != nil || account.ID == "" || reads != 4 || live.mode != subscriptions.ModeTest {
+				t.Fatalf("legitimate bootstrap retry failed: account=%+v err=%v providerReads=%d activityMode=%q", account, err, reads, live.mode)
+			}
+		})
 	}
 }

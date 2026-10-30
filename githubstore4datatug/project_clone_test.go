@@ -13,29 +13,27 @@ import (
 	"time"
 
 	"github.com/datatug/backend/githubauth4datatug"
+	"github.com/datatug/backend/template4datatug"
 )
 
 func TestCloneFilesPinnedDemo(t *testing.T) {
-	client := newSnapshotFake(t)
-	client.tree = append(client.tree, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1", Type: "tree", OID: createTreeOID})
-	snapshot, err := OpenProjectSnapshotAtHead(context.Background(), client, "demo-project-1", "main", createCommittedHead)
+	snapshot, expected := verifiedDemoTemplateSnapshot(t)
+	files, err := snapshot.CloneFiles(context.Background(), snapshot.tree)
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := snapshot.CloneFiles(context.Background(), createTreeOID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) != 637 {
+	if len(files) != template4datatug.DemoProjectFileCount {
 		t.Fatalf("files=%d", len(files))
 	}
 	proof, _ := json.Marshal(files)
 	t.Logf("embedded demo: files=%d serialized proof=%d", len(files), len(proof))
+	for name, body := range expected {
+		if name != cloneMeaningUsesFile && !bytes.Equal(files[name], body) {
+			t.Fatalf("changed source %s", name)
+		}
+	}
 	if _, err = snapshot.CloneFiles(context.Background(), "wrong"); err == nil {
 		t.Fatal("accepted wrong source tree")
-	}
-	if client.refReads != 0 {
-		t.Fatal("immutable clone read branch head")
 	}
 }
 
@@ -52,7 +50,7 @@ func TestCloneRejectsCredentialsAndWorkflows(t *testing.T) {
 		{".github/workflows/execute.yaml", "run: execute"},
 	} {
 		t.Run(test.name+test.content, func(t *testing.T) {
-			client := newSnapshotFake(t)
+			client := minimalCloneSnapshotClient(t)
 			oid := testGitBlobOID([]byte(test.content))
 			client.files[oid] = []byte(test.content)
 			client.tree = append(client.tree, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1", Type: "tree", OID: createTreeOID}, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1/" + test.name, Type: "blob", Mode: "100644", OID: oid, Size: int64(len(test.content))})
@@ -175,7 +173,7 @@ func TestCloneLogFixturePolicy(t *testing.T) {
 		{"YAML decoded URI", "fixtures/input.yaml", `message: "postgres:\/\/admin:pwd@host/db"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := newSnapshotFake(t)
+			fake := minimalCloneSnapshotClient(t)
 			addSnapshotFile(t, fake, tc.file, tc.content)
 			fake.tree = append(fake.tree, githubauth4datatug.GitHubTreeEntry{Path: "demo-project-1", Type: "tree", OID: createTreeOID})
 			snapshot, err := OpenProjectSnapshotAtHead(context.Background(), fake, "demo-project-1", "main", createCommittedHead)

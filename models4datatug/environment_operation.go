@@ -34,7 +34,7 @@ func NewEnvironmentOperationRecord(actorID, operationID string) (record.Record, 
 	// domain separates these records from query saves.
 	data, _ := json.Marshal([3]string{"environment-operation/1", actorID, operationID})
 	digest := sha256.Sum256(data)
-	key := record.NewKeyWithID("datatugGithubQueryOperations", hex.EncodeToString(digest[:]))
+	key := record.NewKeyWithParentAndID(GlobalExtensionKey(), "githubQueryOperations", hex.EncodeToString(digest[:]))
 	value := new(EnvironmentOperation)
 	return record.NewRecordWithData(key, value), value
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/detective"
 )
 
@@ -38,6 +39,19 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 		if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
 			return err
 		}
+		switch request.Type {
+		case "create-case", "update-case", "append-event", "apply-scenario", "record-scenario-step":
+			caseID := request.CaseID
+			if request.Case != nil {
+				caseID = request.Case.ID
+			}
+			if !detectiveID(caseID) {
+				return ErrDetectiveInvalid
+			}
+			if _, err := authorizeLegacyWorkMutation(txCtx, tx, s.project, actor, request.SpaceID, request.Project, "case", caseID, false); err != nil {
+				return err
+			}
+		}
 		rr, receipt := models4datatug.NewDetectiveReceiptRecord(request.SpaceID, request.Project, actor, request.OperationID)
 		if err := tx.Get(txCtx, rr); err != nil && !record.IsNotFound(err) {
 			return err
@@ -48,12 +62,20 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 			}
 			return nil
 		}
+		if request.Type == "save-check" {
+			if err := guardNativePostmortemWrite(txCtx, tx, actor, request.SpaceID, request.Project, "check", request.OperationID); err != nil {
+				return err
+			}
+		}
 		at := s.now().UTC()
 		if at.IsZero() {
 			return ErrDetectiveUnavailable
 		}
+		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: request.SpaceID, Project: request.Project}, at)
+		if err != nil {
+			return err
+		}
 		var audit detective.AuditEvent
-		var err error
 		result, audit, err = s.applyActionInTransaction(txCtx, tx, actor, request, at)
 		if err != nil {
 			return detectorError(err)
@@ -65,10 +87,16 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 		if err := writeDetectiveAudit(txCtx, tx, request.SpaceID, request.Project, actor, request.OperationID, audit); err != nil {
 			return err
 		}
+		if err := recordWatchCatalogChange(txCtx, tx, request, result, at); err != nil {
+			return err
+		}
 		result.Receipt = request.OperationID
 		encoded, _ := detectiveJSON(result)
 		*receipt = models4datatug.DetectiveReceipt{Version: 1, SpaceID: request.SpaceID, ProjectID: request.Project, ActorID: actor, OperationID: request.OperationID, Action: request.Type, RequestDigest: digest, Response: encoded, CreatedAt: at}
-		return tx.Insert(txCtx, rr)
+		if err := tx.Insert(txCtx, rr); err != nil {
+			return err
+		}
+		return persistReferences()
 	})
 	return result, err
 }
@@ -253,9 +281,16 @@ func (s *DetectiveService) caseActionInTransaction(ctx context.Context, tx dal.R
 	if err != nil {
 		return result, audit, err
 	}
+	if _, err = authorizeLegacyWorkMutation(ctx, tx, s.project, actor, space, project, "case", id, false); err != nil {
+		return result, audit, err
+	}
 	var old detective.Case
 	if r.Exists() && json.Unmarshal(doc.Payload, &old) != nil {
 		return result, audit, ErrDetectiveUnavailable
+	}
+	if doc.WorkItemID != "" && request.Type == "update-case" && request.Case != nil && (request.Case.Title != old.Title || request.Case.Status != old.Status || request.Case.ClosureReason != old.ClosureReason) {
+		// Shared metadata is edited through the Work API with its own version.
+		return result, audit, ErrDetectiveConflict
 	}
 	var next detective.Case
 	switch request.Type {
@@ -276,6 +311,9 @@ func (s *DetectiveService) caseActionInTransaction(ctx context.Context, tx dal.R
 		}
 		if !slices.Equal(request.Case.IncidentRefs, old.IncidentRefs) {
 			return result, audit, ErrDetectiveInvalid
+		}
+		if request.Case.Status == "archived" {
+			return result, audit, datatug.ErrProjectUsageIncomplete
 		}
 		next, audit, err = detective.UpdateCase(old, *request.Case, actor, at)
 	case "append-event":

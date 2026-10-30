@@ -11,7 +11,7 @@ import (
 // module. Published contracts and their DTO aliases may be reused; behavior
 // crosses a small interface defined here and is satisfied by an
 // adapter in the host composition root
-// (sneat-go/pkg/modules/datatug/adapters.go). Domain tests fake the port — see
+// (datatug-cloud, internal/datatug/adapters.go). Domain tests fake the port — see
 // facade_test.go's fakeIDGenerator.
 type IDGenerator interface {
 	// NewID returns the id of a new record.

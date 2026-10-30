@@ -138,21 +138,19 @@ func httpGetGitHubAllQueries(options GitHubProjectRouteOptions) http.HandlerFunc
 	})
 }
 
-// The browser SQL runner needs the project's source declaration even when its
-// GitHub repository is private. Expose this one fixed, bounded file through
-// the same membership and GitHub App authorization as query reads.
+// The browser SQL runner needs the project's source declarations even when
+// its GitHub repository is private. Expose the bounded, merged
+// connections/*.json files through the same membership and GitHub App
+// authorization as query reads. A file that is not a usable catalog is listed
+// under skippedFiles instead of failing the response.
 func httpGetGitHubConnectionCatalog(options GitHubProjectRouteOptions) http.HandlerFunc {
 	return withGitHubProjectSnapshot(options, func(w http.ResponseWriter, r *http.Request, snapshot *githubstore4datatug.ProjectSnapshot) {
-		content, err := snapshot.ReadFile(r.Context(), "connections/demo-db.json")
+		catalog, err := snapshot.ConnectionCatalog(r.Context())
 		if err != nil {
 			githubReadError(w, err)
 			return
 		}
-		if len(content) > 256<<10 || !json.Valid(content) {
-			sharedProjectError(w, http.StatusUnprocessableEntity, "invalid_connection_catalog")
-			return
-		}
-		writeGitHubSnapshotJSON(w, snapshot.Head, json.RawMessage(content))
+		writeGitHubSnapshotJSON(w, snapshot.Head, catalog)
 	})
 }
 

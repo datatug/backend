@@ -80,7 +80,7 @@ func TestQueryCreatedAtRemainsServerOwnedAcrossPreviewReadAndUpdate(t *testing.T
 func TestQueryCreatedAtInvalidPersistedMetadataIsRejected(t *testing.T) {
 	for name, value := range map[string]any{"missing": nil, "null": nil, "number": 7, "array": []string{}, "empty": "", "invalid": "yesterday", "zero": "0001-01-01T00:00:00Z", "non-UTC": "2026-10-21T13:00:00+01:00", "unknown-field": "2026-10-21T12:00:00Z"} {
 		t.Run(name, func(t *testing.T) {
-			fields := map[string]any{"id": "q", "title": "Q", "type": "DTQL"}
+			fields := map[string]any{"id": "q", "title": "Q", "type": "TugQL"}
 			if name != "missing" {
 				fields["createdAt"] = value
 			}
@@ -91,7 +91,7 @@ func TestQueryCreatedAtInvalidPersistedMetadataIsRejected(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pair := map[string][]byte{"queries/q.query.json": raw, "queries/q.query.dtql": []byte("SELECT 1")}
+			pair := map[string][]byte{"queries/q.query.json": raw, "queries/q.query.tugql": []byte("SELECT 1")}
 			read, err := createdAtSnapshot(t, pair).ReadQueryRevision(context.Background(), "~", "q")
 			if name == "unknown-field" {
 				if err != nil || read.SaveSupported || read.Revision == "" {

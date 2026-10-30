@@ -11,13 +11,13 @@ import (
 // FirestoreStore keeps lifecycle authority server-side; it stores no indexed metadata.
 type FirestoreStore struct{ Client *firestore.Client }
 
-const stateCollection = "datatugProjectQuickSearch"
+const stateCollection = "projectQuickSearch"
 
 func (s FirestoreStore) Read(ctx context.Context, key string) (State, error) {
 	if s.Client == nil {
 		return State{}, ErrUnavailable
 	}
-	doc, e := s.Client.Collection(stateCollection).Doc(key).Get(ctx)
+	doc, e := s.Client.Doc("ext/datatug").Collection(stateCollection).Doc(key).Get(ctx)
 	if grpcstatus.Code(e) == codes.NotFound {
 		return State{}, nil
 	}
@@ -41,7 +41,7 @@ func (s FirestoreStore) Update(ctx context.Context, key string, fn func(*State) 
 	if s.Client == nil {
 		return ErrUnavailable
 	}
-	ref := s.Client.Collection(stateCollection).Doc(key)
+	ref := s.Client.Doc("ext/datatug").Collection(stateCollection).Doc(key)
 	return s.Client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		doc, e := tx.Get(ref)
 		var st State
@@ -71,7 +71,7 @@ func (s FirestoreStore) UpdateMany(ctx context.Context, keys []string, fn func(m
 	return s.Client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		states := map[string]*State{}
 		for _, key := range keys {
-			doc, e := tx.Get(s.Client.Collection(stateCollection).Doc(key))
+			doc, e := tx.Get(s.Client.Doc("ext/datatug").Collection(stateCollection).Doc(key))
 			st := State{}
 			if e == nil {
 				st, e = decodeState(doc.Data())
@@ -92,7 +92,7 @@ func (s FirestoreStore) UpdateMany(ctx context.Context, keys []string, fn func(m
 				return ErrUnavailable
 			}
 			// The identical reference was validated by Get; opaque bytes always encode.
-			_ = tx.Set(s.Client.Collection(stateCollection).Doc(key), map[string]any{"state": body})
+			_ = tx.Set(s.Client.Doc("ext/datatug").Collection(stateCollection).Doc(key), map[string]any{"state": body})
 		}
 		return nil
 	})

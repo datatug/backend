@@ -806,7 +806,7 @@ func TestFinalizeRun_EdgeBranches(t *testing.T) {
 			Version: 1, SpaceID: spaceID, ProjectID: projectID, ActorID: actor, OperationID: opID,
 			RequestDigest: digest, RunID: runID, Generation: 1, LeaseUntil: at.Add(time.Hour),
 			AcceptedQueries: map[string]models4datatug.DetectiveAcceptedQuery{
-				"detective/invoice-list": {Revision: "rev-1", JSON: []byte(`{"id":"inv","type":"DTQL"}`)},
+				"detective/invoice-list": {Revision: "rev-1", JSON: []byte(`{"id":"inv","type":"TugQL"}`)},
 			},
 		}
 		_ = tx.Insert(txCtx, rAcc)

@@ -1,0 +1,146 @@
+{
+  "format": "datatug-watch-native-demo/v1",
+  "executableSHA256": "f5a17210840726ab87416a9ae8de6f9dbcc1aa49ff128ef3da8a604d010ca87b",
+  "runnerCount": 3,
+  "order": 11045,
+  "synthetic": true,
+  "phases": [
+    {
+      "phase": "missing-assignment",
+      "observations": {
+        "alice": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "028c647fa706081ab3ded35d5380725596f69717b96d0afd28aa869e7152472d",
+          "availability": "available"
+        },
+        "bob": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "4736e6733f267a2dcbc625dc58264c03c5960085380441234345acddc317faf6",
+          "availability": "available"
+        },
+        "carol": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "127d5bec9a261681cd032b8e43442169d843e91f1beefde7e56d9211750e8812",
+          "availability": "available"
+        }
+      }
+    },
+    {
+      "phase": "correction-alone",
+      "observations": {
+        "alice": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "c99c2a1b4bcd43e0632da78bb8644bb390b09fd34e76934b53ed42a386a9380e",
+          "availability": "available"
+        },
+        "bob": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "57ba687d86637c17d1b582cd1cfbeed418612d0eb2d6e31bdf4b0a5553ba2f08",
+          "availability": "available"
+        },
+        "carol": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "87f0cb8ff7f9dfb24dfb19888cd26c361c2db0cebd9fa4892f464082600bffe3",
+          "availability": "available"
+        }
+      }
+    },
+    {
+      "phase": "replayed-assignment",
+      "observations": {
+        "alice": {
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "6ca21f27f4f4812ec3a3c92432791f6444152688d1d4a0af40cf72b3b6e08219",
+          "availability": "completed"
+        },
+        "bob": {
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "b1edcdcc6cfcce9395fc630c94e6faba79d19d8d97c59e03d0c1abb7641e0550",
+          "availability": "available"
+        },
+        "carol": {
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "a67337ca38c4d495656437cd1cf7ff0eb25833f6d1aeb1dbfd51810fa2c03379",
+          "availability": "available"
+        }
+      }
+    },
+    {
+      "phase": "later-failure",
+      "observations": {
+        "alice": {
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "6ca21f27f4f4812ec3a3c92432791f6444152688d1d4a0af40cf72b3b6e08219",
+          "availability": "completed"
+        },
+        "bob": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "3ba90756d102021b735ad45ee7da34fb11f12c18b42b89d68707b0b07b9f8bc0",
+          "availability": "available"
+        },
+        "carol": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "f6b287aa5ad91cbb44fb5dee7cf713f228fb3355e15ac16e662a0e7d5275ec88",
+          "availability": "available"
+        }
+      }
+    },
+    {
+      "phase": "coordinator-restarted",
+      "observations": {
+        "alice": {
+          "value": "true",
+          "lastKnown": "true",
+          "lastRunId": "6ca21f27f4f4812ec3a3c92432791f6444152688d1d4a0af40cf72b3b6e08219",
+          "availability": "completed"
+        },
+        "bob": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "3ba90756d102021b735ad45ee7da34fb11f12c18b42b89d68707b0b07b9f8bc0",
+          "availability": "available"
+        },
+        "carol": {
+          "value": "false",
+          "lastKnown": "false",
+          "lastRunId": "f6b287aa5ad91cbb44fb5dee7cf713f228fb3355e15ac16e662a0e7d5275ec88",
+          "availability": "available"
+        }
+      }
+    }
+  ],
+  "cleanup": {
+    "ownerPID": 912702,
+    "children": [
+      {
+        "pid": 912710,
+        "exitCode": 0
+      },
+      {
+        "pid": 915786,
+        "exitCode": 0
+      },
+      {
+        "pid": 912711,
+        "exitCode": 0
+      },
+      {
+        "pid": 912713,
+        "exitCode": 0
+      }
+    ],
+    "allStopped": true
+  }
+}

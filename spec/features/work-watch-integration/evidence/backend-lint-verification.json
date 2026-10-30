@@ -1,0 +1,58 @@
+{
+  "formatVersion": 1,
+  "status": "PASS",
+  "sourceBaseCommit": "1717c4de2f0940d8c6d5719b14ce80e276b5657e",
+  "changes": [
+    "Removed the unused private workWatchRemote.notifications field; public notification DTOs and inbox behavior remain.",
+    "Applied De Morgan law without changing HTTPS/HTTP-loopback endpoint authorization.",
+    "Made file/response cleanup and fixture encoder/writer errors explicitly ignored using existing repository conventions.",
+    "Checked fixture Unmarshal before mutation and replaced equivalent conditional cases with a tagged switch."
+  ],
+  "ciWorkflow": "strongo/cicd/.github/workflows/workflow.yml@686765a7cb84ca84c3cef799f960c730663c182b",
+  "lint": {
+    "version": "v2.14.0",
+    "build": "114493f9",
+    "archiveSha256": "ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab",
+    "checksumVerification": "Downloaded official release archive and matched the official release checksums.txt SHA-256.",
+    "environment": {
+      "GOWORK": "off",
+      "CGO_ENABLED": "0",
+      "GOMAXPROCS": "2"
+    },
+    "command": "env GOWORK=off CGO_ENABLED=0 GOMAXPROCS=2 wb run -- /tmp/datatug-work-watch-lint-tool/golangci-lint-2.14.0-linux-amd64/golangci-lint run --timeout=3m --max-issues-per-linter=0 --max-same-issues=0",
+    "scope": "Entire repository, default standard linters and tests; issue reporting caps removed to expose every repeated finding. No linter/config exclusions changed.",
+    "issues": 0,
+    "wbElapsed": "27s",
+    "exitCode": 0
+  },
+  "tests": {
+    "command": "env GOWORK=off CGO_ENABLED=1 CC='/tmp/datatug-work-watch-runtime-zvar2yo2/compiler/ziglang/zig cc' GOMAXPROCS=2 wb run -- go test ./facade4datatug ./api4datatug ./models4datatug -count=1 -coverpkg=./facade4datatug,./api4datatug,./models4datatug -coverprofile=/tmp/datatug-work-watch-backend-lint-fixed.cover",
+    "scope": "All tests and merged positive-statement coverage in the three selected packages, not repository-wide coverage.",
+    "statements": 20509,
+    "positiveBlocks": 14626,
+    "uncoveredStatements": 0,
+    "provider": {
+      "statements": 168,
+      "positiveBlocks": 134,
+      "uncoveredStatements": 0
+    },
+    "profileSha256": "35cd0ac1bbbbcb24dc9c82d922564441ab634748bd78164bb5beec2b39137707",
+    "outcomes": {
+      "facadeSeconds": 78.689,
+      "apiSeconds": 2.248,
+      "modelsSeconds": 0.059,
+      "wbElapsed": "1m48s including12s queue",
+      "exitCode": 0
+    }
+  },
+  "changedSourceSha256": {
+    "facade4datatug/work_watch_provider.go": "94fbac97e46560ab10bca8c9daabac82963f37bcae7a599eb3215f19a8a16b62",
+    "facade4datatug/work_watch_coverage_test.go": "78998b7327acca99bdefdf1a36bec3c90ecd64bc43546485d924bea1b618bc7d",
+    "facade4datatug/work_watch_security_test.go": "06c9bd7779d138a4838cc6a2bbe8ad74e7a3aa25d604bf1a4702e68eb810ecd0",
+    "facade4datatug/work_watch_test.go": "8fd4fc53fd3ab272cf9ec8710d1418e47049e9a2c727081be4ea30113a44a1c4"
+  },
+  "limits": [
+    "No push, landing, runtime restart or deployment performed.",
+    "Existing positive browser evidence remains pinned to Backend 165ea87; no browser rerun is claimed by this lint repair."
+  ]
+}

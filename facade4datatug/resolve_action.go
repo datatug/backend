@@ -144,10 +144,16 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 	}
 	opID := resolveOperationID(actor, request.OperationID)
 	var captured resolveCapture
+	var capturedIncident incidents.Incident
+	var capturedWork *models4datatug.WorkItem
 	var before, after []byte
 	var replayExpected bool
 	err = s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		if e := store.authorize(ctx, tx, scope, true); e != nil {
+			return e
+		}
+		currentWork, e := authorizeLegacyWorkMutation(ctx, tx, s.project, actor, scope.space, scope.project, "incident", ref.IncidentID, true)
+		if e != nil {
 			return e
 		}
 		current, e := store.readProjection(ctx, tx, scope, ref)
@@ -169,9 +175,15 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 			replayExpected = true
 			return nil
 		}
+		// Approval binds the exact Work criteria the client displayed. Capture
+		// and final transaction checks alone cannot protect a stale form.
+		if currentWork != nil && currentWork.Version != request.ExpectedWorkVersion || currentWork == nil && request.ExpectedWorkVersion != 0 {
+			return ErrDetectiveConflict
+		}
 		if current.LastSeq != *request.ExpectedSeq || current.Resolution != nil || current.ResolutionCriterion == nil {
 			return incidents.ErrSequenceConflict
 		}
+		capturedIncident, capturedWork = current, currentWork
 		captured, before, after, e = s.captureResolve(ctx, tx, scope, request)
 		if e != nil {
 			return e
@@ -192,10 +204,20 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 		if err != nil {
 			return zero, err
 		}
+		// Epoch and run start are server-captured; assigning a current epoch to
+		// an old run does not bypass the reopen visibility fence.
+		proof.ResolutionEpoch = capturedIncident.ResolutionEpoch
+		if incidents.ValidateIncidentResolutionProof(capturedIncident, proof, s.now().UTC()) != nil {
+			return zero, ErrDetectiveConflict
+		}
 	}
 	var appended incidents.AppendResult
 	err = s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		if e := store.authorize(ctx, tx, scope, true); e != nil {
+			return e
+		}
+		currentWork, e := authorizeLegacyWorkMutation(ctx, tx, s.project, actor, scope.space, scope.project, "incident", ref.IncidentID, true)
+		if e != nil {
 			return e
 		}
 		current, e := store.readProjection(ctx, tx, scope, ref)
@@ -224,6 +246,12 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 			appended = stage.result
 			return nil
 		}
+		if (capturedWork == nil) != (currentWork == nil) || capturedWork != nil && currentWork.Version != capturedWork.Version {
+			return ErrDetectiveConflict
+		}
+		if current.ResolutionEpoch != capturedIncident.ResolutionEpoch || !reflect.DeepEqual(current.ReopenedAt, capturedIncident.ReopenedAt) || incidents.ValidateIncidentResolutionProof(current, proof, s.now().UTC()) != nil {
+			return ErrDetectiveConflict
+		}
 		if replayExpected || current.LastSeq != *request.ExpectedSeq || current.Resolution != nil {
 			return incidents.ErrSequenceConflict
 		}
@@ -243,6 +271,13 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 		if e != nil {
 			return e
 		}
+		var workWrites *workUnit
+		if currentWork != nil {
+			workWrites, e = prepareWorkResolve(ctx, tx, scope, *currentWork, request, at)
+			if e != nil {
+				return e
+			}
+		}
 		// All current authorization/stream/proof/receipt/capacity reads and Core Fold
 		// finish before the first write. Both owners commit in this one native tx.
 		if e = writeCriterionBatch(ctx, tx, []criterionFenceWrite{write}); e != nil {
@@ -250,6 +285,11 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 		}
 		if e = stage.write(ctx, tx); e != nil {
 			return e
+		}
+		if workWrites != nil {
+			if e = workWrites.flush(ctx); e != nil {
+				return e
+			}
 		}
 		appended = stage.result
 		return ctx.Err()
@@ -274,7 +314,7 @@ func (s *DetectiveService) prepareFreshResolveOperation(ctx context.Context, tx 
 	if e := s.authorizeIncidentRefs(ctx, tx, scope.actor, scope.space, scope.project, scope.environment, mutation.Event.Refs); e != nil {
 		return resolveOperation{}, nil, e
 	}
-	stage, e := store.stageAppendPayload(ctx, tx, scope, &mutation, incidents.ResolvedPayload{HumanNote: request.HumanNote, Proof: proof})
+	stage, e := store.stageAppendPayload(ctx, tx, scope, &mutation, incidents.ResolvedPayload{LifecycleVersion: 1, HumanNote: request.HumanNote, Proof: proof})
 	if e != nil {
 		return resolveOperation{}, nil, e
 	}

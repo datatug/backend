@@ -20,7 +20,7 @@ func queryRequest() dto.SaveQueryRequest {
 		Query: datatug.QueryDefWithFolderPath{
 			FolderPath: "~",
 			QueryDef: datatug.QueryDef{
-				Type: datatug.QueryTypeDTQL, Text: "SELECT CustomerId FROM Customer",
+				Type: datatug.QueryTypeTugQL, Text: "SELECT CustomerId FROM Customer",
 				Federation: &datatug.QueryFederation{
 					OVDBBaseURL: "https://demodb.dev/ovdb",
 					Tables:      []datatug.QueryFederationTable{{Database: "chinook", Name: "Customer", Fields: []string{"CustomerId"}}},
@@ -48,10 +48,10 @@ func TestQueryMutationPreviewRefusesUnboundedOrAmbiguousSourcePair(t *testing.T)
 		snapshot map[string][]byte
 		want     error
 	}{
-		{"too many sidecars", map[string][]byte{"queries/customers.query.json": {}, "queries/customers.query.sql": {}, "queries/customers.query.dtql": {}, "queries/customers.query.http": {}}, ErrInvalidQuerySnapshot},
+		{"too many sidecars", map[string][]byte{"queries/customers.query.json": {}, "queries/customers.query.sql": {}, "queries/customers.query.tugql": {}, "queries/customers.query.http": {}}, ErrInvalidQuerySnapshot},
 		{"oversized sidecar", map[string][]byte{"queries/customers.query.json": []byte(strings.Repeat("x", maxQueryPreviewBytes+1))}, ErrInvalidQuerySnapshot},
 		{"corrupt JSON", map[string][]byte{"queries/customers.query.json": []byte(`{`)}, ErrUnsupportedExistingQuery},
-		{"two metadata values", map[string][]byte{"queries/customers.query.json": []byte(`{"id":"customers","type":"DTQL"} {"id":"foreign"}`)}, ErrUnsupportedExistingQuery},
+		{"two metadata values", map[string][]byte{"queries/customers.query.json": []byte(`{"id":"customers","type":"TugQL"} {"id":"foreign"}`)}, ErrUnsupportedExistingQuery},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := PreviewQueryMutation(context.Background(), request, tc.snapshot); !errors.Is(err, tc.want) {
@@ -77,7 +77,7 @@ func TestPreviewQueryMutationCreatesCompletePairAndDeletesOldBody(t *testing.T) 
 	for _, change := range created.Changes {
 		snapshot[change.Path] = change.Content
 	}
-	if !strings.Contains(string(snapshot["queries/customers.query.json"]), `"ovdbBaseUrl"`) || !strings.Contains(string(snapshot["queries/customers.query.json"]), `"connectionId": "chinook-sqlite"`) || strings.Contains(string(snapshot["queries/customers.query.json"]), "SELECT CustomerId") || string(snapshot["queries/customers.query.dtql"]) != request.Query.Text {
+	if !strings.Contains(string(snapshot["queries/customers.query.json"]), `"ovdbBaseUrl"`) || !strings.Contains(string(snapshot["queries/customers.query.json"]), `"connectionId": "chinook-sqlite"`) || strings.Contains(string(snapshot["queries/customers.query.json"]), "SELECT CustomerId") || string(snapshot["queries/customers.query.tugql"]) != request.Query.Text {
 		t.Fatal("Core pair layout or metadata/body separation changed")
 	}
 	request.IfNoneMatch = false
@@ -91,7 +91,7 @@ func TestPreviewQueryMutationCreatesCompletePairAndDeletesOldBody(t *testing.T) 
 	}
 	var deletedOld, addedNew bool
 	for _, change := range updated.Changes {
-		deletedOld = deletedOld || change.Path == "queries/customers.query.dtql" && change.Delete
+		deletedOld = deletedOld || change.Path == "queries/customers.query.tugql" && change.Delete
 		addedNew = addedNew || change.Path == "queries/customers.query.sql" && !change.Delete && string(change.Content) == "SELECT 1"
 	}
 	if !deletedOld || !addedNew || updated.Response.Revision == created.Response.Revision || !updated.BodyChanged {
@@ -162,8 +162,8 @@ func TestPreviewQueryMutationRefusesLossyLegacyDefinitionUpdate(t *testing.T) {
 	request.IfNoneMatch = false
 	request.IfMatch = "prior-revision"
 	snapshot := map[string][]byte{
-		"queries/customers.query.json": []byte(`{"id":"customers","title":"Customers","type":"DTQL","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","tables":[{"database":"chinook","name":"Customer","fields":["CustomerId"]}],"expectedServerIdentity":"legacy-rich-field"}}`),
-		"queries/customers.query.dtql": []byte("SELECT CustomerId FROM Customer"),
+		"queries/customers.query.json":  []byte(`{"id":"customers","title":"Customers","type":"TugQL","federation":{"ovdbBaseUrl":"https://demodb.dev/ovdb","tables":[{"database":"chinook","name":"Customer","fields":["CustomerId"]}],"expectedServerIdentity":"legacy-rich-field"}}`),
+		"queries/customers.query.tugql": []byte("SELECT CustomerId FROM Customer"),
 	}
 	if _, err := PreviewQueryMutation(context.Background(), request, snapshot); !errors.Is(err, ErrUnsupportedExistingQuery) {
 		t.Fatalf("lossy legacy definition update was accepted: %v", err)
@@ -234,5 +234,42 @@ func TestPreviewQueryCreationTimestampPersistsAndPreserves(t *testing.T) {
 	}
 	if updated.Response.Query.CreatedAt != first.Response.Query.CreatedAt {
 		t.Fatal("creation changed during GitHub mutation")
+	}
+}
+
+func TestHTTPQueryRoundTripsThroughPreviewAndRead(t *testing.T) {
+	request := queryRequest()
+	request.Query.Federation = nil
+	request.Query.ID, request.Query.Title = "gh", "GitHub repo"
+	request.Query.Type = datatug.QueryTypeHTTP
+	request.Query.Text = "https://api.github.com/repos/datatug/datatug"
+	request.Query.HTTP = &datatug.QueryHTTPRequest{
+		Method: "POST", Headers: []datatug.HTTPHeaderItem{{Name: "Accept", Value: "application/json"}}, Body: `{"q":1}`,
+	}
+	created, err := PreviewQueryMutation(context.Background(), request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(created.Response.Query.HTTP, request.Query.HTTP) {
+		t.Fatalf("http block lost: %+v", created.Response.Query.HTTP)
+	}
+	snapshot := map[string][]byte{}
+	for _, c := range created.Changes {
+		snapshot[c.Path] = c.Content
+	}
+	if !strings.Contains(string(snapshot["queries/gh.query.json"]), `"http"`) || string(snapshot["queries/gh.query.http"]) != request.Query.Text {
+		t.Fatalf("pair not persisted as designed: %v", snapshot)
+	}
+	// An existing HTTP query with an http block is a supported base for the next save.
+	request.IfNoneMatch, request.IfMatch = false, created.Response.Revision
+	request.Query.HTTP.Method = "PUT"
+	updated, err := PreviewQueryMutation(context.Background(), request, snapshot)
+	if err != nil || updated.Response.Query.HTTP.Method != "PUT" {
+		t.Fatalf("update with existing http block: %v %+v", err, updated)
+	}
+	// Credential headers are never saved.
+	request.Query.HTTP.Headers = []datatug.HTTPHeaderItem{{Name: "Authorization", Value: "Bearer x"}}
+	if _, err = PreviewQueryMutation(context.Background(), request, snapshot); err == nil {
+		t.Fatal("credential header must be refused")
 	}
 }

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	GitHubProjectCreateOperationsCollection = "datatugGithubProjectCreateOperations"
+	GitHubProjectCreateOperationsCollection = "githubProjectCreateOperations"
 	GitHubProjectInitializing               = "initializing"
 	GitHubProjectReady                      = "ready"
 	GitHubProjectPendingMerge               = "pending_merge"
@@ -75,7 +75,7 @@ func (l GitHubProjectLocator) Validate() error {
 }
 
 func NewGitHubProjectLocatorRecord(repositoryID int64, folder string) (record.Record, *GitHubProjectLocator) {
-	key := record.NewKeyWithID("datatugGithubProjectLocators", githubProjectLocatorID(repositoryID, folder))
+	key := record.NewKeyWithParentAndID(GlobalExtensionKey(), "githubProjectLocators", githubProjectLocatorID(repositoryID, folder))
 	value := new(GitHubProjectLocator)
 	return record.NewRecordWithData(key, value), value
 }
@@ -151,7 +151,7 @@ func (p GitHubProjectSetupPR) Validate() error {
 func NewGitHubProjectCreateOperationRecord(actorID, operationID string) (record.Record, *GitHubProjectCreateOperation) {
 	data, _ := json.Marshal([3]string{"github-project-create-operation/1", actorID, operationID})
 	sum := sha256.Sum256(data)
-	key := record.NewKeyWithID(GitHubProjectCreateOperationsCollection, hex.EncodeToString(sum[:]))
+	key := record.NewKeyWithParentAndID(GlobalExtensionKey(), GitHubProjectCreateOperationsCollection, hex.EncodeToString(sum[:]))
 	value := new(GitHubProjectCreateOperation)
 	return record.NewRecordWithData(key, value), value
 }

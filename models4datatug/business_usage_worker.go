@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	businessUsageWorkerStateCollection  = "datatugBusinessUsageWorkerStates"
+	businessUsageWorkerStateCollection  = "businessUsageWorkerStates"
 	queryActivityDrainCursorsCollection = "queryActivityDrainCursors"
 )
 
@@ -54,7 +54,7 @@ func validWorkerCollectionCursor(value, collection string) bool {
 func NewBusinessUsageWorkerStateRecord(mode contract4paymentus.Mode) (record.Record, *BusinessUsageWorkerState) {
 	value := new(BusinessUsageWorkerState)
 	value.Mode = mode
-	return record.NewRecordWithData(record.NewKeyWithID(businessUsageWorkerStateCollection, "business-usage-lifecycle-"+string(mode)), value), value
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(GlobalExtensionKey(), businessUsageWorkerStateCollection, "business-usage-lifecycle-"+string(mode)), value), value
 }
 
 // QueryActivityDrainCursor is Space-scoped operational state. It records a

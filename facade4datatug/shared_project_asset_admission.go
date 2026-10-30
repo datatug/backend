@@ -30,6 +30,9 @@ func strictAssetDecode(body []byte, out any) error {
 // admitBoard checks definitions only; it never runs a query or persists rows.
 // It is invoked on every read and write/replay in the current transaction.
 func (s *DetectiveService) admitBoard(ctx context.Context, tx dal.ReadTransaction, actor, space, project, environment string, board *datatug.Board, access sharedProjectQueryAccess) error {
+	if err := requireProjectObjectActive(ctx, tx, space, project, datatug.ProjectObjectRef{Kind: "board", ID: board.ID}); err != nil {
+		return err
+	}
 	if board.Validate() != nil {
 		return ErrDetectiveInvalid
 	}
@@ -67,6 +70,9 @@ func (s *DetectiveService) admitBoard(ctx context.Context, tx dal.ReadTransactio
 // card parameters bind saved-query parameters, record parameters feed widgets
 // that read their rows from a parameter.
 func (s *DetectiveService) admitCard(ctx context.Context, tx dal.ReadTransaction, actor, space, project, environment string, card *datatug.Card, access sharedProjectQueryAccess) error {
+	if err := requireProjectObjectActive(ctx, tx, space, project, datatug.ProjectObjectRef{Kind: "card", ID: card.ID}); err != nil {
+		return err
+	}
 	if card.Validate() != nil {
 		return ErrDetectiveInvalid
 	}
@@ -212,6 +218,9 @@ func (s *DetectiveService) admitBoardQuery(ctx context.Context, tx dal.ReadTrans
 		if q.Validate() != nil {
 			return ErrDetectiveUnavailable
 		}
+		if err := requireProjectObjectActive(ctx, tx, space, project, hostedQueryObject(folder, leaf)); err != nil {
+			return err
+		}
 		body, _ := json.Marshal(q.Query)
 		if err = s.admitAssetQuerySource(ctx, tx, space, project, environment, body, access); err != nil {
 			return err
@@ -292,7 +301,7 @@ func (s *DetectiveService) admitAssetQuerySource(ctx context.Context, tx dal.Rea
 	}
 	if access.builtinDemoCatalogue {
 		var query datatug.QueryDefWithFolderPath
-		if environment != "demo" || access.TemplateCommit != template4datatug.DemoProjectCommit || json.Unmarshal(body, &query) != nil || query.Type != datatug.QueryTypeDTQL || query.ConnectionID != "" {
+		if environment != "demo" || access.TemplateCommit != template4datatug.DemoProjectCommit || json.Unmarshal(body, &query) != nil || query.Type != datatug.QueryTypeTugQL || query.ConnectionID != "" {
 			return ErrDetectiveUnauthorized
 		}
 		access.Demo = false

@@ -9,6 +9,8 @@ import (
 )
 
 type incidentResolveV1 struct {
+	ExpectedWorkVersion int64 `json:"expectedWorkVersion,omitempty"`
+	CriteriaAccepted    bool  `json:"criteriaAccepted,omitempty"`
 	criterionCommonV1
 	CriterionVersion uint64                       `json:"criterionVersion"`
 	Run              incidents.CheckRunRef        `json:"run"`
@@ -17,13 +19,13 @@ type incidentResolveV1 struct {
 }
 
 func resolveActionShape(r HostedIncidentAction) bool {
-	return r.Type == "resolve" && r.ExpectedSeq != nil && *r.ExpectedSeq > 0 && r.CriterionVersion > 0 && r.Run != nil && r.Run.Validate() == nil && r.Recovery != nil && r.Recovery.Validate() == nil && strings.TrimSpace(r.HumanNote) != "" && len(r.HumanNote) <= 4000 && r.Criterion == nil && r.Evidence == nil && r.IfMatch == 0 && r.Message == nil && r.CaseID == "" && r.Case == nil && r.Context == nil && r.Title == "" && r.Description == "" && r.IncidentRef != ""
+	return r.ExpectedWorkVersion >= 0 && r.Type == "resolve" && r.ExpectedSeq != nil && *r.ExpectedSeq > 0 && r.CriterionVersion > 0 && r.Run != nil && r.Run.Validate() == nil && r.Recovery != nil && r.Recovery.Validate() == nil && strings.TrimSpace(r.HumanNote) != "" && len(r.HumanNote) <= 4000 && r.Criterion == nil && r.Evidence == nil && r.IfMatch == 0 && r.Message == nil && r.CaseID == "" && r.Case == nil && r.Context == nil && r.Title == "" && r.Description == "" && r.IncidentRef != ""
 }
 func resolveRequestDigest(r HostedIncidentAction) (string, error) {
 	if !resolveActionShape(r) {
 		return "", ErrDetectiveInvalid
 	}
-	raw, err := json.Marshal(incidentResolveV1{criterionCommonV1{r.Storage, r.SpaceID, r.Project, r.Environment, r.OperationID, r.IncidentRef, *r.ExpectedSeq, r.Type}, r.CriterionVersion, *r.Run, *r.Recovery, r.HumanNote})
+	raw, err := json.Marshal(incidentResolveV1{ExpectedWorkVersion: r.ExpectedWorkVersion, CriteriaAccepted: r.CriteriaAccepted, criterionCommonV1: criterionCommonV1{r.Storage, r.SpaceID, r.Project, r.Environment, r.OperationID, r.IncidentRef, *r.ExpectedSeq, r.Type}, CriterionVersion: r.CriterionVersion, Run: *r.Run, Recovery: *r.Recovery, HumanNote: r.HumanNote})
 	if err != nil || len(raw) > 64<<10 {
 		return "", ErrDetectiveInvalid
 	}
@@ -32,7 +34,7 @@ func resolveRequestDigest(r HostedIncidentAction) (string, error) {
 
 // decodeIncidentResolve validates only the resolve arm selected by the owner.
 func decodeIncidentResolve(raw []byte, out *HostedIncidentAction) error {
-	fields, err := criterionMembers(raw, []string{"storage", "spaceID", "project", "environment", "operationId", "incidentRef", "expectedSeq", "type", "criterionVersion", "run", "recovery", "humanNote"})
+	fields, err := criterionMembers(raw, []string{"storage", "spaceID", "project", "environment", "operationId", "incidentRef", "expectedSeq", "type", "criterionVersion", "run", "recovery", "humanNote"}, "criteriaAccepted", "expectedWorkVersion")
 	if err != nil {
 		return err
 	}
@@ -50,7 +52,7 @@ func decodeIncidentResolve(raw []byte, out *HostedIncidentAction) error {
 	if apicontract.DecodeStrict(raw, &dto) != nil {
 		return ErrDetectiveInvalid
 	}
-	*out = HostedIncidentAction{Storage: dto.Storage, SpaceID: dto.SpaceID, Project: dto.Project, Environment: dto.Environment, OperationID: dto.OperationID, IncidentRef: dto.IncidentRef, ExpectedSeq: &dto.ExpectedSeq, Type: dto.Type, CriterionVersion: dto.CriterionVersion, Run: &dto.Run, Recovery: &dto.Recovery, HumanNote: dto.HumanNote}
+	*out = HostedIncidentAction{Storage: dto.Storage, SpaceID: dto.SpaceID, Project: dto.Project, Environment: dto.Environment, OperationID: dto.OperationID, IncidentRef: dto.IncidentRef, ExpectedSeq: &dto.ExpectedSeq, Type: dto.Type, CriterionVersion: dto.CriterionVersion, Run: &dto.Run, Recovery: &dto.Recovery, HumanNote: dto.HumanNote, CriteriaAccepted: dto.CriteriaAccepted, ExpectedWorkVersion: dto.ExpectedWorkVersion}
 	if !resolveActionShape(*out) {
 		return ErrDetectiveInvalid
 	}

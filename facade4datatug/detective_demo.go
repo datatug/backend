@@ -87,8 +87,20 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 		if err := tx.Get(txCtx, admissionRecord); err != nil && !record.IsNotFound(err) {
 			return err
 		}
+		// A demo seeded from an older template pin is refreshed in place, in this
+		// transaction. The refresh writes, so it runs after every read below
+		// (Firestore forbids reads after writes); every other gate still requires
+		// the stored pin to equal the current template.
+		stale := ownedStaleDemo(projectRecord, linked, admissionRecord, admission, actor, space, projectID)
+		pinned := stale || admission.TemplateCommit == template4datatug.DemoProjectCommit
+		refresh := func() error {
+			if !stale {
+				return nil
+			}
+			return refreshDemoTemplate(txCtx, tx, admissionRecord, admission, seed, space, projectID, actor)
+		}
 		if receiptRecord.Exists() {
-			if receipt.Version != 1 || receipt.ActorID != actor || receipt.SpaceID != space || receipt.ProjectID != projectID || receipt.OperationID != request.OperationID || receipt.RequestDigest != digest || !projectRecord.Exists() || !admissionRecord.Exists() || admission.ActorID != actor || admission.TemplateCommit != template4datatug.DemoProjectCommit {
+			if receipt.Version != 1 || receipt.ActorID != actor || receipt.SpaceID != space || receipt.ProjectID != projectID || receipt.OperationID != request.OperationID || receipt.RequestDigest != digest || !projectRecord.Exists() || !admissionRecord.Exists() || admission.ActorID != actor || !pinned {
 				return ErrDetectiveConflict
 			}
 			if s.demoActivation != nil {
@@ -96,22 +108,29 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 					return ErrDetectiveUnauthorized
 				}
 			}
-			return nil
+			return refresh()
 		}
 		if projectRecord.Exists() {
-			if !admissionRecord.Exists() || admission.Version != 1 || admission.ActorID != actor || admission.SpaceID != space || admission.ProjectID != projectID || admission.TemplateCommit != template4datatug.DemoProjectCommit || linked.Created == nil || !linked.Created.At.Equal(admission.CreatedAt) {
+			if !admissionRecord.Exists() || admission.Version != 1 || admission.ActorID != actor || admission.SpaceID != space || admission.ProjectID != projectID || !pinned || linked.Created == nil || !linked.Created.At.Equal(admission.CreatedAt) {
 				return ErrDetectiveConflict
 			}
 			if s.demoActivation != nil {
 				if _, found, err := s.project.readDemoProjectAccess(txCtx, tx, actor, space, projectID, true); err != nil || !found {
 					return ErrDetectiveUnauthorized
 				}
+			}
+			if err := refresh(); err != nil {
+				return err
 			}
 		} else {
 			if admissionRecord.Exists() {
 				return ErrDetectiveConflict
 			}
 			ownerPlan, err := s.project.prepareProjectOwnerLink(txCtx, tx, binding, projectID, observedAt)
+			if err != nil {
+				return err
+			}
+			persistBirth, err := s.project.prepareHostedLifecycleBirth(txCtx, tx, space, projectID, observedAt, false)
 			if err != nil {
 				return err
 			}
@@ -133,6 +152,11 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			*admission = models4datatug.DetectiveDemoAdmission{Version: 1, SpaceID: space, ProjectID: projectID, ActorID: actor, TemplateCommit: template4datatug.DemoProjectCommit, Environments: []string{"demo"}, CreatedAt: observedAt}
 			if err := tx.Insert(txCtx, projectRecord); err != nil {
 				return err
+			}
+			if persistBirth != nil {
+				if err := persistBirth(); err != nil {
+					return err
+				}
 			}
 			if err := tx.Insert(txCtx, admissionRecord); err != nil {
 				return err
@@ -189,6 +213,17 @@ func loadAdmittedDemoQueries() ([]datatug.QueryDefWithFolderPath, error) {
 		}
 		ext := strings.ToLower(string(def.Type))
 		body := strings.TrimSuffix(name, ".json") + "." + ext
+		if def.Type == datatug.QueryTypeTugQL {
+			_, textExists := files[body]
+			_, structuredExists := files[body+".yaml"]
+			if textExists && structuredExists {
+				return nil, ErrDetectiveUnavailable
+			}
+			def.StructuredBody = structuredExists
+			if structuredExists {
+				body += ".yaml"
+			}
+		}
 		content := files[body]
 		if len(content) == 0 || len(content) > models4datatug.MaxSharedProjectQueryBytes {
 			return nil, ErrDetectiveUnavailable
