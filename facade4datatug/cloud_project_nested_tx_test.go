@@ -91,16 +91,13 @@ func TestCloudProjectProJoinerGatesNeverNestATransaction(t *testing.T) {
 	}
 }
 
-type directoryWithoutTransactionRead struct{}
-
-func (directoryWithoutTransactionRead) PersonalAccount(context.Context, string) (PersonalAccount, error) {
-	return PersonalAccount{ID: "acct-friend", Title: "Personal"}, nil
-}
-
 type transactionReadDirectory struct {
-	directoryWithoutTransactionRead
 	account PersonalAccount
 	err     error
+}
+
+func (transactionReadDirectory) PersonalAccount(context.Context, string) (PersonalAccount, error) {
+	return PersonalAccount{ID: "acct-friend", Title: "Personal"}, nil
 }
 
 func (d transactionReadDirectory) ReadPersonalAccount(context.Context, dal.ReadTransaction, string) (PersonalAccount, error) {
@@ -117,7 +114,6 @@ func TestCloudProjectPayerResolvedInTransaction(t *testing.T) {
 		want      string
 		wantErr   error
 	}{
-		{"directory without a transaction read", directoryWithoutTransactionRead{}, "", ErrSharedProjectQueryUnavailable},
 		{"no personal account", transactionReadDirectory{err: ErrPersonalAccountUnavailable}, "", nil},
 		{"directory failure", transactionReadDirectory{err: errInjected}, "", errInjected},
 		{"malformed account", transactionReadDirectory{account: PersonalAccount{ID: "bad/id", Title: "Personal"}}, "", nil},

@@ -30,6 +30,10 @@ func (d paidCreateDirectory) PersonalAccount(_ context.Context, actor string) (P
 	return PersonalAccount{ID: d.payer, Title: "Personal"}, nil
 }
 
+func (d paidCreateDirectory) ReadPersonalAccount(ctx context.Context, _ dal.ReadTransaction, actor string) (PersonalAccount, error) {
+	return d.PersonalAccount(ctx, actor)
+}
+
 type paidCreateAuthority struct{}
 
 func (paidCreateAuthority) ReadOwner(ctx context.Context, tx dal.ReadTransaction, _, _, _ string) (PlanOwnerFence, error) {

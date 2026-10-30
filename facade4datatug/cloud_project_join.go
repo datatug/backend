@@ -171,7 +171,7 @@ func (s *SharedProjectService) withSeededOwnerQuota(ctx context.Context, ownerPa
 func (s *SharedProjectService) seedCloudOwnerBasis(ctx context.Context, payerID string) (InitialProtectedProjectBasis, error) {
 	basis, err := s.sharing.inventory.CompleteProtectedProjectBasis(ctx, s.paid.Mode, s.paid.Product, payerID)
 	if err != nil || basis.Digest == "" || basis.Allocated < 0 {
-		return InitialProtectedProjectBasis{}, ErrProtectedProjectInventory
+		return InitialProtectedProjectBasis{}, protectedProjectInventoryError("seed owner quota basis", err)
 	}
 	return basis, nil
 }

@@ -623,6 +623,10 @@ func (failingDirectory) PersonalAccount(context.Context, string) (PersonalAccoun
 	return PersonalAccount{}, errInjected
 }
 
+func (failingDirectory) ReadPersonalAccount(context.Context, dal.ReadTransaction, string) (PersonalAccount, error) {
+	return PersonalAccount{}, errInjected
+}
+
 // A held slot needs the owner's payer: an unresolved one fails retryably.
 func TestCloudProjectDeleteWithHeldSlotNeedsThePayer(t *testing.T) {
 	f := newCloudFixture(t)
@@ -705,6 +709,10 @@ type fixedDirectory struct {
 }
 
 func (d fixedDirectory) PersonalAccount(context.Context, string) (PersonalAccount, error) {
+	return d.account, d.err
+}
+
+func (d fixedDirectory) ReadPersonalAccount(context.Context, dal.ReadTransaction, string) (PersonalAccount, error) {
 	return d.account, d.err
 }
 

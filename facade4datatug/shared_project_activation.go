@@ -152,7 +152,7 @@ func (s *SharedProjectService) EnsureProtectedProjectQuotaForCreate(ctx facade.C
 	}
 	basis, err := s.activation.inventory.CompleteProtectedProjectBasis(ctx, s.paid.Mode, s.paid.Product, account.ID)
 	if err != nil || basis.Digest == "" || basis.Allocated < 0 {
-		return ErrProtectedProjectInventory
+		return protectedProjectInventoryError("activation quota basis", err)
 	}
 	authority := activationProtectedProjectBasisAuthority{service: s, user: ctx, binding: binding, at: at}
 	if err := InitializeProtectedProjectQuota(ctx, s.db, *s.paid, actor, account.ID, basis, authority); err != nil {
