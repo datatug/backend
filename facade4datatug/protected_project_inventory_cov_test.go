@@ -550,3 +550,17 @@ func TestDedicatedCloudProjects(t *testing.T) {
 		}
 	})
 }
+
+// A failed owner-quota seed keeps what actually failed, for the logs.
+func TestSeedCloudOwnerBasisKeepsTheCause(t *testing.T) {
+	boom := errors.New("firestore unavailable")
+	inventory, err := NewDALProtectedProjectInventory(newMockInventoryExecutor(nil, boom))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &SharedProjectService{sharing: &cloudProjectSharing{inventory: inventory}, paid: &PaidSharedProjectOptions{Mode: "live", Product: "datatug"}}
+	_, err = s.seedCloudOwnerBasis(context.Background(), "payer1")
+	if !errors.Is(err, ErrProtectedProjectInventory) || !errors.Is(err, boom) || !strings.Contains(err.Error(), "seed owner quota basis") {
+		t.Fatalf("err = %v", err)
+	}
+}
