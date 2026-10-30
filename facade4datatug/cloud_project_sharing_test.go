@@ -633,22 +633,33 @@ func TestDecideCloudJoinCountsOnlyOwnerQuotaCollaborators(t *testing.T) {
 	at := sharedTestTime
 	pro := cloudOwnerQuota{access: &currentPaidProjectAccess{projectLimit: 2, contactLimit: 3}}
 	members := map[string]*models4datatug.CloudProjectMember{
-		"a": {Basis: models4datatug.CloudJoinBasisOwnerQuota},
-		"b": {Basis: models4datatug.CloudJoinBasisJoinerPro},
-		"c": {Basis: models4datatug.CloudJoinBasisJoinerPro},
+		"a":    {UserID: "ua", Basis: models4datatug.CloudJoinBasisOwnerQuota},
+		"gone": {UserID: "ug", Basis: models4datatug.CloudJoinBasisOwnerQuota},
+		"b":    {UserID: "ub", Basis: models4datatug.CloudJoinBasisJoinerPro},
+		"c":    {UserID: "uc", Basis: models4datatug.CloudJoinBasisJoinerPro},
+		"nil":  nil,
 	}
 	sharing := models4datatug.CloudProjectSharing{Members: members}
-	if got := decideCloudJoin(false, pro, 2, sharing, true, "x", at, time.Minute); !got.allowed || got.projectSlot {
-		t.Fatalf("pro joiners must not count: %+v", got)
+	// "gone" left the Space; "ua" joined again elsewhere would be another contact.
+	parties := map[string]*cloudProjectParty{"ua": {contact: cloudContactRef(cloudSpace, "a")}, "ub": {contact: cloudContactRef(cloudSpace, "b")}}
+	current := currentOwnerQuotaMembers(sharing, parties)
+	if current != 1 || sharing.OwnerQuotaMembers() != 2 {
+		t.Fatalf("current owner-quota members = %d (recorded %d)", current, sharing.OwnerQuotaMembers())
+	}
+	if moved := currentOwnerQuotaMembers(sharing, map[string]*cloudProjectParty{"ua": {contact: cloudContactRef(cloudSpace, "other")}}); moved != 0 {
+		t.Fatalf("a member's record on a contact they no longer hold counted: %d", moved)
+	}
+	if got := decideCloudJoin(false, pro, 2, current, sharing, true, "x", at, time.Minute); !got.allowed || got.projectSlot {
+		t.Fatalf("pro joiners and removed members must not count: %+v", got)
 	}
 	sharing.QuotaReservations = map[string]*models4datatug.CloudProjectQuotaReservation{"r": {ReservedAt: at}}
-	if got := decideCloudJoin(false, pro, 2, sharing, true, "x", at, time.Minute); got.allowed || got.reason != "owner_quota_full" {
+	if got := decideCloudJoin(false, pro, 2, current, sharing, true, "x", at, time.Minute); got.allowed || got.reason != "owner_quota_full" {
 		t.Fatalf("a fresh reservation must count: %+v", got)
 	}
-	if got := decideCloudJoin(false, pro, 2, models4datatug.CloudProjectSharing{}, false, "x", at, time.Minute); got.allowed || got.reason != "owner_quota_full" {
+	if got := decideCloudJoin(false, pro, 2, 0, models4datatug.CloudProjectSharing{}, false, "x", at, time.Minute); got.allowed || got.reason != "owner_quota_full" {
 		t.Fatalf("project slots full: %+v", got)
 	}
-	if got := decideCloudJoin(false, cloudOwnerQuota{}, 0, sharing, false, "x", at, time.Minute); got.reason != "needs_pro" {
+	if got := decideCloudJoin(false, cloudOwnerQuota{}, 0, 0, sharing, false, "x", at, time.Minute); got.reason != "needs_pro" {
 		t.Fatalf("free owner: %+v", got)
 	}
 }

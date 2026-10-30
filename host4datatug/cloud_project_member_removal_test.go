@@ -140,3 +140,42 @@ func mustSneatDB(t *testing.T, ctx context.Context) dal.DB {
 	}
 	return db
 }
+
+// Any Space member may add the member role to any contact through contactus
+// update_contact. That restores a removed member's contact role, but not their
+// place in the Space's userIDs, which is what every DataTug gate requires.
+func TestCloudProjectMemberRoleRestoredByAnotherMemberGrantsNothing(t *testing.T) {
+	const friendID, otherID = "removed_friend", "other_friend"
+	sharing, ref, contactID, ownerCtx, friendCtx := joinedCloudFriend(t, friendID)
+	db := mustSneatDB(t, ownerCtx)
+	client := dbmodels.RemoteClientInfo{HostOrApp: "datatug.app", RemoteAddr: "127.0.0.1"}
+	otherCtx := facade.NewContextWithUserID(context.WithValue(facade.WithSneatDB(context.Background(), db), remoteClientKey{}, client), otherID)
+	invite, err := sharing.CreateCloudProjectInvite(ownerCtx, facade4datatug.CloudProjectInviteCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, OperationID: "other-invite", Role: "viewer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSignedInUser(t, db, otherID, client)
+	if _, err := sharing.JoinCloudProject(otherCtx, facade4datatug.CloudProjectJoinCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, InviteID: invite.InviteID, Pin: invite.Pin}); err != nil {
+		t.Fatalf("second join: %v", err)
+	}
+	space := dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(ref.SpaceID)}
+	if err := facade4contactus.RemoveSpaceMember(ownerCtx, dto4contactus.ContactRequest{SpaceRequest: space, ContactID: contactID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := facade4contactus.UpdateContact(otherCtx, dto4contactus.UpdateContactRequest{
+		ContactRequest: dto4contactus.ContactRequest{SpaceRequest: space, ContactID: contactID},
+		Roles:          &dto4contactus.SetRolesRequest{Add: []string{const4contactus.SpaceMemberRoleMember}},
+	}); err != nil {
+		t.Fatalf("update_contact by another member: %v", err)
+	}
+	contact, err := dal4contactus.GetContactByID(ownerCtx, db, coretypes.SpaceID(ref.SpaceID), contactID)
+	if err != nil || !slices.Contains(contact.Data.Roles, const4contactus.SpaceMemberRoleMember) || contact.Data.UserID != friendID {
+		t.Fatalf("the member role was not restored, so this test proves nothing: %+v, %v", contact.Data, err)
+	}
+	if got := cloudGatesAdmitting(friendCtx, sharing, friendID, ref); len(got) != 0 {
+		t.Fatalf("a removed member whose role another member restored was admitted by %v", got)
+	}
+	if got := cloudGatesAdmitting(otherCtx, sharing, otherID, ref); len(got) != 5 {
+		t.Fatalf("the remaining member was admitted only by %v", got)
+	}
+}

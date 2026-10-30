@@ -26,7 +26,7 @@ func (projectContactFixturePort) ReadCurrentProjectContact(ctx context.Context, 
 	if record.IsNotFound(err) {
 		return ProjectContactState{Ref: ref}, nil
 	}
-	return ProjectContactState{Ref: ref, Exists: err == nil, Active: value.Active && value.Status != "deleted", UserID: value.UserID, SpaceMember: err == nil}, err
+	return ProjectContactState{Ref: ref, Exists: err == nil, Active: value.Active && value.Status != "deleted", UserID: value.UserID}, err
 }
 func (projectContactFixturePort) ResolveProjectOwnerContact(_ context.Context, _ dal.ReadTransaction, b SharedProjectCreateBinding) (contract4linkage.RelationshipEntityRef, error) {
 	return contactFixtureRef(b.SpaceID, "owner-contact"), nil

@@ -3,7 +3,6 @@ package host4datatug
 
 import (
 	"context"
-	"slices"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -77,7 +76,6 @@ func (projectContacts) ReadCurrentProjectContact(ctx context.Context, tx dal.Rea
 	state.Exists = true
 	state.Active = contact.Data.Status == dbmodels.StatusActive
 	state.UserID = contact.Data.UserID
-	state.SpaceMember = slices.Contains(contact.Data.Roles, const4contactus.SpaceMemberRoleMember)
 	state.Title = contact.Data.GetTitle()
 	return state, nil
 }

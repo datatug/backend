@@ -4,6 +4,8 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -52,6 +54,7 @@ type CloudProjectJoinResult struct {
 type cloudJoinTarget struct {
 	title         string
 	owner         *cloudProjectParty
+	parties       map[string]*cloudProjectParty
 	invite        *models4datatug.CloudProjectInvite
 	joinedContact string
 	joined        *models4datatug.CloudProjectMember
@@ -76,7 +79,7 @@ func (s *SharedProjectService) readCloudJoinTarget(ctx context.Context, tx dal.R
 	if owner.state.UserID == actorID {
 		return target, nil, ErrCloudProjectInviteInvalid
 	}
-	target.title, target.owner = project.Title, owner
+	target.title, target.owner, target.parties = project.Title, owner, parties
 	if invite := project.Invites[command.InviteID]; invite != nil {
 		target.invite = invite
 		return target, project, nil
@@ -106,17 +109,17 @@ type cloudJoinEvaluation struct {
 // evaluateCloudJoin reads current plans and quota in tx. A Pro owner without a
 // quota record yields errCloudOwnerQuotaMissing unless seeded supplies the
 // complete-inventory basis.
-func (s *SharedProjectService) evaluateCloudJoin(ctx context.Context, tx dal.ReadTransaction, actorID, joinerPayer, ownerPayer string, owner *cloudProjectParty, project *models4datatug.SharedLinkedProject, command CloudProjectJoinCommand, at time.Time, seeded *InitialProtectedProjectBasis) (cloudJoinEvaluation, error) {
+func (s *SharedProjectService) evaluateCloudJoin(ctx context.Context, tx dal.ReadTransaction, actorID, joinerPayer, ownerPayer string, target cloudJoinTarget, project *models4datatug.SharedLinkedProject, command CloudProjectJoinCommand, at time.Time, seeded *InitialProtectedProjectBasis) (cloudJoinEvaluation, error) {
 	var out cloudJoinEvaluation
 	joiner, err := s.readCurrentProHolder(ctx, tx, actorID, joinerPayer, at)
 	if err != nil {
 		return out, err
 	}
 	if joiner != nil {
-		out.decision = decideCloudJoin(true, out.owner, 0, project.CloudProjectSharing, false, command.InviteID, at, s.sharing.ttl)
+		out.decision = decideCloudJoin(true, out.owner, 0, 0, project.CloudProjectSharing, false, command.InviteID, at, s.sharing.ttl)
 		return out, nil
 	}
-	if out.owner, err = s.readCloudOwnerQuota(ctx, tx, owner.state.UserID, ownerPayer, at); err != nil {
+	if out.owner, err = s.readCloudOwnerQuota(ctx, tx, target.owner.state.UserID, ownerPayer, at); err != nil {
 		return out, err
 	}
 	if out.admitted, err = cloudProjectAdmitted(ctx, tx, command.SpaceID, command.ProjectID); err != nil {
@@ -136,7 +139,7 @@ func (s *SharedProjectService) evaluateCloudJoin(ctx context.Context, tx dal.Rea
 			return out, errCloudOwnerQuotaMissing
 		}
 	}
-	out.decision = decideCloudJoin(false, out.owner, out.allocated, project.CloudProjectSharing, out.slot.held, command.InviteID, at, s.sharing.ttl)
+	out.decision = decideCloudJoin(false, out.owner, out.allocated, currentOwnerQuotaMembers(project.CloudProjectSharing, target.parties), project.CloudProjectSharing, out.slot.held, command.InviteID, at, s.sharing.ttl)
 	return out, nil
 }
 
@@ -224,7 +227,7 @@ func (s *SharedProjectService) CloudProjectJoinEligibility(ctx context.Context, 
 			if err != nil {
 				return err
 			}
-			evaluation, err = s.evaluateCloudJoin(txCtx, tx, actorID, joinerPayer, ownerPayer, target.owner, project, command, at, seeded)
+			evaluation, err = s.evaluateCloudJoin(txCtx, tx, actorID, joinerPayer, ownerPayer, target, project, command, at, seeded)
 			return err
 		})
 	})
@@ -382,7 +385,7 @@ func (s *SharedProjectService) reserveCloudJoinOnce(ctx context.Context, actorID
 			basis = models4datatug.CloudJoinBasisOwnerQuota
 			return nil
 		}
-		evaluation, err := s.evaluateCloudJoin(txCtx, tx, actorID, joinerPayer, ownerPayer, target.owner, project, command, at, seeded)
+		evaluation, err := s.evaluateCloudJoin(txCtx, tx, actorID, joinerPayer, ownerPayer, target, project, command, at, seeded)
 		if err != nil {
 			return err
 		}
@@ -605,10 +608,17 @@ func (s *SharedProjectService) finalizeCloudJoin(ctx context.Context, actorID, o
 		if err != nil {
 			return err
 		}
-		// The claim made the caller a Space member through this contact; a
-		// contact that is no longer one (the caller left or was removed, as an
-		// undone join leaves it) admits nobody.
-		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actorID || !state.SpaceMember {
+		// The claim made the caller a user of the Space; a caller who is no
+		// longer one (who left or was removed, as an undone join leaves them)
+		// is admitted by nobody.
+		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actorID {
+			return ErrSharedProjectUnauthorized
+		}
+		spaceUsers, err := readCloudSpaceUsers(txCtx, tx, command.SpaceID)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(spaceUsers, actorID) {
 			return ErrSharedProjectUnauthorized
 		}
 		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
@@ -636,6 +646,10 @@ func (s *SharedProjectService) finalizeCloudJoin(ctx context.Context, actorID, o
 		}
 		projectRef := cloudProjectRef(command.SpaceID, command.ProjectID)
 		projectGraph := cloneProjectLinkage(project.WithRelatedAndIDs)
+		replaced, err := replaceEarlierCloudMember(txCtx, tx, project, &projectGraph, actorID, invite.ContactID, command, at)
+		if err != nil {
+			return err
+		}
 		_, _ = projectGraph.ApplyDirectedRelationshipAndID(at, actorID, coretypes.SpaceID(command.SpaceID), contract4linkage.RelationshipItemRolesCommand{ItemRef: contactRef.ItemRef, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{invite.Role}}})
 		nextContactGraph := cloneProjectLinkage(*contactGraph)
 		_, _ = nextContactGraph.ApplyDirectedRelationshipAndID(at, actorID, contactRef.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Add: &contract4linkage.RolesCommand{RolesToItem: []string{invite.Role}}})
@@ -646,6 +660,9 @@ func (s *SharedProjectService) finalizeCloudJoin(ctx context.Context, actorID, o
 			update.ByFieldPath([]string{"members", invite.ContactID}, &models4datatug.CloudProjectMember{
 				UserID: actorID, Role: invite.Role, Basis: basis, InviteID: command.InviteID, JoinedAt: at,
 			}),
+		}
+		for _, earlier := range replaced {
+			updates = append(updates, update.DeleteByFieldPath("members", earlier.contactID))
 		}
 		if mine {
 			updates = append(updates, update.DeleteByFieldPath("quotaReservations", command.InviteID))
@@ -661,6 +678,14 @@ func (s *SharedProjectService) finalizeCloudJoin(ctx context.Context, actorID, o
 		}
 		if err := tx.Update(txCtx, contactRecord.Key(), []update.Update{update.ByFieldPath([]string{"related"}, nextContactGraph.Related), update.ByFieldPath([]string{"relatedIDs"}, nextContactGraph.RelatedIDs)}); err != nil {
 			return err
+		}
+		for _, earlier := range replaced {
+			if earlier.graph == nil {
+				continue // That contact's record is gone; only the project side had an edge.
+			}
+			if err := tx.Update(txCtx, earlier.key, []update.Update{update.ByFieldPath([]string{"related"}, earlier.graph.Related), update.ByFieldPath([]string{"relatedIDs"}, earlier.graph.RelatedIDs)}); err != nil {
+				return err
+			}
 		}
 		if admission != nil {
 			admissionRecord, value := models4datatug.NewProjectAdmissionRecord(command.SpaceID, command.ProjectID)
@@ -680,6 +705,48 @@ func (s *SharedProjectService) finalizeCloudJoin(ctx context.Context, actorID, o
 		return CloudProjectJoinResult{}, err
 	}
 	return result, nil
+}
+
+// cloudEarlierMember is a member record of the joiner on another contact,
+// and that contact's role edge with the project removed (graph is nil when the
+// contact record is gone).
+type cloudEarlierMember struct {
+	contactID string
+	key       *record.Key
+	graph     *contract4linkage.WithRelatedAndIDs
+}
+
+// replaceEarlierCloudMember finds the joiner's member records on other
+// contacts: they are left behind when Sneat removed the joiner from the Space
+// (which keeps the contact, its user link and its role edge) and the joiner
+// now comes back through a new invite and contact. Each is replaced: its
+// record goes and both sides of its role edge are removed from projectGraph
+// and the returned contact graphs, so the person is one party and counts once
+// against the owner's quota. It only reads; the finalize writes.
+func replaceEarlierCloudMember(ctx context.Context, tx dal.ReadwriteTransaction, project *models4datatug.SharedLinkedProject, projectGraph *contract4linkage.WithRelatedAndIDs, actorID, contactID string, command CloudProjectJoinCommand, at time.Time) ([]cloudEarlierMember, error) {
+	projectRef := cloudProjectRef(command.SpaceID, command.ProjectID)
+	var out []cloudEarlierMember
+	for _, earlierID := range slices.Sorted(maps.Keys(project.Members)) {
+		earlier := project.Members[earlierID]
+		if earlier == nil || earlier.UserID != actorID || earlierID == contactID {
+			continue
+		}
+		earlierRef := cloudContactRef(command.SpaceID, earlierID)
+		_, _ = projectGraph.ApplyDirectedRelationshipAndID(at, actorID, coretypes.SpaceID(command.SpaceID), contract4linkage.RelationshipItemRolesCommand{ItemRef: earlierRef.ItemRef, Remove: &contract4linkage.RolesCommand{RolesOfItem: []string{earlier.Role}}})
+		contactRecord, graph := models4datatug.NewProjectContactLinkageRecord(earlierRef)
+		replaced := cloudEarlierMember{contactID: earlierID, key: contactRecord.Key()}
+		if err := tx.Get(ctx, contactRecord); err != nil {
+			if !record.IsNotFound(err) {
+				return nil, err
+			}
+		} else {
+			next := cloneProjectLinkage(*graph)
+			_, _ = next.ApplyDirectedRelationshipAndID(at, actorID, earlierRef.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Remove: &contract4linkage.RolesCommand{RolesToItem: []string{earlier.Role}}})
+			replaced.graph = &next
+		}
+		out = append(out, replaced)
+	}
+	return out, nil
 }
 
 // prepareCloudOwnerAdmission reads, for an owner-quota join finalizing on a

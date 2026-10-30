@@ -163,17 +163,40 @@ func (p *cloudProjectParty) permissions() models4datatug.ProjectRoleDefinition {
 	return out
 }
 
+// readCloudSpaceUsers reads the one field of the project's Sneat Space record
+// DataTug relies on: userIDs, the users with access to the Space. Only the
+// gated invite claim of join_project adds to it, and only contactus
+// remove_space_member (an owner removing a member, or a member leaving)
+// removes from it. A contact's roles are no evidence of membership: any
+// member may add the member role to any contact through update_contact.
+func readCloudSpaceUsers(ctx context.Context, tx dal.ReadTransaction, spaceID string) ([]string, error) {
+	var space struct {
+		UserIDs []string `json:"userIDs,omitempty" firestore:"userIDs,omitempty"`
+	}
+	err := tx.Get(ctx, record.NewRecordWithData(record.NewKeyWithID("spaces", spaceID), &space))
+	if record.IsNotFound(err) {
+		return nil, nil
+	}
+	return space.UserIDs, err
+}
+
 // readCloudProjectParties reads every assigned contact of the project that is
-// current, active and still a Space member, verifying both sides of its role
-// edge. The owner is the single party holding the catalog's owner role. A
-// member removed from the Space through Sneat keeps their contact, user link
-// and role edge, so without the member check they would keep DataTug access.
+// current, active and bound to a user of the project's Space, verifying both
+// sides of its role edge. The owner is the single party holding the catalog's
+// owner role. A member removed from the Space through Sneat keeps their
+// contact, user link and role edge, so without the userIDs check they would
+// keep DataTug access. The Space is read once per call.
 func (s *SharedProjectService) readCloudProjectParties(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject) (owner *cloudProjectParty, byUser map[string]*cloudProjectParty, err error) {
 	rolesByContact, err := readProjectContactRoles(ref.SpaceID, project.WithRelatedAndIDs, s.ownerLinks.catalog)
 	if err != nil {
 		return nil, nil, err
 	}
+	spaceUsers, err := readCloudSpaceUsers(ctx, tx, string(ref.SpaceID))
+	if err != nil {
+		return nil, nil, ErrSharedProjectQueryUnavailable
+	}
 	byUser = make(map[string]*cloudProjectParty)
+	strayOwners := 0
 	for contactRef, roles := range rolesByContact {
 		if contactRef.SpaceID != ref.SpaceID || len(roles) == 0 {
 			continue
@@ -182,7 +205,7 @@ func (s *SharedProjectService) readCloudProjectParties(ctx context.Context, tx d
 		if err != nil {
 			return nil, nil, ErrSharedProjectQueryUnavailable
 		}
-		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID == "" || !state.SpaceMember {
+		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID == "" {
 			continue
 		}
 		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
@@ -192,6 +215,14 @@ func (s *SharedProjectService) readCloudProjectParties(ctx context.Context, tx d
 		edge, err := graphItem(*contactGraph, contactRef.SpaceID, ref)
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), roles) {
 			return nil, nil, ErrSharedProjectConflict
+		}
+		// Checked after the edge, so a broken edge still fails closed; a
+		// second owner fails closed too, Space user or not.
+		if !slices.Contains(spaceUsers, state.UserID) {
+			if slices.Contains(roles, s.ownerLinks.catalog.owner) {
+				strayOwners++
+			}
+			continue
 		}
 		if _, duplicate := byUser[state.UserID]; duplicate {
 			return nil, nil, ErrSharedProjectUnauthorized
@@ -207,6 +238,9 @@ func (s *SharedProjectService) readCloudProjectParties(ctx context.Context, tx d
 	}
 	if owner == nil {
 		return nil, nil, ErrSharedProjectUnauthorized
+	}
+	if strayOwners > 0 {
+		return nil, nil, ErrSharedProjectConflict
 	}
 	return owner, byUser, nil
 }
@@ -324,7 +358,9 @@ type cloudJoinDecision struct {
 // collaborator admitted under the owner's plan, and protectedProjectUsers the
 // people on this project including the owner. Pro joiners never count. Fresh
 // reservations by other joiners count as consumed; stale ones are free.
-func decideCloudJoin(joinerPro bool, owner cloudOwnerQuota, allocated int64, sharing models4datatug.CloudProjectSharing, slotHeld bool, inviteID string, at time.Time, ttl time.Duration) cloudJoinDecision {
+// members is currentOwnerQuotaMembers: the collaborators on the owner's plan
+// who are still current parties of the project.
+func decideCloudJoin(joinerPro bool, owner cloudOwnerQuota, allocated, members int64, sharing models4datatug.CloudProjectSharing, slotHeld bool, inviteID string, at time.Time, ttl time.Duration) cloudJoinDecision {
 	if joinerPro {
 		return cloudJoinDecision{allowed: true, basis: models4datatug.CloudJoinBasisJoinerPro}
 	}
@@ -341,7 +377,7 @@ func decideCloudJoin(joinerPro bool, owner cloudOwnerQuota, allocated int64, sha
 	if !slotHeld && allocated >= owner.access.projectLimit {
 		return cloudJoinDecision{reason: "owner_quota_full"}
 	}
-	if 1+sharing.OwnerQuotaMembers()+reserved+1 > owner.access.contactLimit {
+	if 1+members+reserved+1 > owner.access.contactLimit {
 		return cloudJoinDecision{reason: "owner_quota_full"}
 	}
 	return cloudJoinDecision{allowed: true, basis: models4datatug.CloudJoinBasisOwnerQuota, projectSlot: !slotHeld}
@@ -382,4 +418,23 @@ func (s *SharedProjectService) verifyCloudInvitePin(ctx context.Context, spaceID
 		}
 	}
 	return false, ErrCloudProjectInviteInvalid
+}
+
+// currentOwnerQuotaMembers counts the collaborators admitted under the owner's
+// plan who are still current parties through the contact they joined with. A
+// member removed from the Space, or one whose contact went inactive, frees
+// their collaborator place; a person removed and invited again counts once,
+// on the new contact. The project's own slot is unaffected: it stays consumed
+// by its owner admission (cloudSlotState, the protected-project inventory).
+func currentOwnerQuotaMembers(sharing models4datatug.CloudProjectSharing, parties map[string]*cloudProjectParty) int64 {
+	var count int64
+	for contactID, member := range sharing.Members {
+		if member == nil || member.Basis != models4datatug.CloudJoinBasisOwnerQuota {
+			continue
+		}
+		if party := parties[member.UserID]; party != nil && party.contact.ItemRef.ItemID == contactID {
+			count++
+		}
+	}
+	return count
 }

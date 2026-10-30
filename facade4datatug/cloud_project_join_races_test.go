@@ -399,3 +399,67 @@ func TestCloudProjectUndoWindowsAdmitNoMember(t *testing.T) {
 		t.Fatalf("a member undone by a second request was admitted by %v", got)
 	}
 }
+
+// AC join-owner-quota (a removed member frees their place; the same person
+// invited again counts once). The owner's plan allows two collaborators.
+func TestCloudProjectRemovedOwnerQuotaMemberFreesTheirPlace(t *testing.T) {
+	f := newCloudFixture(t)
+	three := int64(3)
+	f.service.paid.Config.ProLimits.ProtectedProjectUsers = &three
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(0))
+	join := func(user string) error {
+		f.t.Helper()
+		_, err := f.join(user, f.invite(cloudOwner, "viewer"))
+		return err
+	}
+	for _, user := range []string{cloudFriend, cloudFriend2} {
+		if err := join(user); err != nil {
+			t.Fatalf("%s: %v", user, err)
+		}
+	}
+	var planRequired *CloudProjectPlanRequiredError
+	if err := join("friend3"); !errors.As(err, &planRequired) {
+		t.Fatalf("a third collaborator over the limit: %v", err)
+	}
+	firstContact := f.contact(1)
+	if err := removeCloudTestMember(context.Background(), f.db, cloudSpace, firstContact); err != nil {
+		t.Fatal(err)
+	}
+	// The removed member's place is free again: the same person, invited
+	// again, joins through a new contact.
+	if err := join(cloudFriend); err != nil {
+		t.Fatalf("re-invited member: %v", err)
+	}
+	project := f.project(cloudSpace, cloudProject)
+	if project.Members[firstContact] != nil || hasProjectEdge(t, f, firstContact, "viewer") || f.contactEdge(firstContact) != nil {
+		t.Fatalf("the earlier member record or edge stayed: %+v", project.Members[firstContact])
+	}
+	if project.OwnerQuotaMembers() != 2 || f.quota(cloudOwner).Allocated != 1 || len(f.access(cloudOwner).Members) != 3 {
+		t.Fatalf("owner-quota members = %d, allocated = %d", project.OwnerQuotaMembers(), f.quota(cloudOwner).Allocated)
+	}
+	// Counted once: the limit is reached again, not exceeded.
+	if err := join("friend3"); !errors.As(err, &planRequired) {
+		t.Fatalf("a third collaborator after the re-join: %v", err)
+	}
+	if got := f.cloudMemberGates(cloudFriend, "save-1"); len(got) < 5 {
+		t.Fatalf("the re-joined member was admitted only by %v", got)
+	}
+
+	// An earlier contact whose record is gone leaves only the project side.
+	g := newCloudFixture(t)
+	g.seedPro(cloudFriend, g.now.Add(24*time.Hour), nil)
+	if _, err := g.join(cloudFriend, g.invite(cloudOwner, "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeCloudTestMember(context.Background(), g.db, cloudSpace, g.contact(1)); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := models4datatug.NewProjectContactLinkageRecord(cloudContactRef(cloudSpace, g.contact(1)))
+	g.deleteRecord(r.Key())
+	if _, err := g.join(cloudFriend, g.invite(cloudOwner, "viewer")); err != nil {
+		t.Fatalf("re-join with the earlier contact gone: %v", err)
+	}
+	if p := g.project(cloudSpace, cloudProject); len(p.Members) != 1 || hasProjectEdge(t, g, g.contact(1), "viewer") {
+		t.Fatalf("members after the re-join = %+v", p.Members)
+	}
+}

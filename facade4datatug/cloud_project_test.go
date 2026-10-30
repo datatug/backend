@@ -29,8 +29,9 @@ type cloudSpaceFixture struct {
 }
 
 type cloudSpaceRecord struct {
-	Title string `json:"title" firestore:"title"`
-	Type  string `json:"type" firestore:"type"`
+	Title   string   `json:"title" firestore:"title"`
+	Type    string   `json:"type" firestore:"type"`
+	UserIDs []string `json:"userIDs,omitempty" firestore:"userIDs,omitempty"`
 }
 
 func cloudSpaceKey(id string) *record.Key { return record.NewKeyWithID("spaces", id) }
@@ -59,7 +60,7 @@ func (f *cloudSpaceFixture) PrepareCloudProjectSpace(ctx context.Context, tx dal
 	}
 	prepared.Apply = func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		cr, _ := models4datatug.NewProjectContactLinkageRecord(ref)
-		if err := tx.Insert(ctx, record.NewRecordWithData(cloudSpaceKey(spaceID), &cloudSpaceRecord{Title: request.Title, Type: "group"})); err != nil {
+		if err := tx.Insert(ctx, record.NewRecordWithData(cloudSpaceKey(spaceID), &cloudSpaceRecord{Title: request.Title, Type: "group", UserIDs: []string{request.ActorID}})); err != nil {
 			return err
 		}
 		if err := tx.Insert(ctx, record.NewRecordWithData(cr.Key(), contact)); err != nil {

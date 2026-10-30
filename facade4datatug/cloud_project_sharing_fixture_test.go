@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,9 +36,30 @@ type cloudTestContact struct {
 	UserID string `json:"userID,omitempty" firestore:"userID,omitempty"`
 	Active bool   `json:"active" firestore:"active"`
 	Title  string `json:"title,omitempty" firestore:"title,omitempty"`
-	// Left: the contact lost its Space member role, as Sneat's
-	// remove_space_member leaves it (status and userID stay).
-	Left bool `json:"left,omitempty" firestore:"left,omitempty"`
+}
+
+// cloudTestSpace is the fixture's Space record: its users, as invitus' claim
+// and contactus' remove_space_member keep them.
+type cloudTestSpace struct {
+	Title   string   `json:"title" firestore:"title"`
+	UserIDs []string `json:"userIDs,omitempty" firestore:"userIDs,omitempty"`
+}
+
+func cloudTestSpaceKey(space string) *record.Key { return record.NewKeyWithID("spaces", space) }
+
+// setCloudTestSpaceUser adds user to, or removes them from, the Space's users.
+func setCloudTestSpaceUser(ctx context.Context, db dal.DB, space, user string, member bool) error {
+	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		value := new(cloudTestSpace)
+		if err := tx.Get(ctx, record.NewRecordWithData(cloudTestSpaceKey(space), value)); err != nil {
+			return err
+		}
+		users := slices.DeleteFunc(value.UserIDs, func(id string) bool { return id == user })
+		if member {
+			users = append(users, user)
+		}
+		return tx.Update(ctx, cloudTestSpaceKey(space), []update.Update{update.ByFieldPath([]string{"userIDs"}, users)})
+	})
 }
 
 type cloudTestContacts struct{}
@@ -49,7 +71,7 @@ func (cloudTestContacts) ReadCurrentProjectContact(ctx context.Context, tx dal.R
 	if record.IsNotFound(err) {
 		return ProjectContactState{Ref: ref}, nil
 	}
-	return ProjectContactState{Ref: ref, Exists: err == nil, Active: value.Active, UserID: value.UserID, Title: value.Title, SpaceMember: !value.Left}, err
+	return ProjectContactState{Ref: ref, Exists: err == nil, Active: value.Active, UserID: value.UserID, Title: value.Title}, err
 }
 func (cloudTestContacts) ResolveProjectOwnerContact(context.Context, dal.ReadTransaction, SharedProjectCreateBinding) (contract4linkage.RelationshipEntityRef, error) {
 	return contract4linkage.RelationshipEntityRef{}, ErrSharedProjectUnauthorized
@@ -105,8 +127,6 @@ type fakeCloudInvites struct {
 	leaveErr                     error
 	badTicket, acceptThenFail    bool
 	claims, leaves               int
-	// members are the Space memberships claims made, as "<space>/<user>".
-	members map[string]bool
 	// afterClaim runs once a claim has written, as a change that races the join.
 	afterClaim  func()
 	lastRequest CloudProjectInviteRequest
@@ -168,14 +188,13 @@ func (f *fakeCloudInvites) ClaimInvite(ctx facade.ContextWithUser, spaceID, invi
 		return nil // As invitus: claiming an accepted invite again writes nothing.
 	}
 	state.Status, state.ToUserID = "accepted", user
-	if f.members == nil {
-		f.members = map[string]bool{}
-	}
-	f.members[spaceID+"/"+user] = true
 	r, _ := models4datatug.NewProjectContactLinkageRecord(cloudContactRef(spaceID, state.ContactID))
 	err := f.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Update(ctx, r.Key(), []update.Update{update.ByFieldPath([]string{"userID"}, user), update.ByFieldPath([]string{"title"}, "Friend "+user)})
 	})
+	if err == nil {
+		err = setCloudTestSpaceUser(ctx, f.db, spaceID, user, true)
+	}
 	if err == nil && f.acceptThenFail {
 		return errInjected
 	}
@@ -192,24 +211,28 @@ func (f *fakeCloudInvites) LeaveSpace(ctx facade.ContextWithUser, spaceID, conta
 	if f.leaveErr != nil {
 		return f.leaveErr
 	}
-	delete(f.members, spaceID+"/"+ctx.User().GetUserID())
 	return removeCloudTestMember(ctx, f.db, spaceID, contactID)
 }
 
-// removeCloudTestMember does to the contact what Sneat's remove_space_member
-// does: it drops the member role and keeps status and userID.
+// removeCloudTestMember does what Sneat's remove_space_member does to the
+// Space: the contact's user leaves its userIDs. The contact keeps its status,
+// user link and role edge.
 func removeCloudTestMember(ctx context.Context, db dal.DB, spaceID, contactID string) error {
 	r, _ := models4datatug.NewProjectContactLinkageRecord(cloudContactRef(spaceID, contactID))
-	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return tx.Update(ctx, r.Key(), []update.Update{update.ByFieldPath([]string{"left"}, true)})
-	})
+	contact := new(cloudTestContact)
+	if err := db.Get(ctx, record.NewRecordWithData(r.Key(), contact)); err != nil {
+		return err
+	}
+	return setCloudTestSpaceUser(ctx, db, spaceID, contact.UserID, false)
 }
 
-// member reports whether user is a Space member through a claim.
+// member reports whether user is one of the Space's users.
 func (f *fakeCloudInvites) member(space, user string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.members[space+"/"+user]
+	value := new(cloudTestSpace)
+	if err := f.db.Get(context.Background(), record.NewRecordWithData(cloudTestSpaceKey(space), value)); err != nil {
+		panic(err)
+	}
+	return slices.Contains(value.UserIDs, user)
 }
 
 func insertCloudTestContact(ctx context.Context, db dal.DB, space, contactID, user, title string, graph contract4linkage.WithRelatedAndIDs) {
@@ -292,9 +315,7 @@ func (f *cloudFixture) seedProject(space, project string) {
 		if err := tx.Set(ctx, record.NewRecordWithData(contactRecord.Key(), &cloudTestContact{WithRelatedAndIDs: contactGraph, UserID: cloudOwner, Active: true, Title: "Olga Owner"})); err != nil {
 			return err
 		}
-		if err := tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID("spaces", space), &struct {
-			Title string `json:"title"`
-		}{Title: "My first project"})); err != nil {
+		if err := tx.Set(ctx, record.NewRecordWithData(cloudTestSpaceKey(space), &cloudTestSpace{Title: "My first project", UserIDs: []string{cloudOwner}})); err != nil {
 			return err
 		}
 		return tx.Insert(ctx, projectRecord)

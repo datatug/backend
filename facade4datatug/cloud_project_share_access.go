@@ -143,7 +143,7 @@ func (s *SharedProjectService) readCloudProjectOwnerView(ctx context.Context, tx
 		if slot.returnsQuota {
 			effective--
 		}
-		decision := decideCloudJoin(false, quota, effective, project.CloudProjectSharing, slot.held, inviteID, at, s.sharing.ttl)
+		decision := decideCloudJoin(false, quota, effective, currentOwnerQuotaMembers(project.CloudProjectSharing, parties), project.CloudProjectSharing, slot.held, inviteID, at, s.sharing.ttl)
 		wouldJoin := "allowed"
 		if !decision.allowed {
 			wouldJoin = decision.reason
