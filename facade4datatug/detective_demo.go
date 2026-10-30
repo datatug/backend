@@ -148,6 +148,7 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 				}
 			}
 			linked.Title, linked.Access, linked.Created = title, models4datatug.AccessProtected, &models4datatug.Created{At: observedAt}
+			linked.Storage = models4datatug.FirestoreStoreID
 			linked.WithRelatedAndIDs = ownerPlan.graph
 			*admission = models4datatug.DetectiveDemoAdmission{Version: 1, SpaceID: space, ProjectID: projectID, ActorID: actor, TemplateCommit: template4datatug.DemoProjectCommit, Environments: []string{"demo"}, CreatedAt: observedAt}
 			if err := tx.Insert(txCtx, projectRecord); err != nil {

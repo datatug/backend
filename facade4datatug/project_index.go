@@ -41,11 +41,13 @@ func readProjectIndex(
 // record when the user has none and the store entry when that store is new.
 // When the index and store already exist only the project's field path is
 // written, so concurrent registrations cannot clobber each other's briefs.
+// The brief's Storage is always the id of the store it is registered under.
 func writeProjectBrief(
 	ctx context.Context, tx dal.ReadwriteTransaction,
 	userExtRecord record.Record, userExt *models4datatug.UserExt, indexExists bool,
 	index storeIndex, projectID string, brief *models4datatug.ProjectBrief,
 ) error {
+	brief.Storage = index.ID
 	if indexExists {
 		if _, storeExists := userExt.Stores[index.ID]; storeExists {
 			return tx.Update(ctx, userExtRecord.Key(), []update.Update{

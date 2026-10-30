@@ -164,6 +164,7 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 		project.Title = command.Title
 		project.Access = models4datatug.AccessPrivate
 		project.Created = &models4datatug.Created{At: createdAt}
+		project.Storage = models4datatug.FirestoreStoreID
 		project.ConnectionCatalog = models4datatug.ConnectionCatalogOwn
 		project.Connections = map[string]string{}
 		project.ConnectionsRevision = 1

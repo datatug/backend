@@ -46,6 +46,9 @@ func TestFacade_RegisterGithubProject(t *testing.T) {
 	if !ok {
 		t.Fatalf("user index is missing project %q: %+v", id, store.Projects)
 	}
+	if brief.Storage != models4datatug.GithubStoreID {
+		t.Fatalf("brief storage = %q", brief.Storage)
+	}
 	if brief.Title != "My project" || brief.Access != models4datatug.AccessPrivate {
 		t.Errorf("project brief = %+v, want title/access of the registered project", brief)
 	}

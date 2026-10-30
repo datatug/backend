@@ -74,6 +74,7 @@ func createProjectInTx(
 	project.Access = models4datatug.AccessPrivate
 	project.UserIDs = []string{userID}
 	project.Created = &models4datatug.Created{At: time.Now().UTC()}
+	project.Storage = storeID
 	if err := tx.Insert(ctx, projectRecord); err != nil {
 		return fmt.Errorf("failed to insert project record: %w", err)
 	}

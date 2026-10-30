@@ -264,6 +264,7 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 		project.Title = command.Title
 		project.Access = models4datatug.AccessProtected
 		project.Created = &models4datatug.Created{At: observedAt}
+		project.Storage = models4datatug.FirestoreStoreID
 		*receipt = models4datatug.SharedProjectCreateReceipt{
 			Version: 1, ActorID: command.ActorID, SpaceID: command.SpaceID, CommandID: command.CommandID,
 			Title: command.Title, RequestDigest: binding.RequestDigest, ProjectID: projectID, CreatedAt: observedAt,

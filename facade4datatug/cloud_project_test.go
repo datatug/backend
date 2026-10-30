@@ -118,6 +118,9 @@ func TestCreateCloudProjectWritesSpaceProjectEnvironmentAndBrief(t *testing.T) {
 	if err := db.Get(context.Background(), projectRecord); err != nil {
 		t.Fatal(err)
 	}
+	if project.Storage != models4datatug.FirestoreStoreID {
+		t.Fatalf("project storage = %q", project.Storage)
+	}
 	if project.Access != models4datatug.AccessPrivate || len(project.UserIDs) != 0 || project.ConnectionCatalog != "own" || len(project.Connections) != 0 || project.ConnectionsRevision != 1 || !project.DedicatedSpace || project.Title != "My first project" {
 		t.Fatalf("project = %+v", project.Project)
 	}
@@ -146,6 +149,9 @@ func TestCreateCloudProjectWritesSpaceProjectEnvironmentAndBrief(t *testing.T) {
 		t.Fatal(err)
 	}
 	brief := index.Stores["firestore"].Projects[models4datatug.SpaceProjectBriefKey(ref.SpaceID, ref.ProjectID)]
+	if brief != nil && brief.Storage != models4datatug.FirestoreStoreID {
+		t.Fatalf("brief storage = %q", brief.Storage)
+	}
 	if brief == nil || brief.SpaceID != ref.SpaceID || brief.ProjectID != ref.ProjectID || brief.Role != "owner" || brief.Archived || brief.Title != "My first project" || brief.Access != "" {
 		t.Fatalf("brief = %+v", brief)
 	}
