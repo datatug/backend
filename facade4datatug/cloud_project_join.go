@@ -188,10 +188,12 @@ func (s *SharedProjectService) seedCloudOwnerBasis(ctx context.Context, payerID 
 	return basis, nil
 }
 
-// CloudProjectJoinEligibility answers join_eligibility. It has no side
-// effects: reservations are never written and a stale one counts as free.
-// Without the invite's valid pin it answers as for an unknown invite, so a
-// caller who only knows the IDs learns nothing of the owner's plan or quota.
+// CloudProjectJoinEligibility answers join_eligibility. Reservations are never
+// written and a stale one counts as free; its only write is the caller's pin
+// attempt, because this answer tells a right pin from a wrong one just as a
+// join does. Without the invite's valid pin it answers as for an unknown
+// invite, so a caller who only knows the IDs learns nothing of the owner's plan
+// or quota.
 func (s *SharedProjectService) CloudProjectJoinEligibility(ctx context.Context, actorID string, command CloudProjectJoinCommand) (CloudProjectJoinEligibility, error) {
 	var result CloudProjectJoinEligibility
 	if !s.sharingReady() || sharedProjectPortAbsent(ctx) || actorID == "" {
@@ -215,7 +217,7 @@ func (s *SharedProjectService) CloudProjectJoinEligibility(ctx context.Context, 
 	if target.joined != nil {
 		return CloudProjectJoinEligibility{Allowed: true, Basis: target.joined.Basis, Title: target.title}, nil
 	}
-	if _, err := s.verifyCloudInvitePin(ctx, command.SpaceID, command.InviteID, command.Pin, actorID, target.invite.ContactID, at); err != nil {
+	if _, err := s.verifyCloudInvitePinAttempt(ctx, actorID, target.invite.ContactID, command, at); err != nil {
 		return result, err
 	}
 	result.Title = target.title
@@ -268,7 +270,8 @@ func (s *SharedProjectService) JoinCloudProject(ctx facade.ContextWithUser, comm
 	})
 	if errors.Is(err, ErrCloudProjectUnavailable) && target.invite != nil {
 		// Archived after this caller claimed the invite in an earlier call
-		// that did not finish.
+		// that did not finish. Not an attempt: every outcome here answers
+		// project_unavailable unless the caller already claimed the invite.
 		if claimed, pinErr := s.verifyCloudInvitePin(ctx, command.SpaceID, command.InviteID, command.Pin, actorID, target.invite.ContactID, at); pinErr == nil && claimed {
 			return result, s.undoCloudJoinClaim(ctx, actorID, s.resolvePayer(ctx, target.owner.state.UserID), target.invite.ContactID, command, at, err)
 		}
@@ -279,7 +282,7 @@ func (s *SharedProjectService) JoinCloudProject(ctx facade.ContextWithUser, comm
 	if target.joined != nil {
 		return s.finalizeCloudJoin(ctx, actorID, "", target.joined.Basis, command, at)
 	}
-	claimed, err := s.verifyCloudInvitePin(ctx, command.SpaceID, command.InviteID, command.Pin, actorID, target.invite.ContactID, at)
+	claimed, err := s.verifyCloudInvitePinAttempt(ctx, actorID, target.invite.ContactID, command, at)
 	if err != nil {
 		return result, err
 	}

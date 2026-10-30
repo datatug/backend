@@ -33,10 +33,10 @@ var cloudPurgeNestedFirst = []string{"shippingRevisions", models4datatug.Shippin
 
 // cloudProjectPurgeCollections are every DataTug collection a hosted project
 // may hold (hostedLifecycleCollections) plus the cloud project's own
-// connectionSaves receipts, the project lifecycle records and the detective
-// demo records, nested families first.
+// connectionSaves receipts, its invite pin attempts, the project lifecycle
+// records and the detective demo records, nested families first.
 func cloudProjectPurgeCollections() []string {
-	out := append(hostedLifecycleCollections(), models4datatug.ProjectConnectionSavesCollection, projectLifecycleCollection, projectLifecycleReceipts, models4datatug.DetectiveDemoCollection)
+	out := append(hostedLifecycleCollections(), models4datatug.ProjectConnectionSavesCollection, models4datatug.CloudInviteAttemptsCollection, projectLifecycleCollection, projectLifecycleReceipts, models4datatug.DetectiveDemoCollection)
 	sort.Strings(out)
 	out = slices.Compact(out)
 	rest := slices.DeleteFunc(slices.Clone(out), func(name string) bool { return slices.Contains(cloudPurgeNestedFirst, name) })

@@ -163,6 +163,7 @@ func (f *cloudFixture) seedPurgeRows() (purged, kept []*record.Key) {
 		record.NewKeyWithParentAndID(workActivityParent(cloudSpace, cloudProject, "orphan-item"), models4datatug.WorkActivityCollection, "a1"),
 		record.NewKeyWithParentAndID(detective, "watchRunnerCapacity", "dev"),
 		record.NewKeyWithParentAndID(detective, models4datatug.DetectiveDemoCollection, "admission"),
+		record.NewKeyWithParentAndID(detective, models4datatug.CloudInviteAttemptsCollection, "a1"),
 	}
 	var records []record.Record
 	for _, key := range purged {

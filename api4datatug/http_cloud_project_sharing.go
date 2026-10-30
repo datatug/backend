@@ -236,6 +236,8 @@ func cloudProjectSharingError(w http.ResponseWriter, err error) {
 		status, code = http.StatusGone, "project_unavailable"
 	case errors.Is(err, facade4datatug.ErrCloudProjectInviteInvalid):
 		status, code = http.StatusForbidden, "invite_invalid"
+	case errors.Is(err, facade4datatug.ErrCloudProjectInviteAttemptsExceeded):
+		status, code = http.StatusTooManyRequests, "invite_attempts_exceeded"
 	case errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized):
 		status, code = http.StatusForbidden, "project_denied"
 	case errors.Is(err, facade4datatug.ErrSharedProjectConflict):

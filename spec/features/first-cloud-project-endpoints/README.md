@@ -138,7 +138,7 @@ This sequence is written identically in `first-cloud-project-journey` REQ share-
 
 1. The owner (Free or Pro) calls `create_invite` with a role (default `viewer`). The server writes a Space contact with no user linked, a Sneat invite, and a pending `invites[<inviteID>]` record on the project. This consumes no quota and writes no role edge. The project stays `private`.
 2. The friend opens `/join/group?id=<inviteID>&project=<projectID>#pin=<pin>` on the DataTug app, which shows `join_info`, and signs in at Join.
-3. The page calls `join_eligibility`, which has no side effects.
+3. The page calls `join_eligibility`, which changes no project or invite state but counts a PIN attempt.
 4. The friend presses Join, which calls `join_project`. Before any write, the server allows the join if the joiner has their own Pro (no owner quota consumed), or if the owner has Pro with quota left (owner quota consumed). Otherwise it returns `402 plan_required`, writes nothing, and the invite stays pending.
 5. If allowed, the server claims the invite (the user becomes a Space member), writes the role edge, removes the pending record, sets `protected` on the first join, and returns the project ref.
 6. The app navigates to `/space/{spaceID}/store/firestore/project/{projectID}/overview`.
@@ -165,12 +165,22 @@ This sequence is written identically in `first-cloud-project-journey` REQ share-
 - The invite text says DataTug: "<owner> invited you to the DataTug project "<title>"".
 - `channel: "email"` needs an invitus change, because `send_invite.go:136-138` builds `sneat.app/pwa` links with Sneat copy. invitus must accept a product host and template. Until it does, `channel: "email"` returns `501 email_invites_unavailable`, and `link` works.
 
-**Eligibility.** `POST /v0/datatug/projects/join_eligibility {storage, spaceID, project, inviteID, pin}` is authenticated and has no side effects. It is POST only, so the pin travels in the body and never in a query string that request logs and error breadcrumbs record. Errors keep the `{"error":{"code":…}}` body. It returns:
+**Eligibility.** `POST /v0/datatug/projects/join_eligibility {storage, spaceID, project, inviteID, pin}` is authenticated. Its only write is the pin attempt below. It is POST only, so the pin travels in the body and never in a query string that request logs and error breadcrumbs record. Errors keep the `{"error":{"code":…}}` body. It returns:
 
 - `{"allowed": true, "basis": "joiner_pro" | "owner_quota"}`, or
 - `{"allowed": false, "reason": "plan_required", "upgradeUrl": "…"}`.
 
 Both responses need the invite's valid pin and also carry the project `title`, so the join page can show it. Without a valid pin (missing, wrong or expired), the response is the same `invite_invalid` refusal as for an unknown invite, so a caller who knows only the ids learns nothing about the owner's plan or quota. A member who already joined through the invite gets `allowed` and their own basis without the pin. `join_info` carries no project, and a non-member cannot read the project summary.
+
+**Pin attempts.** Invite pins are 4 digits, so `join_eligibility` and `join_project` share one attempt limit per signed-in caller and invite:
+
+- A caller gets 5 attempts in a 24-hour window that starts at their first attempt. A valid pin clears the count, so a friend's eligibility check and join do not add up.
+- One transaction reads the count, refuses at the limit, compares the pin, and then writes the count up on a wrong pin or deletes it on a valid one, so parallel guesses cannot pass together. A valid pin with no count writes nothing. If the transaction fails, the call answers `503 unavailable` and spends no attempt.
+- With no attempts left, both routes answer `429 invite_attempts_exceeded`, even for the right pin, so the refusal says nothing about the pin. Before that, a wrong pin stays `invite_invalid`.
+- A right pin on an invite that is no longer usable counts like a wrong pin. A missing pin, a failed invite read, a member who already joined and an archived project spend no attempt.
+- Other callers have their own count, so nobody can lock the invited friend out. For the same reason, each extra account gets its own attempts.
+- The count is at `spaces/{spaceID}/ext/datatug/detectiveProjects/{scope}/cloudInviteAttempts/{sha256(actor, invite)}`, which Firestore rules keep from every client and the project purge removes.
+- Sneat's public `POST /v0/space/join_info` (anonymous) and `POST /v0/invites/accept_personal_invite` still tell a right pin from a wrong one, with no limit. Closing them belongs to `sneat-core-modules`, so this limit alone does not protect the pin until that lands ([Open Questions](#open-questions)).
 
 **Join.** `POST /v0/datatug/projects/join_project {storage, spaceID, project, inviteID, pin}` is authenticated.
 
@@ -410,6 +420,12 @@ Given a project from `create_cloud_project`, then:
 
 Given a pending invite whose project is then archived or deleted, when the invitee calls `join_project`, then it returns `410 project_unavailable` and writes nothing. Given the archive lands between the claim and the finalize, then the finalize refuses with `410` and the claim is undone (REQ share-and-join, Join step 4). Verifies: `TestCloudProjectJoinRefusedForUnavailableProject` (`facade4datatug/cloud_project_sharing_test.go`), `TestCloudProjectFinalizeRechecksArchived` and `TestCloudProjectRefusedFinalizeLeavesNoSpaceMember` (`facade4datatug/cloud_project_join_races_test.go`).
 
+### AC: invite-pin-attempts-limited
+
+Given a caller who spent 5 attempts on an invite across `join_eligibility` and `join_project`, when they call either route within 24 hours, then the answer is `429 invite_attempts_exceeded` for any pin and nothing reaches the claim. Given 4 wrong pins, the right pin still works and clears the count. Given another caller who used up their attempts, the invited friend still gets eligibility and joins. Given parallel wrong guesses, no more than 5 reach the compare.
+
+Verifies, in `facade4datatug`: `TestCloudInviteAttempts*` (`cloud_project_invite_attempts_test.go`) and, on the Firestore emulator, `TestCloudInviteAttemptsFirestoreParallelGuesses`.
+
 ### AC: invite-gated-generic-accept-refused
 
 Given a `create_cloud_project` project, its dedicated Space carries `inviteGate: "datatug.project_join"`. When a Space member mints an invite into that Space through Sneat's public `invite_link_for_member` (or `create_invite_for_member`), then the invite is stamped with the same gate. When a Free friend claims either that invite or one from `create_invite` through `POST /v0/invites/accept_personal_invite`, then the response is `403` with a message starting `forbidden: invite_gated:`, the friend is not a Space member, and DataTug's own pending invite stays pending. When the same friend calls `join_project` on DataTug's invite, then the plan rules of REQ share-and-join decide. Verifies, in `host4datatug/project_invites_gate_test.go`: `TestPublicInviteLinkIntoProjectSpaceIsGated` mints through the real `invite_link_for_member` HTTP route and claims through the real `accept_personal_invite` route (403, no membership, DataTug's invite still pending); `TestProjectInvitesAreGatedToJoinProject` covers the `create_invite` invite at the facade level (`ClaimPersonalInvite` refused, the `AllowGate` claim admitted). `create_invite_for_member` stamping is verified by sneat-core-modules' invitus tests, and the plan decision after the gate by AC join-pro-joiner, join-owner-quota and join-refused-no-side-effects.
@@ -455,6 +471,7 @@ Given the full test run of these endpoints against the in-memory database, then 
 - **Owner-configured SSO joins.** A Pro owner who turns on paid SSO for a project's dedicated Space lets SSO users become Space members without `join_project`, so they skip the owner-quota charge. It is owner-initiated and out of scope for v1. Recommendation: refuse SSO on Spaces whose `inviteGate` is set, or count SSO members against the owner's quota, when SSO meets cloud projects.
 - **Only dedicated project Spaces are gated.** The gate is set by `create_cloud_project` on the Space it creates. A DataTug cloud project in another, ungated Space would not be protected. Today `create_cloud_project` is the only way to create a cloud project, so none exists. Recommendation: any future path that creates a cloud project in an existing Space sets the gate or refuses.
 - **Duplicate gated invites.** Observed in `TestPublicInviteLinkIntoProjectSpaceIsGated`, not pinned by an assertion: invitus' reuse lookup (the contact's invite brief by channel and inviter) appears not to match DataTug-created invites, so a member's public `invite_link_for_member` for DataTug's contact mints a second, gated invite instead of reusing it. It cannot be accepted (generic accept refuses it; `join_project` only admits invites recorded on the project), so it is a dead pending invite. Recommendation: fix the reuse lookup in invitus when convenient.
+- **Unlimited pin checks in Sneat's public invite routes.** Anonymous `POST /v0/space/join_info` answers 403 for a wrong pin and 200 with the Space ID for the right one. Signed-in `POST /v0/invites/accept_personal_invite` answers 400 for a wrong pin and 403 `invite_gated` for the right one, because the gate is checked after the pin. Either finds a 4-digit pin in at most 10,000 requests, and the right pin then passes `join_project` on the first attempt. Recommendation: `sneat-core-modules` issues long pins on gated link invites, which nobody types, and keeps the two answers the same for gated invites where it can.
 - **Lapsed Pro keeps direct read.** A member whose own Pro ended keeps Space-level direct read (REQ share-and-join, step 6), accepted for v1 (founder, 2026-10-29).
 
 ---
