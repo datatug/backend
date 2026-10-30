@@ -27,7 +27,8 @@ import (
 const InvitedFriendTitle = "Invited friend"
 
 // ProjectJoinInviteGate gates every invite into a dedicated project Space:
-// create_cloud_project stamps it on the Space (SpaceDbo.InviteGate), invitus
+// create_cloud_project stamps it on the Space (SpaceDbo.InviteGate), and
+// create_invite stamps a Space older than that (gateProjectSpace). invitus
 // stamps it on every invite minted there by any route, and Sneat's generic
 // accept_personal_invite refuses those with 403 invite_gated. A friend joins
 // only through join_project, which checks their plan first and claims with
@@ -42,6 +43,7 @@ var (
 	getPersonalInvite     = facade4invitus.GetPersonalInviteByID
 	claimPersonalInvite   = facade4invitus.ClaimPersonalInviteWithOptions
 	leaveInviteSpace      = facade4contactus.RemoveSpaceMember
+	ensureProjectGate     = gateProjectSpace
 )
 
 // remoteClientForInvites is the request client WithRemoteClient put on the
@@ -62,6 +64,10 @@ type projectInvites struct{ db dal.DB }
 
 func (p projectInvites) CreateMemberInvite(ctx facade.ContextWithUser, request facade4datatug.CloudProjectInviteRequest) (facade4datatug.CloudProjectInviteTicket, error) {
 	var ticket facade4datatug.CloudProjectInviteTicket
+	// Before anything is minted, so the invite below carries the gate and a long PIN.
+	if err := ensureProjectGate(ctx, p.db, request.SpaceID, request.ProjectID); err != nil {
+		return ticket, err
+	}
 	spaceRequest := dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(request.SpaceID)}
 	if existing, err := getInviteContact(ctx, p.db, spaceRequest.SpaceID, request.ContactID); err == nil {
 		// Adopt only the contact an earlier attempt wrote: a Space member with no
@@ -88,7 +94,9 @@ func (p projectInvites) CreateMemberInvite(ctx facade.ContextWithUser, request f
 		}
 	}
 	// invitus reuses the contact's pending link invite from this inviter, so a
-	// retry gets the same invite and pin. invitus stamps the Space's gate on it.
+	// retry gets the same invite and pin, unless that invite's PIN is too short
+	// for the Space's gate: invitus then revokes it and mints a new one. It stamps
+	// the Space's gate on the invite.
 	created, err := createInviteToContact(ctx, facade4invitus.InviteContactRequest{
 		ContactRequest: facade4invitus.ContactRequest{SpaceRequest: spaceRequest, ContactID: request.ContactID},
 		To:             dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{Channel: "link", ContactID: request.ContactID, Title: InvitedFriendTitle}},

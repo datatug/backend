@@ -22,10 +22,11 @@ import (
 
 func swapInviteFacades(t *testing.T) {
 	t.Helper()
-	get, create, invite, read, claim, leave := getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite, leaveInviteSpace
+	get, create, invite, read, claim, leave, gate := getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite, leaveInviteSpace, ensureProjectGate
 	t.Cleanup(func() {
-		getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite, leaveInviteSpace = get, create, invite, read, claim, leave
+		getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite, leaveInviteSpace, ensureProjectGate = get, create, invite, read, claim, leave, gate
 	})
+	ensureProjectGate = func(context.Context, dal.DB, string, string) error { return nil }
 }
 
 func TestProjectInvitesCreateMemberThenLinkInvite(t *testing.T) {

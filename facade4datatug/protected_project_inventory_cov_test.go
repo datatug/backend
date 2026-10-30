@@ -4,6 +4,7 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -499,6 +500,53 @@ func TestCompleteProtectedProjectBasis_QueryErrors(t *testing.T) {
 		inv, _ := NewDALProtectedProjectInventory(router)
 		if _, err := inv.CompleteProtectedProjectBasis(context.Background(), "live", "datatug", "payer-one"); err == nil {
 			t.Fatal("expected error on admissions query error")
+		}
+	})
+}
+
+func TestDedicatedCloudProjects(t *testing.T) {
+	row := func(key *record.Key, project *models4datatug.Project) record.Record {
+		return record.NewRecordWithData(key, project)
+	}
+	projectKey := func(space, project string) *record.Key {
+		k, _ := models4datatug.NewSharedProjectRecord(space, project)
+		return k.Key()
+	}
+	dedicated := &models4datatug.Project{DedicatedSpace: true, ConnectionCatalog: models4datatug.ConnectionCatalogOwn}
+	inventory := func(t *testing.T, reader dal.RecordsReader, openErr error) *DALProtectedProjectInventory {
+		t.Helper()
+		i, err := NewDALProtectedProjectInventory(newMockInventoryExecutor(reader, openErr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return i
+	}
+	t.Run("sorted, only dedicated cloud projects under DataTug", func(t *testing.T) {
+		outside := record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "other"), sharedProjectCollection, "p")
+		refs, err := inventory(t, &mockInventoryReader{rows: []record.Record{
+			row(projectKey("s2", "p1"), dedicated),
+			row(projectKey("s1", "p2"), dedicated),
+			row(projectKey("s1", "p1"), dedicated),
+			row(projectKey("s3", "shared"), &models4datatug.Project{ConnectionCatalog: models4datatug.ConnectionCatalogOwn}),
+			row(projectKey("s3", "legacy"), &models4datatug.Project{DedicatedSpace: true}),
+			row(outside, dedicated),
+		}}, nil).DedicatedCloudProjects(context.Background())
+		want := []CloudProjectRef{{SpaceID: "s1", ProjectID: "p1"}, {SpaceID: "s1", ProjectID: "p2"}, {SpaceID: "s2", ProjectID: "p1"}}
+		if err != nil || !slices.Equal(refs, want) {
+			t.Fatalf("refs = %+v, err = %v", refs, err)
+		}
+	})
+	t.Run("a malformed DataTug path fails closed", func(t *testing.T) {
+		nested := record.NewKeyWithParentAndID(record.NewKeyWithParentAndID(record.NewKeyWithID("orgs", "o"), "ext", "datatug"), sharedProjectCollection, "p")
+		_, err := inventory(t, &mockInventoryReader{rows: []record.Record{row(nested, dedicated)}}, nil).DedicatedCloudProjects(context.Background())
+		if !errors.Is(err, ErrProtectedProjectInventory) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a read fault keeps its cause", func(t *testing.T) {
+		boom := errors.New("boom")
+		if _, err := inventory(t, nil, boom).DedicatedCloudProjects(context.Background()); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
 		}
 	})
 }

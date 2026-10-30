@@ -263,3 +263,33 @@ func executeCompleteInventoryQuery(ctx context.Context, query dal.QueryExecutor,
 		rows = append(rows, row)
 	}
 }
+
+// DedicatedCloudProjects lists every cloud project whose Space was created for
+// it, sorted by Space and project. Like the quota inventory it scans the
+// collection group and refuses a malformed DataTug path rather than skip it.
+func (i *DALProtectedProjectInventory) DedicatedCloudProjects(ctx context.Context) ([]CloudProjectRef, error) {
+	rows, err := i.readAllProjectRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var refs []CloudProjectRef
+	for _, row := range rows {
+		spaceID, projectID, owned, exactPath := sharedProjectInventoryPath(row.Key(), sharedProjectCollection)
+		if !owned {
+			continue
+		}
+		if !exactPath {
+			return nil, ErrProtectedProjectInventory
+		}
+		if project := row.Data().(*models4datatug.Project); project.DedicatedSpace && project.IsCloudProject() {
+			refs = append(refs, CloudProjectRef{SpaceID: spaceID, ProjectID: projectID})
+		}
+	}
+	sort.Slice(refs, func(a, b int) bool {
+		if refs[a].SpaceID != refs[b].SpaceID {
+			return refs[a].SpaceID < refs[b].SpaceID
+		}
+		return refs[a].ProjectID < refs[b].ProjectID
+	})
+	return refs, nil
+}
