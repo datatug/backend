@@ -3,6 +3,9 @@ package host4datatug
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +17,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
+	qs "github.com/datatug/backend/quicksearch4datatug"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/firestorepolicy"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -21,11 +25,11 @@ import (
 
 // The deletes a recorded transaction makes, next to keyRecordingTx's writes.
 func (t keyRecordingTx) Delete(ctx context.Context, key *record.Key) error {
-	t.db.keys = append(t.db.keys, key)
+	t.db.keys, t.db.deletes = append(t.db.keys, key), append(t.db.deletes, key)
 	return t.ReadwriteTransaction.Delete(ctx, key)
 }
 func (t keyRecordingTx) DeleteMulti(ctx context.Context, keys []*record.Key) error {
-	t.db.keys = append(t.db.keys, keys...)
+	t.db.keys, t.db.deletes = append(t.db.keys, keys...), append(t.db.deletes, keys...)
 	return t.ReadwriteTransaction.DeleteMulti(ctx, keys)
 }
 func (t keyRecordingTx) SetMulti(ctx context.Context, records []record.Record) error {
@@ -117,10 +121,17 @@ func rootsSharingService(t *testing.T, db, seed dal.DB, now time.Time) *facade4d
 // AC no-new-roots: a full run of these endpoints against the in-memory
 // database (create_cloud_project, save_connection, create_invite,
 // join_project on the owner's quota, project_access, archive and restore,
-// delete_project) writes and deletes only keys whose root collection the
-// approved-roots registry lists, and every DataTug-owned key sits under a
-// Space's ext/datatug or a user's ext/datatug. The Sneat facades (contactus,
-// invitus, Space) run for real on the same recorded database.
+// delete_project, whose purge reaches the global watch rows, quick-search
+// state and favorites) writes and deletes only keys whose root collection the
+// approved-roots registry lists, and every DataTug-owned key sits under the
+// global ext/datatug, a Space's ext/datatug or a user's ext/datatug. The Sneat
+// facades (contactus, invitus, Space) run for real on the same recorded
+// database.
+//
+// Known pre-existing exception: the purge deletes projectQuickSearch/{scope},
+// a root the registry does not approve (only legacy). It is listed below, not
+// hidden; moving quick-search state under an approved root is the follow-up
+// reported on datatug/backend#130 ("projectQuickSearch root").
 func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
 	db, ctx := projectContactFixture(t)
 	recording := &keyRecordingDB{DB: db}
@@ -160,6 +171,25 @@ func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
 			t.Fatalf("archive %v: %v", archived, err)
 		}
 	}
+	// State the purge removes outside the project's own roots, seeded the way
+	// watch, quick search and favorites leave it.
+	purged := []*record.Key{
+		record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "datatug"), "watchChanges", "roots-change"),
+		record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "datatug"), "watchScopes", rootsWatchHash(ref.SpaceID, ref.ProjectID)),
+		record.NewKeyWithID("projectQuickSearch", qs.Scope{Storage: models4datatug.FirestoreStoreID, SpaceID: ref.SpaceID, Project: ref.ProjectID}.Key()),
+	}
+	favorites, _ := models4datatug.NewFavoritesRecord(projectActorTestID, models4datatug.FavoriteProject{StoreID: models4datatug.FirestoreStoreID, ProjectID: ref.ProjectID, SpaceID: ref.SpaceID})
+	purged = append(purged, favorites.Key())
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		for _, key := range purged {
+			if err := tx.Set(ctx, record.NewRecordWithData(key, &map[string]any{"spaceID": ref.SpaceID, "projectID": ref.ProjectID})); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	writes := len(recording.keys)
 	if _, err := sharing.DeleteCloudProject(ownerCtx, facade4datatug.CloudProjectDeleteCommand{SpaceID: ref.SpaceID, ProjectID: ref.ProjectID, ConfirmTitle: "Roots"}); err != nil {
 		t.Fatalf("delete_project: %v", err)
@@ -167,18 +197,28 @@ func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
 	if len(recording.keys) == writes {
 		t.Fatal("delete_project recorded no deletes")
 	}
+	for _, key := range purged {
+		if !slices.ContainsFunc(recording.deletes, func(k *record.Key) bool { return k.String() == key.String() }) {
+			t.Errorf("the purge did not delete %s", key)
+		}
+	}
 
 	registry, _, err := firestorepolicy.DefaultRootRegistry()
 	if err != nil {
 		t.Fatal(err)
 	}
 	datatugOwned := regexp.MustCompile(`(^|/)ext/datatug(/|$)`)
-	datatugKey := regexp.MustCompile(`^(spaces/[^/]+/ext/datatug/.+|users/[^/]+/ext/datatug)$`)
+	datatugKey := regexp.MustCompile(`^(ext/datatug/.+|spaces/[^/]+/ext/datatug/.+|users/[^/]+/ext/datatug(/.+)?)$`)
 	seen := map[string]bool{}
+	var exceptions []string
 	for _, key := range recording.keys {
 		path := key.String()
 		root := strings.SplitN(path, "/", 2)[0]
 		seen[root] = true
+		if root == "projectQuickSearch" && slices.Contains(recording.deletes, key) {
+			exceptions = append(exceptions, path) // The known exception above.
+			continue
+		}
 		if !slices.Contains(registry.ApprovedRoots, root) {
 			t.Errorf("unapproved root collection in %s", path)
 		}
@@ -186,10 +226,21 @@ func TestCloudProjectWritesOnlyApprovedRoots(t *testing.T) {
 			t.Errorf("DataTug key outside a Space's or user's ext/datatug: %s", path)
 		}
 	}
+	if len(exceptions) != 1 {
+		t.Errorf("projectQuickSearch exception = %v, want the one purged scope", exceptions)
+	}
 	// The run reached Sneat's own records, not only DataTug's.
 	for _, root := range []string{"spaces", "users", "ext"} {
 		if !seen[root] {
 			t.Errorf("no write recorded under %s/: %v", root, seen)
 		}
 	}
+}
+
+// rootsWatchHash is the watch scope id of a project: the SHA-256 of its JSON
+// [spaceID, projectID], as facade4datatug's watch enrollment derives it.
+func rootsWatchHash(spaceID, projectID string) string {
+	b, _ := json.Marshal([]string{spaceID, projectID})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }

@@ -253,7 +253,8 @@ func (t *getFailingTx) Get(context.Context, record.Record) error { return t.err 
 // keyRecordingDB records the key of every write its transactions make.
 type keyRecordingDB struct {
 	dal.DB
-	keys []*record.Key
+	keys    []*record.Key
+	deletes []*record.Key // also in keys
 }
 
 type keyRecordingTx struct {
