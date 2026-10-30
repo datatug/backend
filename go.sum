@@ -64,6 +64,8 @@ github.com/crediterra/money v0.4.2 h1:jywtH44L+BwPV3Yy+VxAmvk18eayaUXfVxvz1dnk5w
 github.com/crediterra/money v0.4.2/go.mod h1:v1LjiUrGIVmK0L070iz4ghVDhqVGiyd9vNX0XJOLGak=
 github.com/dal-go/dalgo v0.95.4 h1:AjfaI7S/dreCfmZL8ybcahBlm8l8XVuJ25ZVLorfxxs=
 github.com/dal-go/dalgo v0.95.4/go.mod h1:UCGV7G50rWbXamWXbmbBGmHiACWtNYUFNIL+qM5AAs8=
+github.com/dal-go/dalgo v0.96.0 h1:O0vsU0z1AWw+iTe9O1ki7OTkP1UvZuHayb5evBxb7I4=
+github.com/dal-go/dalgo v0.96.0/go.mod h1:UCGV7G50rWbXamWXbmbBGmHiACWtNYUFNIL+qM5AAs8=
 github.com/dal-go/dalgo2bigquery v0.3.2 h1:1csPB0KBMZVCuK7jYTo0RT9GDvGnAn/26tDEIEs4RFY=
 github.com/dal-go/dalgo2bigquery v0.3.2/go.mod h1:HSFmmveLpuU56sYBmnubGMReGqyWBzU883ckm1l4MyI=
 github.com/dal-go/dalgo2couchdb v0.0.0-20261027213543-120b25e81833 h1:iXzRdMr4f/thKHO6AKbCcLbPhekpUNbm1hupkyvTNng=
@@ -102,6 +104,8 @@ github.com/datatug/datatug-cli v0.128.0 h1:yLFEhqg3/HxfZ7Z0lZ6QOQuckGDdoDSi74vX2
 github.com/datatug/datatug-cli v0.128.0/go.mod h1:0V4ZpQFKAizo+ScrzJapOPeToqCSymxRPPvYKbl4LNc=
 github.com/datatug/datatug-core v0.125.1 h1:e0kpS1S4OsTN88eBKnpOzW9EAPkv2JSOrMbwDbQcT4I=
 github.com/datatug/datatug-core v0.125.1/go.mod h1:V92o0v0gXOAvqr+1WXXErnfKbvabksEkkwxVCVoF/kY=
+github.com/datatug/datatug-core v0.128.0 h1:ADhEpbdqsSmM2AyXlAFq0/kWVZ9IeAuTcLdryrA8+Pw=
+github.com/datatug/datatug-core v0.128.0/go.mod h1:GLqxlX5JTIe3x4i4tokKm9QSEvqhhUQTEx11o+85Ong=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/duckdb/duckdb-go-bindings v0.10503.0 h1:nBms3habub5GB3N7zV7l1BwFP2mdRGrUepa+s5feZ1E=
 github.com/duckdb/duckdb-go-bindings v0.10503.0/go.mod h1:USV+K6f/1gJBElmujc08nbJLSqPde1tqGrYuw/xR518=
@@ -198,6 +202,8 @@ github.com/ingitdb/dalgo2ingitdb4github v0.2.3 h1:9cOBFdWWtUREBkbnL5hvO7fT0gYzl0
 github.com/ingitdb/dalgo2ingitdb4github v0.2.3/go.mod h1:4AJrmWiyCBI+9pwLQq1PE8EFlgNfHboXXL4C/UJ5Tlg=
 github.com/ingitdb/ingitdb-go/ingitdb v0.9.1 h1:CrGmOpqf8M60bQrYzVUvygtLnNCMUPjPSjYFJB5efAY=
 github.com/ingitdb/ingitdb-go/ingitdb v0.9.1/go.mod h1:p0dD9yIhTKG86CedtvJCoasv4Nf4AKei9KQUy45agdI=
+github.com/ingitdb/ingitdb-go/ingitdb v0.10.6 h1:v46YpfFL/4H9ajtfFK58nD1bNfwkch4RhbsP+xVw8AI=
+github.com/ingitdb/ingitdb-go/ingitdb v0.10.6/go.mod h1:0Jm9fWk+6g/g1Xf8C9TbFs7X9z6Pal9rfgaSMFP16e4=
 github.com/ingr-io/ingr-go v0.0.2 h1:2AfFllqzCe2dCNtxIUo306oYzaZr//YzrVOHd0C73nI=
 github.com/ingr-io/ingr-go v0.0.2/go.mod h1:gb/dGW0qXziCq9iAIgk0yITyWY013w2bhdYiXO0RLuY=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
@@ -355,6 +361,8 @@ go.opentelemetry.io/otel/trace v1.46.0 h1:OULy7ccdJnZtJ0UDYFOIGaCmiWzJ8Vi2G/Rsu6
 go.opentelemetry.io/otel/trace v1.46.0/go.mod h1:J7GAXweO77XSFkB/rmAqk9D6ihszhFjLU+d9WuUxDLI=
 go.starlark.net v0.0.0-20260708150628-5395d018f003 h1:cAxcqHgW8fnmT0cEBU3TzvVYHIFt8IIGDMWUF6rImk4=
 go.starlark.net v0.0.0-20260708150628-5395d018f003/go.mod h1:Iue6g6iirlfLoVi/DYCi5/x0h/bAOuWF3dULTKpt2Vo=
+go.starlark.net v0.0.0-20261021141710-4f4267fb140d h1:wmJ4xTYwnBup3nwA+3OtmpaCwd90YXVyyCHZQoiD0+0=
+go.starlark.net v0.0.0-20261021141710-4f4267fb140d/go.mod h1:Iue6g6iirlfLoVi/DYCi5/x0h/bAOuWF3dULTKpt2Vo=
 go.uber.org/mock v0.6.0 h1:hyF9dfmbgIX5EfOdasqLsWD6xqpNZlXblLB/Dbnwv3Y=
 go.uber.org/mock v0.6.0/go.mod h1:KiVJ4BqZJaMj4svdfmHM0AUx4NJYO8ZNpPnZn1Z+BBU=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=

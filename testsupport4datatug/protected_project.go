@@ -2,7 +2,7 @@
 
 // Package testsupport4datatug builds the stored state a host test needs to
 // exercise DataTug's protected-project role guard end to end. Hosts import it
-// from tests only: it takes a testing.TB, it never talks to a network, and it
+// from tests only: it takes a testing.TB, it opens no network client, and it
 // creates the project through the same shared-project service a host serves, so
 // a host does not have to import the DataTug domain packages to seed it.
 package testsupport4datatug
@@ -48,13 +48,14 @@ const (
 )
 
 // ProtectedProject is a Business-admitted protected DataTug project stored in
-// an in-memory database. The Space has three members, each with an active
+// a caller-owned DAL database (in memory by default). The Space has three members, each with an active
 // contact: the project owner (who holds the project's owner role, the only one
 // that may manage assignments), a second member and a third member. Only the
 // owner is linked to the project.
 type ProtectedProject struct {
 	DB        dal.DB
 	ProjectID string
+	Service   *facade4datatug.SharedProjectService
 	// Business is the trusted native Business reader to hand to
 	// host4datatug.ProjectRelationshipMutationPolicies.
 	Business facade4datatug.BusinessSharedProjectOptions
@@ -155,6 +156,18 @@ func spaceMemberRecords(now time.Time) []record.Record {
 	for _, member := range []struct{ contactID, userID, first string }{
 		{OwnerContactID, OwnerUID, "Owner"}, {MemberContactID, MemberUID, "Member"}, {TargetContactID, TargetUID, "Target"},
 	} {
+		if member.userID != OwnerUID {
+			user := dbo4userus.NewUserEntry(member.userID)
+			user.Data.ContactBrief = owner.Data.ContactBrief
+			user.Data.UserID = member.userID
+			user.Data.Roles = nil
+			user.Data.Status = dbmodels.StatusActive
+			user.Data.Names = &person.NameFields{FirstName: member.first}
+			user.Data.CreatedBy, user.Data.CreatedAt = member.userID, now
+			user.Data.Created = owner.Data.Created
+			user.Data.SetSpaceBrief(space.ID, &dbo4userus.UserSpaceBrief{SpaceBrief: space.Data.SpaceBrief, UserContactID: member.contactID, Roles: []string{const4contactus.SpaceMemberRoleMember}})
+			records = append(records, user.Record)
+		}
 		brief := owner.Data.ContactBrief
 		brief.UserID = member.userID
 		brief.Names = &person.NameFields{FirstName: member.first}
@@ -178,13 +191,22 @@ func spaceMemberRecords(now time.Time) []record.Record {
 // project created by the owner. It sets the reviewed plan settings through
 // t.Setenv, so the test must not be parallel.
 func NewProtectedProject(t testing.TB) *ProtectedProject {
+	return NewProtectedProjectWithDatabase(t, sneatcoretesting.NewMemoryDB())
+}
+
+// NewProtectedProjectWithDatabase reuses the same fixture in a caller-owned
+// emulator. It opens no client and never chooses a production database itself.
+func NewProtectedProjectWithDatabase(t testing.TB, db dal.DB) *ProtectedProject {
 	t.Helper()
+	if db == nil {
+		t.Fatal("fixture database is required")
+		return nil
+	}
 	settings := planSettings()
 	value, err := json.Marshal(settings)
 	must(t, err)
 	t.Setenv(host4datatug.PlanSettingsEnv, string(value))
 
-	db := sneatcoretesting.NewMemoryDB()
 	now := time.Now().UTC()
 	must(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.InsertMulti(ctx, spaceMemberRecords(now))
@@ -224,5 +246,5 @@ func NewProtectedProject(t testing.TB) *ProtectedProject {
 		BillingIntent: facade4datatug.BillingIntentSpaceBusiness,
 	})
 	must(t, err)
-	return &ProtectedProject{DB: db, ProjectID: ref.ProjectID, Business: business}
+	return &ProtectedProject{DB: db, ProjectID: ref.ProjectID, Service: service, Business: business}
 }

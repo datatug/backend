@@ -1,0 +1,127 @@
+package models4datatug
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/datatug/datatug-core/pkg/dataaccess"
+)
+
+// AccessDelegation is private control-plane policy. Project editing and role
+// assignment permissions never imply this independently configured authority.
+type AccessDelegation struct {
+	RoleID            string                  `json:"roleId" firestore:"roleId"`
+	Permissions       []dataaccess.Permission `json:"permissions" firestore:"permissions"`
+	MaxReadSeconds    int                     `json:"maxReadSeconds" firestore:"maxReadSeconds"`
+	AllowSelfApproval bool                    `json:"allowSelfApproval" firestore:"allowSelfApproval"`
+}
+
+type AccessProtection struct {
+	ProjectID           string               `json:"projectId" firestore:"projectId"`
+	CatalogConnectionID string               `json:"catalogConnectionId" firestore:"catalogConnectionId"`
+	Protection          AccessProtectionData `json:"protection" firestore:"protection"`
+	Delegations         []AccessDelegation   `json:"delegations" firestore:"delegations"`
+	AllowSelfApproval   bool                 `json:"allowSelfApproval" firestore:"allowSelfApproval"`
+	UpdatedBy           dataaccess.Subject   `json:"updatedBy" firestore:"updatedBy"`
+	UpdatedAt           time.Time            `json:"updatedAt" firestore:"updatedAt"`
+}
+
+// AccessProtectionData is the private storage shape of the shared protection.
+// Firestore's SDK requires exact string map keys; a map[Permission]int panics
+// during transform extraction. Core constructs remain the external contract.
+type AccessProtectionData struct {
+	ID                   string                 `json:"id" firestore:"id"`
+	Fingerprint          dataaccess.Fingerprint `json:"fingerprint" firestore:"fingerprint"`
+	Name                 string                 `json:"name" firestore:"name"`
+	Environment          string                 `json:"environment,omitempty" firestore:"environment,omitempty"`
+	ReadOnly             bool                   `json:"readOnly" firestore:"readOnly"`
+	ReadPosture          dataaccess.ReadPosture `json:"readPosture" firestore:"readPosture"`
+	AgentRead            dataaccess.AgentRead   `json:"agentRead" firestore:"agentRead"`
+	MaxDuration          map[string]int         `json:"maxDuration,omitempty" firestore:"maxDuration,omitempty"`
+	MandatoryFineGrained bool                   `json:"mandatoryFineGrained" firestore:"mandatoryFineGrained"`
+	Revision             int64                  `json:"revision" firestore:"revision"`
+}
+
+func (p AccessProtectionData) CoreProtection() dataaccess.ConnectionProtection {
+	maximum := make(map[dataaccess.Permission]int, len(p.MaxDuration))
+	for permission, seconds := range p.MaxDuration {
+		maximum[dataaccess.Permission(permission)] = seconds
+	}
+	return dataaccess.ConnectionProtection{ID: p.ID, Fingerprint: p.Fingerprint, Name: p.Name, Environment: p.Environment,
+		ReadOnly: p.ReadOnly, ReadPosture: p.ReadPosture, AgentRead: p.AgentRead, MaxDuration: maximum,
+		MandatoryFineGrained: p.MandatoryFineGrained, Revision: p.Revision}
+}
+
+type AccessGrant struct {
+	ProjectID           string                 `json:"projectId" firestore:"projectId"`
+	CatalogConnectionID string                 `json:"catalogConnectionId" firestore:"catalogConnectionId"`
+	SubjectRealm        string                 `json:"subjectRealm" firestore:"subjectRealm"`
+	SubjectID           string                 `json:"subjectId" firestore:"subjectId"`
+	Fingerprint         dataaccess.Fingerprint `json:"fingerprint" firestore:"fingerprint"`
+	// GrantJSON preserves the shared strict wire contract. Firestore decodes
+	// an empty [] into a nil slice, which would erase requires:[] presence.
+	GrantJSON string           `json:"grantJson" firestore:"grantJson"`
+	Grant     dataaccess.Grant `json:"-" firestore:"-"`
+	CreatedAt time.Time        `json:"createdAt" firestore:"createdAt"`
+}
+
+func (g *AccessGrant) EncodeGrant() error {
+	value, err := json.Marshal(g.Grant)
+	if err == nil {
+		g.GrantJSON = string(value)
+	}
+	return err
+}
+
+func (g *AccessGrant) DecodeGrant() error {
+	value, err := dataaccess.DecodeGrant([]byte(g.GrantJSON))
+	if err == nil {
+		g.Grant = value
+	}
+	return err
+}
+
+type AccessEvent struct {
+	CredentialFamily string             `json:"credentialFamily" firestore:"credentialFamily"`
+	ClientID         string             `json:"clientId,omitempty" firestore:"clientId,omitempty"`
+	ProjectID        string             `json:"projectId" firestore:"projectId"`
+	ConnectionID     string             `json:"connectionId" firestore:"connectionId"`
+	GrantID          string             `json:"grantId,omitempty" firestore:"grantId,omitempty"`
+	Action           string             `json:"action" firestore:"action"`
+	Actor            dataaccess.Subject `json:"actor" firestore:"actor"`
+	At               time.Time          `json:"at" firestore:"at"`
+	Revision         int64              `json:"revision" firestore:"revision"`
+	DecisionBinding  string             `json:"decisionBinding,omitempty" firestore:"decisionBinding,omitempty"`
+	DecisionRevision int64              `json:"decisionRevision,omitempty" firestore:"decisionRevision,omitempty"`
+}
+
+// AccessProtectionID is stable and Space-local. Canonical JSON separates the
+// project and catalog identifiers without delimiter ambiguity.
+func AccessProtectionID(projectID, catalogConnectionID string) string {
+	encoded, _ := json.Marshal([3]string{"datatug-access-protection/1", projectID, catalogConnectionID})
+	digest := sha256.Sum256(encoded)
+	return "ap-" + hex.EncodeToString(digest[:])
+}
+
+func NewAccessProtectionRecord(spaceID, protectionID string) (record.Record, *AccessProtection) {
+	value := new(AccessProtection)
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "accessProtections", protectionID), value), value
+}
+
+func NewAccessGrantRecord(spaceID, grantID string) (record.Record, *AccessGrant) {
+	value := new(AccessGrant)
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "accessGrants", grantID), value), value
+}
+
+func AccessGrantsCollection(spaceID string) dal.CollectionRef {
+	return dal.NewCollectionRef("accessGrants", "", sharedProjectExtensionKey(spaceID))
+}
+
+func NewAccessEventRecord(spaceID, eventID string) (record.Record, *AccessEvent) {
+	value := new(AccessEvent)
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "accessEvents", eventID), value), value
+}

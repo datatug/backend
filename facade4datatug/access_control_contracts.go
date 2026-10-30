@@ -1,0 +1,136 @@
+package facade4datatug
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/dataaccess"
+)
+
+var (
+	ErrAccessControlUnavailable = errors.New("access control unavailable")
+	ErrAccessControlDenied      = errors.New("access control denied")
+	ErrAccessControlInvalid     = errors.New("invalid access control request")
+	ErrAccessControlConflict    = errors.New("access control revision conflict")
+)
+
+// AccessActor contains host-verified facts, never fields decoded from a public
+// request. A delegated user may request/revoke but has no Decision proof.
+type AccessActor struct {
+	Subject          dataaccess.Subject
+	CredentialFamily AccessCredentialFamily
+	ClientID         string
+	ValidUntil       time.Time
+	Decision         *AccessDecisionProof
+}
+
+type AccessCredentialFamily string
+
+const (
+	AccessCredentialFirebase          AccessCredentialFamily = "firebase"
+	AccessCredentialProductDelegation AccessCredentialFamily = "product-delegation.v1"
+)
+
+// AccessDecisionProof identifies the independent binding checked by the host.
+// SDK/provider verification belongs to that adapter, not this domain package.
+type AccessDecisionProof struct {
+	AuthTime        time.Time
+	ValidUntil      time.Time
+	BindingID       string
+	BindingRevision int64
+}
+
+// AccessConnectionBindingPort reads the CURRENT real catalog/identity binding
+// using the supplied transaction. It must neither write nor use a cached or
+// caller-supplied fingerprint. The returned ID is AccessProtectionID(project,
+// catalogConnectionID), and its Space is the supplied project's Space.
+type AccessConnectionBindingPort interface {
+	ResolveAccessConnection(context.Context, dal.ReadTransaction, models4datatug.SharedProjectRef, string) (dataaccess.ConnectionRef, error)
+}
+
+type AccessControlOptions struct {
+	Project               *SharedProjectService
+	IDs                   IDGenerator
+	Connections           AccessConnectionBindingPort
+	Realm                 string
+	MaxReadSeconds        int
+	DecisionsEnabled      bool
+	OwnerBootstrapEnabled bool
+	AllowSelfApproval     bool
+}
+
+type AccessProjectScope struct {
+	SpaceID   string `json:"spaceID"`
+	ProjectID string `json:"projectId"`
+}
+
+type AccessConnectionScope struct {
+	AccessProjectScope
+	ConnectionID string `json:"connectionId"`
+}
+
+// AccessRecordReadCommand selects one record; host-owned source binding and
+// Core authorization remain entirely inside the injected read port.
+type AccessRecordReadCommand struct {
+	AccessConnectionScope
+	Collection string `json:"collection"`
+	ID         string `json:"id"`
+}
+
+type AccessRecordReadResult struct {
+	Record map[string]any `json:"record"`
+}
+
+type AccessProtectionCommand struct {
+	AccessConnectionScope
+	ExpectedRevision  int64                             `json:"expectedRevision"`
+	ReadPosture       dataaccess.ReadPosture            `json:"readPosture"`
+	MaxReadSeconds    int                               `json:"maxReadSeconds"`
+	AllowSelfApproval bool                              `json:"allowSelfApproval"`
+	Delegations       []models4datatug.AccessDelegation `json:"delegations"`
+}
+
+type AccessRequestCommand struct {
+	AccessProjectScope
+	Request dataaccess.AccessRequest `json:"request"`
+}
+
+type AccessDecisionCommand struct {
+	AccessProjectScope
+	GrantID          string     `json:"-"`
+	ExpectedRevision int64      `json:"expectedRevision"`
+	Note             string     `json:"note"`
+	ExpiresAt        *time.Time `json:"expiresAt,omitempty"`
+}
+
+type AccessProtectionView struct {
+	Connection             dataaccess.ConnectionRef          `json:"connection"`
+	Protection             dataaccess.ConnectionProtection   `json:"protection"`
+	CatalogConnectionID    string                            `json:"catalogConnectionId"`
+	CanRequest             bool                              `json:"canRequest"`
+	CanApprove             bool                              `json:"canApprove"`
+	CanConfigure           bool                              `json:"canConfigure"`
+	MaxReadSeconds         int                               `json:"maxReadSeconds"`
+	AllowedPermissions     []dataaccess.Permission           `json:"allowedPermissions"`
+	DurationChoicesSeconds []int                             `json:"durationChoicesSeconds"`
+	RoleChoices            []string                          `json:"roleChoices"`
+	Delegations            []models4datatug.AccessDelegation `json:"delegations"`
+	AllowSelfApproval      bool                              `json:"allowSelfApproval"`
+	ServerTime             time.Time                         `json:"serverTime"`
+}
+
+type AccessGrantView struct {
+	Grant           dataaccess.Grant      `json:"grant"`
+	EffectiveState  dataaccess.GrantState `json:"effectiveState"`
+	CanApprove      bool                  `json:"canApprove"`
+	CanRevoke       bool                  `json:"canRevoke"`
+	CanRequestAgain bool                  `json:"canRequestAgain"`
+}
+
+type AccessGrantList struct {
+	Grants     []AccessGrantView `json:"grants"`
+	ServerTime time.Time         `json:"serverTime"`
+}

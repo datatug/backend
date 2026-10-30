@@ -1,0 +1,216 @@
+package api4datatug
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"reflect"
+	"strings"
+
+	"github.com/datatug/backend/facade4datatug"
+	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/apicontract"
+	"github.com/datatug/datatug-core/pkg/dataaccess"
+)
+
+type AccessActorVerifier interface {
+	// decision requires fresh independent proof. For ordinary reads a host may
+	// return that proof when available, but a delegated credential never has it.
+	VerifyAccessActor(context.Context, string, bool) (facade4datatug.AccessActor, error)
+}
+
+type AccessControlRouteService interface {
+	ReadAccessProtection(context.Context, facade4datatug.AccessActor, facade4datatug.AccessConnectionScope) (facade4datatug.AccessProtectionView, error)
+	SetAccessProtection(context.Context, facade4datatug.AccessActor, facade4datatug.AccessProtectionCommand) (facade4datatug.AccessProtectionView, error)
+	RequestAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRequestCommand) (facade4datatug.AccessGrantView, error)
+	ListAccessRequests(context.Context, facade4datatug.AccessActor, facade4datatug.AccessConnectionScope) (facade4datatug.AccessGrantList, error)
+	DecideAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessDecisionCommand, dataaccess.GrantState) (facade4datatug.AccessGrantView, error)
+	ResolveAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessConnectionScope) (dataaccess.Resolution, error)
+}
+
+type AccessControlRouteOptions struct {
+	Service      AccessControlRouteService
+	Verifier     AccessActorVerifier
+	RecordReader AccessRecordReaderPort
+}
+
+// AccessRecordReaderPort binds an actual source and applies Core authority
+// before touching its data adapter. The HTTP layer never evaluates permissions.
+type AccessRecordReaderPort interface {
+	ReadAccessRecord(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand) (facade4datatug.AccessRecordReadResult, error)
+}
+
+func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), options AccessControlRouteOptions) {
+	for _, operation := range []struct{ method, path, action string }{
+		{http.MethodGet, "/v0/datatug/access/protection", "read-protection"},
+		{http.MethodPost, "/v0/datatug/access/protection", "protection"},
+		{http.MethodGet, "/v0/datatug/access/requests", "list"},
+		{http.MethodPost, "/v0/datatug/access/requests", "request"},
+		{http.MethodPost, "/v0/datatug/access/resolve", "resolve"},
+		{http.MethodPost, "/v0/datatug/access/read", "read"},
+		{http.MethodPost, "/v0/datatug/access/grants/:id/approve", "approve"},
+		{http.MethodPost, "/v0/datatug/access/grants/:id/refuse", "refuse"},
+		{http.MethodPost, "/v0/datatug/access/grants/:id/revoke", "revoke"},
+	} {
+		handle(operation.method, operation.path, accessControlHandler(options, operation.action))
+	}
+}
+
+func accessRouteAbsent(value any) bool {
+	if value == nil {
+		return true
+	}
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+func accessControlHandler(options AccessControlRouteOptions, action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if accessRouteAbsent(options.Service) || accessRouteAbsent(options.Verifier) || action == "read" && accessRouteAbsent(options.RecordReader) {
+			accessControlError(w, facade4datatug.ErrAccessControlUnavailable)
+			return
+		}
+		if len(r.Header.Values("Authorization")) != 1 {
+			sharedProjectError(w, http.StatusUnauthorized, "UNAUTHENTICATED")
+			return
+		}
+		bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || strings.TrimSpace(bearer) == "" {
+			sharedProjectError(w, http.StatusUnauthorized, "UNAUTHENTICATED")
+			return
+		}
+		decision := action == "protection" || action == "approve" || action == "refuse"
+		actor, err := options.Verifier.VerifyAccessActor(r.Context(), strings.TrimSpace(bearer), decision)
+		if err != nil {
+			accessControlError(w, err)
+			return
+		}
+		deadline := actor.ValidUntil
+		if decision && actor.Decision != nil && actor.Decision.ValidUntil.Before(deadline) {
+			deadline = actor.Decision.ValidUntil
+		}
+		ctx, cancel := context.WithDeadline(r.Context(), deadline)
+		defer cancel()
+		result, err := executeAccessControl(options, r.WithContext(ctx), actor, action)
+		if err != nil {
+			accessControlError(w, err)
+			return
+		}
+		writeGitHubJSON(w, http.StatusOK, result)
+	}
+}
+
+func accessControlBody(r *http.Request, value any) error {
+	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || contentType != "application/json" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		return facade4datatug.ErrAccessControlInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, 65537))
+	if err != nil || len(data) > 65536 {
+		return facade4datatug.ErrAccessControlInvalid
+	}
+	if err = apicontract.DecodeStrict(data, value); err != nil {
+		return facade4datatug.ErrAccessControlInvalid
+	}
+	return nil
+}
+
+func accessControlQuery(r *http.Request) (facade4datatug.AccessConnectionScope, error) {
+	q, err := strictActivityQuery(r, "spaceID", "projectId", "connectionId")
+	if err != nil || len(q) != 3 || !singleQueryValue(q, "spaceID") || !singleQueryValue(q, "projectId") || !singleQueryValue(q, "connectionId") {
+		return facade4datatug.AccessConnectionScope{}, facade4datatug.ErrAccessControlInvalid
+	}
+	return facade4datatug.AccessConnectionScope{AccessProjectScope: facade4datatug.AccessProjectScope{SpaceID: q.Get("spaceID"), ProjectID: q.Get("projectId")}, ConnectionID: q.Get("connectionId")}, nil
+}
+
+func executeAccessControl(options AccessControlRouteOptions, r *http.Request, actor facade4datatug.AccessActor, action string) (any, error) {
+	ctx := r.Context()
+	service := options.Service
+	switch action {
+	case "read":
+		var command facade4datatug.AccessRecordReadCommand
+		if err := accessControlBody(r, &command); err != nil {
+			return nil, err
+		}
+		if models4datatug.ValidateSharedProjectIdentifier(command.SpaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(command.ProjectID) != nil ||
+			models4datatug.ValidateSharedProjectIdentifier(command.ConnectionID) != nil || models4datatug.ValidateSharedProjectIdentifier(command.Collection) != nil || models4datatug.ValidateSharedProjectIdentifier(command.ID) != nil {
+			return nil, facade4datatug.ErrAccessControlInvalid
+		}
+		return options.RecordReader.ReadAccessRecord(ctx, actor, command)
+	case "read-protection", "list":
+		scope, err := accessControlQuery(r)
+		if err != nil {
+			return nil, err
+		}
+		if action == "read-protection" {
+			return service.ReadAccessProtection(ctx, actor, scope)
+		}
+		return service.ListAccessRequests(ctx, actor, scope)
+	case "protection":
+		var command facade4datatug.AccessProtectionCommand
+		if err := accessControlBody(r, &command); err != nil {
+			return nil, err
+		}
+		return service.SetAccessProtection(ctx, actor, command)
+	case "request":
+		var wire struct {
+			facade4datatug.AccessProjectScope
+			Request json.RawMessage `json:"request"`
+		}
+		if err := accessControlBody(r, &wire); err != nil {
+			return nil, err
+		}
+		request, err := dataaccess.DecodeAccessRequest(wire.Request)
+		if err != nil {
+			var denial *dataaccess.Denial
+			if errors.As(err, &denial) {
+				return nil, err
+			}
+			return nil, facade4datatug.ErrAccessControlInvalid
+		}
+		return service.RequestAccess(ctx, actor, facade4datatug.AccessRequestCommand{AccessProjectScope: wire.AccessProjectScope, Request: request})
+	case "resolve":
+		var scope facade4datatug.AccessConnectionScope
+		if err := accessControlBody(r, &scope); err != nil {
+			return nil, err
+		}
+		return service.ResolveAccess(ctx, actor, scope)
+	default:
+		var command facade4datatug.AccessDecisionCommand
+		if err := accessControlBody(r, &command); err != nil {
+			return nil, err
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v0/datatug/access/grants/"), "/"+action)
+		if r.URL.RawPath != "" || models4datatug.ValidateSharedProjectIdentifier(id) != nil || (action != "approve" && action != "refuse" && action != "revoke") {
+			return nil, facade4datatug.ErrAccessControlInvalid
+		}
+		command.GrantID = id
+		state := map[string]dataaccess.GrantState{"approve": dataaccess.Approved, "refuse": dataaccess.Refused, "revoke": dataaccess.Revoked}[action]
+		return service.DecideAccess(ctx, actor, command, state)
+	}
+}
+
+func accessControlError(w http.ResponseWriter, err error) {
+	status, code := http.StatusServiceUnavailable, "ACCESS_CONTROL_UNAVAILABLE"
+	var denial *dataaccess.Denial
+	switch {
+	case errors.As(err, &denial):
+		status, code = http.StatusBadRequest, denial.Code
+	case errors.Is(err, facade4datatug.ErrAccessControlInvalid):
+		status, code = http.StatusBadRequest, "INVALID_REQUEST"
+	case errors.Is(err, facade4datatug.ErrAccessControlDenied):
+		status, code = http.StatusForbidden, "ACCESS_DENIED"
+	case errors.Is(err, facade4datatug.ErrAccessControlConflict):
+		status, code = http.StatusConflict, "REVISION_CONFLICT"
+	}
+	sharedProjectError(w, status, code)
+}
