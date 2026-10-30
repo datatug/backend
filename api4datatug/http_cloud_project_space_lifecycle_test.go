@@ -68,6 +68,7 @@ func TestCloudProjectLifecycleSpacePath(t *testing.T) {
 		facade4datatug.ErrProjectNotFound:                  {http.StatusNotFound, "not_found"},
 		facade4datatug.ErrCloudProjectNotOwner:             {http.StatusForbidden, "not_owner"},
 		facade4datatug.ErrCloudProjectConfirmTitleMismatch: {http.StatusBadRequest, "confirm_title_mismatch"},
+		facade4datatug.ErrProjectNotEmpty:                  {http.StatusConflict, "project_not_empty"},
 		facade4datatug.ErrSharedProjectInvalid:             {http.StatusBadRequest, "invalid"},
 		facade4datatug.ErrSharedProjectConflict:            {http.StatusConflict, "conflict"},
 		facade4datatug.ErrSharedProjectUnavailable:         {http.StatusServiceUnavailable, "unavailable"},

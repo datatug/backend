@@ -58,8 +58,8 @@ type CloudProjectLifecycleRouteService interface {
 var _ CloudProjectLifecycleRouteService = (*facade4datatug.SharedProjectService)(nil)
 
 // CloudProjectLifecycleRouteOptions bind the Space path of the lifecycle
-// routes. Unbound, a request with a spaceID answers 503; the personal path is
-// unaffected.
+// routes. Unbound, a request with a spaceID answers 503. Personal project
+// deletion remains unavailable until its retained-reference inventory is verified.
 type CloudProjectLifecycleRouteOptions struct {
 	Service CloudProjectLifecycleRouteService
 }
@@ -74,9 +74,9 @@ var errArchivedRequired = errors.New("archived is required")
 //	Body: {"project":"<projectID>"}   (personal project)
 //	Body: {"spaceID":"<spaceID>","project":"<projectID>","confirmTitle":"<title>"}   (Space project)
 //
-// Personal response: 204 No Content; 404 {"error":{"code":"not_found"}} for a
-// project the caller is not a member of; 409 {"error":{"code":"project_not_empty"}}
-// when the project holds queries or environments (archive it instead).
+// Personal response: 503 {"error":{"code":"references_incomplete"}}. Immediate
+// child collections do not prove the absence of retained history or favorites.
+// This path must remain unavailable until a verified inventory is bound.
 //
 // Space response: 200 {"spaceDeleted":bool,"spaceKept":bool,"purgePending":bool,"invitesRevokePending":bool,"membersRemovePending":bool,"spaceDeletePending":bool};
 // 400 confirm_title_mismatch; 404 not_found for a missing project or a
@@ -84,9 +84,7 @@ var errArchivedRequired = errors.New("archived is required")
 // unavailable when the host has not bound the Space path. Calling it again
 // after a delete resumes any pending step; the server also resumes it.
 func httpPostDeleteProject(options CloudProjectLifecycleRouteOptions) http.HandlerFunc {
-	return cloudProjectLifecycleHandler(options, func(f facade4datatug.Facade, ctx facade.ContextWithUser, request CloudProjectLifecycleRequest) error {
-		return f.DeleteEmptyProject(ctx, ctx.User().GetUserID(), request.Project)
-	}, func(w http.ResponseWriter, service CloudProjectLifecycleRouteService, ctx facade.ContextWithUser, request CloudProjectLifecycleRequest) error {
+	return cloudProjectLifecycleHandler(options, nil, func(w http.ResponseWriter, service CloudProjectLifecycleRouteService, ctx facade.ContextWithUser, request CloudProjectLifecycleRequest) error {
 		result, err := service.DeleteCloudProject(ctx, facade4datatug.CloudProjectDeleteCommand{SpaceID: request.SpaceID, ProjectID: request.Project, ConfirmTitle: request.ConfirmTitle})
 		if err == nil {
 			writeGitHubJSON(w, http.StatusOK, result)
@@ -143,6 +141,10 @@ func cloudProjectLifecycleHandler(
 				return
 			}
 			writeCloudProjectLifecycleError(ctx, w, r, space(w, options.Service, ctx, request))
+			return
+		}
+		if personal == nil {
+			sharedProjectError(w, http.StatusServiceUnavailable, "references_incomplete")
 			return
 		}
 		db, err := facade.GetSneatDB(ctx)
