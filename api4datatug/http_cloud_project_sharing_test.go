@@ -166,6 +166,7 @@ func TestCloudProjectSharingErrorsMapToStableCodes(t *testing.T) {
 		{facade4datatug.ErrCloudProjectEmailInvitesUnavailable, http.StatusNotImplemented, "email_invites_unavailable"},
 		{facade4datatug.ErrCloudProjectUnavailable, http.StatusGone, "project_unavailable"},
 		{facade4datatug.ErrCloudProjectInviteInvalid, http.StatusForbidden, "invite_invalid"},
+		{facade4datatug.ErrCloudProjectInviteAttemptsExceeded, http.StatusTooManyRequests, "invite_attempts_exceeded"},
 		{facade4datatug.ErrSharedProjectUnauthorized, http.StatusForbidden, "project_denied"},
 		{facade4datatug.ErrSharedProjectConflict, http.StatusConflict, "conflict"},
 		{errors.New("boom"), http.StatusServiceUnavailable, "unavailable"},
