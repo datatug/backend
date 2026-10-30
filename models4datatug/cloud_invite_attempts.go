@@ -14,7 +14,7 @@ import (
 // project purge removes.
 const CloudInviteAttemptsCollection = "cloudInviteAttempts"
 
-// CloudInviteAttempts counts one caller's unsettled pin attempts on one invite
+// CloudInviteAttempts counts one caller's refused pin attempts on one invite
 // in the window that starts at WindowStartUTC.
 type CloudInviteAttempts struct {
 	Count          int64     `json:"count" firestore:"count"`

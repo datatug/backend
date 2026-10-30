@@ -19,39 +19,26 @@ const (
 )
 
 // verifyCloudInvitePinAttempt is verifyCloudInvitePin for an answer that
-// discloses whether the pin is right. The attempt is counted before the pin is
-// compared, so parallel guesses cannot pass together, and once the attempts are
-// used up even the right pin is refused, so the refusal says nothing about it.
-// A valid pin clears the count. Other callers have their own count, so nobody
-// can lock the invited friend out.
+// discloses whether the pin is right. One transaction reads the caller's count,
+// refuses at the limit, compares the pin, and then writes the count up on a
+// wrong pin or deletes it on a valid one. Parallel guesses therefore cannot
+// pass together, a store fault fails the whole attempt, and a valid pin leaves
+// nothing behind. Once the attempts are used up even the right pin is refused,
+// so the refusal says nothing about it. Other callers have their own count, so
+// nobody can lock the invited friend out. The invite is read before the
+// transaction, as invitus reads it with its own database handle.
 func (s *SharedProjectService) verifyCloudInvitePinAttempt(ctx context.Context, actorID, contactID string, command CloudProjectJoinCommand, at time.Time) (claimed bool, err error) {
 	state, err := s.sharing.invites.ReadInvite(ctx, command.SpaceID, command.InviteID)
 	if err != nil || command.Pin == "" {
 		// Nothing was compared: an outage or a missing pin uses up no attempt.
 		return false, ErrCloudProjectInviteInvalid
 	}
-	if err = s.countCloudInvitePinAttempt(ctx, actorID, command, at); err != nil {
-		return false, err
-	}
-	if claimed, err = checkCloudInvitePin(state, command.Pin, actorID, contactID, at); err != nil {
-		return false, err
-	}
-	// Best effort: a failure only leaves the count until its window ends.
-	_ = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		attemptsRecord, _ := models4datatug.NewCloudInviteAttemptsRecord(command.SpaceID, command.ProjectID, actorID, command.InviteID)
-		return tx.Delete(txCtx, attemptsRecord.Key())
-	})
-	return claimed, nil
-}
-
-// countCloudInvitePinAttempt spends one attempt in a transaction, or refuses
-// when none is left. A store fault refuses too, as the guess must not run
-// uncounted.
-func (s *SharedProjectService) countCloudInvitePinAttempt(ctx context.Context, actorID string, command CloudProjectJoinCommand, at time.Time) error {
-	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+	var verdict error
+	err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		attemptsRecord, attempts := models4datatug.NewCloudInviteAttemptsRecord(command.SpaceID, command.ProjectID, actorID, command.InviteID)
-		if err := tx.Get(txCtx, attemptsRecord); err != nil && !record.IsNotFound(err) {
-			return err
+		getErr := tx.Get(txCtx, attemptsRecord)
+		if getErr != nil && !record.IsNotFound(getErr) {
+			return getErr
 		}
 		if attempts.Count == 0 || !at.Before(attempts.WindowStartUTC.Add(cloudInviteAttemptWindow)) {
 			attempts.Count, attempts.WindowStartUTC = 0, at
@@ -59,7 +46,18 @@ func (s *SharedProjectService) countCloudInvitePinAttempt(ctx context.Context, a
 		if attempts.Count >= cloudInviteAttemptLimit {
 			return ErrCloudProjectInviteAttemptsExceeded
 		}
-		attempts.Count++
-		return tx.Set(txCtx, attemptsRecord)
+		claimed, verdict = checkCloudInvitePin(state, command.Pin, actorID, contactID, at)
+		if verdict != nil {
+			attempts.Count++
+			return tx.Set(txCtx, attemptsRecord)
+		}
+		if getErr != nil {
+			return nil // A valid pin with no count to clear writes nothing.
+		}
+		return tx.Delete(txCtx, attemptsRecord.Key())
 	})
+	if err != nil {
+		return false, err
+	}
+	return claimed, verdict
 }

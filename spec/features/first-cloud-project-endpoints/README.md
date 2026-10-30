@@ -138,7 +138,7 @@ This sequence is written identically in `first-cloud-project-journey` REQ share-
 
 1. The owner (Free or Pro) calls `create_invite` with a role (default `viewer`). The server writes a Space contact with no user linked, a Sneat invite, and a pending `invites[<inviteID>]` record on the project. This consumes no quota and writes no role edge. The project stays `private`.
 2. The friend opens `/join/group?id=<inviteID>&project=<projectID>#pin=<pin>` on the DataTug app, which shows `join_info`, and signs in at Join.
-3. The page calls `join_eligibility`, which has no side effects.
+3. The page calls `join_eligibility`, which changes no project or invite state but counts a PIN attempt.
 4. The friend presses Join, which calls `join_project`. Before any write, the server allows the join if the joiner has their own Pro (no owner quota consumed), or if the owner has Pro with quota left (owner quota consumed). Otherwise it returns `402 plan_required`, writes nothing, and the invite stays pending.
 5. If allowed, the server claims the invite (the user becomes a Space member), writes the role edge, removes the pending record, sets `protected` on the first join, and returns the project ref.
 6. The app navigates to `/space/{spaceID}/store/firestore/project/{projectID}/overview`.
@@ -175,7 +175,7 @@ Both responses need the invite's valid pin and also carry the project `title`, s
 **Pin attempts.** Invite pins are 4 digits, so `join_eligibility` and `join_project` share one attempt limit per signed-in caller and invite:
 
 - A caller gets 5 attempts in a 24-hour window that starts at their first attempt. A valid pin clears the count, so a friend's eligibility check and join do not add up.
-- Each attempt is counted in a transaction before the pin is compared, so parallel guesses cannot pass together. If the count cannot be written, the guess is refused with `503 unavailable`.
+- One transaction reads the count, refuses at the limit, compares the pin, and then writes the count up on a wrong pin or deletes it on a valid one, so parallel guesses cannot pass together. A valid pin with no count writes nothing. If the transaction fails, the call answers `503 unavailable` and spends no attempt.
 - With no attempts left, both routes answer `429 invite_attempts_exceeded`, even for the right pin, so the refusal says nothing about the pin. Before that, a wrong pin stays `invite_invalid`.
 - A right pin on an invite that is no longer usable counts like a wrong pin. A missing pin, a failed invite read, a member who already joined and an archived project spend no attempt.
 - Other callers have their own count, so nobody can lock the invited friend out. For the same reason, each extra account gets its own attempts.
