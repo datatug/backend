@@ -40,6 +40,47 @@ type RevokedCloudInviteRelease struct {
 	HeldInviteID string
 }
 
+// revokedSlotRelease decides what happens to a project slot a revoked invite
+// holds: the writes that release it, and -1 when its count goes back to the
+// owner's quota.
+func revokedSlotRelease(ctx context.Context, tx dal.ReadTransaction, ref CloudProjectRef, project *models4datatug.SharedLinkedProject, inviteIDs []string, at time.Time) ([]update.Update, int64, error) {
+	admitted, err := cloudProjectAdmitted(ctx, tx, ref.SpaceID, ref.ProjectID)
+	if err != nil {
+		return nil, 0, err
+	}
+	live := project.CloudProjectSharing
+	live.QuotaReservations = maps.Clone(project.QuotaReservations)
+	maps.DeleteFunc(live.QuotaReservations, func(id string, _ *models4datatug.CloudProjectQuotaReservation) bool {
+		return slices.Contains(inviteIDs, id)
+	})
+	released, refund := cloudSlotReleaseUpdates(live, admitted || project.OwnerQuotaMembers() > 0, project.QuotaSlot.InviteID, at, true, defaultCloudReservationTTL)
+	return released, refund, nil
+}
+
+// PreviewHeldCloudInviteSlot reads, and never writes, which revoked invite
+// ReleaseRevokedCloudInvites would leave holding the project's quota slot with
+// this payer, or "" when it would leave none.
+func PreviewHeldCloudInviteSlot(ctx context.Context, db dal.DB, ref CloudProjectRef, inviteIDs []string, payer string, at time.Time) (string, error) {
+	held := ""
+	err := db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		held = ""
+		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(ref.SpaceID, ref.ProjectID)
+		if err := tx.Get(ctx, projectRecord); err != nil {
+			return err
+		}
+		slot := project.QuotaSlot
+		if payer != "" || slot == nil || !slices.Contains(inviteIDs, slot.InviteID) {
+			return nil
+		}
+		_, refund, err := revokedSlotRelease(ctx, tx, ref, project, inviteIDs, at)
+		if refund != 0 {
+			held = slot.InviteID
+		}
+		return err
+	})
+	return held, err
+}
+
 // ReleaseRevokedCloudInvites clears, in one transaction that rereads the
 // project, what the project holds for invites invitus has revoked: their
 // pending records and quota reservations. No join can finish on a revoked
@@ -58,16 +99,10 @@ func ReleaseRevokedCloudInvites(ctx context.Context, db dal.DB, ref CloudProject
 		var updates, quotaUpdates []update.Update
 		var quotaKey *record.Key
 		if slot := project.QuotaSlot; slot != nil && slices.Contains(inviteIDs, slot.InviteID) {
-			admitted, err := cloudProjectAdmitted(ctx, tx, ref.SpaceID, ref.ProjectID)
+			released, refund, err := revokedSlotRelease(ctx, tx, ref, project, inviteIDs, at)
 			if err != nil {
 				return err
 			}
-			live := project.CloudProjectSharing
-			live.QuotaReservations = maps.Clone(project.QuotaReservations)
-			maps.DeleteFunc(live.QuotaReservations, func(id string, _ *models4datatug.CloudProjectQuotaReservation) bool {
-				return slices.Contains(inviteIDs, id)
-			})
-			released, refund := cloudSlotReleaseUpdates(live, admitted || project.OwnerQuotaMembers() > 0, slot.InviteID, at, true, defaultCloudReservationTTL)
 			if refund != 0 && payer == "" {
 				out.HeldInviteID = slot.InviteID
 			} else {

@@ -435,6 +435,11 @@ func TestSweepReleasesAnAbandonedReservation(t *testing.T) {
 		old := f.oldInvite(t, "held")
 		f.reserve(t, old.InviteID, true)
 		resolveQuotaPayer = func(context.Context, dal.DB, string, string) (string, error) { return "", nil }
+		// The dry run predicts what apply does, so remaining matches.
+		dry, err := SweepProjectInvitePins(ctx, sweepFaultDB{DB: f.db, txErr: errors.New("a dry run wrote")}, false)
+		if err != nil || len(dry.Invites) != 2 || dry.Invites[0].Outcome != InvitePinSweepWouldRevoke || dry.Invites[1].Outcome != InvitePinSweepQuotaSlotHeld || dry.Invites[1].InviteID != old.InviteID || dry.ReservationsToRelease != 0 || dry.PendingRecordsToRemove != 1 {
+			t.Fatalf("dry run = %+v, %v", dry, err)
+		}
 		sweep, err := SweepProjectInvitePins(ctx, f.db, true)
 		if err != nil || len(sweep.Invites) != 2 || sweep.Invites[1].Outcome != InvitePinSweepQuotaSlotHeld || sweep.Invites[1].InviteID != old.InviteID || sweep.ReservationsReleased != 0 {
 			t.Fatalf("sweep = %+v, %v", sweep, err)
@@ -467,6 +472,29 @@ func TestSweepReleasesAnAbandonedReservation(t *testing.T) {
 		f := newGateFixture(t)
 		f.oldInvite(t, "release-fault")
 		if _, err := SweepProjectInvitePins(ctx, f.db, true); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("with the owner's account the dry run predicts no held slot", func(t *testing.T) {
+		f := newGateFixture(t)
+		old := f.oldInvite(t, "not-held")
+		f.reserve(t, old.InviteID, true)
+		resolveQuotaPayer = func(context.Context, dal.DB, string, string) (string, error) { return payer, nil }
+		dry, err := SweepProjectInvitePins(ctx, f.db, false)
+		if err != nil || len(dry.Invites) != 1 || dry.ReservationsToRelease != 1 {
+			t.Fatalf("dry run = %+v, %v", dry, err)
+		}
+	})
+	t.Run("a preview fault stops the dry run", func(t *testing.T) {
+		boom := errors.New("boom")
+		realPreview := previewHeldSlot
+		t.Cleanup(func() { previewHeldSlot = realPreview })
+		previewHeldSlot = func(context.Context, dal.DB, facade4datatug.CloudProjectRef, []string, string, time.Time) (string, error) {
+			return "", boom
+		}
+		f := newGateFixture(t)
+		f.oldInvite(t, "preview-fault")
+		if _, err := SweepProjectInvitePins(ctx, f.db, false); !errors.Is(err, boom) {
 			t.Fatalf("err = %v", err)
 		}
 	})

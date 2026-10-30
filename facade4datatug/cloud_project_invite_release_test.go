@@ -48,6 +48,24 @@ type releaseFaultDB struct {
 	updateErr map[string]error
 }
 
+func (d releaseFaultDB) RunReadonlyTransaction(ctx context.Context, f dal.ROTxWorker, options ...dal.TransactionOption) error {
+	return d.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return f(ctx, releaseFaultReadTx{ReadTransaction: tx, db: d})
+	}, options...)
+}
+
+type releaseFaultReadTx struct {
+	dal.ReadTransaction
+	db releaseFaultDB
+}
+
+func (tx releaseFaultReadTx) Get(ctx context.Context, r record.Record) error {
+	if err := tx.db.getErr[r.Key().Collection()]; err != nil {
+		return err
+	}
+	return tx.ReadTransaction.Get(ctx, r)
+}
+
 func (d releaseFaultDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 	return d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return f(ctx, releaseFaultTx{ReadwriteTransaction: tx, db: d})
@@ -161,6 +179,89 @@ func TestReleaseRevokedCloudInvites(t *testing.T) {
 		}
 		if project, quota := read(t, db); project.QuotaSlot != nil || quota.Allocated != 3 {
 			t.Fatalf("slot %+v, quota %+v", project.QuotaSlot, quota)
+		}
+	})
+	t.Run("an admission consumed the slot: no refund, slot cleared", func(t *testing.T) {
+		db := seed(t, abandoned(), 3)
+		admission, data := models4datatug.NewProjectAdmissionRecord(ref.SpaceID, ref.ProjectID)
+		*data = models4datatug.ProjectAdmission{
+			Version: 1, Mode: mode, Product: product, PayerID: payer, ActorID: "owner", SpaceID: ref.SpaceID, ProjectID: ref.ProjectID,
+			CommandID: "cmd", RequestDigest: "digest", LimitsVersion: "limits", SubscriptionID: "sub", OwnerGeneration: 1, CreatedAt: at,
+			ProfileVersion: "1", QuotaBasisDigest: "basis", QuotaRevision: 1, ProtectedProjectsLimit: 1, ProtectedUsersLimit: 1,
+		}
+		if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, admission) }); err != nil {
+			t.Fatal(err)
+		}
+		out, err := ReleaseRevokedCloudInvites(ctx, db, ref, []string{"dead"}, mode, product, payer, at)
+		if err != nil || out.QuotaReturned != 0 || out.ReservationsReleased != 1 || out.HeldInviteID != "" {
+			t.Fatalf("out = %+v, %v", out, err)
+		}
+		if project, quota := read(t, db); project.QuotaSlot != nil || quota.Allocated != 3 || quota.Revision != 5 {
+			t.Fatalf("slot %+v, quota %+v", project.QuotaSlot, quota)
+		}
+	})
+	// 1.5 TTLs: expired, but it would look live if the TTL were doubled.
+	expiredAge := defaultCloudReservationTTL * 3 / 2
+	t.Run("an expired reservation sorting first does not inherit the slot; a live one does", func(t *testing.T) {
+		sharing := abandoned()
+		sharing.QuotaReservations["aexpired"] = reservation("u2", expiredAge)
+		sharing.QuotaReservations["zlive"] = reservation("u3", defaultCloudReservationTTL/2)
+		db := seed(t, sharing, 3)
+		out, err := ReleaseRevokedCloudInvites(ctx, db, ref, []string{"dead"}, mode, product, payer, at)
+		if err != nil || out.QuotaReturned != 0 {
+			t.Fatalf("out = %+v, %v", out, err)
+		}
+		if project, quota := read(t, db); project.QuotaSlot == nil || project.QuotaSlot.InviteID != "zlive" || quota.Allocated != 3 {
+			t.Fatalf("slot %+v, quota %+v", project.QuotaSlot, quota)
+		}
+	})
+	t.Run("with only an expired reservation left the slot is cleared and refunded once", func(t *testing.T) {
+		sharing := abandoned()
+		sharing.QuotaReservations["aexpired"] = reservation("u2", expiredAge)
+		db := seed(t, sharing, 3)
+		for range 2 {
+			if _, err := ReleaseRevokedCloudInvites(ctx, db, ref, []string{"dead"}, mode, product, payer, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if project, quota := read(t, db); project.QuotaSlot != nil || quota.Allocated != 2 || quota.Revision != 6 {
+			t.Fatalf("slot %+v, quota %+v", project.QuotaSlot, quota)
+		}
+	})
+	t.Run("the preview names a slot apply would hold, and writes nothing", func(t *testing.T) {
+		db := seed(t, abandoned(), 3)
+		for _, tc := range []struct {
+			name, payer string
+			invites     []string
+			want        string
+		}{
+			{"no payer", "", []string{"dead"}, "dead"},
+			{"a payer", payer, []string{"dead"}, ""},
+			{"another invite", "", []string{"other"}, ""},
+		} {
+			if held, err := PreviewHeldCloudInviteSlot(ctx, db, ref, tc.invites, tc.payer, at); err != nil || held != tc.want {
+				t.Fatalf("%s: %q, %v", tc.name, held, err)
+			}
+		}
+		if project, _ := read(t, db); project.QuotaSlot == nil || project.Invites["dead"] == nil {
+			t.Fatal("the preview wrote")
+		}
+		noSlot := seed(t, models4datatug.CloudProjectSharing{}, 3)
+		if held, err := PreviewHeldCloudInviteSlot(ctx, noSlot, ref, []string{"dead"}, "", at); err != nil || held != "" {
+			t.Fatalf("no slot: %q, %v", held, err)
+		}
+		// Handing the slot on returns nothing, so nothing would be held.
+		sharing := abandoned()
+		sharing.QuotaReservations["zlive"] = reservation("u3", 0)
+		if held, err := PreviewHeldCloudInviteSlot(ctx, seed(t, sharing, 3), ref, []string{"dead"}, "", at); err != nil || held != "" {
+			t.Fatalf("handed on: %q, %v", held, err)
+		}
+		admission, _ := models4datatug.NewProjectAdmissionRecord(ref.SpaceID, ref.ProjectID)
+		for _, collection := range []string{admission.Key().Collection(), "projects"} {
+			faulty := releaseFaultDB{DB: db, getErr: map[string]error{collection: errors.New("boom")}}
+			if _, err := PreviewHeldCloudInviteSlot(ctx, faulty, ref, []string{"dead"}, "", at); err == nil {
+				t.Fatalf("%s fault: no error", collection)
+			}
 		}
 	})
 	t.Run("without a payer the slot and its reservation stay", func(t *testing.T) {

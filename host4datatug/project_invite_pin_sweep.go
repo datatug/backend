@@ -79,6 +79,7 @@ var (
 	resolveQuotaPayer     = personalQuotaPayer
 	releaseRevokedInvites = facade4datatug.ReleaseRevokedCloudInvites
 	readQuotaPayerAccount = ReadPersonalAccountInTransaction
+	previewHeldSlot       = facade4datatug.PreviewHeldCloudInviteSlot
 	sweepNow              = time.Now
 )
 
@@ -196,22 +197,11 @@ func (sweep *ProjectInvitePinSweep) sweepSpace(ctx context.Context, db dal.DB, a
 }
 
 // clearRevoked counts, or with apply clears, what the project holds for revoked
-// invites.
+// invites. A dry run reports the same quota_slot_held rows apply would.
 func (sweep *ProjectInvitePinSweep) clearRevoked(ctx context.Context, db dal.DB, apply bool, ref facade4datatug.CloudProjectRef, inviteIDs []string) error {
 	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(ref.SpaceID, ref.ProjectID)
 	if err := db.Get(ctx, projectRecord); err != nil {
 		return err
-	}
-	if !apply {
-		for _, inviteID := range inviteIDs {
-			if project.Invites[inviteID] != nil {
-				sweep.PendingRecordsToRemove++
-			}
-			if project.QuotaReservations[inviteID] != nil {
-				sweep.ReservationsToRelease++
-			}
-		}
-		return nil
 	}
 	payer := ""
 	if project.QuotaSlot != nil && slices.Contains(inviteIDs, project.QuotaSlot.InviteID) {
@@ -221,16 +211,33 @@ func (sweep *ProjectInvitePinSweep) clearRevoked(ctx context.Context, db dal.DB,
 			return err
 		}
 	}
-	released, err := releaseRevokedInvites(ctx, db, ref, inviteIDs, projectQuotaMode, projectQuotaProduct, payer, sweepNow().UTC())
-	if err != nil {
-		return err
+	held := ""
+	if apply {
+		released, err := releaseRevokedInvites(ctx, db, ref, inviteIDs, projectQuotaMode, projectQuotaProduct, payer, sweepNow().UTC())
+		if err != nil {
+			return err
+		}
+		sweep.PendingRecordsRemoved += released.PendingRemoved
+		sweep.ReservationsReleased += released.ReservationsReleased
+		sweep.QuotaReturned += released.QuotaReturned
+		held = released.HeldInviteID
+	} else {
+		var err error
+		if held, err = previewHeldSlot(ctx, db, ref, inviteIDs, payer, sweepNow().UTC()); err != nil {
+			return err
+		}
+		for _, inviteID := range inviteIDs {
+			if project.Invites[inviteID] != nil {
+				sweep.PendingRecordsToRemove++
+			}
+			if project.QuotaReservations[inviteID] != nil && inviteID != held {
+				sweep.ReservationsToRelease++
+			}
+		}
 	}
-	sweep.PendingRecordsRemoved += released.PendingRemoved
-	sweep.ReservationsReleased += released.ReservationsReleased
-	sweep.QuotaReturned += released.QuotaReturned
-	if released.HeldInviteID != "" {
+	if held != "" {
 		sweep.Invites = append(sweep.Invites, ProjectInvitePinSweepInvite{
-			SpaceID: ref.SpaceID, InviteID: released.HeldInviteID,
+			SpaceID: ref.SpaceID, InviteID: held,
 			Status: string(dbo4invitus.InviteStatusRevoked), Outcome: InvitePinSweepQuotaSlotHeld,
 		})
 	}
