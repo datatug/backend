@@ -13,9 +13,15 @@ type stateEnvelope struct {
 	State []byte `json:"state" firestore:"state"`
 }
 
+// StateKey is where a scope's state lives: ext/datatug/projectQuickSearch/{key},
+// the same document FirestoreStore reads and writes.
+func StateKey(key string) *record.Key {
+	return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "datatug"), stateCollection, key)
+}
+
 func stateRecord(key string) (record.Record, *stateEnvelope) {
 	data := new(stateEnvelope)
-	return record.NewRecordWithData(record.NewKeyWithID(stateCollection, key), data), data
+	return record.NewRecordWithData(StateKey(key), data), data
 }
 func (s DALStore) Read(ctx context.Context, key string) (State, error) {
 	if s.DB == nil {

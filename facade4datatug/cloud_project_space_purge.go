@@ -87,7 +87,7 @@ func cloudProjectPurgeTargets(spaceID, projectID string, users []string) []cloud
 	}
 	for _, audience := range []string{"", "public", "private"} {
 		scope := qs.Scope{Audience: audience, Storage: models4datatug.FirestoreStoreID, SpaceID: spaceID, Project: projectID}
-		fixed = append(fixed, record.NewKeyWithID("projectQuickSearch", scope.Key()))
+		fixed = append(fixed, qs.StateKey(scope.Key()))
 	}
 	for _, user := range users {
 		for _, api := range []string{"", "cloud"} {
