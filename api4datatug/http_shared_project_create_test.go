@@ -152,9 +152,30 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 	// Work/Watch bridge adds three distinct Work watch routes. The cloud
 	// project routes are create_cloud_project and save_connection, and the
 	// share-and-join routes are create_invite, join_eligibility, join_project
-	// and project_access.
-	if len(routes) != 119+35*3+cloudProjectRouteCount+4 {
+	// and project_access. Access control adds nine dormant protocol routes.
+	if len(routes) != 119+35*3+cloudProjectRouteCount+4+9 {
 		t.Fatalf("routes %+v", routes)
+	}
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/v0/datatug/access/protection"},
+		{http.MethodGet, "/v0/datatug/access/requests"},
+		{http.MethodPost, "/v0/datatug/access/protection"},
+		{http.MethodPost, "/v0/datatug/access/requests"},
+		{http.MethodPost, "/v0/datatug/access/resolve"},
+		{http.MethodPost, "/v0/datatug/access/read"},
+		{http.MethodPost, "/v0/datatug/access/grants/:id/approve"},
+		{http.MethodPost, "/v0/datatug/access/grants/:id/refuse"},
+		{http.MethodPost, "/v0/datatug/access/grants/:id/revoke"},
+	} {
+		h := routes[route.method+" "+route.path]
+		if h == nil {
+			t.Fatalf("missing dormant access route %s %s", route.method, route.path)
+		}
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(route.method, strings.ReplaceAll(route.path, ":id", "fixture"), nil))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unbound access route %s admitted request: status=%d", route.path, w.Code)
+		}
 	}
 	for _, route := range []string{"GET /v0/datatug/projects/query_activity_context", "POST /v0/datatug/projects/query_activity_report", "POST /v0/datatug/github/oauth/start", "POST /v0/datatug/github/oauth/complete", "POST /v0/datatug/github/oauth/resolve-repository", "GET /v0/datatug/github/oauth/repositories", "GET /v0/datatug/projects/create_project/status", "GET /v0/datatug/github/projects/pending-setups"} {
 		if h := routes[route]; h == nil {
