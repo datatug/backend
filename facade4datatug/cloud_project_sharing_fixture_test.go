@@ -99,11 +99,16 @@ type fakeCloudInvites struct {
 	invites                      map[string]*CloudProjectInviteState
 	spaces                       map[string]string
 	createErr, readErr, claimErr error
+	leaveErr                     error
 	badTicket, acceptThenFail    bool
-	claims                       int
-	lastRequest                  CloudProjectInviteRequest
-	contacts                     []string          // contact IDs in creation order
-	byContact                    map[string]string // contact ID -> invite ID
+	claims, leaves               int
+	// members are the Space memberships claims made, as "<space>/<user>".
+	members map[string]bool
+	// afterClaim runs once a claim has written, as a change that races the join.
+	afterClaim  func()
+	lastRequest CloudProjectInviteRequest
+	contacts    []string          // contact IDs in creation order
+	byContact   map[string]string // contact ID -> invite ID
 }
 
 func (f *fakeCloudInvites) CreateMemberInvite(ctx facade.ContextWithUser, request CloudProjectInviteRequest) (CloudProjectInviteTicket, error) {
@@ -156,7 +161,14 @@ func (f *fakeCloudInvites) ClaimInvite(ctx facade.ContextWithUser, spaceID, invi
 		return ErrCloudProjectInviteInvalid
 	}
 	user := ctx.User().GetUserID()
+	if state.Status == "accepted" && state.ToUserID == user {
+		return nil // As invitus: claiming an accepted invite again writes nothing.
+	}
 	state.Status, state.ToUserID = "accepted", user
+	if f.members == nil {
+		f.members = map[string]bool{}
+	}
+	f.members[spaceID+"/"+user] = true
 	r, _ := models4datatug.NewProjectContactLinkageRecord(cloudContactRef(spaceID, state.ContactID))
 	err := f.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Update(ctx, r.Key(), []update.Update{update.ByFieldPath([]string{"userID"}, user), update.ByFieldPath([]string{"title"}, "Friend "+user)})
@@ -164,7 +176,28 @@ func (f *fakeCloudInvites) ClaimInvite(ctx facade.ContextWithUser, spaceID, invi
 	if err == nil && f.acceptThenFail {
 		return errInjected
 	}
+	if err == nil && f.afterClaim != nil {
+		f.afterClaim()
+	}
 	return err
+}
+
+func (f *fakeCloudInvites) LeaveSpace(ctx facade.ContextWithUser, spaceID, contactID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.leaves++
+	if f.leaveErr != nil {
+		return f.leaveErr
+	}
+	delete(f.members, spaceID+"/"+ctx.User().GetUserID())
+	return nil
+}
+
+// member reports whether user is a Space member through a claim.
+func (f *fakeCloudInvites) member(space, user string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.members[space+"/"+user]
 }
 
 func insertCloudTestContact(ctx context.Context, db dal.DB, space, contactID, user, title string, graph contract4linkage.WithRelatedAndIDs) {

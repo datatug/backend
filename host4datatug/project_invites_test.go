@@ -22,9 +22,9 @@ import (
 
 func swapInviteFacades(t *testing.T) {
 	t.Helper()
-	get, create, invite, read, claim := getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite
+	get, create, invite, read, claim, leave := getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite, leaveInviteSpace
 	t.Cleanup(func() {
-		getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite = get, create, invite, read, claim
+		getInviteContact, createInviteContact, createInviteToContact, getPersonalInvite, claimPersonalInvite, leaveInviteSpace = get, create, invite, read, claim, leave
 	})
 }
 
@@ -158,5 +158,59 @@ func TestProjectInvitesClaimAcceptsWithPin(t *testing.T) {
 	}
 	if gotOptions != 1 { // AllowGate(ProjectJoinInviteGate); its effect is pinned by TestProjectInvitesAreGatedToJoinProject
 		t.Fatalf("claim options = %d, want the one AllowGate", gotOptions)
+	}
+}
+
+// LeaveSpace removes the caller's own member contact through contactus, and
+// writes nothing once the caller is no longer a member through it.
+func TestProjectInvitesLeaveSpaceRemovesOnlyTheCallersMembership(t *testing.T) {
+	swapInviteFacades(t)
+	ctx := facade.NewContextWithUserID(context.Background(), "friend")
+	var contact *dbo4contactus.ContactDbo
+	var contactErr error
+	getInviteContact = func(_ context.Context, _ dal.ReadSession, space coretypes.SpaceID, id string) (dal4contactus.ContactEntry, error) {
+		return dal4contactus.NewContactEntryWithData(space, id, contact), contactErr
+	}
+	var removed []dto4contactus.ContactRequest
+	leaveErr := errors.New("remove failed")
+	var removeErr error
+	leaveInviteSpace = func(_ facade.ContextWithUser, r dto4contactus.ContactRequest) error {
+		removed = append(removed, r)
+		return removeErr
+	}
+	member := func(user string, roles ...string) *dbo4contactus.ContactDbo {
+		c := &dbo4contactus.ContactDbo{}
+		c.UserID, c.Roles = user, roles
+		return c
+	}
+	port := ProjectInvites(nil)
+
+	contact = member("friend", "member")
+	if err := port.LeaveSpace(ctx, "s1", "dtinv1"); err != nil || len(removed) != 1 || removed[0].SpaceID != "s1" || removed[0].ContactID != "dtinv1" {
+		t.Fatalf("leave = %v, removed %+v", err, removed)
+	}
+	removeErr = leaveErr
+	if err := port.LeaveSpace(ctx, "s1", "dtinv1"); !errors.Is(err, leaveErr) {
+		t.Fatalf("remove failure: %v", err)
+	}
+	removed = nil
+	for name, state := range map[string]*dbo4contactus.ContactDbo{
+		"already left":    member("friend"),
+		"another's":       member("someone", "member"),
+		"no user":         member("", "member"),
+		"no contact data": nil,
+	} {
+		contact = state
+		if err := port.LeaveSpace(ctx, "s1", "dtinv1"); err != nil || len(removed) != 0 {
+			t.Fatalf("%s: %v, removed %+v", name, err, removed)
+		}
+	}
+	contactErr = record.ErrRecordNotFound
+	if err := port.LeaveSpace(ctx, "s1", "dtinv1"); err != nil || len(removed) != 0 {
+		t.Fatalf("missing contact: %v", err)
+	}
+	contactErr = leaveErr
+	if err := port.LeaveSpace(ctx, "s1", "dtinv1"); !errors.Is(err, leaveErr) || len(removed) != 0 {
+		t.Fatalf("read failure: %v", err)
 	}
 }

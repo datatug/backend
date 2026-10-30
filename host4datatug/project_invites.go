@@ -41,6 +41,7 @@ var (
 	createInviteToContact = facade4invitus.CreateOrReuseInviteToContact
 	getPersonalInvite     = facade4invitus.GetPersonalInviteByID
 	claimPersonalInvite   = facade4invitus.ClaimPersonalInviteWithOptions
+	leaveInviteSpace      = facade4contactus.RemoveSpaceMember
 )
 
 // remoteClientForInvites is the request client WithRemoteClient put on the
@@ -53,7 +54,8 @@ func remoteClientForInvites(ctx context.Context) dbmodels.RemoteClientInfo {
 }
 
 // ProjectInvites binds DataTug's cloud-project invite port to the contactus
-// create_member and invitus personal-invite facades, called in-process.
+// create_member and remove_space_member and the invitus personal-invite
+// facades, called in-process.
 func ProjectInvites(db dal.DB) facade4datatug.CloudProjectInvitePort { return projectInvites{db: db} }
 
 type projectInvites struct{ db dal.DB }
@@ -133,4 +135,23 @@ func (p projectInvites) ClaimInvite(ctx facade.ContextWithUser, spaceID, inviteI
 		},
 	}, facade4invitus.AllowGate(ProjectJoinInviteGate))
 	return err
+}
+
+// LeaveSpace ends the caller's Space membership through the contact they
+// claimed, with contactus' remove_space_member: removing one's own contact is
+// its "leave the space" action. It removes the contact's member role, so a
+// contact no longer bound to the caller as a member means the caller already
+// left, and the call writes nothing.
+func (p projectInvites) LeaveSpace(ctx facade.ContextWithUser, spaceID, contactID string) error {
+	contact, err := getInviteContact(ctx, p.db, coretypes.SpaceID(spaceID), contactID)
+	if err != nil {
+		if record.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if contact.Data == nil || contact.Data.UserID != ctx.User().GetUserID() || !slices.Contains(contact.Data.Roles, const4contactus.SpaceMemberRoleMember) {
+		return nil
+	}
+	return leaveInviteSpace(ctx, dto4contactus.ContactRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(spaceID)}, ContactID: contactID})
 }

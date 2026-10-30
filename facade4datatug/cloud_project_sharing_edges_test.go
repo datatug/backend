@@ -319,7 +319,8 @@ func TestCloudProjectQuotaAndPlanEvidenceFailClosed(t *testing.T) {
 	// A joiner without a personal account holds no plan.
 	h := newCloudFixture(t)
 	h.seedPro(cloudOwner, h.now.Add(24*time.Hour), count(0))
-	if got := h.eligibility("no-account", h.invite(cloudOwner, "viewer"), ""); !got.Allowed || got.Basis != "owner_quota" {
+	hInvite := h.invite(cloudOwner, "viewer")
+	if got := h.eligibility("no-account", hInvite, hInvite.Pin); !got.Allowed || got.Basis != "owner_quota" {
 		t.Fatalf("no-account eligibility = %+v", got)
 	}
 	// An owner admission whose sponsor plan is malformed fails the member's AI read.
@@ -350,7 +351,7 @@ func TestCloudProjectSeedingFailsWithIncompleteInventory(t *testing.T) {
 	if _, err := f.join(cloudFriend, invite); !errors.Is(err, ErrProtectedProjectInventory) {
 		t.Fatalf("join: %v", err)
 	}
-	if _, err := f.service.CloudProjectJoinEligibility(context.Background(), cloudFriend, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID}); !errors.Is(err, ErrProtectedProjectInventory) {
+	if _, err := f.service.CloudProjectJoinEligibility(context.Background(), cloudFriend, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID, Pin: invite.Pin}); !errors.Is(err, ErrProtectedProjectInventory) {
 		t.Fatalf("eligibility: %v", err)
 	}
 	if _, err := f.service.ReadCloudProjectAccess(context.Background(), cloudOwner, cloudSpace, cloudProject); !errors.Is(err, ErrProtectedProjectInventory) {

@@ -56,6 +56,11 @@ type CloudProjectInvitePort interface {
 	// linked to the invited contact. Claiming an invite the caller already
 	// accepted is a no-op.
 	ClaimInvite(ctx facade.ContextWithUser, spaceID, inviteID, pin string) error
+	// LeaveSpace ends the caller's Space membership through contactID, the
+	// contact the caller claimed, when a join is refused after its claim. It
+	// is a no-op when the caller is no longer a member through that contact,
+	// so a refused join that is retried repeats it safely.
+	LeaveSpace(ctx facade.ContextWithUser, spaceID, contactID string) error
 }
 
 // CloudProjectInviteRequest is built by the domain, never from request fields
@@ -353,25 +358,26 @@ func cloudProjectAdmitted(ctx context.Context, tx dal.ReadTransaction, spaceID, 
 
 // verifyCloudInvitePin checks the invite and pin through invitus before any
 // write. The invite must target the pending record's contact and still be
-// claimable by the caller.
-func (s *SharedProjectService) verifyCloudInvitePin(ctx context.Context, spaceID, inviteID, pin, actorID, contactID string, at time.Time) error {
+// claimable by the caller. claimed reports that the caller already accepted
+// it, so the caller is a Space member through its contact.
+func (s *SharedProjectService) verifyCloudInvitePin(ctx context.Context, spaceID, inviteID, pin, actorID, contactID string, at time.Time) (claimed bool, err error) {
 	state, err := s.sharing.invites.ReadInvite(ctx, spaceID, inviteID)
 	if err != nil {
-		return ErrCloudProjectInviteInvalid
+		return false, ErrCloudProjectInviteInvalid
 	}
 	if pin == "" || subtle.ConstantTimeCompare([]byte(state.Pin), []byte(pin)) != 1 || state.ContactID != contactID {
-		return ErrCloudProjectInviteInvalid
+		return false, ErrCloudProjectInviteInvalid
 	}
 	if !state.Expires.IsZero() && !at.Before(state.Expires) {
-		return ErrCloudProjectInviteInvalid
+		return false, ErrCloudProjectInviteInvalid
 	}
 	switch state.Status {
 	case "pending", "sending", "sent":
-		return nil
+		return false, nil
 	case "accepted":
 		if state.ToUserID == actorID {
-			return nil
+			return true, nil
 		}
 	}
-	return ErrCloudProjectInviteInvalid
+	return false, ErrCloudProjectInviteInvalid
 }

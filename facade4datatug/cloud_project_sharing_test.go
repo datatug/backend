@@ -84,8 +84,8 @@ func TestCloudProjectJoinWithJoinerPro(t *testing.T) {
 	if got := f.eligibility(cloudFriend, invite, invite.Pin); !got.Allowed || got.Basis != "joiner_pro" || got.Title != "My first project" {
 		t.Fatalf("eligibility = %+v", got)
 	}
-	if got := f.eligibility(cloudFriend, invite, "0000"); got.Title != "" {
-		t.Fatalf("an invalid pin disclosed the title: %+v", got)
+	if got, err := f.service.CloudProjectJoinEligibility(context.Background(), cloudFriend, CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: invite.InviteID, Pin: "0000"}); !errors.Is(err, ErrCloudProjectInviteInvalid) || got != (CloudProjectJoinEligibility{}) {
+		t.Fatalf("an invalid pin disclosed eligibility: %+v, %v", got, err)
 	}
 	result, err := f.join(cloudFriend, invite)
 	if err != nil || result != (CloudProjectJoinResult{SpaceID: cloudSpace, ProjectID: cloudProject, Role: "viewer"}) {
@@ -465,13 +465,18 @@ func TestCloudProjectFinalizeRechecksOwnerPlanAndQuota(t *testing.T) {
 	if _, err := g.join(cloudFriend, second); !errors.As(err, &planRequired) || g.ownerAdmission() != nil {
 		t.Fatalf("ended owner plan at finalize: %v", err)
 	}
-	// The refused finalize gave back the reservation and its slot.
-	if project := g.project(cloudSpace, cloudProject); len(project.QuotaReservations) != 0 || project.QuotaSlot != nil || g.quota(cloudOwner).Allocated != 0 {
+	// The refused finalize gave back the reservation and its slot, and spent the invite.
+	if project := g.project(cloudSpace, cloudProject); len(project.QuotaReservations) != 0 || project.QuotaSlot != nil || g.quota(cloudOwner).Allocated != 0 || project.Invites[second.InviteID] != nil {
 		t.Fatalf("refused finalize kept quota: %+v allocated=%d", project.CloudProjectSharing, g.quota(cloudOwner).Allocated)
 	}
 	// A missing quota record at finalize fails closed.
 	g.seedPro(cloudOwner, g.now.Add(time.Hour), nil)
+	third := g.invite(cloudOwner, "viewer")
+	gc = CloudProjectJoinCommand{SpaceID: cloudSpace, ProjectID: cloudProject, InviteID: third.InviteID, Pin: third.Pin}
 	if _, _, err := g.service.reserveCloudJoin(ctx, cloudFriend, "acct-friend", "acct-owner", gc, g.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.invites.ClaimInvite(userCtx(cloudFriend), cloudSpace, third.InviteID, third.Pin); err != nil {
 		t.Fatal(err)
 	}
 	g.deleteRecord(qr.Key())

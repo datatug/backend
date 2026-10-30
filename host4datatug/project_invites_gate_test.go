@@ -101,6 +101,17 @@ func TestProjectInvitesAreGatedToJoinProject(t *testing.T) {
 	if !spaceHasFriend() {
 		t.Fatal("join_project's claim did not make the friend a Space member")
 	}
+
+	// A join refused after its claim takes the friend back out of the Space
+	// through contactus' remove_space_member; leaving again writes nothing.
+	for range 2 {
+		if err := ports.LeaveSpace(friendCtx, ref.SpaceID, "dtinvgate1"); err != nil {
+			t.Fatalf("leave: %v", err)
+		}
+		if spaceHasFriend() {
+			t.Fatal("LeaveSpace left the friend a Space member")
+		}
+	}
 }
 
 // seedSignedInUser writes the user record a signed-in DataTug user has.
