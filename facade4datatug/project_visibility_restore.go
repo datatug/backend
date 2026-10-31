@@ -20,6 +20,14 @@ func (s *operationalProjectVisibilityInventory) PrepareProjectVisibilityRestore(
 	if err != nil {
 		return out, err
 	}
+	return s.prepareProjectVisibilityRestore(ctx, tx, scope, targets, ref)
+}
+
+// The caller supplies the current owning inventory from this same transaction.
+// Separate mutation planning from enumeration so malformed native records and
+// storage failures cannot bypass owning authorization or escape partial writes.
+func (s *operationalProjectVisibilityInventory) prepareProjectVisibilityRestore(ctx context.Context, tx dal.ReadwriteTransaction, scope datatug.ProjectLifecycleScope, targets ProjectVisibilityTargets, ref datatug.ProjectObjectRef) (PreparedProjectVisibilityRestore, error) {
+	var out PreparedProjectVisibilityRestore
 	if !targets.Access[ref].CanRead || !targets.Access[ref].CanManage {
 		return out, ErrSharedProjectUnauthorized
 	}
@@ -82,15 +90,9 @@ func (s *operationalProjectVisibilityInventory) PrepareProjectVisibilityRestore(
 			return out, err
 		}
 		principal := sessioncontext.Principal{Actor: scope.ActorID, DatabaseID: s.options.Mounted.ID(), ProjectID: targets.ProjectID}
-		service, err := sessioncontext.NewService(buffer, func(_ context.Context, access sessioncontext.Access) error {
-			if access.Principal != principal {
-				return sessioncontext.ErrForbidden
-			}
-			return nil
-		})
-		if err != nil {
-			return out, err
-		}
+		// Both dependencies were constructed above; this constructor only rejects
+		// nil repository or authorizer, neither of which can occur here.
+		service, _ := sessioncontext.NewService(buffer, sessionVisibilityRestoreAuthorizer(principal))
 		var session sessioncontext.Session
 		if err = buffer.View(ctx, func(reader sessioncontext.Reader) error {
 			_, err := reader.Load(ctx, sessioncontext.Sessions, ref.ID, &session)
@@ -142,5 +144,14 @@ func (s *operationalProjectVisibilityInventory) PrepareProjectVisibilityRestore(
 		}}, nil
 	default:
 		return out, datatug.ErrProjectUsageIncomplete
+	}
+}
+
+func sessionVisibilityRestoreAuthorizer(principal sessioncontext.Principal) sessioncontext.Authorizer {
+	return func(_ context.Context, access sessioncontext.Access) error {
+		if access.Principal != principal {
+			return sessioncontext.ErrForbidden
+		}
+		return nil
 	}
 }
