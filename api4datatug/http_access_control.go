@@ -37,6 +37,16 @@ type AccessControlRouteOptions struct {
 	Service      AccessControlRouteService
 	Verifier     AccessActorVerifier
 	RecordReader AccessRecordReaderPort
+	// Agent ports are optional trusted composition. Missing ports remain dormant;
+	// they never fall back to the ordinary User service or reader.
+	AgentBaselineResolver AccessAgentBaselineResolverPort
+	AgentRecordReader     AccessRecordReaderPort
+}
+
+// AccessAgentBaselineResolverPort returns only fresh, reduced Agent authority.
+// The authenticated User actor is retained for control-plane membership checks.
+type AccessAgentBaselineResolverPort interface {
+	ResolveAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessConnectionScope) (dataaccess.Resolution, error)
 }
 
 // AccessRecordReaderPort binds an actual source and applies Core authority
@@ -53,6 +63,8 @@ func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), 
 		{http.MethodPost, "/v0/datatug/access/requests", "request"},
 		{http.MethodPost, "/v0/datatug/access/resolve", "resolve"},
 		{http.MethodPost, "/v0/datatug/access/read", "read"},
+		{http.MethodPost, "/v0/datatug/access/agent/resolve", "agent-resolve"},
+		{http.MethodPost, "/v0/datatug/access/agent/read", "agent-read"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/approve", "approve"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/refuse", "refuse"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/revoke", "revoke"},
@@ -77,7 +89,20 @@ func accessRouteAbsent(value any) bool {
 func accessControlHandler(options AccessControlRouteOptions, action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if accessRouteAbsent(options.Service) || accessRouteAbsent(options.Verifier) || action == "read" && accessRouteAbsent(options.RecordReader) {
+		if strings.HasPrefix(action, "agent-") && r.URL.RawPath != "" {
+			accessControlError(w, facade4datatug.ErrAccessControlInvalid)
+			return
+		}
+		unavailable := accessRouteAbsent(options.Verifier)
+		switch action {
+		case "agent-read":
+			unavailable = unavailable || accessRouteAbsent(options.AgentRecordReader)
+		case "agent-resolve":
+			unavailable = unavailable || accessRouteAbsent(options.AgentBaselineResolver)
+		default:
+			unavailable = unavailable || accessRouteAbsent(options.Service) || action == "read" && accessRouteAbsent(options.RecordReader)
+		}
+		if unavailable {
 			accessControlError(w, facade4datatug.ErrAccessControlUnavailable)
 			return
 		}
@@ -110,7 +135,7 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 			accessControlError(w, err)
 			return
 		}
-		if action == "read" {
+		if action == "read" || action == "agent-read" {
 			retained, ok := result.(*dataaccess.Result)
 			if !ok || retained == nil {
 				accessControlError(w, facade4datatug.ErrAccessControlUnavailable)
@@ -166,26 +191,12 @@ func accessControlQuery(r *http.Request) (facade4datatug.AccessConnectionScope, 
 func executeAccessControl(options AccessControlRouteOptions, r *http.Request, actor facade4datatug.AccessActor, action string) (any, error) {
 	ctx := r.Context()
 	service := options.Service
+	if strings.HasPrefix(action, "agent-") {
+		return executeAccessAgent(options, r, actor, strings.TrimPrefix(action, "agent-"))
+	}
 	switch action {
 	case "read":
-		var command facade4datatug.AccessRecordReadCommand
-		if err := accessControlBody(r, &command); err != nil {
-			return nil, err
-		}
-		if models4datatug.ValidateSharedProjectIdentifier(command.SpaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(command.ProjectID) != nil ||
-			models4datatug.ValidateSharedProjectIdentifier(command.ConnectionID) != nil || models4datatug.ValidateSharedProjectIdentifier(command.Collection) != nil || models4datatug.ValidateSharedProjectIdentifier(command.ID) != nil {
-			return nil, facade4datatug.ErrAccessControlInvalid
-		}
-		nonces := r.Header.Values("X-DataTug-Result-Nonce")
-		if len(nonces) != 1 || len(nonces[0]) != 32 || strings.Trim(nonces[0], "0123456789abcdef") != "" {
-			return nil, facade4datatug.ErrAccessControlInvalid
-		}
-		// All five fields are strings, so canonical serialization cannot fail.
-		// Hash the decoded command rather than accepting a client digest.
-		canonical, _ := json.Marshal(command)
-		digest := sha256.Sum256(canonical)
-		request := dataaccess.ResultRequest{Nonce: nonces[0], RequestSHA256: hex.EncodeToString(digest[:])}
-		return options.RecordReader.ReadAccessRecord(ctx, actor, command, request)
+		return executeAccessRecordRead(r, actor, options.RecordReader)
 	case "read-protection", "list":
 		scope, err := accessControlQuery(r)
 		if err != nil {
@@ -253,4 +264,41 @@ func accessControlError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "REVISION_CONFLICT"
 	}
 	sharedProjectError(w, status, code)
+}
+
+// Agent actions form a closed dispatcher; none can enter a human mutation path.
+func executeAccessAgent(options AccessControlRouteOptions, r *http.Request, actor facade4datatug.AccessActor, action string) (any, error) {
+	switch action {
+	case "read":
+		return executeAccessRecordRead(r, actor, options.AgentRecordReader)
+	case "resolve":
+		var scope facade4datatug.AccessConnectionScope
+		if err := accessControlBody(r, &scope); err != nil {
+			return nil, err
+		}
+		return options.AgentBaselineResolver.ResolveAccess(r.Context(), actor, scope)
+	default:
+		return nil, facade4datatug.ErrAccessControlDenied
+	}
+}
+
+func executeAccessRecordRead(r *http.Request, actor facade4datatug.AccessActor, port AccessRecordReaderPort) (any, error) {
+	var command facade4datatug.AccessRecordReadCommand
+	if err := accessControlBody(r, &command); err != nil {
+		return nil, err
+	}
+	if models4datatug.ValidateSharedProjectIdentifier(command.SpaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(command.ProjectID) != nil ||
+		models4datatug.ValidateSharedProjectIdentifier(command.ConnectionID) != nil || models4datatug.ValidateSharedProjectIdentifier(command.Collection) != nil || models4datatug.ValidateSharedProjectIdentifier(command.ID) != nil {
+		return nil, facade4datatug.ErrAccessControlInvalid
+	}
+	nonces := r.Header.Values("X-DataTug-Result-Nonce")
+	if len(nonces) != 1 || len(nonces[0]) != 32 || strings.Trim(nonces[0], "0123456789abcdef") != "" {
+		return nil, facade4datatug.ErrAccessControlInvalid
+	}
+	// All five fields are strings, so canonical serialization cannot fail.
+	// Hash the decoded command rather than accepting a client digest.
+	canonical, _ := json.Marshal(command)
+	digest := sha256.Sum256(canonical)
+	request := dataaccess.ResultRequest{Nonce: nonces[0], RequestSHA256: hex.EncodeToString(digest[:])}
+	return port.ReadAccessRecord(r.Context(), actor, command, request)
 }
