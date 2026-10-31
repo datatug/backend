@@ -15,7 +15,7 @@ require (
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
 	github.com/datatug/datatug-cli v0.132.2-0.20261031175026-1c7656cd1c37
-	github.com/datatug/datatug-core v0.132.1-0.20261031180123-1e39d817cfc2
+	github.com/datatug/datatug-core v0.133.1
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.2

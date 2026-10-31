@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 )
@@ -175,7 +176,7 @@ func TestVisibilityReadFailuresCoverBothMetadataPartitions(t *testing.T) {
 }
 
 func TestVisibilityReceiptIntegrityAndTransactionRollback(t *testing.T) {
-	for _, failure := range []string{"stale", "invalid action", "receipt write", "control write", "clock", "corrupt receipt"} {
+	for _, failure := range []string{"stale", "invalid action", "receipt write", "control write", "clock", "corrupt receipt", "receipt read"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newVisibilityGuardFixture(t)
 			request := f.request(t, "archive", "guarded-archive")
@@ -184,6 +185,8 @@ func TestVisibilityReceiptIntegrityAndTransactionRollback(t *testing.T) {
 				request.ExpectedRevision = "stale"
 			case "invalid action":
 				request.Change.Action = "purge"
+			case "receipt read":
+				f.project.db = sharedQueryWriteFaultDB{DB: f.db, collection: projectVisibilityReceipts, err: errors.New("receipt storage failed")}
 			case "receipt write":
 				f.project.db = sharedQueryWriteFaultDB{DB: f.db, insertErrCollection: projectVisibilityReceipts}
 			case "control write":
@@ -346,4 +349,100 @@ func TestVisibilityCatalogRejectsDeletedSourceIdentityAndOversizedInternalSessio
 			t.Fatalf("unsafe %s catalog admitted: %v", mode, err)
 		}
 	}
+}
+
+func TestVisibilityWriteRejectsSaturatedMetadataAndOversizedReceipt(t *testing.T) {
+	for _, mode := range []string{"saturated bucket", "receipt bounds"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newVisibilityGuardFixture(t)
+			if mode == "receipt bounds" {
+				f.scope.ActorID = strings.Repeat("a", 300000)
+			} else {
+				if err := f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					state, err := readVisibilityLifecycleState(ctx, tx, f.scope, f.view)
+					if err != nil {
+						return err
+					}
+					control := state.control
+					if err := prepareDetectiveDocument(control.stored, f.view.SpaceID, f.view.ProjectID, projectLifecycleCollection, control.record.Key().ID.(string), 1, projectLifecycleControl{Version: 1, Generation: 1}, sharedTestTime, time.Time{}); err != nil {
+						return err
+					}
+					bucket := state.buckets[projectLifecycleShard(f.target)]
+					if err := prepareDetectiveDocument(bucket.stored, f.view.SpaceID, f.view.ProjectID, projectLifecycleCollection, bucket.record.Key().ID.(string), 1, projectLifecycleBucket{Version: 1, History: []projectLifecycleHistoryIndex{}}, sharedTestTime, time.Time{}); err != nil {
+						return err
+					}
+					if err := tx.Set(ctx, control.record); err != nil {
+						return err
+					}
+					return tx.Set(ctx, bucket.record)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				f.project.db = visibilitySaturatedDB{DB: f.db, object: f.target}
+			}
+			write := f.request(t, "archive", "metadata-bound")
+			if _, err := f.store.ChangeProjectLifecycle(context.Background(), f.scope, write); err == nil {
+				t.Fatal("unpersistable transition acknowledged")
+
+			}
+			archived, err := f.store.ListProjectLifecycle(context.Background(), f.scope, true)
+			if err != nil || len(archived.Items) != 0 {
+				t.Fatal("failed preparation changed visibility", archived, err)
+			}
+		})
+	}
+}
+
+func TestVisibilityRestoreCannotOverflowCatalogAfterTransition(t *testing.T) {
+	f := newVisibilityGuardFixture(t)
+	f.view.Objects[0].Archived = true
+	f.view.Objects[0].Title = ""
+	baseline, err := visibilityCatalog(f.scope, f.view, projectVisibilityMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(baseline)
+	f.view.Objects[0].Title = strings.Repeat("x", (4<<20)-len(raw)-len(`,"title":""`))
+	target := f.view.Objects[0]
+	applied := false
+	f.store.options.Additional = &visibilityLegacyGuard{view: ProjectVisibilityTargets{SpaceID: f.view.SpaceID, ProjectID: f.view.ProjectID}, prepare: func() (PreparedProjectVisibilityRestore, error) {
+		next := target
+		next.Archived = false
+		next.ContentRevision = "2"
+		return PreparedProjectVisibilityRestore{Target: next, Apply: func() error { applied = true; return nil }}, nil
+	}}
+	review, err := f.store.ReviewProjectLifecycle(context.Background(), f.scope, f.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := datatug.ProjectLifecycleWrite{OperationID: "catalog-bound", ExpectedRevision: review.Revision, Change: datatug.ProjectLifecycleChange{Object: f.target, Action: "restore"}}
+	if _, err = f.store.ChangeProjectLifecycle(context.Background(), f.scope, write); !errors.Is(err, datatug.ErrProjectUsageIncomplete) || applied {
+		t.Fatal("oversized acknowledgement applied source transition", err, applied)
+	}
+}
+
+// The memory adapter coerces persisted int64 maxima through float64. Simulate
+// Firestore's exact integer read to exercise the owning revision saturation guard.
+type visibilitySaturatedDB struct {
+	dal.DB
+	object datatug.ProjectObjectRef
+}
+
+func (db visibilitySaturatedDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, visibilitySaturatedTx{ReadwriteTransaction: tx, shard: projectLifecycleShard(db.object)})
+	}, options...)
+}
+
+type visibilitySaturatedTx struct {
+	dal.ReadwriteTransaction
+	shard byte
+}
+
+func (tx visibilitySaturatedTx) Get(ctx context.Context, r record.Record) error {
+	err := tx.ReadwriteTransaction.Get(ctx, r)
+	if err == nil && r.Key().Collection() == projectLifecycleCollection && strings.HasSuffix(r.Key().ID.(string), "archive-"+string(tx.shard)) {
+		r.Data().(*m.DetectiveDocument).Revision = int64(^uint64(0) >> 1)
+	}
+	return err
 }

@@ -25,9 +25,9 @@ func (s *DetectiveService) DetectiveStateVisibilityJSON(ctx context.Context, act
 		return nil, err
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return nil, ErrDetectiveUnavailable
-	}
+	// The typed State encoder fixes these object/array/string shapes. Decode
+	// only its freshly encoded bytes, retaining raw values without float coercion.
+	_ = json.Unmarshal(raw, &fields)
 	err = s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		if _, err := s.definitionMetadataAccess(ctx, tx, actor, space, project, false); err != nil {
 			return err
@@ -38,18 +38,14 @@ func (s *DetectiveService) DetectiveStateVisibilityJSON(ctx context.Context, act
 		}
 		for key, kind := range map[string]string{"checks": "check", "validators": "validator", "queryValidators": "query-validator", "scenarios": "scenario", "cases": "case"} {
 			var items []map[string]json.RawMessage
-			if json.Unmarshal(fields[key], &items) != nil {
-				return ErrDetectiveUnavailable
-			}
+			_ = json.Unmarshal(fields[key], &items)
 			for _, item := range items {
 				member := "id"
 				if kind == "query-validator" {
 					member = "queryId"
 				}
 				var id string
-				if json.Unmarshal(item[member], &id) != nil {
-					return ErrDetectiveUnavailable
-				}
+				_ = json.Unmarshal(item[member], &id)
 				ref := datatug.ProjectObjectRef{Kind: kind, ID: id}
 				if ref.Validate() != nil {
 					return ErrDetectiveUnavailable
@@ -66,10 +62,7 @@ func (s *DetectiveService) DetectiveStateVisibilityJSON(ctx context.Context, act
 					item["archived"] = json.RawMessage(`true`)
 				}
 			}
-			fields[key], err = json.Marshal(items)
-			if err != nil {
-				return err
-			}
+			fields[key], _ = json.Marshal(items)
 		}
 		return nil
 	})

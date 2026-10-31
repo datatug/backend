@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/record"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 )
 
 func githubVisibilityAccessFixture(t *testing.T) (dal.DB, *SharedProjectService, GitHubProjectAccess) {
@@ -174,4 +175,37 @@ func TestGitHubVisibilityReadFailuresAndPersistedBranchFlags(t *testing.T) {
 	}
 	// Restore original port without changing any source/provider grants.
 	service.db = db
+}
+
+type visibilityRevokingContactReader struct{ reads int }
+
+func (r *visibilityRevokingContactReader) ReadCurrentProjectContact(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef) (ProjectContactState, error) {
+	r.reads++
+	state, err := (projectContactFixturePort{}).ReadCurrentProjectContact(ctx, tx, ref)
+	if r.reads > 1 {
+		state.Active = false
+	}
+	return state, err
+}
+func TestGitHubVisibilityRechecksSourceReceiptAndRoleAuthority(t *testing.T) {
+	db, service, access := githubVisibilityAccessFixture(t)
+	ctx := context.Background()
+	receipt, _ := m.NewSharedProjectCreateReceiptRecord(access.SpaceID, githubCommand().OperationID)
+	reads := 0
+	if err := db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		_, err := service.ReadGitHubVisibilityAccess(ctx, visibilityGetFaultTx{ReadTransaction: tx, match: func(key *record.Key) bool {
+			if key.String() == receipt.Key().String() {
+				reads++
+				return reads == 2
+			}
+			return false
+		}, err: errors.New("source receipt changed")}, "actor", access.SpaceID, access.SharedProjectID, access.Binding)
+		return err
+	}); !errors.Is(err, ErrProjectAIEligibilityUnavailable) {
+		t.Fatal("source proof recheck ignored failure", err)
+	}
+	service.ownerLinks.contacts = &visibilityRevokingContactReader{}
+	if _, err := readVisibilityGitHubAccess(ctx, db, service, "actor", access); !errors.Is(err, ErrSharedProjectUnauthorized) {
+		t.Fatal("revoked current role reused earlier membership", err)
+	}
 }

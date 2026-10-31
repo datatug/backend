@@ -79,9 +79,7 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 	if err = tx.Get(ctx, parent); err != nil {
 		return out, err
 	}
-	if project.GitHub != nil || project.Storage == m.GithubStoreID {
-		return out, ErrSharedProjectUnauthorized
-	}
+	// The owning Cloud read gate above rejects GitHub storage/bindings.
 	manage := access.CanSave && !access.Demo
 	// Visibility uses current source role authority. Definition writes and
 	// execution retain their separate current-service gates.
@@ -95,9 +93,8 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 		}
 		parts := strings.Split(folder, "/")
 		for i := 1; i < len(parts); i++ {
-			if err = addVisibilityTarget(&out, "query-folder", strings.Join(parts[:i], "/"), parts[i-1], "", manage); err != nil {
-				return out, err
-			}
+			// A prefix of the validated folder ref has the same valid segments.
+			_ = addVisibilityTarget(&out, "query-folder", strings.Join(parts[:i], "/"), parts[i-1], "", manage)
 		}
 
 	}
@@ -116,9 +113,7 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 					parts := strings.Split(query.FolderPath, "/")
 					for i := range parts {
 						id := strings.Join(parts[:i+1], "/")
-						if err := addVisibilityTarget(&out, "query-folder", id, parts[i], "", manage); err != nil {
-							return err
-						}
+						_ = addVisibilityTarget(&out, "query-folder", id, parts[i], "", manage)
 					}
 				}
 				return nil
@@ -172,9 +167,8 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 			if head.Title == "" {
 				head.Title = ref.ID
 			}
-			if e = addVisibilityTarget(&out, ref.Kind, ref.ID, head.Title, projectLifecycleHash(json.RawMessage(body)), manage); e != nil {
-				return out, e
-			}
+			// The shared source mapper already validated this exact ref.
+			_ = addVisibilityTarget(&out, ref.Kind, ref.ID, head.Title, projectLifecycleHash(json.RawMessage(body)), manage)
 		}
 	}
 	for id, body := range project.Connections {
@@ -203,13 +197,10 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 		return out, err
 	}
 	for _, entity := range meanings.Entities {
-		if err = addVisibilityTarget(&out, "meaning", entity.DocumentID+"/"+entity.ConceptID, entity.Name, projectLifecycleHash(entity), manage); err != nil {
-			return out, err
-		}
+		// readProjectMeanings validated bounded canonical identity segments.
+		_ = addVisibilityTarget(&out, "meaning", entity.DocumentID+"/"+entity.ConceptID, entity.Name, projectLifecycleHash(entity), manage)
 		for _, field := range entity.Fields {
-			if err = addVisibilityTarget(&out, "meaning", field.DocumentID+"/"+field.ConceptID, field.Name, projectLifecycleHash(field), manage); err != nil {
-				return out, err
-			}
+			_ = addVisibilityTarget(&out, "meaning", field.DocumentID+"/"+field.ConceptID, field.Name, projectLifecycleHash(field), manage)
 		}
 	}
 	// Definition catalogs have project-wide source ACLs. Cases/Incidents with

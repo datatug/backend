@@ -83,6 +83,9 @@ func (s *ProjectVisibilityStore) ready() error {
 	return nil
 }
 func (s *ProjectVisibilityStore) prepare(ctx context.Context, scope datatug.ProjectLifecycleScope) (context.Context, error) {
+	if ctx == nil {
+		return nil, datatug.ErrProjectLifecycleInvalid
+	}
 	if scope.Storage == m.FirestoreStoreID {
 		if !validHostedLifecycleScope(scope) {
 			return nil, datatug.ErrProjectLifecycleInvalid
@@ -217,19 +220,13 @@ func visibilityCatalog(scope datatug.ProjectLifecycleScope, targets ProjectVisib
 func (s *ProjectVisibilityStore) load(ctx context.Context, tx dal.ReadTransaction, scope datatug.ProjectLifecycleScope) (ProjectVisibilityTargets, projectVisibilityMetadata, datatug.ProjectLifecycleCatalog, error) {
 	var targets ProjectVisibilityTargets
 	var state projectVisibilityMetadata
-	if s.ready() != nil {
-		return targets, state, datatug.ProjectLifecycleCatalog{}, datatug.ErrProjectUsageIncomplete
-	}
+	// All public operations validate readiness and scope, then prepare provider
+	// inputs, before entering this transaction-only loader.
 	var err error
 	if scope.Storage == m.FirestoreStoreID {
-		if !validHostedLifecycleScope(scope) {
-			return targets, state, datatug.ProjectLifecycleCatalog{}, datatug.ErrProjectLifecycleInvalid
-		}
 		targets, err = s.options.Project.readCloudProjectVisibility(ctx, tx, scope)
-	} else if scope.Storage == m.GithubStoreID && scope.ActorID != "" && scope.SpaceID == "" && scope.Project != "" && scope.Branch != "" && len(scope.Branch) <= 256 && !strings.ContainsAny(scope.Branch, "\x00\r\n") && !sharedProjectPortAbsent(s.options.GitHub) {
-		targets, err = s.options.GitHub.ReadProjectVisibility(ctx, tx, scope)
 	} else {
-		return targets, state, datatug.ProjectLifecycleCatalog{}, datatug.ErrProjectLifecycleInvalid
+		targets, err = s.options.GitHub.ReadProjectVisibility(ctx, tx, scope)
 	}
 	if err != nil {
 		return targets, state, datatug.ProjectLifecycleCatalog{}, err

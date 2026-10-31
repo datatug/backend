@@ -58,7 +58,7 @@ func TestGuardedSessionWriterAdvancesGenerationAndRejectsLegacyLifecycleTransiti
 	}
 }
 
-func TestGuardedSessionWriterCannotAddUnknownReferencesAfterArchive(t *testing.T) {
+func TestGuardedSessionWriterPreservesReferencesAfterVisibilityArchive(t *testing.T) {
 	f := newLifecyclePersistenceFixture(t)
 	f.change(f.query, "archive", "archive-before-session")
 	mounted := hostedSessionTestMount{f.db}
@@ -72,10 +72,10 @@ func TestGuardedSessionWriterCannotAddUnknownReferencesAfterArchive(t *testing.T
 	}
 	p := sessioncontext.Principal{Actor: f.scope.ActorID, DatabaseID: mounted.ID(), ProjectID: f.scope.Project}
 	_, err = svc.Execute(f.ctx, p, sessioncontext.Command{OpID: "unknown-session", Action: "createSession", SessionID: "session", BagID: "bag", DatabaseID: p.DatabaseID, ProjectID: p.ProjectID, Title: "Unknown dependencies", Scope: &sessioncontext.Scope{EnvironmentID: "demo", IdentityDomain: "demo-source"}})
-	if !errors.Is(err, sessioncontext.ErrUnavailable) {
-		t.Fatalf("unknown reference batch admitted: %v", err)
+	if err != nil {
+		t.Fatalf("visibility archive revoked session creation: %v", err)
 	}
-	if _, err = svc.GetSnapshot(f.ctx, p, "session"); !errors.Is(err, sessioncontext.ErrNotFound) {
-		t.Fatalf("refused session persisted: %v", err)
+	if _, err = svc.GetSnapshot(f.ctx, p, "session"); err != nil {
+		t.Fatalf("archived reference made session unavailable: %v", err)
 	}
 }

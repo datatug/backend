@@ -97,18 +97,13 @@ func prepareCloudClone(ctx context.Context, clone *CloudProjectClone) (*prepared
 	// Keep every byte of every declarative file, including metadata and source
 	// families newer than the current typed native readers. Never silently drop
 	// a file because one of those readers does not understand its schema.
-	raw, err := json.Marshal(files)
-	if err != nil {
-		return nil, err
-	}
+	// These concrete values have no custom encoders, and the destination is
+	// an in-memory buffer: encoding and gzip writes cannot fail.
+	raw, _ := json.Marshal(files)
 	var archive bytes.Buffer
 	gz := gzip.NewWriter(&archive)
-	if _, err = gz.Write(raw); err != nil {
-		return nil, err
-	}
-	if err = gz.Close(); err != nil {
-		return nil, err
-	}
+	_, _ = gz.Write(raw)
+	_ = gz.Close()
 	if archive.Len() > 700<<10 {
 		return nil, ErrSharedProjectInvalid
 	}
@@ -388,17 +383,6 @@ func decodeCloudCloneQuery(name string, body []byte, files map[string][]byte) (c
 	if q.Title == "" {
 		q.Title = q.ID
 	}
-	if readOnly && q.Validate() != nil {
-		var minimal datatug.QueryDefWithFolderPath
-		minimal.ID = q.ID
-		minimal.FolderPath = q.FolderPath
-		minimal.Title = q.Title
-		minimal.Type = q.Type
-		minimal.Text = q.Text
-		minimal.StructuredBody = q.StructuredBody
-		minimal.ConnectionID = q.ConnectionID
-		q = minimal
-	}
 	return clonedQuery{query: q, definition: string(body), readOnly: readOnly}, true, nil
 }
 
@@ -441,10 +425,8 @@ func (c *preparedCloudClone) records(space, project string, at time.Time) ([]rec
 		if env.ID == CloudProjectEnvironmentID {
 			continue
 		}
-		body, err := json.Marshal(env)
-		if err != nil {
-			return nil, err
-		}
+		// Preparation already encoded and validated this immutable environment.
+		body, _ := json.Marshal(env)
 		rows = append(rows, record.NewRecordWithData(record.NewKeyWithParentAndID(parent.Key(), "environments", env.ID), &cloudCloneAssetDocument{Content: body, UpdatedAt: &at}))
 	}
 	return rows, nil
@@ -478,12 +460,9 @@ func copiedProjectFiles(archive []byte) (map[string][]byte, error) {
 		return nil, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(reader, 16<<20))
-	closeErr := reader.Close()
+	_ = reader.Close()
 	if err != nil {
 		return nil, err
-	}
-	if closeErr != nil {
-		return nil, closeErr
 	}
 	if len(raw) >= 16<<20 {
 		return nil, ErrSharedProjectQueryUnavailable

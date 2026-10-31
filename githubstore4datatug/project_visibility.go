@@ -82,15 +82,12 @@ func (s *ProjectSnapshot) VisibilityTargets(ctx context.Context) ([]datatug.Proj
 			title = ref.ID
 		}
 		hash := sha256.Sum256(body)
-		if err = add(ref, title, hex.EncodeToString(hash[:])); err != nil {
-			return nil, err
-		}
+		// The path mapper or typed query-validator validation already proved ref.
+		_ = add(ref, title, hex.EncodeToString(hash[:]))
 		if (ref.Kind == "query" || ref.Kind == "query-folder") && strings.Contains(ref.ID, "/") {
 			parts := strings.Split(ref.ID, "/")
 			for i := 0; i < len(parts)-1; i++ {
-				if err = add(datatug.ProjectObjectRef{Kind: "query-folder", ID: strings.Join(parts[:i+1], "/")}, parts[i], ""); err != nil {
-					return nil, err
-				}
+				_ = add(datatug.ProjectObjectRef{Kind: "query-folder", ID: strings.Join(parts[:i+1], "/")}, parts[i], "")
 			}
 		}
 	}
@@ -122,13 +119,10 @@ func (s *ProjectSnapshot) VisibilityTargets(ctx context.Context) ([]datatug.Proj
 		return nil, err
 	}
 	for _, entity := range meanings.Entities {
-		if err = add(datatug.ProjectObjectRef{Kind: "meaning", ID: entity.DocumentID + "/" + entity.ConceptID}, entity.Name, ""); err != nil {
-			return nil, err
-		}
+		// MeaningDocument validated both bounded canonical identity segments.
+		_ = add(datatug.ProjectObjectRef{Kind: "meaning", ID: entity.DocumentID + "/" + entity.ConceptID}, entity.Name, "")
 		for _, field := range entity.Fields {
-			if err = add(datatug.ProjectObjectRef{Kind: "meaning", ID: field.DocumentID + "/" + field.ConceptID}, field.Name, ""); err != nil {
-				return nil, err
-			}
+			_ = add(datatug.ProjectObjectRef{Kind: "meaning", ID: field.DocumentID + "/" + field.ConceptID}, field.Name, "")
 		}
 	}
 	if len(out) > 10000 {

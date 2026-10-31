@@ -12,7 +12,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
-func TestWatchEnrollmentReplayCannotRepairArchivedEnvironment(t *testing.T) {
+func TestWatchEnrollmentReplayPreservesArchivedEnvironmentReferences(t *testing.T) {
 	f := newWatchAuthorityFixture(t)
 	ctx := context.Background()
 	request := WatchEnrollmentRequest{OperationID: "replay-before-archive", SourceIDs: f.sourceIDs}
@@ -51,8 +51,8 @@ func TestWatchEnrollmentReplayCannotRepairArchivedEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := f.s.EnrollRunner(ctx, "actor", f.scope, request)
-	if !errors.Is(err, datatug.ErrProjectObjectReferenced) || result.Token != "" {
-		t.Fatalf("replay recreated an active archived-environment edge: %v", err)
+	if err != nil || result.Token != "" || !result.Enrollment.Revoked {
+		t.Fatalf("visibility archive revoked retained replay or renewed revoked authority: %+v %v", result.Enrollment, err)
 	}
 	err = f.s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		root, project := models4datatug.NewSharedLinkedProjectRecord(f.scope.SpaceID, f.scope.ProjectID)
@@ -63,8 +63,8 @@ func TestWatchEnrollmentReplayCannotRepairArchivedEnvironment(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, exists := project.CoordinationByEnvironment[f.scope.Environment]; exists || state.generation != generation {
-			t.Fatal("denied replay changed coordination or generation")
+		if _, exists := project.CoordinationByEnvironment[f.scope.Environment]; !exists || state.generation <= generation {
+			t.Fatal("visibility archive prevented authorized reference repair")
 		}
 		return nil
 	})
