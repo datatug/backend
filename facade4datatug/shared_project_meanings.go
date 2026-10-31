@@ -39,7 +39,7 @@ func readProjectMeanings(ctx context.Context, tx dal.ReadTransaction, space, pro
 }
 
 func (s *SharedProjectService) meaningAccess(ctx context.Context, tx dal.ReadTransaction, actor, space, project string, write bool) (bool, error) {
-	access, err := s.readSharedProjectQueryAccess(ctx, tx, actor, space, project, write)
+	access, err := s.readProjectAccessAdmittingPrivateOwner(ctx, tx, actor, space, project, write)
 	if err != nil {
 		return false, err
 	}

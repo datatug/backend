@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/datatug/backend/facade4datatug"
+	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -219,5 +221,42 @@ func TestConnectionCatalogOlderServiceKeepsCapabilitiesGate(t *testing.T) {
 	own := &ownCatalogQueryFake{}
 	if w := getCatalog(httpGetSharedProjectConnectionCatalog(SharedProjectQueryRouteOptions{Service: own})); w.Code != http.StatusOK || own.calls != 0 {
 		t.Fatalf("own-catalog service ran the capabilities gate too: %d calls", own.calls)
+	}
+}
+
+func TestCreateCloudProjectHTTPBindsImmutableDemoSource(t *testing.T) {
+	stubVerification(t, sneatcoretesting.NewMemoryDB())
+	fake := &cloudProjectRouteFake{}
+	handler := httpPostCreateCloudProject(CloudProjectRouteOptions{Service: fake})
+	source := models4datatug.GitHubProjectCloneSource{Kind: "github-project", RepositoryID: 330379815, Owner: "datatug", Name: "datatug-demo-project", Folder: "demo-project-1", Branch: "main", Commit: strings.Repeat("a", 40), Tree: strings.Repeat("b", 40)}
+	body, _ := json.Marshal(map[string]any{"commandID": "copy1", "title": "My demo", "source": source})
+	w := postShared(handler, string(body))
+	if w.Code != http.StatusCreated || fake.create.ActorID != "user1" || fake.create.Clone == nil || fake.create.Clone.Source != source || fake.create.Clone.ReadFiles == nil {
+		t.Fatalf("source binding: %d %s %+v", w.Code, w.Body.String(), fake.create)
+	}
+	for _, mutate := range []func(*models4datatug.GitHubProjectCloneSource){func(s *models4datatug.GitHubProjectCloneSource) { s.Commit = "main" }, func(s *models4datatug.GitHubProjectCloneSource) { s.RepositoryID = 42 }, func(s *models4datatug.GitHubProjectCloneSource) { s.Tree = "" }, func(s *models4datatug.GitHubProjectCloneSource) { s.Folder = "other" }} {
+		bad := source
+		mutate(&bad)
+		body, _ = json.Marshal(map[string]any{"commandID": "copy1", "title": "My demo", "source": bad})
+		count := fake.created
+		w = postShared(handler, string(body))
+		if w.Code != http.StatusBadRequest || fake.created != count {
+			t.Fatalf("invalid source reached service: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestGitHubActiveQueryProjectionPreservesSourceForDirectReads(t *testing.T) {
+	source := &githubstore4datatug.QueryFolder{ID: "~", Items: []json.RawMessage{json.RawMessage(`{"id":"active"}`), json.RawMessage(`{"id":"archived"}`)}, Folders: []*githubstore4datatug.QueryFolder{{ID: "nested", Items: []json.RawMessage{json.RawMessage(`{"id":"nested-query"}`)}}}}
+	filterGitHubQueryFolder(source, "", map[datatug.ProjectObjectRef]bool{{Kind: "query", ID: "archived"}: true, {Kind: "query-folder", ID: "nested"}: true})
+	if len(source.Items) != 1 || len(source.Folders) != 0 || string(source.Items[0]) != `{"id":"active"}` {
+		t.Fatalf("active projection=%+v", source)
+	}
+}
+
+func TestSharedCloudEmptyQueryFoldersSurviveTreeProjection(t *testing.T) {
+	root := buildSharedQueryFolder(nil, "reports/empty")
+	if len(root.Items) != 0 || len(root.Folders) != 1 || root.Folders[0].ID != "reports" || len(root.Folders[0].Folders) != 1 || root.Folders[0].Folders[0].ID != "empty" || len(root.Folders[0].Folders[0].Items) != 0 {
+		t.Fatalf("empty declarations lost: %+v", root)
 	}
 }

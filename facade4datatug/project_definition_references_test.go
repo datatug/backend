@@ -2,7 +2,6 @@ package facade4datatug
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -11,7 +10,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/dto"
 )
 
-func TestDefinitionWriterAllowsUnrelatedArchiveAndBlocksArchivedSource(t *testing.T) {
+func TestDefinitionWriterPreservesUnrelatedAndArchivedSourceEdits(t *testing.T) {
 	f := newLifecyclePersistenceFixture(t)
 	current, err := f.project.ReadSharedProjectQuery(f.ctx, "actor", f.scope.SpaceID, f.scope.Project, "~", f.query.ID)
 	if err != nil {
@@ -29,8 +28,8 @@ func TestDefinitionWriterAllowsUnrelatedArchiveAndBlocksArchivedSource(t *testin
 	request.Query.Title = "Changed archived query"
 	before := f.review(f.query).Revision
 	_, err = f.project.SaveSharedProjectQuery(f.ctx, "actor", f.scope.SpaceID, request)
-	if !errors.Is(err, datatug.ErrProjectObjectReferenced) || f.review(f.query).Revision != before {
-		t.Fatalf("archived source edit changed reference fence: %v", err)
+	if err != nil || f.review(f.query).Revision == before || !f.review(f.query).Target.Archived {
+		t.Fatalf("archive revoked edit or reference fence: %v", err)
 	}
 }
 
@@ -87,12 +86,8 @@ func TestDefinitionBoardWriterChecksExactTargetsAtomically(t *testing.T) {
 			}
 			before := f.review(ref).Revision
 			_, err = s.SaveProjectBoard(ctx, "actor", space, request)
-			if target == "unrelated" {
-				if err != nil || f.review(ref).Revision == before {
-					t.Fatalf("independent board save failed to commit fence: %v", err)
-				}
-			} else if !errors.Is(err, datatug.ErrProjectObjectReferenced) || f.review(ref).Revision != before {
-				t.Fatalf("archived %s not protected atomically: %v", target, err)
+			if err != nil || f.review(ref).Revision == before || !f.review(ref).Target.Archived {
+				t.Fatalf("visibility archive revoked %s reference/edit or failed fence: %v", target, err)
 			}
 		})
 	}
@@ -119,7 +114,10 @@ func TestDefinitionResolverUnknownContractsRemainUnverified(t *testing.T) {
 	request := sharedQuerySaveRequest(f.scope.Project, "unknown-connection")
 	request.Query.ID = "other"
 	_, err := f.project.SaveSharedProjectQuery(f.ctx, "actor", f.scope.SpaceID, request)
-	if !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
-		t.Fatalf("unknown contract bypassed archive protection: %v", err)
+	if err != nil {
+		t.Fatalf("archive revoked writer with unprojected references: %v", err)
+	}
+	if _, err = f.project.ReadSharedProjectQuery(f.ctx, "actor", f.scope.SpaceID, f.scope.Project, "~", "other"); err != nil {
+		t.Fatal("accepted writer left unreadable definition", err)
 	}
 }

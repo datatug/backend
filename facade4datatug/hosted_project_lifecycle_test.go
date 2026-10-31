@@ -83,8 +83,8 @@ func TestHostedLifecycleRealProviderBirthArchiveRestoreAndRetainedSave(t *testin
 		t.Fatalf("retained save projection: %+v", review)
 	}
 	f.change(t, query, "archive", "archive")
-	if _, err = f.services.Project.ReadSharedProjectQuery(ctx, "actor", f.scope.SpaceID, f.scope.Project, "~", "customers"); !errors.Is(err, datatug.ErrProjectObjectReferenced) {
-		t.Fatal("ordinary read ignored archive", err)
+	if _, err = f.services.Project.ReadSharedProjectQuery(ctx, "actor", f.scope.SpaceID, f.scope.Project, "~", "customers"); err != nil {
+		t.Fatal("direct read lost archived definition", err)
 	}
 	listed, err := f.services.Project.ListSharedProjectQueries(ctx, "actor", f.scope.SpaceID, f.scope.Project)
 	if err != nil || len(listed) != 0 {
@@ -141,8 +141,8 @@ func TestHostedLifecycleActualAssetStorageActiveAndArchivedEdges(t *testing.T) {
 	if err != nil || !catalog.Complete || len(catalog.Items) != 3 {
 		t.Fatalf("asset graph: %+v %v", catalog, err)
 	}
-	if f.review(t, query).CanArchive || f.review(t, datatug.ProjectObjectRef{Kind: "card", ID: "card"}).CanArchive {
-		t.Fatal("active asset reference was ignored")
+	if !f.review(t, query).CanArchive || !f.review(t, datatug.ProjectObjectRef{Kind: "card", ID: "card"}).CanArchive || f.review(t, query).CanDelete {
+		t.Fatal("visibility archive or Delete reference protection lost")
 	}
 	f.change(t, datatug.ProjectObjectRef{Kind: "board", ID: "board"}, "archive", "archive-board")
 	f.change(t, datatug.ProjectObjectRef{Kind: "card", ID: "card"}, "archive", "archive-card")
@@ -150,8 +150,8 @@ func TestHostedLifecycleActualAssetStorageActiveAndArchivedEdges(t *testing.T) {
 		t.Fatal("archived reference activity or retention was lost")
 	}
 	f.change(t, query, "archive", "archive-query")
-	if f.review(t, datatug.ProjectObjectRef{Kind: "card", ID: "card"}).CanRestore {
-		t.Fatal("restore ignored archived dependency")
+	if !f.review(t, datatug.ProjectObjectRef{Kind: "card", ID: "card"}).CanRestore {
+		t.Fatal("visibility restore blocked by archived dependency")
 	}
 }
 func TestHostedLifecycleLegacyUnknownFamiliesAndUnprojectedDowngrade(t *testing.T) {
@@ -205,16 +205,22 @@ func TestHostedLifecycleLegacyUnknownFamiliesAndUnprojectedDowngrade(t *testing.
 			t.Fatal("orphan leaf was invisible", err)
 		}
 	})
-	t.Run("archive rejects unknown writer", func(t *testing.T) {
+	t.Run("archive preserves unknown writer and downgrades Delete proof", func(t *testing.T) {
 		f := newHostedLifecycleFixture(t)
 		ctx := context.Background()
 		f.change(t, datatug.ProjectObjectRef{Kind: "query", ID: "customers"}, "archive", "archive")
 		err := f.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			_, err := prepareUnprojectedProjectWrite(ctx, tx, f.scope, sharedTestTime)
-			return err
+			persist, err := prepareUnprojectedProjectWrite(ctx, tx, f.scope, sharedTestTime)
+			if err != nil {
+				return err
+			}
+			return persist()
 		})
-		if !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
-			t.Fatal("unknown write admitted with archive", err)
+		if err != nil {
+			t.Fatal("archive revoked unknown writer", err)
+		}
+		if review := f.review(t, datatug.ProjectObjectRef{Kind: "query", ID: "customers"}); review.Complete || review.CanDelete || !review.Target.Archived {
+			t.Fatal("unknown writer retained Delete proof or lost archive", review)
 		}
 	})
 }
@@ -273,20 +279,20 @@ func TestHostedLifecyclePaidQueryBoardCardRealServiceComposition(t *testing.T) {
 	}
 	query := datatug.ProjectObjectRef{Kind: "query", ID: "customers"}
 	review := f.review(t, query)
-	if review.CanArchive || review.CanDelete {
-		t.Fatal("dashboard/card did not protect query")
+	if !review.CanArchive || review.CanDelete {
+		t.Fatal("dashboard/card reference visibility or Delete protection lost")
 	}
-	_, err = services.Lifecycle.ChangeProjectLifecycle(ctx, scope, datatug.ProjectLifecycleWrite{OperationID: "blocked-query-archive", ExpectedRevision: review.Revision, Change: datatug.ProjectLifecycleChange{Object: query, Action: "archive"}})
-	if !errors.Is(err, datatug.ErrProjectObjectReferenced) {
-		t.Fatal("actual graph admitted referenced query archive", err)
+	_, err = services.Lifecycle.ChangeProjectLifecycle(ctx, scope, datatug.ProjectLifecycleWrite{OperationID: "referenced-query-archive", ExpectedRevision: review.Revision, Change: datatug.ProjectLifecycleChange{Object: query, Action: "archive"}})
+	if err != nil {
+		t.Fatal("reference blocked non-destructive archive", err)
 	}
 	f.change(t, datatug.ProjectObjectRef{Kind: "board", ID: "dashboard"}, "archive", "archive-dashboard")
 	f.change(t, datatug.ProjectObjectRef{Kind: "card", ID: "card"}, "archive", "archive-card")
-	if _, err = services.Detective.ReadProjectBoard(ctx, "actor", created.SpaceID, created.ProjectID, "training", "dashboard"); !errors.Is(err, datatug.ErrProjectObjectReferenced) {
-		t.Fatal("board ordinary read ignored archive", err)
+	if _, err = services.Detective.ReadProjectBoard(ctx, "actor", created.SpaceID, created.ProjectID, "training", "dashboard"); err != nil {
+		t.Fatal("board direct read lost archived definition", err)
 	}
-	if _, err = services.Detective.ReadProjectCard(ctx, "actor", created.SpaceID, created.ProjectID, "training", "card"); !errors.Is(err, datatug.ErrProjectObjectReferenced) {
-		t.Fatal("card ordinary read ignored archive", err)
+	if _, err = services.Detective.ReadProjectCard(ctx, "actor", created.SpaceID, created.ProjectID, "training", "card"); err != nil {
+		t.Fatal("card direct read lost archived definition", err)
 	}
 	boards, err := services.Detective.ListProjectBoards(ctx, "actor", created.SpaceID, created.ProjectID, "training")
 	if err != nil || len(boards) != 0 {
@@ -306,8 +312,8 @@ func TestHostedLifecyclePaidQueryBoardCardRealServiceComposition(t *testing.T) {
 	if _, err = services.Project.SaveSharedProjectQuery(ctx, "actor", created.SpaceID, q); err != nil {
 		t.Fatal(err)
 	}
-	if !f.review(t, query).CanArchive {
-		t.Fatal("archived assets should permit archive")
+	if !f.review(t, query).CanRestore {
+		t.Fatal("archived assets should preserve query restore")
 	}
 	sources = sources[1:]
 	catalog, err = services.Lifecycle.ListProjectLifecycle(ctx, scope, false)

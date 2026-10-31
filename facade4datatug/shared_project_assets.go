@@ -222,6 +222,13 @@ func (s *DetectiveService) ListProjectEntities(ctx context.Context, actor, space
 				return err
 			}
 			for _, entity := range entities {
+				archived, err := projectObjectArchived(ctx, tx, space, project, datatug.ProjectObjectRef{Kind: "entity", ID: entity.ID})
+				if err != nil {
+					return err
+				}
+				if archived {
+					continue
+				}
 				out = append(out, datatug.ProjEntityBrief{ProjItemBrief: entity.ProjItemBrief})
 			}
 			return nil

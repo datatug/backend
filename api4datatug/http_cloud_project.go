@@ -49,8 +49,9 @@ func registerCloudProjectRoutes(handle extension.HTTPHandleFunc, options CloudPr
 // CreateCloudProjectRequest is create_cloud_project's body. It cannot name a
 // Space or a Space type: the Space is always new and its type is DataTug's.
 type CreateCloudProjectRequest struct {
-	CommandID string `json:"commandID"`
-	Title     string `json:"title"`
+	CommandID string                                   `json:"commandID"`
+	Title     string                                   `json:"title"`
+	Source    *models4datatug.GitHubProjectCloneSource `json:"source,omitempty"`
 }
 
 func (r CreateCloudProjectRequest) Validate() error {
@@ -59,6 +60,12 @@ func (r CreateCloudProjectRequest) Validate() error {
 	}
 	if err := models4datatug.ValidateSharedProjectTitle(r.Title); err != nil {
 		return validation.NewErrBadRequestFieldValue("title", err.Error())
+	}
+	if r.Source != nil {
+		s := r.Source
+		if s.Kind != "github-project" || (models4datatug.CloudProjectCloneSource{RepositoryID: s.RepositoryID, Owner: s.Owner, Name: s.Name, Folder: s.Folder, Branch: s.Branch, Commit: s.Commit, Tree: s.Tree, VersionStatus: "unavailable"}).Validate() != nil {
+			return validation.NewErrBadRequestFieldValue("source", "must name an immutable public DataTug demo project")
+		}
 	}
 	return nil
 }
@@ -79,9 +86,16 @@ func httpPostCreateCloudProject(options CloudProjectRouteOptions) http.HandlerFu
 			sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		response, err := options.Service.CreateCloudProject(ctx, facade4datatug.CloudProjectCreateCommand{
+		command := facade4datatug.CloudProjectCreateCommand{
 			ActorID: ctx.User().GetUserID(), CommandID: request.CommandID, Title: request.Title,
-		})
+		}
+		if request.Source != nil {
+			source := *request.Source
+			command.Clone = &facade4datatug.CloudProjectClone{Source: source, ReadFiles: func(sourceContext context.Context) (map[string][]byte, error) {
+				return (GitHubProjectRouteOptions{}).readCloneSource(sourceContext, command.ActorID, source)
+			}}
+		}
+		response, err := options.Service.CreateCloudProject(ctx, command)
 		if err != nil {
 			status, code := http.StatusServiceUnavailable, "unavailable"
 			switch {

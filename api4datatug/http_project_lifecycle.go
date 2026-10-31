@@ -161,7 +161,10 @@ func httpGetProjectLifecycle(options ProjectLifecycleRouteOptions, catalog bool)
 			return
 		}
 		if !out.Complete {
-			out.CanArchive, out.CanDelete, out.CanRestore = false, false, false
+			out.CanDelete = false
+			if !out.ArchiveSupported {
+				out.CanArchive, out.CanRestore = false, false
+			}
 		}
 		writeProjectLifecycleJSON(w, out)
 	}

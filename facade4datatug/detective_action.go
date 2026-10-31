@@ -36,7 +36,12 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 		Action  detective.ActionRequest `json:"action"`
 	}{request.IfMatch, request.ActionRequest})
 	err := s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		if _, err := s.detectiveAccess(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
+		gate := s.detectiveAccess
+		switch request.Type {
+		case "save-check", "save-validator", "save-query-validators", "save-scenario":
+			gate = s.definitionMetadataAccess
+		}
+		if _, err := gate(txCtx, tx, actor, request.SpaceID, request.Project, true); err != nil {
 			return err
 		}
 		switch request.Type {

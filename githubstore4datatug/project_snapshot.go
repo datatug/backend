@@ -34,13 +34,16 @@ type scopedReadClient interface {
 // ProjectSnapshot pins every file lookup to one immutable commit. It never
 // reads a second branch ref while constructing a response.
 type ProjectSnapshot struct {
-	client   scopedReadClient
-	Folder   string
-	Branch   string
-	Head     string
-	tree     string
-	files    map[string]githubauth4datatug.GitHubTreeEntry
-	allFiles map[string]githubauth4datatug.GitHubTreeEntry
+	// ArchivedItems is a DataTug visibility overlay supplied by the authenticated API.
+	// Source reads and execution resolvers deliberately ignore it.
+	ArchivedItems map[datatug.ProjectObjectRef]bool
+	client        scopedReadClient
+	Folder        string
+	Branch        string
+	Head          string
+	tree          string
+	files         map[string]githubauth4datatug.GitHubTreeEntry
+	allFiles      map[string]githubauth4datatug.GitHubTreeEntry
 }
 
 func OpenProjectSnapshot(ctx context.Context, client scopedReadClient, folder, branch string) (*ProjectSnapshot, error) {
@@ -211,6 +214,46 @@ func (s *ProjectSnapshot) AllQueries(ctx context.Context) (*QueryFolder, error) 
 		}
 		parent.Items = append(parent.Items, encoded)
 	}
+	for name := range s.files {
+		if !strings.HasPrefix(name, "queries/") || !strings.HasSuffix(name, "/.datatug-query-folder.json") {
+			continue
+		}
+		relative := strings.TrimSuffix(strings.TrimPrefix(name, "queries/"), "/.datatug-query-folder.json")
+		body, err := s.ReadFile(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		var declaration struct {
+			Version int    `json:"version"`
+			Name    string `json:"name"`
+		}
+		if len(body) > 4096 || json.Unmarshal(body, &declaration) != nil || declaration.Version != 1 || declaration.Name != path.Base(relative) {
+			return nil, ErrInvalidProjectSnapshot
+		}
+		parent := root
+		current := ""
+		for _, segment := range strings.Split(relative, "/") {
+			if current != "" {
+				current += "/"
+			}
+			current += segment
+			child := folders[current]
+			if child == nil {
+				child = &QueryFolder{ID: segment}
+				folders[current] = child
+				parent.Folders = append(parent.Folders, child)
+			}
+			parent = child
+		}
+	}
+	var ordered func(*QueryFolder)
+	ordered = func(folder *QueryFolder) {
+		sort.Slice(folder.Folders, func(i, j int) bool { return folder.Folders[i].ID < folder.Folders[j].ID })
+		for _, child := range folder.Folders {
+			ordered(child)
+		}
+	}
+	ordered(root)
 	return root, nil
 }
 

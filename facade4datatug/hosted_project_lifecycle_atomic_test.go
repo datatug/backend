@@ -144,20 +144,20 @@ func TestHostedLifecycleRealProviderIncomingWriterArchiveRace(t *testing.T) {
 		}()
 		close(start)
 		group.Wait()
-		if archiveErr == nil && writerErr == nil {
-			t.Fatal("archive and incoming reference both committed")
+		if writerErr != nil {
+			t.Fatal("visibility archive revoked reference writer", writerErr)
 		}
 		review := f.review(t, query)
-		if archiveErr == nil {
-			if !review.Target.Archived || !errors.Is(writerErr, datatug.ErrProjectObjectReferenced) {
-				t.Fatal("archive won without fencing writer", writerErr)
-			}
-		} else if writerErr == nil {
-			if review.Target.Archived || review.CanArchive || (!errors.Is(archiveErr, datatug.ErrProjectLifecycleConflict) && !errors.Is(archiveErr, datatug.ErrProjectObjectReferenced)) {
-				t.Fatal("writer won without protecting target", archiveErr)
-			}
-		} else {
-			t.Fatal("neither valid transaction committed", archiveErr, writerErr)
+		if review.CanDelete {
+			t.Fatal("incoming reference ceased protecting Delete")
 		}
+		if archiveErr == nil {
+			if !review.Target.Archived {
+				t.Fatal("successful archive lost visibility state")
+			}
+		} else if !errors.Is(archiveErr, datatug.ErrProjectLifecycleConflict) || review.Target.Archived {
+			t.Fatal("stale archive did not preserve committed reference", archiveErr)
+		}
+
 	}
 }

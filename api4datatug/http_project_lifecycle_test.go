@@ -15,17 +15,18 @@ import (
 )
 
 type lifecycleRouteFixture struct {
-	scope      datatug.ProjectLifecycleScope
-	object     datatug.ProjectObjectRef
-	calls      int
-	err        error
-	badReceipt bool
+	scope            datatug.ProjectLifecycleScope
+	object           datatug.ProjectObjectRef
+	calls            int
+	err              error
+	badReceipt       bool
+	archiveSupported bool
 }
 
 func (f *lifecycleRouteFixture) ReviewProjectLifecycle(_ context.Context, scope datatug.ProjectLifecycleScope, object datatug.ProjectObjectRef) (datatug.ProjectLifecycleReview, error) {
 	f.scope, f.object = scope, object
 	f.calls++
-	return datatug.ProjectLifecycleReview{Revision: "r1", Complete: false, Target: datatug.ProjectUsageItem{Ref: object}, Incoming: []datatug.ProjectUsageItem{}, CanArchive: true, CanDelete: true}, f.err
+	return datatug.ProjectLifecycleReview{Revision: "r1", Complete: false, ArchiveSupported: f.archiveSupported, Target: datatug.ProjectUsageItem{Ref: object}, Incoming: []datatug.ProjectUsageItem{}, CanArchive: true, CanDelete: true}, f.err
 }
 func (f *lifecycleRouteFixture) ChangeProjectLifecycle(_ context.Context, scope datatug.ProjectLifecycleScope, write datatug.ProjectLifecycleWrite) (datatug.ProjectLifecycleAck, error) {
 	f.scope = scope
@@ -152,5 +153,15 @@ func TestProjectLifecycleHostedAuthenticationAndErrorPrivacy(t *testing.T) {
 		if w.Code != tc.status || strings.Contains(w.Body.String(), "other actor") {
 			t.Fatalf("error leaked or misclassified %d %s", w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestProjectVisibilityRouteAllowsArchiveWithoutDeleteCompleteness(t *testing.T) {
+	assetRouteAuth(t)
+	fixture := &lifecycleRouteFixture{archiveSupported: true}
+	w := httptest.NewRecorder()
+	httpGetProjectLifecycle(ProjectLifecycleRouteOptions{Service: fixture}, false)(w, httptest.NewRequest("GET", "/?storage=firestore&spaceID=space&project=project&kind=query&id=q", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"archiveSupported":true`) || !strings.Contains(w.Body.String(), `"canArchive":true`) || !strings.Contains(w.Body.String(), `"canDelete":false`) {
+		t.Fatalf("visibility capability lost: %d %s", w.Code, w.Body.String())
 	}
 }

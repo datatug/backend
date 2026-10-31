@@ -85,12 +85,12 @@ func TestHostedProjectLifecycleFirestoreRoundtrip(t *testing.T) {
 	// Retained unrelated Demo sessions use the real native payload codec and
 	// all-owner collection groups; their presence must not disable this project.
 	hostedLifecycleForeignContext(t, ctx, hostedLifecycleFixture{services: services, scope: scope, db: db})
-	if r := review(qref); !r.Complete || r.CanArchive || r.CanDelete {
+	if r := review(qref); !r.Complete || !r.CanArchive || r.CanDelete {
 		t.Fatalf("native group/byte/queue join lost incoming sources: %+v", r)
 	}
 	change(bref, "archive", "archive-dashboard")
-	if _, err = services.Detective.ReadProjectBoard(ctx, "actor", created.SpaceID, created.ProjectID, "prod", "dashboard"); !errors.Is(err, datatug.ErrProjectObjectReferenced) {
-		t.Fatal("native ordinary board reader ignored archive", err)
+	if _, err = services.Detective.ReadProjectBoard(ctx, "actor", created.SpaceID, created.ProjectID, "prod", "dashboard"); err != nil {
+		t.Fatal("native direct board reader lost archived definition", err)
 	}
 	boards, err := services.Detective.ListProjectBoards(ctx, "actor", created.SpaceID, created.ProjectID, "prod")
 	if err != nil || len(boards) != 0 {
@@ -107,8 +107,8 @@ func TestHostedProjectLifecycleFirestoreRoundtrip(t *testing.T) {
 		t.Fatal("native transaction leaked metadata after failed receipt", after)
 	}
 	ack := change(qref, "archive", "archive-query")
-	if _, err = services.Project.ReadSharedProjectQuery(ctx, "actor", created.SpaceID, created.ProjectID, "~", "customers"); !errors.Is(err, datatug.ErrProjectObjectReferenced) {
-		t.Fatal("native ordinary query reader ignored archive", err)
+	if _, err = services.Project.ReadSharedProjectQuery(ctx, "actor", created.SpaceID, created.ProjectID, "~", "customers"); err != nil {
+		t.Fatal("native direct query reader lost archived definition", err)
 	}
 	queries, err := services.Project.ListSharedProjectQueries(ctx, "actor", created.SpaceID, created.ProjectID)
 	if err != nil || len(queries) != 0 {
@@ -141,8 +141,8 @@ func TestHostedProjectLifecycleFirestoreRoundtrip(t *testing.T) {
 		t.Fatalf("native restart failed to recover exact epoch/graph: %+v %v", recovered, err)
 	}
 	change(qref, "restore", "restore-query")
-	// Actual concurrent incoming-card acceptance and archive share the native
-	// generation point read. Both operations must never commit successfully.
+	// Visibility archive preserves incoming-card acceptance. A stale archive
+	// review may conflict, while a writer must retain the definition reference.
 	before = review(qref)
 	raceRequest := datatug.ProjectLifecycleWrite{OperationID: "race-archive", ExpectedRevision: before.Revision, Change: datatug.ProjectLifecycleChange{Object: qref, Action: "archive"}}
 	card := datatug.Card{ID: "race-card", Title: "Race card", Widget: &datatug.BoardWidget{Name: "SQL", Data: &datatug.SQLWidgetDef{SQL: datatug.SQLWidgetSettings{QueryID: "customers"}}}}
@@ -163,11 +163,14 @@ func TestHostedProjectLifecycleFirestoreRoundtrip(t *testing.T) {
 	}()
 	close(start)
 	group.Wait()
-	if archiveErr == nil && writerErr == nil {
-		t.Fatal("native archive and incoming writer both committed")
+	if writerErr != nil {
+		t.Fatal("visibility archive revoked native writer", writerErr)
 	}
-	if archiveErr != nil && writerErr != nil {
-		t.Fatal("neither valid native race operation committed", archiveErr, writerErr)
+	if archiveErr != nil && !errors.Is(archiveErr, datatug.ErrProjectLifecycleConflict) {
+		t.Fatal("unexpected native archive result", archiveErr)
+	}
+	if review(qref).CanDelete {
+		t.Fatal("incoming native reference lost Delete protection")
 	}
 	// Identity-only lifecycle audit must survive an archived definition's Delete
 	// without becoming a content-use edge or losing immutable replay receipts.

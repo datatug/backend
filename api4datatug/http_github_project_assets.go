@@ -6,6 +6,7 @@ import (
 
 	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
 const maxProjectAssetResponse = 2 << 20
@@ -42,6 +43,13 @@ func httpGetGitHubAllBoards(options GitHubProjectRouteOptions) http.HandlerFunc 
 			githubReadError(w, err)
 			return
 		}
+		active := items[:0]
+		for _, item := range items {
+			if !snapshot.ArchivedItems[datatug.ProjectObjectRef{Kind: "board", ID: item.ID}] {
+				active = append(active, item)
+			}
+		}
+		items = active
 		writeGitHubAssetSnapshotJSON(w, snapshot.Head, items)
 	})
 }
@@ -64,6 +72,13 @@ func httpGetGitHubAllCards(options GitHubProjectRouteOptions) http.HandlerFunc {
 			githubReadError(w, err)
 			return
 		}
+		active := items[:0]
+		for _, item := range items {
+			if !snapshot.ArchivedItems[datatug.ProjectObjectRef{Kind: "card", ID: item.ID}] {
+				active = append(active, item)
+			}
+		}
+		items = active
 		writeGitHubAssetSnapshotJSON(w, snapshot.Head, items)
 	})
 }
@@ -86,6 +101,13 @@ func httpGetGitHubAllEntities(options GitHubProjectRouteOptions) http.HandlerFun
 			githubReadError(w, err)
 			return
 		}
+		active := items[:0]
+		for _, item := range items {
+			if !snapshot.ArchivedItems[datatug.ProjectObjectRef{Kind: "entity", ID: item.ID}] {
+				active = append(active, item)
+			}
+		}
+		items = active
 		writeGitHubAssetSnapshotJSON(w, snapshot.Head, items)
 	})
 }
@@ -108,6 +130,13 @@ func httpGetGitHubAllEnvironments(options GitHubProjectRouteOptions) http.Handle
 			githubReadError(w, err)
 			return
 		}
+		active := items[:0]
+		for _, item := range items {
+			if !snapshot.ArchivedItems[datatug.ProjectObjectRef{Kind: "environment", ID: item.ID}] {
+				active = append(active, item)
+			}
+		}
+		items = active
 		writeGitHubAssetSnapshotJSON(w, snapshot.Head, items)
 	})
 }

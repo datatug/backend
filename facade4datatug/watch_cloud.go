@@ -225,7 +225,7 @@ func (s *CloudWatchService) ForUser(ctx context.Context, user string, scope Watc
 	return server, err
 }
 func (s *CloudWatchService) server(store *watch.Store, scope WatchCloudScope, credential watchdaemon.Credential) *watchdaemon.Server {
-	return &watchdaemon.Server{Store: store, AllowedOrigins: append([]string(nil), s.origins...), Email: s.email, SMS: s.sms, ProjectUIURLs: map[string]string{scope.ProjectID: s.projectUIBase(scope)}, Limits: s.limits, ResolveCredential: func(_ *http.Request, kind string) (watchdaemon.Credential, error) {
+	return &watchdaemon.Server{ActiveDefinitions: s.activeProjectWatchDefinitions, Store: store, AllowedOrigins: append([]string(nil), s.origins...), Email: s.email, SMS: s.sms, ProjectUIURLs: map[string]string{scope.ProjectID: s.projectUIBase(scope)}, Limits: s.limits, ResolveCredential: func(_ *http.Request, kind string) (watchdaemon.Credential, error) {
 		if kind != credential.Kind {
 			return watchdaemon.Credential{}, watch.ErrForbidden
 		}

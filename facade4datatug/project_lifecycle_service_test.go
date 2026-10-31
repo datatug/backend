@@ -230,19 +230,19 @@ func TestProjectLifecycleFreshReferencesPermissionsAndIncompleteInventory(t *tes
 			}
 			if failure == "new reference" {
 				r := f.review(f.query)
-				if r.CanArchive || r.CanDelete || len(r.Incoming) != 1 || !r.Incoming[0].Restricted {
+				if !r.CanArchive || r.CanDelete || len(r.Incoming) != 1 || !r.Incoming[0].Restricted {
 					t.Fatalf("hidden active reference: %+v", r)
 				}
 				request.ExpectedRevision = r.Revision
-				if _, err := f.store.ChangeProjectLifecycle(f.ctx, f.scope, request); !errors.Is(err, datatug.ErrProjectObjectReferenced) {
-					t.Fatalf("fresh active reference ignored: %v", err)
+				if _, err := f.store.ChangeProjectLifecycle(f.ctx, f.scope, request); err != nil {
+					t.Fatalf("fresh reference blocked visibility archive: %v", err)
 				}
 			}
 		})
 	}
 }
 
-func TestProjectLifecycleRestoreChecksDependenciesAndNeverReactivatesLegacyState(t *testing.T) {
+func TestProjectLifecycleRestorePreservesDependenciesAndRequiresTypedLegacyAdapter(t *testing.T) {
 	f := newLifecyclePersistenceFixture(t)
 	dependency := datatug.ProjectObjectRef{Kind: "board", ID: "dependency"}
 	f.inventory.objects[0].References = []datatug.ProjectObjectRef{dependency}
@@ -251,15 +251,14 @@ func TestProjectLifecycleRestoreChecksDependenciesAndNeverReactivatesLegacyState
 	f.change(f.query, "archive", "archive-query")
 	f.change(dependency, "archive", "archive-dependency")
 	r := f.review(f.query)
-	if r.CanRestore {
-		t.Fatal("restore offered with archived dependency")
+	if !r.CanRestore {
+		t.Fatal("visibility restore blocked by archived dependency")
 	}
 	request := datatug.ProjectLifecycleWrite{OperationID: "restore-blocked", ExpectedRevision: r.Revision, Change: datatug.ProjectLifecycleChange{Object: f.query, Action: "restore"}}
-	if _, err := f.store.ChangeProjectLifecycle(f.ctx, f.scope, request); !errors.Is(err, datatug.ErrProjectObjectReferenced) {
+	if _, err := f.store.ChangeProjectLifecycle(f.ctx, f.scope, request); err != nil {
 		t.Fatal(err)
 	}
 	f.change(dependency, "restore", "restore-dependency")
-	f.change(f.query, "restore", "restore-query")
 	f.inventory.objects[0].Archived = true // legacy source-owned lifecycle requires its typed restore adapter
 	r = f.review(f.query)
 	if r.CanRestore {
@@ -284,7 +283,7 @@ func TestProjectLifecycleAtomicRollbackAndReadBeforeWrite(t *testing.T) {
 	}
 }
 
-func TestProjectLifecycleReferenceAdmissionSharesGenerationAndRejectsArchivedTargets(t *testing.T) {
+func TestProjectLifecycleReferenceAdmissionSharesGenerationAndPreservesArchivedTargets(t *testing.T) {
 	// This tests the admission primitive only; real reference writers must also
 	// persist their source in this transaction before coverage can be complete.
 	f := newLifecyclePersistenceFixture(t)
@@ -304,11 +303,14 @@ func TestProjectLifecycleReferenceAdmissionSharesGenerationAndRejectsArchivedTar
 	}
 	f.change(f.query, "archive", "archive-after-generation-check")
 	err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		_, err := PrepareProjectReferenceWrite(ctx, tx, f.scope, source, []datatug.ProjectObjectRef{f.query}, sharedTestTime)
-		return err
+		persist, err := PrepareProjectReferenceWrite(ctx, tx, f.scope, source, []datatug.ProjectObjectRef{f.query}, sharedTestTime)
+		if err != nil {
+			return err
+		}
+		return persist()
 	})
-	if !errors.Is(err, datatug.ErrProjectObjectReferenced) {
-		t.Fatalf("new reference to archived target admitted: %v", err)
+	if err != nil {
+		t.Fatalf("visibility archive revoked reference admission: %v", err)
 	}
 }
 

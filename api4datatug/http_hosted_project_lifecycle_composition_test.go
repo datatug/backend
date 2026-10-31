@@ -132,17 +132,18 @@ func TestHostedLifecycleRegisteredRoutesUseConcreteWholeProjectProvider(t *testi
 		call("POST", "/v0/datatug/projects/lifecycle/change", map[string]any{"storage": "firestore", "spaceID": created.SpaceID, "project": created.ProjectID, "environment": "prod", "operationId": operation, "expectedRevision": r.Revision, "change": datatug.ProjectLifecycleChange{Object: datatug.ProjectObjectRef{Kind: kind, ID: id}, Action: action}}, want)
 	}
 	r := review("query", "customers")
-	if !r.Complete || r.CanArchive || r.CanDelete {
+	if !r.Complete || !r.CanArchive || r.CanDelete {
 		t.Fatalf("real incoming graph missing: %+v", r)
 	}
-	change("query", "customers", "archive", "blocked", 409)
+	change("query", "customers", "archive", "referenced-archive", 200)
+	change("query", "customers", "restore", "referenced-restore", 200)
 	change("board", "dashboard", "archive", "archive-board", 200)
-	call("GET", "/v0/datatug/boards/board?"+scope+"&id=dashboard", nil, 409)
+	call("GET", "/v0/datatug/boards/board?"+scope+"&id=dashboard", nil, 200)
 	if !review("query", "customers").CanArchive {
 		t.Fatal("archived board should permit query archive")
 	}
 	change("query", "customers", "archive", "archive-query", 200)
-	call("GET", "/v0/datatug/queries/query_revision?storage=firestore&spaceID="+created.SpaceID+"&project="+created.ProjectID+"&id=customers", nil, 409)
+	call("GET", "/v0/datatug/queries/query_revision?storage=firestore&spaceID="+created.SpaceID+"&project="+created.ProjectID+"&id=customers", nil, 200)
 	change("query", "customers", "restore", "restore-query", 200)
 	change("board", "dashboard", "restore", "restore-board", 200)
 	condition.OperationID = "unknown-entity"

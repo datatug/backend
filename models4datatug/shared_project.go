@@ -78,6 +78,7 @@ func PaidSharedProjectCreateDigest(actorID, spaceID, commandID, title, payer, mo
 // SharedProjectCreateReceipt is immutable, private command evidence. It is not
 // a project index, a module-enablement record, or a billing entitlement.
 type SharedProjectCreateReceipt struct {
+	CloneSource   *CloudProjectCloneSource `json:"cloneSource,omitempty" firestore:"cloneSource,omitempty"`
 	OwnerContact  ProjectOwnerContactProof `json:"ownerContact,omitempty" firestore:"ownerContact,omitempty"`
 	Version       int                      `json:"v" firestore:"v"`
 	ActorID       string                   `json:"actorID" firestore:"actorID"`
@@ -175,7 +176,7 @@ func (r SharedProjectCreateReceipt) Validate() error {
 			return err
 		}
 	}
-	if (r.Version != 1 && r.Version != 2) || r.ActorID == "" || len(r.ActorID) > 128 || r.ActorID != strings.TrimSpace(r.ActorID) || !utf8.ValidString(r.ActorID) || r.CreatedAt.IsZero() || r.CreatedAt.Location() != time.UTC {
+	if (r.Version != 1 && r.Version != 2 && r.Version != 3) || r.ActorID == "" || len(r.ActorID) > 128 || r.ActorID != strings.TrimSpace(r.ActorID) || !utf8.ValidString(r.ActorID) || r.CreatedAt.IsZero() || r.CreatedAt.Location() != time.UTC {
 		return fmt.Errorf("invalid shared project create receipt")
 	}
 	for _, id := range []string{r.SpaceID, r.CommandID, r.ProjectID} {
@@ -201,6 +202,14 @@ func (r SharedProjectCreateReceipt) Validate() error {
 		digest = GitHubSharedProjectCreateDigest(r.ActorID, r.SpaceID, r.CommandID, r.Title, r.PayerID, r.Mode, r.Product, *r.GitHub)
 	} else if r.GitHub != nil {
 		return fmt.Errorf("unexpected GitHub shared project source")
+	}
+	if r.Version == 3 {
+		if r.CloneSource == nil || r.CloneSource.Validate() != nil || r.GitHub != nil || r.PayerID != "" || r.Mode != "" || r.Product != "" {
+			return fmt.Errorf("invalid cloud clone receipt")
+		}
+		digest = CloudProjectCloneCreateDigest(r.ActorID, r.SpaceID, r.CommandID, r.Title, *r.CloneSource)
+	} else if r.CloneSource != nil {
+		return fmt.Errorf("unexpected cloud clone source")
 	}
 	if r.RequestDigest != digest {
 		return fmt.Errorf("invalid shared project request digest")

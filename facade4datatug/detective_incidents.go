@@ -107,7 +107,9 @@ func (s *DetectiveService) ProjectIncidents(ctx context.Context, actor, space, p
 		}
 		result.Incidents = append(result.Incidents, view)
 	}
-	return result, nil
+	var visibilityErr error
+	result.Incidents, visibilityErr = s.project.activeProjectIncidentViews(ctx, actor, space, project, result.Incidents)
+	return result, visibilityErr
 }
 
 // ProjectIncident resolves one ref in the actor's current project scope.

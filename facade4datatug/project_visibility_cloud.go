@@ -1,0 +1,288 @@
+package facade4datatug
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"path"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/storage/filestore"
+)
+
+// Direct, bounded project descendants only. Visibility needs current targets,
+// not collection-group scans of other tenants' retained histories.
+func readVisibilityRows(ctx context.Context, tx dal.ReadTransaction, parent *record.Key, collection string, visit func(hostedLifecycleRow) error) error {
+	query := dal.From(dal.NewCollectionRef(collection, "", parent)).NewQuery().Limit(10001).SelectIntoRecord(func() record.Record {
+		return record.NewRecordWithData(record.NewKeyWithParentAndID(parent, collection, "placeholder"), new(map[string]any))
+	})
+	reader, err := tx.ExecuteQueryToRecordsReader(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = reader.Close() }()
+	size, count := 0, 0
+	for {
+		row, err := reader.Next()
+		if errors.Is(err, dal.ErrNoMoreRecords) || errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		count++
+		raw, ok := row.Data().(*map[string]any)
+		if !ok || raw == nil || count > 10000 {
+			return datatug.ErrProjectUsageIncomplete
+		}
+		body, e := json.Marshal(*raw)
+		if e != nil {
+			return e
+		}
+		size += len(body)
+		if size > 16<<20 {
+			return datatug.ErrProjectUsageIncomplete
+		}
+		if err = visit(hostedLifecycleRow{row.Key(), *raw}); err != nil {
+			return err
+		}
+	}
+}
+func addVisibilityTarget(out *ProjectVisibilityTargets, kind, id, title, revision string, manage bool) error {
+	ref := datatug.ProjectObjectRef{Kind: kind, ID: id}
+	if ref.Validate() != nil || !validLifecycleDefinition(ref) {
+		return datatug.ErrProjectUsageIncomplete
+	}
+	if _, exists := out.Access[ref]; exists {
+		return nil
+	}
+	out.Objects = append(out.Objects, datatug.ProjectObjectUsage{Ref: ref, Title: title, ContentRevision: revision, References: []datatug.ProjectObjectRef{}})
+	out.Access[ref] = ProjectLifecyclePermissions{CanRead: true, CanManage: manage}
+	return nil
+}
+func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, tx dal.ReadTransaction, scope datatug.ProjectLifecycleScope) (ProjectVisibilityTargets, error) {
+	out := ProjectVisibilityTargets{SpaceID: scope.SpaceID, ProjectID: scope.Project, Objects: []datatug.ProjectObjectUsage{}, Access: map[datatug.ProjectObjectRef]ProjectLifecyclePermissions{}}
+	access, err := s.readProjectAccessAdmittingPrivateOwner(ctx, tx, scope.ActorID, scope.SpaceID, scope.Project, false)
+	if err != nil {
+		return out, err
+	}
+	parent, project := m.NewSharedProjectRecord(scope.SpaceID, scope.Project)
+	if err = tx.Get(ctx, parent); err != nil {
+		return out, err
+	}
+	if project.GitHub != nil || project.Storage == m.GithubStoreID {
+		return out, ErrSharedProjectUnauthorized
+	}
+	manage := access.CanSave && !access.Demo
+	if manage && !access.PrivateOwner {
+		manage = s.verifyQueryProjectWriteService(ctx, tx, access, s.now().UTC()) == nil
+	}
+	for folder, title := range project.QueryFolders {
+		if validSharedQueryLocation(folder, "placeholder") != nil {
+			return out, datatug.ErrProjectUsageIncomplete
+		}
+		if err = addVisibilityTarget(&out, "query-folder", folder, title, "", manage); err != nil {
+			return out, err
+		}
+		parts := strings.Split(folder, "/")
+		for i := 1; i < len(parts); i++ {
+			if err = addVisibilityTarget(&out, "query-folder", strings.Join(parts[:i], "/"), parts[i-1], "", manage); err != nil {
+				return out, err
+			}
+		}
+
+	}
+	for _, collection := range []string{"queries", "boards", "cards", "entities", "environments"} {
+		err = readVisibilityRows(ctx, tx, parent.Key(), collection, func(row hostedLifecycleRow) error {
+			if collection == "queries" {
+				var query m.SharedProjectQuery
+				if decodeHostedLifecycleNative(row.raw, &query) != nil || query.Validate() != nil || query.SpaceID != scope.SpaceID || query.ProjectID != scope.Project {
+					return datatug.ErrProjectUsageIncomplete
+				}
+				ref := hostedQueryObject(query.FolderPath, query.QueryID)
+				if err := addVisibilityTarget(&out, ref.Kind, ref.ID, query.Query.Title, query.Revision, manage); err != nil {
+					return err
+				}
+				if query.FolderPath != "~" {
+					parts := strings.Split(query.FolderPath, "/")
+					for i := range parts {
+						id := strings.Join(parts[:i+1], "/")
+						if err := addVisibilityTarget(&out, "query-folder", id, parts[i], "", manage); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+			var doc cloudCloneAssetDocument
+			if decodeHostedLifecycleNative(row.raw, &doc) != nil || !json.Valid(doc.Content) {
+				return datatug.ErrProjectUsageIncomplete
+			}
+			var head struct{ ID, Title string }
+			if json.Unmarshal(doc.Content, &head) != nil {
+				return datatug.ErrProjectUsageIncomplete
+			}
+			id, ok := row.key.ID.(string)
+			if !ok {
+				return datatug.ErrProjectUsageIncomplete
+			}
+			kind := map[string]string{"boards": "board", "cards": "card", "entities": "entity", "environments": "environment"}[collection]
+			if head.ID != "" && head.ID != id {
+				return datatug.ErrProjectUsageIncomplete
+			}
+			if head.Title == "" {
+				head.Title = id
+			}
+			return addVisibilityTarget(&out, kind, id, head.Title, projectLifecycleHash(json.RawMessage(doc.Content)), manage)
+		})
+		if err != nil {
+			return out, err
+		}
+	}
+	if project.CloneSource != nil {
+		files, e := copiedProjectFiles(project.CloneFiles)
+		if e != nil {
+			return out, e
+		}
+		for name, body := range files {
+			ref, ok := filestore.ProjectFileVisibilityObject(name)
+			if !ok || (ref.Kind != "data-model" && ref.Kind != "server") {
+				continue
+			}
+			var head struct{ ID, Title string }
+			if json.Unmarshal(body, &head) != nil {
+				return out, datatug.ErrProjectUsageIncomplete
+			}
+			expectedID := ref.ID
+			if ref.Kind == "server" {
+				expectedID = path.Base(ref.ID)
+			}
+			if head.ID != "" && head.ID != expectedID {
+				return out, datatug.ErrProjectUsageIncomplete
+			}
+			if head.Title == "" {
+				head.Title = ref.ID
+			}
+			if e = addVisibilityTarget(&out, ref.Kind, ref.ID, head.Title, projectLifecycleHash(json.RawMessage(body)), manage); e != nil {
+				return out, e
+			}
+		}
+	}
+	for id, body := range project.Connections {
+		var head struct {
+			Title string `json:"title"`
+			Label string `json:"label"`
+		}
+		if json.Unmarshal([]byte(body), &head) != nil {
+			return out, datatug.ErrProjectUsageIncomplete
+		}
+		title := head.Title
+		if title == "" {
+			title = head.Label
+		}
+		if title == "" {
+			title = id
+		}
+		if err = addVisibilityTarget(&out, "connection", id, title, projectLifecycleHash(body), manage); err != nil {
+			return out, err
+		}
+	}
+	// Explicitly persisted Meaning definitions are mutable project items. Inferred
+	// database/catalog/schema resources remain source-owned, not invented items.
+	_, _, meanings, err := readProjectMeanings(ctx, tx, scope.SpaceID, scope.Project)
+	if err != nil {
+		return out, err
+	}
+	for _, entity := range meanings.Entities {
+		if err = addVisibilityTarget(&out, "meaning", entity.DocumentID+"/"+entity.ConceptID, entity.Name, projectLifecycleHash(entity), manage); err != nil {
+			return out, err
+		}
+		for _, field := range entity.Fields {
+			if err = addVisibilityTarget(&out, "meaning", field.DocumentID+"/"+field.ConceptID, field.Name, projectLifecycleHash(field), manage); err != nil {
+				return out, err
+			}
+		}
+	}
+	// Definition catalogs have project-wide source ACLs. Cases/Incidents with
+	// operational Work ownership are supplied by their own ACL adapter instead.
+	for _, spec := range []struct{ collection, kind string }{{m.DetectiveChecksCollection, "check"}, {m.DetectiveValidatorsCollection, "validator"}, {m.DetectiveQueryValidatorsCollection, "query-validator"}, {m.DetectiveScenariosCollection, "scenario"}} {
+		err = listDetectiveDocumentsWithID(ctx, tx, scope.SpaceID, scope.Project, spec.collection, "", 10001, func(id string, body []byte) error {
+			var head struct {
+				ID, Title string
+				QueryID   string `json:"queryId"`
+			}
+			if json.Unmarshal(body, &head) != nil {
+				return datatug.ErrProjectUsageIncomplete
+			}
+			if spec.kind == "query-validator" {
+				if head.QueryID == "" || queryDocumentID(head.QueryID) != id {
+					return datatug.ErrProjectUsageIncomplete
+				}
+				id = head.QueryID
+				head.Title = "Validators for " + head.QueryID
+			} else if head.ID != id {
+				return datatug.ErrProjectUsageIncomplete
+			}
+			return addVisibilityTarget(&out, spec.kind, id, head.Title, projectLifecycleHash(json.RawMessage(body)), manage)
+		})
+		if err != nil {
+			return out, err
+		}
+	}
+	sort.Slice(out.Objects, func(i, j int) bool {
+		a, b := out.Objects[i].Ref, out.Objects[j].Ref
+		return a.Kind < b.Kind || a.Kind == b.Kind && a.ID < b.ID
+	})
+	out.SourceRevision = projectLifecycleHash(out.Objects)
+	return out, nil
+}
+
+// ReadGitHubVisibilityAccess rechecks current project/contact admission and the
+// immutable repository binding in the caller's transaction. Provider authority
+// and a pinned branch snapshot must additionally be supplied by the API adapter.
+func (s *SharedProjectService) ReadGitHubVisibilityAccess(ctx context.Context, tx dal.ReadTransaction, actor, space, project string, binding m.GitHubProjectBinding) (bool, error) {
+	access, err := s.readSharedProjectQueryAccess(ctx, tx, actor, space, project, false)
+	if err != nil {
+		return false, err
+	}
+	r, p := m.NewSharedProjectRecord(space, project)
+	if err = tx.Get(ctx, r); err != nil {
+		return false, err
+	}
+	if p.GitHub == nil || !reflect.DeepEqual(*p.GitHub, binding) || p.Storage != m.GithubStoreID {
+		return false, ErrSharedProjectUnauthorized
+	}
+	return access.CanSave && !access.Demo, nil
+}
+
+// ReadGitHubArchivedItems is called after the source adapter freshly authorizes
+// GitHub read access. It rechecks DataTug membership/binding and returns only
+// visibility flags; it cannot grant access to repository data.
+func (s *SharedProjectService) ReadGitHubArchivedItems(ctx context.Context, actor string, access GitHubProjectAccess, externalProject, branch string) (map[datatug.ProjectObjectRef]bool, error) {
+	out := map[datatug.ProjectObjectRef]bool{}
+	err := s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		if _, err := s.ReadGitHubVisibilityAccess(ctx, tx, actor, access.SpaceID, access.SharedProjectID, access.Binding); err != nil {
+			return err
+		}
+		scope := datatug.ProjectLifecycleScope{ActorID: actor, Storage: m.GithubStoreID, Project: externalProject, Branch: branch}
+		state, err := readVisibilityLifecycleState(ctx, tx, scope, ProjectVisibilityTargets{SpaceID: access.SpaceID, ProjectID: access.SharedProjectID})
+		if err != nil {
+			return err
+		}
+		for ref, archived := range state.archived {
+			if archived {
+				out[ref] = true
+			}
+		}
+
+		return nil
+	})
+	return out, err
+}

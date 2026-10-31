@@ -46,7 +46,7 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 			return nil, ErrInvalidProjectSnapshot
 		}
 		allowed := verifiedTemplate || name == "datatug-project.json" || name == "README.md" || name == cloneMeaningUsesFile
-		for _, root := range []string{"queries/", "environments/", "dbservers/", "boards/", "connections/", "data/", "dbmodels/", "entities/", "fixtures/", "policies/", "recordsets/", "datasources/", "checks/", "scenarios/"} {
+		for _, root := range []string{"queries/", "environments/", "dbservers/", "dbs/", "boards/", "connections/", "data/", "dbmodels/", "entities/", "fixtures/", "policies/", "recordsets/", "datasources/", "checks/", "scenarios/"} {
 			allowed = allowed || strings.HasPrefix(name, root)
 		}
 		ext := path.Ext(name)
@@ -56,7 +56,7 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 		}
 		for _, part := range strings.Split(name, "/") {
 			dataPath := strings.HasPrefix(name, "data/")
-			allowedMetadata := part == ".ingitdb" || part == ".vendored-from" || (part == ".collection" && dataPath) || (strings.HasSuffix(part, ".recordset.json") && (strings.HasPrefix(name, "recordsets/") || dataPath))
+			allowedMetadata := (part == ".datatug-query-folder.json" && strings.HasPrefix(name, "queries/")) || part == ".ingitdb" || part == ".vendored-from" || (part == ".collection" && dataPath) || (strings.HasSuffix(part, ".recordset.json") && (strings.HasPrefix(name, "recordsets/") || dataPath))
 			if (strings.HasPrefix(part, ".") && !allowedMetadata) || strings.Contains(part, "\\") {
 				return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 			}

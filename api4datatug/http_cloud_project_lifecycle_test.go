@@ -208,3 +208,41 @@ func TestHttpProjectLifecycle_serverErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestHttpPostArchiveProject_GitHubOnlyChangesExistingOwnIndex(t *testing.T) {
+	db := newCloudProject(t)
+	ctx := context.Background()
+	indexRecord, _ := models4datatug.NewUserExtRecord("user1", const4datatug.ExtensionID)
+	const project = "demo@datatug@demo-project-1"
+	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, indexRecord.Key(), []update.Update{update.ByFieldPath([]string{"stores", models4datatug.GithubStoreID}, &models4datatug.StoreBrief{Type: "github", Projects: map[string]*models4datatug.ProjectBrief{project: {Title: "Demo", Storage: models4datatug.GithubStoreID, Branch: "main", Access: "public"}}})})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := httpPostArchiveProject(CloudProjectLifecycleRouteOptions{})
+	for _, archived := range []bool{true, true, false} {
+		body, _ := json.Marshal(map[string]any{"project": project, "branch": "main", "archived": archived})
+		w := lifecycleCall(handler, "?store=github.com", string(body))
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("%v: %d %s", archived, w.Code, w.Body.String())
+		}
+		record, index := models4datatug.NewUserExtRecord("user1", const4datatug.ExtensionID)
+		if err := db.Get(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		brief := index.Stores[models4datatug.GithubStoreID].Projects[project]
+		if brief.Archived != archived || brief.Branch != "main" || brief.Access != "public" {
+			t.Fatalf("unexpected brief: %+v", brief)
+		}
+	}
+	for _, tc := range []struct {
+		project, branch string
+		status          int
+	}{{project, "other", 409}, {project, "", 409}, {"unknown@datatug@demo-project-1", "main", 404}} {
+		body, _ := json.Marshal(map[string]any{"project": tc.project, "branch": tc.branch, "archived": true})
+		w := lifecycleCall(handler, "?store=github.com", string(body))
+		if w.Code != tc.status {
+			t.Fatalf("%+v: %d %s", tc, w.Code, w.Body.String())
+		}
+	}
+}

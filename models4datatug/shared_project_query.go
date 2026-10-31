@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/dal-go/record"
@@ -21,23 +23,75 @@ const (
 // SharedProjectQuery stores a complete query definition atomically. Unlike a
 // Git-backed project it has no branch; Revision is an opaque content revision.
 type SharedProjectQuery struct {
-	Version    int                            `json:"v" firestore:"v"`
-	SpaceID    string                         `json:"spaceID" firestore:"spaceID"`
-	ProjectID  string                         `json:"projectID" firestore:"projectID"`
-	FolderPath string                         `json:"folderPath" firestore:"folderPath"`
-	QueryID    string                         `json:"queryID" firestore:"queryID"`
-	Query      datatug.QueryDefWithFolderPath `json:"query" firestore:"query"`
-	Revision   string                         `json:"revision" firestore:"revision"`
-	UpdatedAt  time.Time                      `json:"updatedAt" firestore:"updatedAt"`
+	CloneReadOnly bool `json:"cloneReadOnly,omitempty" firestore:"cloneReadOnly,omitempty"`
+	// CloneDefinition preserves source metadata outside the current Core DTO.
+	// The effective read overlays current typed fields on this immutable JSON.
+	CloneDefinition string                         `json:"cloneDefinition,omitempty" firestore:"cloneDefinition,omitempty"`
+	Version         int                            `json:"v" firestore:"v"`
+	SpaceID         string                         `json:"spaceID" firestore:"spaceID"`
+	ProjectID       string                         `json:"projectID" firestore:"projectID"`
+	FolderPath      string                         `json:"folderPath" firestore:"folderPath"`
+	QueryID         string                         `json:"queryID" firestore:"queryID"`
+	Query           datatug.QueryDefWithFolderPath `json:"query" firestore:"query"`
+	Revision        string                         `json:"revision" firestore:"revision"`
+	UpdatedAt       time.Time                      `json:"updatedAt" firestore:"updatedAt"`
 }
 
 func (q SharedProjectQuery) Validate() error {
+	if q.CloneDefinition != "" {
+		var fields map[string]json.RawMessage
+		if len(q.CloneDefinition) > MaxSharedProjectQueryBytes || json.Unmarshal([]byte(q.CloneDefinition), &fields) != nil || fields == nil {
+			return fmt.Errorf("invalid cloned query definition")
+		}
+	}
 	if q.Version != 1 || ValidateSharedProjectIdentifier(q.SpaceID) != nil || ValidateSharedProjectIdentifier(q.ProjectID) != nil ||
 		q.Query.Validate() != nil || q.Query.ValidateCreationMetadata() != nil || q.Query.ID != q.QueryID || q.Query.FolderPath != q.FolderPath ||
 		q.Revision != SharedProjectQueryRevision(q.Query) || q.UpdatedAt.IsZero() || q.UpdatedAt.Location() != time.UTC {
 		return fmt.Errorf("invalid shared project query")
 	}
 	return nil
+}
+
+// ReadJSON retains unknown copied metadata while the typed current fields are
+// authoritative. Saving an imported query cannot erase fields a newer source
+// declared but the current Core editor does not know about.
+func (q SharedProjectQuery) ReadJSON() (json.RawMessage, error) {
+	body, err := json.Marshal(q.Query)
+	if err != nil || q.CloneDefinition == "" {
+		return body, err
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(q.CloneDefinition), &fields); err != nil || fields == nil {
+		return nil, fmt.Errorf("invalid cloned query definition")
+	}
+	if q.CloneReadOnly {
+		for key, value := range map[string]any{"id": q.Query.ID, "folderPath": q.Query.FolderPath, "type": q.Query.Type, "text": q.Query.Text, "createdAt": q.Query.CreatedAt, "structuredBody": q.Query.StructuredBody} {
+			fields[key], _ = json.Marshal(value)
+		}
+		return json.Marshal(fields)
+	}
+	var removeKnown func(reflect.Type)
+	removeKnown = func(t reflect.Type) {
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if f.Anonymous {
+				removeKnown(f.Type)
+				continue
+			}
+			name := strings.Split(f.Tag.Get("json"), ",")[0]
+			if name != "" && name != "-" {
+				delete(fields, name)
+			}
+		}
+	}
+	removeKnown(reflect.TypeFor[datatug.QueryDefWithFolderPath]())
+	var current map[string]json.RawMessage
+	// body was just marshaled from this concrete struct, so it is an object.
+	_ = json.Unmarshal(body, &current)
+	for key, value := range current {
+		fields[key] = value
+	}
+	return json.Marshal(fields)
 }
 
 // SharedProjectQueryRevision returns a content-derived opaque revision for the
