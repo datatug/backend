@@ -37,10 +37,14 @@ type AccessControlRouteOptions struct {
 	Service      AccessControlRouteService
 	Verifier     AccessActorVerifier
 	RecordReader AccessRecordReaderPort
+	// Table ports are an independent opt-in profile; nil never falls back to a
+	// point reader, ordinary User authority or an ungoverned query route.
+	TableReader AccessTableReaderPort
 	// Agent ports are optional trusted composition. Missing ports remain dormant;
 	// they never fall back to the ordinary User service or reader.
 	AgentBaselineResolver AccessAgentBaselineResolverPort
 	AgentRecordReader     AccessRecordReaderPort
+	AgentTableReader      AccessTableReaderPort
 }
 
 // AccessAgentBaselineResolverPort returns only fresh, reduced Agent authority.
@@ -55,6 +59,13 @@ type AccessRecordReaderPort interface {
 	ReadAccessRecord(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand, dataaccess.ResultRequest) (*dataaccess.Result, error)
 }
 
+// AccessTableReaderPort pins the actual native source and invokes Core's
+// ReadTableResult. The host, not this HTTP layer, supplies source facts and
+// applies fresh User authority or the fixed Agent baseline without human grants.
+type AccessTableReaderPort interface {
+	ReadAccessTable(context.Context, facade4datatug.AccessActor, facade4datatug.AccessTableReadCommand, dataaccess.ResultRequest) (*dataaccess.Result, error)
+}
+
 func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), options AccessControlRouteOptions) {
 	for _, operation := range []struct{ method, path, action string }{
 		{http.MethodGet, "/v0/datatug/access/protection", "read-protection"},
@@ -65,6 +76,8 @@ func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), 
 		{http.MethodPost, "/v0/datatug/access/read", "read"},
 		{http.MethodPost, "/v0/datatug/access/agent/resolve", "agent-resolve"},
 		{http.MethodPost, "/v0/datatug/access/agent/read", "agent-read"},
+		{http.MethodPost, "/v0/datatug/access/table/read", "table-read"},
+		{http.MethodPost, "/v0/datatug/access/agent/table/read", "agent-table-read"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/approve", "approve"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/refuse", "refuse"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/revoke", "revoke"},
@@ -89,12 +102,16 @@ func accessRouteAbsent(value any) bool {
 func accessControlHandler(options AccessControlRouteOptions, action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if strings.HasPrefix(action, "agent-") && r.URL.RawPath != "" {
+		if (strings.HasPrefix(action, "agent-") || action == "table-read") && r.URL.RawPath != "" {
 			accessControlError(w, facade4datatug.ErrAccessControlInvalid)
 			return
 		}
 		unavailable := accessRouteAbsent(options.Verifier)
 		switch action {
+		case "table-read":
+			unavailable = unavailable || accessRouteAbsent(options.TableReader)
+		case "agent-table-read":
+			unavailable = unavailable || accessRouteAbsent(options.AgentTableReader)
 		case "agent-read":
 			unavailable = unavailable || accessRouteAbsent(options.AgentRecordReader)
 		case "agent-resolve":
@@ -127,6 +144,14 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 		}
 		ctx, cancel := context.WithDeadline(r.Context(), deadline)
 		defer cancel()
+		if action == "table-read" || action == "agent-table-read" {
+			port := options.TableReader
+			if action == "agent-table-read" {
+				port = options.AgentTableReader
+			}
+			serveAccessTableRead(w, r.WithContext(ctx), actor, port, action == "agent-table-read")
+			return
+		}
 		result, err := executeAccessControl(options, r.WithContext(ctx), actor, action)
 		if err != nil {
 			if retained, ok := result.(*dataaccess.Result); ok {

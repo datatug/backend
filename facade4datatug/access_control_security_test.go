@@ -211,7 +211,7 @@ func TestAccessControlRejectsUnsupportedAndBadRequestsWithoutStorage(t *testing.
 		func(r *dataaccess.AccessRequest) { r.Reason = "" },
 		func(r *dataaccess.AccessRequest) { r.Permissions = []dataaccess.Permission{dataaccess.DataWrite} },
 		func(r *dataaccess.AccessRequest) {
-			r.Scope.Objects = []dataaccess.ObjectRef{{Name: "customer"}}
+			r.Scope.Objects = []dataaccess.ObjectRef{{Name: "customer*"}}
 			r.Scope.Requires = []string{dataaccess.ObjectsExact}
 		},
 		func(r *dataaccess.AccessRequest) { r.Scope.Requires = []string{"future"} },
