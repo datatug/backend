@@ -208,6 +208,37 @@ func TestGitHubVisibilityRealAdapterPinsSourceAndRechecksRoles(t *testing.T) {
 	}
 }
 
+func TestGitHubVisibilityStoreUsesPreparedSourceWithoutNestedTransactions(t *testing.T) {
+	f := newGitHubVisibilityFixture(t)
+	store, err := facade4datatug.NewProjectVisibilityStore(facade4datatug.ProjectVisibilityOptions{Project: f.options.Service, GitHub: api4datatug.NewGitHubProjectVisibilityInventory(f.options)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := datatug.ProjectLifecycleScope{ActorID: testsupport4datatug.OwnerUID, Storage: m.GithubStoreID, Project: "repo@owner@demo", Branch: "work"}
+	ctx := context.Background()
+	catalog, err := store.ListProjectLifecycle(ctx, scope, false)
+	if err != nil || len(catalog.Items) != 1 || !catalog.ArchiveSupported {
+		t.Fatalf("real composed inventory: %+v %v", catalog, err)
+	}
+	ref := datatug.ProjectObjectRef{Kind: "query", ID: "q"}
+	write := datatug.ProjectLifecycleWrite{OperationID: "archive-prepared-source", ExpectedRevision: catalog.Revision, Change: datatug.ProjectLifecycleChange{Action: "archive", Object: ref}}
+	if _, err = store.ChangeProjectLifecycle(ctx, scope, write); err != nil {
+		t.Fatal(err)
+	}
+	active, err := store.ListProjectLifecycle(ctx, scope, false)
+	if err != nil || len(active.Items) != 0 {
+		t.Fatalf("archived source remains in active discovery: %+v %v", active, err)
+	}
+	all, err := store.ListProjectLifecycle(ctx, scope, true)
+	if err != nil || len(all.Items) != 1 || !all.Items[0].Archived {
+		t.Fatalf("archived source lost: %+v %v", all, err)
+	}
+	// The immutable provider body remains usable through an existing reference.
+	if !strings.Contains(string(f.files["demo/queries/q.query.json"]), "SELECT 1") {
+		t.Fatal("metadata archive changed the source definition")
+	}
+}
+
 type visibilityFailedRead struct{ dal.ReadTransaction }
 
 func (visibilityFailedRead) Get(context.Context, record.Record) error {

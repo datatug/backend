@@ -1,12 +1,43 @@
 package api4datatug
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"testing"
+
+	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
-	"testing"
 )
+
+func TestGitHubVisibilityPreparedInputsCannotCrossScopeOrAdapter(t *testing.T) {
+	scope := datatug.ProjectLifecycleScope{ActorID: "owner", Storage: "github.com", Project: "repo@owner@demo", Branch: "work"}
+	owner := &gitHubProjectVisibilityInventory{options: GitHubProjectRouteOptions{Service: &facade4datatug.SharedProjectService{}}}
+	other := &gitHubProjectVisibilityInventory{options: owner.options}
+	prepared := &preparedGitHubVisibility{owner: owner, scope: scope}
+	ctx := context.WithValue(context.Background(), preparedGitHubVisibilityKey{}, prepared)
+	changed := scope
+	changed.Branch = "another-branch"
+	for _, tc := range []struct {
+		inventory *gitHubProjectVisibilityInventory
+		ctx       context.Context
+		scope     datatug.ProjectLifecycleScope
+	}{{owner, nil, scope}, {owner, context.Background(), scope}, {owner, context.WithValue(context.Background(), preparedGitHubVisibilityKey{}, (*preparedGitHubVisibility)(nil)), scope}, {other, ctx, scope}, {owner, ctx, changed}} {
+		if _, err := tc.inventory.ReadProjectVisibility(tc.ctx, nil, tc.scope); !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
+			t.Fatalf("accepted foreign or absent preparation: %v", err)
+		}
+	}
+	for _, invalid := range []datatug.ProjectLifecycleScope{{}, scope} {
+		if _, err := (&gitHubProjectVisibilityInventory{}).PrepareProjectVisibility(context.Background(), invalid); !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
+			t.Fatal(err)
+		}
+	}
+	if _, err := owner.PrepareProjectVisibility(nil, scope); !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
+		t.Fatal(err)
+	}
+}
 
 func TestGitHubQueryVisibilityFiltersDiscoveryWithoutReplacingDefinitions(t *testing.T) {
 	raw := func(id string) json.RawMessage {
