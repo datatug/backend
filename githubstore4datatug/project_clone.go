@@ -32,13 +32,22 @@ var ErrCloneSourceTooLarge = errors.New("GitHub source project exceeds 32 files;
 // Provider workflows, executables, credentials and arbitrary repository files
 // never become part of the destination setup proof.
 func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[string][]byte, error) {
+	return s.cloneFiles(ctx, tree, false)
+}
+
+// publicCloud is used only after the fixed canonical public repository's
+// mainline proof. It never changes private cloning or GitHub setup budgets.
+func (s *ProjectSnapshot) cloneFiles(ctx context.Context, tree string, publicCloud bool) (map[string][]byte, error) {
 	if s == nil || tree == "" || !strings.EqualFold(s.tree, tree) {
 		return nil, ErrInvalidProjectSnapshot
 	}
 	result := make(map[string][]byte)
-	maxBytes, verifiedTemplate := s.verifiedTemplateCloneLimit()
-	if !verifiedTemplate {
-		maxBytes = facade4datatug.MaxGitHubCloneBytes
+	maxBytes, verifiedTemplate := 8<<20, false
+	if !publicCloud {
+		maxBytes, verifiedTemplate = s.verifiedTemplateCloneLimit()
+		if !verifiedTemplate {
+			maxBytes = facade4datatug.MaxGitHubCloneBytes
+		}
 	}
 	total := 0
 	for name := range s.files {
@@ -49,11 +58,20 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 		for _, root := range []string{"queries/", "environments/", "dbservers/", "dbs/", "boards/", "connections/", "data/", "dbmodels/", "entities/", "fixtures/", "policies/", "recordsets/", "datasources/", "checks/", "scenarios/"} {
 			allowed = allowed || strings.HasPrefix(name, root)
 		}
+		if publicCloud {
+			allowed = allowed || name == "datatug-meanings.json"
+			for _, root := range []string{"cards/", "validators/", "query-validators/", "training/", "challenges/", "graphs/", "walkthroughs/"} {
+				allowed = allowed || strings.HasPrefix(name, root)
+			}
+		}
 		ext := path.Ext(name)
 		// The reviewed template also contains SQLite training fixtures and text
 		// evidence. Its exact complete path/blob set is verified above; modified
 		// sources retain the generic extension policy.
 		safeExtension := verifiedTemplate || ext == ".json" || ext == ".sql" || ext == ".tugql" || ext == ".http" || ext == ".yaml" || ext == ".md" || ((ext == ".log" || ext == ".jsonl") && strings.HasPrefix(name, "fixtures/")) || (ext == ".sqlite" && strings.HasPrefix(name, "fixtures/")) || (path.Base(name) == ".vendored-from" && strings.HasPrefix(name, "data/"))
+		if publicCloud {
+			safeExtension = safeExtension || ext == ".db" || ext == ".sqlite" || ext == ".txt" || ext == ".log" || ext == ".jsonl"
+		}
 		if !allowed || !safeExtension {
 			return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 		}

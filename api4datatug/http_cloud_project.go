@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/datatug/backend/facade4datatug"
+	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/extension"
@@ -40,6 +41,9 @@ type SharedProjectConnectionCatalogReader interface {
 
 var _ CloudProjectRouteService = (*facade4datatug.SharedProjectService)(nil)
 var _ SharedProjectConnectionCatalogReader = (*facade4datatug.SharedProjectService)(nil)
+
+// This factory is deliberately separate from the generic GitHub setup reader.
+var clonePublicCloudDemo = githubstore4datatug.ClonePublicDemoForCloud
 
 func registerCloudProjectRoutes(handle extension.HTTPHandleFunc, options CloudProjectRouteOptions) {
 	handle(http.MethodPost, "/v0/datatug/projects/create_cloud_project", httpPostCreateCloudProject(options))
@@ -92,7 +96,7 @@ func httpPostCreateCloudProject(options CloudProjectRouteOptions) http.HandlerFu
 		if request.Source != nil {
 			source := *request.Source
 			command.Clone = &facade4datatug.CloudProjectClone{Source: source, ReadFiles: func(sourceContext context.Context) (map[string][]byte, error) {
-				return (GitHubProjectRouteOptions{}).readCloneSource(sourceContext, command.ActorID, source)
+				return clonePublicCloudDemo(sourceContext, source.Commit, source.Tree)
 			}}
 		}
 		response, err := options.Service.CreateCloudProject(ctx, command)

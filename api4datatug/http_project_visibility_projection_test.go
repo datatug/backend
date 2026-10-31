@@ -86,10 +86,10 @@ func TestVisibilityDetectiveProjectionFailuresDoNotPublishUnannotatedDefinitions
 func TestVisibilityCloudCopyReaderUsesExactPinnedSource(t *testing.T) {
 	stubVerification(t, sneatcoretesting.NewMemoryDB())
 	source := m.GitHubProjectCloneSource{Kind: "github-project", RepositoryID: 330379815, Owner: "datatug", Name: "datatug-demo-project", Folder: "demo-project-1", Branch: "main", Commit: strings.Repeat("a", 40), Tree: strings.Repeat("b", 40)}
-	original := clonePublicDemo
-	t.Cleanup(func() { clonePublicDemo = original })
+	original := clonePublicCloudDemo
+	t.Cleanup(func() { clonePublicCloudDemo = original })
 	reads := 0
-	clonePublicDemo = func(ctx context.Context, commit, tree string) (map[string][]byte, error) {
+	clonePublicCloudDemo = func(ctx context.Context, commit, tree string) (map[string][]byte, error) {
 		reads++
 		if ctx == nil || commit != source.Commit || tree != source.Tree {
 			t.Fatal("clone callback lost immutable source identity")
