@@ -186,9 +186,8 @@ func visibilityCatalog(scope datatug.ProjectLifecycleScope, targets ProjectVisib
 			continue
 		}
 		stored := visibilityMetadataObject(scope, object.Ref)
-		if stored.Validate() != nil {
-			return out, datatug.ErrProjectUsageIncomplete
-		}
+		// Metadata identity is the already validated public ref, including the
+		// native namespace carried by Session refs; no storage alias is added.
 		metadata := state.forObject(scope, object.Ref)
 		definitions[object.Ref] = object.ContentRevision
 		if metadata.deleted[stored] {

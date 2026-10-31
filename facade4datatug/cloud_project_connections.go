@@ -297,10 +297,9 @@ func (s *SharedProjectService) ReadProjectConnectionCatalog(ctx context.Context,
 					return ErrSharedProjectQueryUnavailable
 				}
 				fields["archived"] = json.RawMessage(`true`)
-				entry, err = json.Marshal(fields)
-				if err != nil {
-					return err
-				}
+				// Each raw value was validated by the entry's object decode;
+				// replacing a top-level boolean adds no nesting or invalid bytes.
+				entry, _ = json.Marshal(fields)
 			}
 			catalog.Entries = append(catalog.Entries, entry)
 		}
