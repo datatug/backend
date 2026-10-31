@@ -48,6 +48,8 @@ func TestCloneRejectsCredentialsAndWorkflows(t *testing.T) {
 		{"queries/request.query.http", "GET / HTTP/1.1\nAuthorization: Bearer literal"},
 		{"queries/data.sql", "connect postgres://admin:password@host/db"},
 		{".github/workflows/execute.yaml", "run: execute"},
+		{"fixtures/unreviewed.db", "SQLite format 3\x00unreviewed fixture"},
+		{"fixtures/unreviewed.txt", "unreviewed evidence"},
 	} {
 		t.Run(test.name+test.content, func(t *testing.T) {
 			client := minimalCloneSnapshotClient(t)

@@ -50,7 +50,10 @@ func (s *ProjectSnapshot) CloneFiles(ctx context.Context, tree string) (map[stri
 			allowed = allowed || strings.HasPrefix(name, root)
 		}
 		ext := path.Ext(name)
-		safeExtension := ext == ".json" || ext == ".sql" || ext == ".tugql" || ext == ".http" || ext == ".yaml" || ext == ".md" || ((ext == ".log" || ext == ".jsonl") && strings.HasPrefix(name, "fixtures/")) || (ext == ".sqlite" && strings.HasPrefix(name, "fixtures/")) || (path.Base(name) == ".vendored-from" && strings.HasPrefix(name, "data/"))
+		// The reviewed template also contains SQLite training fixtures and text
+		// evidence. Its exact complete path/blob set is verified above; modified
+		// sources retain the generic extension policy.
+		safeExtension := verifiedTemplate || ext == ".json" || ext == ".sql" || ext == ".tugql" || ext == ".http" || ext == ".yaml" || ext == ".md" || ((ext == ".log" || ext == ".jsonl") && strings.HasPrefix(name, "fixtures/")) || (ext == ".sqlite" && strings.HasPrefix(name, "fixtures/")) || (path.Base(name) == ".vendored-from" && strings.HasPrefix(name, "data/"))
 		if !allowed || !safeExtension {
 			return nil, fmt.Errorf("clone %s: %w", name, ErrInvalidProjectSnapshot)
 		}

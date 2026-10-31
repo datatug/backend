@@ -12,7 +12,7 @@ import (
 // independently hash-verified source template. Arbitrary projects retain the
 // generic limit and path policy, including modified copies of the template.
 func (s *ProjectSnapshot) verifiedTemplateCloneLimit() (int, bool) {
-	if s.Head != template4datatug.DemoProjectCommit || s.Folder != template4datatug.DemoProjectID {
+	if (s.Head != template4datatug.DemoProjectCommit && s.Head != template4datatug.CloudDemoProjectCommit) || s.Folder != template4datatug.DemoProjectID {
 		return facade4datatug.MaxGitHubCloneBytes, false
 	}
 	client, ok := s.client.(interface {
@@ -25,7 +25,11 @@ func (s *ProjectSnapshot) verifiedTemplateCloneLimit() (int, bool) {
 	if scope.ID != 330379815 || scope.Owner != "datatug" || scope.Name != "datatug-demo-project" {
 		return facade4datatug.MaxGitHubCloneBytes, false
 	}
-	files, err := template4datatug.DemoProjectFiles(template4datatug.DemoProjectID)
+	readFiles := template4datatug.DemoProjectFiles
+	if s.Head == template4datatug.CloudDemoProjectCommit {
+		readFiles = template4datatug.CloudDemoProjectFiles
+	}
+	files, err := readFiles(template4datatug.DemoProjectID)
 	if err != nil || len(files) != len(s.files) {
 		return facade4datatug.MaxGitHubCloneBytes, false
 	}

@@ -17,11 +17,11 @@ import (
 )
 
 func cloneSourceFixture() models4datatug.GitHubProjectCloneSource {
-	return models4datatug.GitHubProjectCloneSource{Kind: "github-project", RepositoryID: 330379815, Owner: "datatug", Name: "datatug-demo-project", Folder: "demo-project-1", Branch: "main", Commit: template4datatug.DemoProjectCommit, Tree: strings.Repeat("a", 40)}
+	return models4datatug.GitHubProjectCloneSource{Kind: "github-project", RepositoryID: 330379815, Owner: "datatug", Name: "datatug-demo-project", Folder: "demo-project-1", Branch: "main", Commit: template4datatug.CloudDemoProjectCommit, Tree: template4datatug.CloudDemoProjectTree}
 }
 func demoCloneFilesFixture(t *testing.T) map[string][]byte {
 	t.Helper()
-	prefixed, err := template4datatug.DemoProjectFiles("demo-project-1")
+	prefixed, err := template4datatug.CloudDemoProjectFiles("demo-project-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestCreateCloudCloneRetainsReaderInputsAndPinnedProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ref.CloneSource == nil || ref.CloneSource.Commit != command.Clone.Source.Commit || ref.CloneSource.Tree != command.Clone.Source.Tree || ref.CloneSource.VersionStatus != "unavailable" || ref.CloneSource.Version != "" {
+	if ref.CloneSource == nil || ref.CloneSource.Commit != "28cd85774c2b6823ba4ebaec101666903739bf38" || ref.CloneSource.Tree != "d6817c06088cd7bf358585aabd5619f780084a99" || ref.CloneSource.VersionStatus != "declared" || ref.CloneSource.Version != "0.1.0" {
 		t.Fatalf("provenance=%+v", ref.CloneSource)
 	}
 	r, project := models4datatug.NewSharedLinkedProjectRecord(ref.SpaceID, ref.ProjectID)
