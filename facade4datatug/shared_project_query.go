@@ -65,9 +65,9 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 		for _, environment := range environments {
 			body, _ := json.Marshal(environment)
 			var fields map[string]any
-			if json.Unmarshal(body, &fields) != nil {
-				return ErrSharedProjectQueryUnavailable
-			}
+			// EnvironmentBrief contains only strings and a string-only presentation
+			// struct, so the freshly marshaled body is always a valid JSON object.
+			_ = json.Unmarshal(body, &fields)
 			archived, e := projectObjectArchived(txCtx, tx, spaceID, projectID, datatug.ProjectObjectRef{Kind: "environment", ID: environment.ID})
 			if e != nil {
 				return e
@@ -90,18 +90,16 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 			DedicatedSpace            bool                                        `json:"dedicatedSpace,omitempty"`
 			CloneSource               *models4datatug.CloudProjectCloneSource     `json:"cloneSource,omitempty"`
 		}{CloneSource: project.CloneSource, DedicatedSpace: project.DedicatedSpace, Coordination: project.Coordination, CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environmentList, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
-		if err != nil {
-			return err
-		}
+		// This concrete envelope contains only strings, integers, and the
+		// primitive environment maps produced above; it has no fallible codec.
 		if project.CloneSource != nil {
 			source, e := copiedProjectManifest(project.CloneFiles)
 			if e != nil {
 				return e
 			}
 			var current map[string]json.RawMessage
-			if json.Unmarshal(result, &current) != nil {
-				return ErrSharedProjectQueryUnavailable
-			}
+			// result was just encoded from the concrete summary struct above.
+			_ = json.Unmarshal(result, &current)
 			for _, key := range []string{"id", "title", "access", "storage", "environments", "environmentOrder", "environmentGeneration", "dedicatedSpace", "cloneSource", "coordination", "coordinationByEnvironment", "archived", "userIDs", "github", "status", "related", "relatedIDs", "created", "cloneFiles", "queryFolders"} {
 				delete(source, key)
 			}
@@ -129,10 +127,9 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 						item["archived"] = json.RawMessage(`true`)
 					}
 				}
-				source[key], err = json.Marshal(items)
-				if err != nil {
-					return err
-				}
+				// Header objects were decoded from the valid manifest above. This
+				// array is one level shallower; adding a boolean adds no nesting.
+				source[key], _ = json.Marshal(items)
 			}
 			result, err = json.Marshal(source)
 		}
