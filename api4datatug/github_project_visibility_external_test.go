@@ -23,6 +23,7 @@ import (
 	"github.com/datatug/backend/template4datatug"
 	"github.com/datatug/backend/testsupport4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 )
 
 type githubVisibilityFixture struct {
@@ -236,6 +237,30 @@ func TestGitHubVisibilityStoreUsesPreparedSourceWithoutNestedTransactions(t *tes
 	// The immutable provider body remains usable through an existing reference.
 	if !strings.Contains(string(f.files["demo/queries/q.query.json"]), "SELECT 1") {
 		t.Fatal("metadata archive changed the source definition")
+	}
+}
+
+func TestGitHubVisibilityPreparedSourceDoesNotRetainRevokedContactAuthority(t *testing.T) {
+	f := newGitHubVisibilityFixture(t)
+	scope := datatug.ProjectLifecycleScope{ActorID: testsupport4datatug.OwnerUID, Storage: m.GithubStoreID, Project: "repo@owner@demo", Branch: "work"}
+	inventory := api4datatug.NewGitHubProjectVisibilityInventory(f.options)
+	ctx, err := inventory.(facade4datatug.ProjectVisibilityPreparer).PrepareProjectVisibility(context.Background(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact, _ := m.NewProjectContactLinkageRecord(contract4linkage.RelationshipEntityRef{SpaceID: testsupport4datatug.SpaceID, ItemRef: testsupport4datatug.ContactItemRef(testsupport4datatug.OwnerContactID)})
+	if err = f.project.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Delete(ctx, contact.Key()) }); err != nil {
+		t.Fatal(err)
+	}
+	err = f.project.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		out, e := inventory.ReadProjectVisibility(ctx, tx, scope)
+		if e == nil || len(out.Objects) != 0 || out.SourceRevision != "" {
+			t.Fatalf("prepared source retained revoked authority: %+v %v", out, e)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
