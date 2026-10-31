@@ -10,12 +10,12 @@ require (
 	github.com/bots-go-framework/bots-api-telegram v0.15.25
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
-	github.com/dal-go/dalgo v0.96.0
+	github.com/dal-go/dalgo v0.96.2
 	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
 	github.com/datatug/datatug-cli v0.128.0
-	github.com/datatug/datatug-core v0.128.0
+	github.com/datatug/datatug-core v0.131.0
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.2

@@ -2,6 +2,8 @@ package api4datatug
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,7 +42,7 @@ type AccessControlRouteOptions struct {
 // AccessRecordReaderPort binds an actual source and applies Core authority
 // before touching its data adapter. The HTTP layer never evaluates permissions.
 type AccessRecordReaderPort interface {
-	ReadAccessRecord(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand) (facade4datatug.AccessRecordReadResult, error)
+	ReadAccessRecord(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand, dataaccess.ResultRequest) (*dataaccess.Result, error)
 }
 
 func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), options AccessControlRouteOptions) {
@@ -102,11 +104,40 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 		defer cancel()
 		result, err := executeAccessControl(options, r.WithContext(ctx), actor, action)
 		if err != nil {
+			if retained, ok := result.(*dataaccess.Result); ok {
+				retained.Close()
+			}
 			accessControlError(w, err)
+			return
+		}
+		if action == "read" {
+			retained, ok := result.(*dataaccess.Result)
+			if !ok || retained == nil {
+				accessControlError(w, facade4datatug.ErrAccessControlUnavailable)
+				return
+			}
+			defer retained.Close()
+			w.Header().Set("Content-Type", "application/json")
+			output := &accessResultWriter{ResponseWriter: w}
+			if err := retained.WriteEnvelope(ctx, output); err != nil && !output.started {
+				accessControlError(w, err)
+			}
 			return
 		}
 		writeGitHubJSON(w, http.StatusOK, result)
 	}
+}
+
+// Once external output starts, an I/O error must not append a second JSON
+// document. Core performs authorization before its single buffered write.
+type accessResultWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *accessResultWriter) Write(data []byte) (int, error) {
+	w.started = true
+	return w.ResponseWriter.Write(data)
 }
 
 func accessControlBody(r *http.Request, value any) error {
@@ -145,7 +176,16 @@ func executeAccessControl(options AccessControlRouteOptions, r *http.Request, ac
 			models4datatug.ValidateSharedProjectIdentifier(command.ConnectionID) != nil || models4datatug.ValidateSharedProjectIdentifier(command.Collection) != nil || models4datatug.ValidateSharedProjectIdentifier(command.ID) != nil {
 			return nil, facade4datatug.ErrAccessControlInvalid
 		}
-		return options.RecordReader.ReadAccessRecord(ctx, actor, command)
+		nonces := r.Header.Values("X-DataTug-Result-Nonce")
+		if len(nonces) != 1 || len(nonces[0]) != 32 || strings.Trim(nonces[0], "0123456789abcdef") != "" {
+			return nil, facade4datatug.ErrAccessControlInvalid
+		}
+		// All five fields are strings, so canonical serialization cannot fail.
+		// Hash the decoded command rather than accepting a client digest.
+		canonical, _ := json.Marshal(command)
+		digest := sha256.Sum256(canonical)
+		request := dataaccess.ResultRequest{Nonce: nonces[0], RequestSHA256: hex.EncodeToString(digest[:])}
+		return options.RecordReader.ReadAccessRecord(ctx, actor, command, request)
 	case "read-protection", "list":
 		scope, err := accessControlQuery(r)
 		if err != nil {
