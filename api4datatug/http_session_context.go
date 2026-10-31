@@ -70,10 +70,11 @@ type SessionContextCapabilities struct {
 // catalog fails closed; clients cannot turn arbitrary environment names into grants.
 type SessionContextCatalog func(context.Context, SessionContextProject) ([]SessionContextEnvironment, error)
 type SessionContextRouteOptions struct {
-	workFactory func(func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)) WorkRouteService
-	Work        WorkRouteService
-	Native      *facade4datatug.HostedSessionDetectiveService
-	Resolve     func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)
+	ActiveSessions func(context.Context, datatug.ProjectLifecycleScope, facade4datatug.SessionOperationScope, []sessioncontext.Session) ([]sessioncontext.Session, error)
+	workFactory    func(func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)) WorkRouteService
+	Work           WorkRouteService
+	Native         *facade4datatug.HostedSessionDetectiveService
+	Resolve        func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)
 }
 
 // NewSessionContextRouteOptions keeps composition in the host narrow. The actual
@@ -190,6 +191,9 @@ func NewSessionContextRouteOptions(mounted sessioncontext.MountedDatabase, share
 	options.workFactory = func(resolve func(context.Context, string, SessionContextProject) (*sessioncontext.Service, sessioncontext.Principal, SessionContextCapabilities, error)) WorkRouteService {
 		return newSessionWorkService(mounted, shared, resolve)
 	}
+	if shared != nil {
+		options.ActiveSessions = shared.ActiveProjectSessions
+	}
 	options.refreshWorkService()
 	return options
 }
@@ -255,7 +259,13 @@ func sessionContextHandler(options SessionContextRouteOptions, prefix string) ht
 			result = caps
 		case r.Method == http.MethodGet && path == "/sessions":
 			limit, _ := sessionContextPageLimit(q)
-			result, err = service.ListSessions(ctx, principal, q.Get("cursor"), limit)
+			page, listErr := service.ListSessions(ctx, principal, q.Get("cursor"), limit)
+			err = listErr
+			if err == nil && options.ActiveSessions != nil && caps.OperationScope != nil {
+				source := datatug.ProjectLifecycleScope{ActorID: actor, Storage: q.Get("storage"), Project: q.Get("project"), SpaceID: q.Get("spaceID"), Branch: q.Get("branch")}
+				page.Items, err = options.ActiveSessions(ctx, source, *caps.OperationScope, page.Items)
+			}
+			result = page
 		case r.Method == http.MethodGet && strings.HasPrefix(path, "/sessions/") && strings.Contains(path, "/revisions/"):
 			parts := strings.Split(strings.TrimPrefix(path, "/sessions/"), "/")
 			if len(parts) != 5 || parts[1] != "entries" || parts[3] != "revisions" {

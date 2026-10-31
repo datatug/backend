@@ -14,6 +14,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 )
 
@@ -195,6 +196,7 @@ func (s *SharedProjectService) SaveProjectConnection(ctx context.Context, comman
 type ProjectConnectionCatalog struct {
 	Own      bool
 	Revision int64
+	Extra    map[string]json.RawMessage
 	Format   json.RawMessage
 	Entries  []json.RawMessage
 }
@@ -206,6 +208,20 @@ func (c ProjectConnectionCatalog) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteString(`{"format":`)
 	b.Write(c.Format)
+	keys := make([]string, 0, len(c.Extra))
+	for key := range c.Extra {
+		if key != "format" && key != "connections" && key != "connectionsRevision" {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		encoded, _ := json.Marshal(key)
+		b.WriteByte(',')
+		b.Write(encoded)
+		b.WriteByte(':')
+		b.Write(c.Extra[key])
+	}
 	b.WriteString(`,"connections":[`)
 	for i, entry := range c.Entries {
 		if i > 0 {
@@ -244,18 +260,55 @@ func (s *SharedProjectService) ReadProjectConnectionCatalog(ctx context.Context,
 		}
 		sort.Strings(ids)
 		catalog = ProjectConnectionCatalog{Own: true, Revision: project.ConnectionsRevision, Entries: make([]json.RawMessage, 0, len(ids))}
+		if project.CloneSource != nil {
+			files, err := copiedProjectFiles(project.CloneFiles)
+			if err != nil {
+				return err
+			}
+			var manifest struct {
+				ConnectionCatalog string `json:"connectionCatalog"`
+			}
+			if json.Unmarshal(files["datatug-project.json"], &manifest) != nil {
+				return ErrSharedProjectQueryUnavailable
+			}
+			if manifest.ConnectionCatalog != "" {
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(files[manifest.ConnectionCatalog], &fields) != nil {
+					return ErrSharedProjectQueryUnavailable
+				}
+				catalog.Format = fields["format"]
+				delete(fields, "connections")
+				catalog.Extra = fields
+			}
+		}
+
 		for _, id := range ids {
 			if !json.Valid([]byte(project.Connections[id])) {
 				return ErrSharedProjectQueryUnavailable
 			}
-			catalog.Entries = append(catalog.Entries, json.RawMessage(project.Connections[id]))
+			entry := json.RawMessage(project.Connections[id])
+			archived, err := projectObjectArchived(txCtx, tx, spaceID, projectID, datatug.ProjectObjectRef{Kind: "connection", ID: id})
+			if err != nil {
+				return err
+			}
+			if archived {
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(entry, &fields) != nil || fields == nil {
+					return ErrSharedProjectQueryUnavailable
+				}
+				fields["archived"] = json.RawMessage(`true`)
+				// Each raw value was validated by the entry's object decode;
+				// replacing a top-level boolean adds no nesting or invalid bytes.
+				entry, _ = json.Marshal(fields)
+			}
+			catalog.Entries = append(catalog.Entries, entry)
 		}
 		return nil
 	})
 	if err != nil {
 		return ProjectConnectionCatalog{}, err
 	}
-	if catalog.Own {
+	if catalog.Own && len(catalog.Format) == 0 {
 		pinned, err := loadPinnedDemoConnections()
 		if err != nil {
 			return ProjectConnectionCatalog{}, err

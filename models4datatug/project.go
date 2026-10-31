@@ -63,6 +63,14 @@ type WatchCoordination struct {
 }
 
 type Project struct {
+	// QueryFolders retains explicit declarations, including empty copied folders.
+	QueryFolders map[string]string        `json:"queryFolders,omitempty" firestore:"queryFolders,omitempty"`
+	CloneSource  *CloudProjectCloneSource `json:"cloneSource,omitempty" firestore:"cloneSource,omitempty"`
+	// CloneFiles retains verified pinned declarative inputs. The public reader
+	// normalizes meaning-use URIs to the pinned commit before these are stored.
+	// It is compressed JSON (path -> bytes), retained without lossy DTO conversion.
+	// Public summaries deliberately omit it.
+	CloneFiles []byte `json:"cloneFiles,omitempty" firestore:"cloneFiles,omitempty"`
 	// ConnectionCatalog is "own" on a project created by create_cloud_project:
 	// connection_catalog then serves Connections instead of the pinned demo
 	// catalog. Absent means a legacy Space project.

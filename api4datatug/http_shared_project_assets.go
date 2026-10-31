@@ -99,9 +99,17 @@ func sharedAssetRead(options SharedProjectAssetRouteOptions, kind string, list b
 			if list {
 				body, err = options.Service.ListProjectEntities(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"))
 			} else {
-				var result dto.SaveEntityResponse
-				result, err = options.Service.ReadProjectEntity(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"), q.Get("id"))
-				body, revision = result.Entity, result.Revision
+				if source, ok := options.Service.(interface {
+					ReadProjectEntityDefinition(context.Context, string, string, string, string, string) (facade4datatug.ProjectEntityDefinition, error)
+				}); ok {
+					var result facade4datatug.ProjectEntityDefinition
+					result, err = source.ReadProjectEntityDefinition(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"), q.Get("id"))
+					body, revision = result.Entity, result.Revision
+				} else {
+					var result dto.SaveEntityResponse
+					result, err = options.Service.ReadProjectEntity(ctx, actor, q.Get("spaceID"), q.Get("project"), q.Get("environment"), q.Get("id"))
+					body, revision = result.Entity, result.Revision
+				}
 			}
 		}
 		if err != nil {
@@ -135,6 +143,10 @@ func assetVerifiedActor(w http.ResponseWriter, r *http.Request, options verify.R
 	return ctx, true
 }
 func assetHTTPError(w http.ResponseWriter, err error) {
+	if errors.Is(err, facade4datatug.ErrProjectAssetReadOnly) {
+		sharedProjectError(w, http.StatusConflict, "asset_read_only")
+		return
+	}
 	if errors.Is(err, dto.ErrAssetRevisionConflict) || errors.Is(err, dto.ErrOperationConflict) {
 		sharedProjectError(w, http.StatusConflict, "conflict")
 		return

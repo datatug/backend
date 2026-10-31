@@ -176,7 +176,7 @@
         {
           "file": "facade4datatug/hosted_project_lifecycle_firestore_integration_test.go",
           "import": "cloud.google.com/go/firestore",
-          "sha256": "6262af456e785c7d054abbb2df939528d6dcb5436aa710092cc5c697bf156123",
+          "sha256": "0788c019cade1c1824d328548be52a2197b3407f63e6b20640b22531018c9b02",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Integration-test-only SDK restart client and DALgo adapter. TestHostedProjectLifecycleFirestoreRoundtrip uses the linked paidFirestore emulator fixture. The private independent review binds these exact test bytes; a separate source-bound emulator receipt verifies lifecycle, rollback and restart/replay. This grants no production native-writer authority.",
@@ -186,7 +186,7 @@
         {
           "file": "facade4datatug/hosted_project_lifecycle_firestore_integration_test.go",
           "import": "github.com/dal-go/dalgo2firestore",
-          "sha256": "6262af456e785c7d054abbb2df939528d6dcb5436aa710092cc5c697bf156123",
+          "sha256": "0788c019cade1c1824d328548be52a2197b3407f63e6b20640b22531018c9b02",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Integration-test-only SDK restart client and DALgo adapter. TestHostedProjectLifecycleFirestoreRoundtrip uses the linked paidFirestore emulator fixture. The private independent review binds these exact test bytes; a separate source-bound emulator receipt verifies lifecycle, rollback and restart/replay. This grants no production native-writer authority.",

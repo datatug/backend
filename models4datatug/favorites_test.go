@@ -58,3 +58,24 @@ func TestFavoriteReferencesAndIdentity(t *testing.T) {
 		t.Fatal("wrong owner collection or initial favorite state")
 	}
 }
+
+func TestFavoritesRetainedReferenceIndexAcceptsLegacyAndRejectsPartialUpgrade(t *testing.T) {
+	favorite := Favorite{Type: "query", ID: "reports/customers"}
+	doc := Favorites{Project: FavoriteProject{StoreID: "firestore", ProjectID: "project", SpaceID: "space"}, Items: map[string]Favorite{favorite.Key(): favorite}}
+	if err := doc.ValidateReferenceIndex(); err != nil {
+		t.Fatalf("legacy reference disappeared: %v", err)
+	}
+	doc.RefreshReferenceIndex()
+	if err := doc.ValidateReferenceIndex(); err != nil {
+		t.Fatalf("fresh reference index invalid: %v", err)
+	}
+	doc.ReferenceVersion = 2
+	if doc.ValidateReferenceIndex() == nil {
+		t.Fatal("unknown reference index version accepted")
+	}
+	doc.ReferenceVersion = 1
+	doc.ReferenceKeys = nil
+	if doc.ValidateReferenceIndex() == nil {
+		t.Fatal("partial reference index accepted")
+	}
+}

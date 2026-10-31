@@ -397,7 +397,7 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 		return state, ErrDetectiveInvalid
 	}
 	err := s.project.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		access, err := s.detectiveAccess(txCtx, tx, actor, space, project, false)
+		access, err := s.definitionMetadataAccess(txCtx, tx, actor, space, project, false)
 		if err != nil {
 			return err
 		}
@@ -406,7 +406,7 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 		if !access.Demo {
 			serviceCurrent = s.project.verifyQueryProjectWriteService(txCtx, tx, access, s.now().UTC()) == nil
 		}
-		state.Capabilities = detective.Capabilities{CanRead: access.CanRun, CanWrite: access.CanSave && serviceCurrent, CanRun: access.CanRun && serviceCurrent && (s.execute != nil || s.shippingSQL) && len(access.Environments) > 0, MaxRows: 1000, MaxFanout: 100}
+		state.Capabilities = detective.Capabilities{CanRead: access.CanRun, CanWrite: access.CanSave && serviceCurrent, CanRun: !access.PrivateOwner && access.cloud == nil && access.CanRun && serviceCurrent && (s.execute != nil || s.shippingSQL) && len(access.Environments) > 0, MaxRows: 1000, MaxFanout: 100}
 		for _, spec := range []struct {
 			collection string
 			decode     func([]byte) error
@@ -464,9 +464,15 @@ func (s *DetectiveService) State(ctx context.Context, actor, space, project, run
 				return nil
 			}},
 		} {
+			if (access.PrivateOwner || access.cloud != nil) && spec.collection == models4datatug.DetectiveCasesCollection {
+				continue
+			}
 			if err := listDetectiveDocuments(txCtx, tx, space, project, spec.collection, "", detectiveCatalogLimit, spec.decode); err != nil {
 				return err
 			}
+		}
+		if access.PrivateOwner || access.cloud != nil {
+			return nil
 		}
 		var last string
 		n := 0

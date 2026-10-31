@@ -320,6 +320,17 @@ func httpGetDetectiveState(options DetectiveRouteOptions) http.HandlerFunc {
 			detectiveHTTPError(w, err)
 			return
 		}
+		if projection, ok := options.Service.(interface {
+			DetectiveStateVisibilityJSON(context.Context, string, string, string, detective.State) (json.RawMessage, error)
+		}); ok {
+			body, err := projection.DetectiveStateVisibilityJSON(r.Context(), actor, space, project, result)
+			if err != nil {
+				detectiveHTTPError(w, err)
+				return
+			}
+			writeGitHubJSON(w, http.StatusOK, body)
+			return
+		}
 		writeGitHubJSON(w, http.StatusOK, result)
 	})
 }

@@ -97,7 +97,7 @@ func TestWatchRetainedWriteBatchesExactLifecycleReadSetAndStillAdvancesFence(t *
 	}
 }
 
-func TestWatchLifecycleBatchEveryArchiveShardStillBlocksReferenceWrites(t *testing.T) {
+func TestWatchLifecycleBatchArchivesPreserveWritesAndDeletionStillFencesEveryShard(t *testing.T) {
 	for _, shard := range []byte("0123456789abcdef") {
 		for _, action := range []string{"archived", "deleted"} {
 			t.Run(string(shard)+"/"+action, func(t *testing.T) {
@@ -120,13 +120,20 @@ func TestWatchLifecycleBatchEveryArchiveShardStillBlocksReferenceWrites(t *testi
 				probe := new(watchLifecycleBatchProbe)
 				err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 					persist, err := prepareWatchProjectReferenceWrite(ctx, watchLifecycleBatchTx{tx, probe}, f.scope, sharedTestTime)
-					if persist != nil {
-						t.Fatal("protected content acquired write closure")
+					if err != nil {
+						return err
 					}
-					return err
+					if persist == nil {
+						t.Fatal("archive withheld a reference write closure")
+					}
+					return persist()
 				})
-				if !errors.Is(err, datatug.ErrProjectUsageIncomplete) || probe.writes != 0 {
-					t.Fatalf("protection lost: err=%v writes=%d", err, probe.writes)
+				if action == "deleted" {
+					if !errors.Is(err, datatug.ErrProjectUsageIncomplete) || probe.writes != 0 {
+						t.Fatalf("delete fence lost: err=%v writes=%d", err, probe.writes)
+					}
+				} else if err != nil || probe.writes != 1 {
+					t.Fatalf("visibility archive revoked reference write: err=%v writes=%d", err, probe.writes)
 				}
 			})
 		}

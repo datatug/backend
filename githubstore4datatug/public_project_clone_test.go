@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"github.com/datatug/backend/githubauth4datatug"
+	"github.com/datatug/backend/template4datatug"
 	"io"
 	"net/http"
 	"os"
@@ -74,11 +75,46 @@ func TestPublicDemoCanonicalArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := clonePublicDemoArchive(context.Background(), archive, "10363ed86ee8e40725e1ec8ee2a7dff0a269c17e", "ebb21a7642f71104eb195ad1cebe6d1717ba289d")
+	files, err := clonePublicDemoArchive(context.Background(), archive, template4datatug.CloudDemoProjectCommit, template4datatug.CloudDemoProjectTree)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(files) != template4datatug.CloudDemoProjectFileCount || !bytes.Contains(files["datatug-project.json"], []byte(`"version": "0.1.0"`)) {
+		t.Fatal("canonical source content version or file count changed")
+	}
+	if !bytes.Contains(files["datatug-meaning-uses.json"], []byte("?ref="+template4datatug.CloudDemoProjectCommit)) {
+		t.Fatal("public reader did not normalize meaning-use URIs to the immutable source commit")
+	}
 	t.Logf("canonical archive: compressed=%d files=%d", len(archive), len(files))
+}
+
+func TestPinnedDemoProjectTreeMatchesEveryEmbeddedFile(t *testing.T) {
+	prefixed, err := template4datatug.CloudDemoProjectFiles("demo-project-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string][]byte, len(prefixed))
+	for name, body := range prefixed {
+		files[strings.TrimPrefix(name, "demo-project-1/")] = body
+	}
+	if cloneGitTree(files) != template4datatug.CloudDemoProjectTree {
+		t.Fatal("embedded source bytes do not match the pinned project-folder Git tree")
+	}
+	snapshot := meaningCloneSnapshot(files)
+	snapshot.Head, snapshot.Folder = template4datatug.CloudDemoProjectCommit, template4datatug.DemoProjectID
+	cloned, err := snapshot.CloneFiles(context.Background(), template4datatug.CloudDemoProjectTree)
+	if err != nil || len(cloned) != template4datatug.CloudDemoProjectFileCount {
+		t.Fatalf("canonical Cloud source not exportable: files=%d err=%v", len(cloned), err)
+	}
+	if !bytes.Contains(cloned[cloneMeaningUsesFile], []byte("?ref="+template4datatug.CloudDemoProjectCommit)) {
+		t.Fatal("canonical Cloud meaning-use dependency was not pinned")
+	}
+	entry := snapshot.files["challenges/delete-duplicates/fixtures/no-duplicates.db"]
+	entry.OID = strings.Repeat("b", 40)
+	snapshot.files["challenges/delete-duplicates/fixtures/no-duplicates.db"] = entry
+	if result, err := snapshot.CloneFiles(context.Background(), snapshot.tree); err == nil || result != nil {
+		t.Fatal("modified Cloud fixture received the exact-template exception")
+	}
 }
 
 func TestPublicCloneErrorsKeepTransportStatusAndArchiveCauses(t *testing.T) {

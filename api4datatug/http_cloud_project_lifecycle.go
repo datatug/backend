@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
@@ -15,7 +16,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 )
 
-// CloudProjectLifecycleRequest names the cloud project a lifecycle call acts
+// CloudProjectLifecycleRequest names the DataTug project a lifecycle call acts
 // on. The store travels as `?store=firestore`, as for create_project. A
 // request with a spaceID acts on the Space-backed project
 // spaces/{spaceID}/ext/datatug/projects/{project}; without one, on the
@@ -24,6 +25,7 @@ type CloudProjectLifecycleRequest struct {
 	StoreID string `json:"-"`
 	SpaceID string `json:"spaceID,omitempty"`
 	Project string `json:"project"`
+	Branch  string `json:"branch,omitempty"`
 	// Archived is required by archive_project (true archives, false restores), so
 	// a body that omits it can never silently restore a project.
 	Archived *bool `json:"archived,omitempty"`
@@ -33,9 +35,18 @@ type CloudProjectLifecycleRequest struct {
 
 // Validate validates the request.
 func (v CloudProjectLifecycleRequest) Validate() error {
+	if v.StoreID == models4datatug.GithubStoreID {
+		if _, _, _, ok := parseGitHubProjectKey(v.Project); !ok || v.SpaceID != "" || len(v.Branch) > 256 || strings.TrimSpace(v.Branch) != v.Branch || strings.ContainsAny(v.Branch, "\x00\r\n") {
+			return validation.NewErrBadRequestFieldValue("project", "invalid GitHub project scope")
+		}
+		return nil
+	}
 	if v.StoreID != models4datatug.FirestoreStoreID {
 		return validation.NewErrBadRequestFieldValue("store",
 			fmt.Sprintf("only the %s store is served by this API", models4datatug.FirestoreStoreID))
+	}
+	if v.Branch != "" {
+		return validation.NewErrBadRequestFieldValue("branch", "Cloud projects have no branch")
 	}
 	if models4datatug.ValidateSharedProjectIdentifier(v.Project) != nil {
 		return validation.NewErrBadRequestFieldValue("project", "invalid project id")
@@ -94,7 +105,8 @@ func httpPostDeleteProject(options CloudProjectLifecycleRouteOptions) http.Handl
 }
 
 // httpPostArchiveProject archives, or with "archived":false restores, a
-// DataTug cloud project.
+// DataTug cloud project, or a GitHub project in the caller's existing index.
+// GitHub archive never changes the repository or other members' indexes.
 //
 // Request:  POST /v0/datatug/projects/archive_project?store=firestore
 //
@@ -102,12 +114,19 @@ func httpPostDeleteProject(options CloudProjectLifecycleRouteOptions) http.Handl
 //	Body: {"project":"<projectID>","archived":true}   (personal project)
 //	Body: {"spaceID":"<spaceID>","project":"<projectID>","archived":true}   (Space project)
 //
+// GitHub: POST .../archive_project?store=github.com
+// Body: {"project":"repo@owner@folder","branch":"main","archived":true}
+// The branch must match the caller's existing registered brief.
+//
 // Response: 204 No Content; 400 archived_required; 404 {"error":{"code":"not_found"}};
 // on the Space path also 403 not_owner for a member who is not the owner.
 func httpPostArchiveProject(options CloudProjectLifecycleRouteOptions) http.HandlerFunc {
 	return cloudProjectLifecycleHandler(options, func(f facade4datatug.Facade, ctx facade.ContextWithUser, request CloudProjectLifecycleRequest) error {
 		if request.Archived == nil {
 			return errArchivedRequired
+		}
+		if request.StoreID == models4datatug.GithubStoreID {
+			return f.SetGitHubProjectArchived(ctx, ctx.User().GetUserID(), request.Project, request.Branch, *request.Archived)
 		}
 		return f.SetProjectArchived(ctx, ctx.User().GetUserID(), request.Project, *request.Archived)
 	}, func(w http.ResponseWriter, service CloudProjectLifecycleRouteService, ctx facade.ContextWithUser, request CloudProjectLifecycleRequest) error {

@@ -249,9 +249,16 @@ func (s *WorkService) List(ctx context.Context, actor, space, project string, f 
 			}
 			return all[i].UpdatedAt.After(all[j].UpdatedAt)
 		})
+		visibility, visibilityErr := readProjectLifecycleState(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: m.FirestoreStoreID, SpaceID: space, Project: project}, nil)
+		if visibilityErr != nil {
+			return visibilityErr
+		}
 		search := strings.ToLower(strings.TrimSpace(f.Search))
 		now := s.project.now().UTC()
 		for _, item := range all {
+			if ref := (datatug.ProjectObjectRef{Kind: "work", ID: item.ID}); item.Lifecycle == "archived" || visibility.archived[ref] || visibility.deleted[ref] {
+				continue
+			}
 			if cursor.ID != "" && (item.UpdatedAt.After(cursor.At) || item.UpdatedAt.Equal(cursor.At) && item.ID <= cursor.ID) {
 				continue
 			}

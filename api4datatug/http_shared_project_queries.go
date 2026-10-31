@@ -124,12 +124,22 @@ func httpGetSharedProjectAllQueries(options SharedProjectQueryRouteOptions) http
 			writeSharedProjectQueryError(w, err)
 			return
 		}
-		folder := buildSharedQueryFolder(queries)
+		var declarations []string
+		if source, ok := options.Service.(interface {
+			ListSharedProjectQueryFolders(context.Context, string, string, string) ([]string, error)
+		}); ok {
+			declarations, err = source.ListSharedProjectQueryFolders(r.Context(), actorID, spaceID, projectID)
+			if err != nil {
+				writeSharedProjectQueryError(w, err)
+				return
+			}
+		}
+		folder := buildSharedQueryFolder(queries, declarations...)
 		writeGitHubJSON(w, http.StatusOK, folder)
 	})
 }
 
-func buildSharedQueryFolder(queries []datatug.QueryDefWithFolderPath) *githubstore4datatug.QueryFolder {
+func buildSharedQueryFolder(queries []datatug.QueryDefWithFolderPath, declarations ...string) *githubstore4datatug.QueryFolder {
 	root := &githubstore4datatug.QueryFolder{ID: "~"}
 	folders := map[string]*githubstore4datatug.QueryFolder{"": root}
 	sort.Slice(queries, func(i, j int) bool {
@@ -168,6 +178,31 @@ func buildSharedQueryFolder(queries []datatug.QueryDefWithFolderPath) *githubsto
 			parent.Items = append(parent.Items, encoded)
 		}
 	}
+	for _, declaration := range declarations {
+		parent := root
+		current := ""
+		for _, segment := range strings.Split(declaration, "/") {
+			if current != "" {
+				current += "/"
+			}
+			current += segment
+			child := folders[current]
+			if child == nil {
+				child = &githubstore4datatug.QueryFolder{ID: segment}
+				folders[current] = child
+				parent.Folders = append(parent.Folders, child)
+			}
+			parent = child
+		}
+	}
+	var ordered func(*githubstore4datatug.QueryFolder)
+	ordered = func(folder *githubstore4datatug.QueryFolder) {
+		sort.Slice(folder.Folders, func(i, j int) bool { return folder.Folders[i].ID < folder.Folders[j].ID })
+		for _, child := range folder.Folders {
+			ordered(child)
+		}
+	}
+	ordered(root)
 	return root
 }
 

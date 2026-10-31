@@ -15,7 +15,6 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
-	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/datatug/datatug-core/pkg/storage/dalgostore"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -61,9 +60,13 @@ type PreparedCloudProjectSpace struct {
 // id is client-minted when the form opens and resent by every retry.
 type CloudProjectCreateCommand struct {
 	ActorID, CommandID, Title string
+	Clone                     *CloudProjectClone
 }
 
 func (c CloudProjectCreateCommand) Validate() error {
+	if !c.Clone.valid() {
+		return ErrSharedProjectInvalid
+	}
 	if c.ActorID == "" || len(c.ActorID) > 128 || c.ActorID != strings.TrimSpace(c.ActorID) || !utf8.ValidString(c.ActorID) || strings.ContainsFunc(c.ActorID, unicode.IsControl) {
 		return ErrSharedProjectInvalid
 	}
@@ -78,9 +81,10 @@ func (c CloudProjectCreateCommand) Validate() error {
 
 // CloudProjectRef is create_cloud_project's 201 response.
 type CloudProjectRef struct {
-	SpaceID       string `json:"spaceID"`
-	ProjectID     string `json:"projectID"`
-	EnvironmentID string `json:"environmentID"`
+	SpaceID       string                                  `json:"spaceID"`
+	ProjectID     string                                  `json:"projectID"`
+	EnvironmentID string                                  `json:"environmentID"`
+	CloneSource   *models4datatug.CloudProjectCloneSource `json:"cloneSource,omitempty"`
 }
 
 // ConfigureCloudProjects binds the host's Space-creation port. The service
@@ -113,14 +117,24 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 	if err := command.Validate(); err != nil {
 		return CloudProjectRef{}, err
 	}
+	clone, err := prepareCloudClone(ctx, command.Clone)
+	if err != nil {
+		return CloudProjectRef{}, err
+	}
 	spaceID := s.cloudSpaces.CloudProjectSpaceID(command.ActorID, command.CommandID)
 	if models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil {
 		return CloudProjectRef{}, ErrSharedProjectUnavailable
 	}
 	projectID := CloudProjectID(command.ActorID, command.CommandID)
 	ref := CloudProjectRef{SpaceID: spaceID, ProjectID: projectID, EnvironmentID: CloudProjectEnvironmentID}
+	if clone != nil {
+		ref.CloneSource = clone.source
+	}
 	digest := models4datatug.SharedProjectCreateDigest(command.ActorID, spaceID, command.CommandID, command.Title)
-	err := s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+	if clone != nil {
+		digest = models4datatug.CloudProjectCloneCreateDigest(command.ActorID, spaceID, command.CommandID, command.Title, *clone.source)
+	}
+	err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		// Reads first: Firestore refuses a read after a write.
 		receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(spaceID, command.CommandID)
 		if err := tx.Get(txCtx, receiptRecord); err != nil && !record.IsNotFound(err) {
@@ -139,11 +153,15 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 		if createdAt.IsZero() {
 			return ErrSharedProjectUnavailable
 		}
+		cloneRecords, err := clone.records(spaceID, projectID, createdAt)
+		if err != nil {
+			return err
+		}
 		userExtRecord, userExt, indexExists, err := readProjectIndex(txCtx, tx, command.ActorID)
 		if err != nil {
 			return err
 		}
-		persistLifecycle, err := s.prepareHostedLifecycleBirth(txCtx, tx, spaceID, projectID, createdAt, true)
+		persistLifecycle, err := s.prepareHostedLifecycleBirth(txCtx, tx, spaceID, projectID, createdAt, clone == nil)
 		if err != nil {
 			return err
 		}
@@ -167,20 +185,44 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 		project.Storage = models4datatug.FirestoreStoreID
 		project.ConnectionCatalog = models4datatug.ConnectionCatalogOwn
 		project.Connections = map[string]string{}
+		if clone != nil {
+			project.CloneSource = clone.source
+			project.CloneFiles = clone.archive
+			project.Connections = clone.connections
+			project.QueryFolders = clone.folders
+		}
 		project.ConnectionsRevision = 1
 		project.DedicatedSpace = true
 		project.EnvironmentGeneration = 1
-		project.EnvironmentIndex = []dto.EnvironmentBrief{{ID: CloudProjectEnvironmentID, Title: CloudProjectEnvironmentID}}
+		project.EnvironmentIndex = clone.environmentIndex()
+		// Bound the whole native project envelope, including compressed source bytes
+		// and copied connection declarations, below Firestore's document limit.
+		if body, e := json.Marshal(linked); e != nil || len(body) > 900<<10 {
+			return ErrSharedProjectInvalid
+		}
+
 		// SaveEnvironment reads the empty environments collection and then
 		// writes, so it is the last reader and the first writer.
 		environment := new(datatug.Environment)
 		environment.ID, environment.Title = CloudProjectEnvironmentID, CloudProjectEnvironmentID
+		if clone != nil {
+			for _, env := range clone.environments {
+				if env.ID == CloudProjectEnvironmentID {
+					*environment = env
+				}
+			}
+		}
 		environments, err := dalgostore.NewProjectItemsStore(tx, projectID, projectRecord.Key())
 		if err == nil {
 			err = environments.SaveEnvironment(txCtx, environment)
 		}
 		if err != nil {
 			return fmt.Errorf("create %s environment: %w", CloudProjectEnvironmentID, err)
+		}
+		for _, row := range cloneRecords {
+			if err := tx.Insert(txCtx, row); err != nil {
+				return fmt.Errorf("copy cloud project item: %w", err)
+			}
 		}
 		if err := space.Apply(txCtx, tx); err != nil {
 			return err
@@ -192,6 +234,10 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 			Version: 1, ActorID: command.ActorID, SpaceID: spaceID, CommandID: command.CommandID,
 			Title: command.Title, RequestDigest: digest, ProjectID: projectID, CreatedAt: createdAt,
 			OwnerContact: models4datatug.ProjectOwnerContactProof{Version: 1, Contact: space.OwnerContact, Role: ownerRole, CatalogVersion: s.ownerLinks.catalog.version},
+		}
+		if clone != nil {
+			receipt.Version = 3
+			receipt.CloneSource = clone.source
 		}
 		if err := tx.Insert(txCtx, receiptRecord); err != nil {
 			return fmt.Errorf("insert cloud project create receipt: %w", err)

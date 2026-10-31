@@ -11,6 +11,7 @@ import (
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 )
 
@@ -42,6 +43,12 @@ func openAuthorizedGitHubSnapshot(ctx context.Context, options GitHubProjectRout
 	}
 	if json.Unmarshal(summary, &identity) != nil || identity.ID != access.SharedProjectID {
 		return nil, githubstore4datatug.ErrInvalidProjectSnapshot
+	}
+	if options.Service != nil {
+		snapshot.ArchivedItems, err = options.Service.ReadGitHubArchivedItems(ctx, actorID, access, project, branch)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return snapshot, nil
 }
@@ -123,6 +130,11 @@ func httpGetGitHubProjectSummary(options GitHubProjectRouteOptions) http.Handler
 			githubReadError(w, err)
 			return
 		}
+		manifest, err = gitHubSummaryVisibility(manifest, snapshot.ArchivedItems)
+		if err != nil {
+			githubReadError(w, err)
+			return
+		}
 		writeGitHubSnapshotJSON(w, snapshot.Head, manifest)
 	})
 }
@@ -134,6 +146,7 @@ func httpGetGitHubAllQueries(options GitHubProjectRouteOptions) http.HandlerFunc
 			githubReadError(w, err)
 			return
 		}
+		filterGitHubQueryFolder(folder, "", snapshot.ArchivedItems)
 		writeGitHubSnapshotJSON(w, snapshot.Head, folder)
 	})
 }
@@ -149,6 +162,14 @@ func httpGetGitHubConnectionCatalog(options GitHubProjectRouteOptions) http.Hand
 		if err != nil {
 			githubReadError(w, err)
 			return
+		}
+		for i, entry := range catalog.Connections {
+			var fields map[string]json.RawMessage
+			var id string
+			if json.Unmarshal(entry, &fields) == nil && json.Unmarshal(fields["id"], &id) == nil && snapshot.ArchivedItems[datatug.ProjectObjectRef{Kind: "connection", ID: id}] {
+				fields["archived"] = json.RawMessage(`true`)
+				catalog.Connections[i], _ = json.Marshal(fields)
+			}
 		}
 		writeGitHubSnapshotJSON(w, snapshot.Head, catalog)
 	})

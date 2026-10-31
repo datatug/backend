@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/datatug/backend/facade4datatug"
+	"github.com/datatug/backend/githubstore4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/extension"
@@ -41,6 +42,9 @@ type SharedProjectConnectionCatalogReader interface {
 var _ CloudProjectRouteService = (*facade4datatug.SharedProjectService)(nil)
 var _ SharedProjectConnectionCatalogReader = (*facade4datatug.SharedProjectService)(nil)
 
+// This factory is deliberately separate from the generic GitHub setup reader.
+var clonePublicCloudDemo = githubstore4datatug.ClonePublicDemoForCloud
+
 func registerCloudProjectRoutes(handle extension.HTTPHandleFunc, options CloudProjectRouteOptions) {
 	handle(http.MethodPost, "/v0/datatug/projects/create_cloud_project", httpPostCreateCloudProject(options))
 	handle(http.MethodPost, "/v0/datatug/connections/save_connection", httpPostSaveProjectConnection(options))
@@ -49,8 +53,9 @@ func registerCloudProjectRoutes(handle extension.HTTPHandleFunc, options CloudPr
 // CreateCloudProjectRequest is create_cloud_project's body. It cannot name a
 // Space or a Space type: the Space is always new and its type is DataTug's.
 type CreateCloudProjectRequest struct {
-	CommandID string `json:"commandID"`
-	Title     string `json:"title"`
+	CommandID string                                   `json:"commandID"`
+	Title     string                                   `json:"title"`
+	Source    *models4datatug.GitHubProjectCloneSource `json:"source,omitempty"`
 }
 
 func (r CreateCloudProjectRequest) Validate() error {
@@ -59,6 +64,12 @@ func (r CreateCloudProjectRequest) Validate() error {
 	}
 	if err := models4datatug.ValidateSharedProjectTitle(r.Title); err != nil {
 		return validation.NewErrBadRequestFieldValue("title", err.Error())
+	}
+	if r.Source != nil {
+		s := r.Source
+		if s.Kind != "github-project" || (models4datatug.CloudProjectCloneSource{RepositoryID: s.RepositoryID, Owner: s.Owner, Name: s.Name, Folder: s.Folder, Branch: s.Branch, Commit: s.Commit, Tree: s.Tree, VersionStatus: "unavailable"}).Validate() != nil {
+			return validation.NewErrBadRequestFieldValue("source", "must name an immutable public DataTug demo project")
+		}
 	}
 	return nil
 }
@@ -79,9 +90,16 @@ func httpPostCreateCloudProject(options CloudProjectRouteOptions) http.HandlerFu
 			sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		response, err := options.Service.CreateCloudProject(ctx, facade4datatug.CloudProjectCreateCommand{
+		command := facade4datatug.CloudProjectCreateCommand{
 			ActorID: ctx.User().GetUserID(), CommandID: request.CommandID, Title: request.Title,
-		})
+		}
+		if request.Source != nil {
+			source := *request.Source
+			command.Clone = &facade4datatug.CloudProjectClone{Source: source, ReadFiles: func(sourceContext context.Context) (map[string][]byte, error) {
+				return clonePublicCloudDemo(sourceContext, source.Commit, source.Tree)
+			}}
+		}
+		response, err := options.Service.CreateCloudProject(ctx, command)
 		if err != nil {
 			status, code := http.StatusServiceUnavailable, "unavailable"
 			switch {

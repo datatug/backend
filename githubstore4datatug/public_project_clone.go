@@ -30,6 +30,10 @@ func ClonePublicDemo(ctx context.Context, commit, tree string) (map[string][]byt
 }
 
 func clonePublicDemoWithClient(ctx context.Context, client *http.Client, commit, tree string) (map[string][]byte, error) {
+	return clonePublicDemoWithPolicy(ctx, client, commit, tree, false)
+}
+
+func clonePublicDemoWithPolicy(ctx context.Context, client *http.Client, commit, tree string, publicCloud bool) (map[string][]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://codeload.github.com/datatug/datatug-demo-project/tar.gz/"+commit, nil)
 	if err != nil {
 		return nil, err
@@ -49,7 +53,7 @@ func clonePublicDemoWithClient(ctx context.Context, client *http.Client, commit,
 	if len(compressed) >= 8<<20 {
 		return nil, ErrInvalidProjectSnapshot
 	}
-	return clonePublicDemoArchive(ctx, compressed, commit, tree)
+	return clonePublicDemoArchiveWithPolicy(ctx, compressed, commit, tree, publicCloud)
 }
 
 func validPublicCloneOID(oid string) bool {
@@ -61,6 +65,10 @@ func validPublicCloneOID(oid string) bool {
 }
 
 func clonePublicDemoArchive(ctx context.Context, compressed []byte, commit, tree string) (map[string][]byte, error) {
+	return clonePublicDemoArchiveWithPolicy(ctx, compressed, commit, tree, false)
+}
+
+func clonePublicDemoArchiveWithPolicy(ctx context.Context, compressed []byte, commit, tree string, publicCloud bool) (map[string][]byte, error) {
 	gzipReader, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
 		return nil, publicCloneCause("public_source_gzip", err)
@@ -119,7 +127,7 @@ func clonePublicDemoArchive(ctx context.Context, compressed []byte, commit, tree
 		memory.files[oid] = content
 		snapshot.files[name] = githubauth4datatug.GitHubTreeEntry{Path: name, Type: "blob", Mode: "100644", Size: int64(len(content)), OID: oid}
 	}
-	return snapshot.CloneFiles(ctx, tree)
+	return snapshot.cloneFiles(ctx, tree, publicCloud)
 }
 
 func cloneGitTree(files map[string][]byte) string {

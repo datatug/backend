@@ -157,11 +157,11 @@ func PrepareProjectReferenceWrite(ctx context.Context, tx dal.ReadwriteTransacti
 	if state.coverage != nil && source.Kind != "query" && source.Kind != "board" && source.Kind != "card" && source.Kind != "favorite" {
 		return prepareUnprojectedProjectWrite(ctx, tx, scope, at)
 	}
-	if state.archived[source] || state.deleted[source] {
+	if state.deleted[source] {
 		return nil, datatug.ErrProjectObjectReferenced
 	}
 	for _, target := range targets {
-		if state.archived[target] || state.deleted[target] {
+		if state.deleted[target] {
 			return nil, datatug.ErrProjectObjectReferenced
 		}
 	}
@@ -173,7 +173,7 @@ func (state projectLifecycleState) prepareGeneration(ctx context.Context, tx dal
 		return nil, datatug.ErrProjectUsageIncomplete
 	}
 	value := projectLifecycleControl{Version: 1, Generation: state.generation + 1, Coverage: state.coverage}
-	if err := prepareDetectiveDocument(state.control.stored, scope.SpaceID, scope.Project, projectLifecycleCollection, "control", value.Generation, value, at, time.Time{}); err != nil {
+	if err := prepareDetectiveDocument(state.control.stored, scope.SpaceID, scope.Project, projectLifecycleCollection, state.control.record.Key().ID.(string), value.Generation, value, at, time.Time{}); err != nil {
 		return nil, err
 	}
 	used := false
@@ -199,7 +199,7 @@ func (state projectLifecycleState) prepareGeneration(ctx context.Context, tx dal
 }
 
 // Unprojected writers participate in serialization but cannot introduce unknown
-// dependencies into an archived graph. This conservative fallback is replaced
+// dependencies into a deleted graph. Visibility archives preserve writes. This fallback is replaced
 // by typed source admission before a provider may advertise complete coverage.
 // Preparation performs reads only; invoke its closure after all transaction reads.
 func prepareUnprojectedProjectWrite(ctx context.Context, tx dal.ReadwriteTransaction, scope datatug.ProjectLifecycleScope, at time.Time) (func() error, error) {
@@ -214,7 +214,7 @@ func prepareUnprojectedProjectWrite(ctx context.Context, tx dal.ReadwriteTransac
 }
 
 func prepareUnprojectedProjectStateWrite(ctx context.Context, tx dal.ReadwriteTransaction, scope datatug.ProjectLifecycleScope, at time.Time, state projectLifecycleState) (func() error, error) {
-	if len(state.archived) != 0 || len(state.deleted) != 0 {
+	if len(state.deleted) != 0 {
 		return nil, datatug.ErrProjectUsageIncomplete
 	}
 	if state.coverage != nil {
@@ -280,7 +280,7 @@ func (state projectLifecycleState) prepareArchive(ctx context.Context, tx dal.Re
 	sort.Slice(deleted, func(i, j int) bool {
 		return deleted[i].Kind < deleted[j].Kind || deleted[i].Kind == deleted[j].Kind && deleted[i].ID < deleted[j].ID
 	})
-	if err := prepareDetectiveDocument(bucket.stored, scope.SpaceID, scope.Project, projectLifecycleCollection, "archive-"+string(shard), bucket.stored.Revision+1, projectLifecycleBucket{Version: 1, Archived: items, History: history, Deleted: deleted}, at, time.Time{}); err != nil {
+	if err := prepareDetectiveDocument(bucket.stored, scope.SpaceID, scope.Project, projectLifecycleCollection, bucket.record.Key().ID.(string), bucket.stored.Revision+1, projectLifecycleBucket{Version: 1, Archived: items, History: history, Deleted: deleted}, at, time.Time{}); err != nil {
 		return nil, err
 	}
 	generation, err := state.prepareGeneration(ctx, tx, scope, at)

@@ -32,7 +32,7 @@ var (
 	folderSegment      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
-//go:embed assets/demo-project-1.tar.gz assets/demo-project-1-manifest.json
+//go:embed assets/demo-project-1.tar.gz assets/demo-project-1-manifest.json assets/cloud-demo-project-1.tar.gz assets/cloud-demo-project-1-manifest.json
 var assets embed.FS
 
 type manifestFile struct {
@@ -127,8 +127,12 @@ func CloneDemoProject(folder, projectID, title string, created time.Time) (map[s
 }
 
 func decodeDemoProject(archive, manifestBytes []byte, folder string) (out map[string][]byte, resultErr error) {
+	return decodePinnedDemoProject(archive, manifestBytes, folder, DemoProjectCommit, maxTemplateFiles, maxTemplateBytes)
+}
+
+func decodePinnedDemoProject(archive, manifestBytes []byte, folder, commit string, fileCount int, totalBytes int64) (out map[string][]byte, resultErr error) {
 	var expected manifest
-	if err := json.Unmarshal(manifestBytes, &expected); err != nil || expected.Source != DemoProjectSource || expected.TemplateID != DemoProjectID || expected.Commit != DemoProjectCommit || len(expected.Files) != maxTemplateFiles {
+	if err := json.Unmarshal(manifestBytes, &expected); err != nil || expected.Source != DemoProjectSource || expected.TemplateID != DemoProjectID || expected.Commit != commit || len(expected.Files) != fileCount {
 		return nil, ErrInvalidTemplate
 	}
 	entries := make(map[string]manifestFile, len(expected.Files))
@@ -143,7 +147,7 @@ func decodeDemoProject(archive, manifestBytes []byte, folder string) (out map[st
 		entries[file.Path] = file
 		declaredBytes += file.Size
 	}
-	if declaredBytes != maxTemplateBytes {
+	if declaredBytes != totalBytes {
 		return nil, ErrInvalidTemplate
 	}
 	gz, err := gzip.NewReader(bytes.NewReader(archive))
@@ -178,7 +182,7 @@ func decodeDemoProject(archive, manifestBytes []byte, folder string) (out map[st
 		readBytes += int64(len(content))
 		files[targetPath] = content
 	}
-	if len(files) != len(entries) || readBytes != maxTemplateBytes {
+	if len(files) != len(entries) || readBytes != totalBytes {
 		return nil, ErrInvalidTemplate
 	}
 	return files, nil

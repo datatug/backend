@@ -61,10 +61,26 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 		if err != nil {
 			return err
 		}
+		environmentList := make([]map[string]any, 0, len(environments))
+		for _, environment := range environments {
+			body, _ := json.Marshal(environment)
+			var fields map[string]any
+			// EnvironmentBrief contains only strings and a string-only presentation
+			// struct, so the freshly marshaled body is always a valid JSON object.
+			_ = json.Unmarshal(body, &fields)
+			archived, e := projectObjectArchived(txCtx, tx, spaceID, projectID, datatug.ProjectObjectRef{Kind: "environment", ID: environment.ID})
+			if e != nil {
+				return e
+			}
+			if archived {
+				fields["archived"] = true
+			}
+			environmentList = append(environmentList, fields)
+		}
 		result, err = json.Marshal(struct {
 			Coordination              *datatug.WatchCoordination                  `json:"coordination,omitempty"`
 			CoordinationByEnvironment map[string]models4datatug.WatchCoordination `json:"coordinationByEnvironment,omitempty"`
-			Environments              []dto.EnvironmentBrief                      `json:"environments,omitempty"`
+			Environments              []map[string]any                            `json:"environments,omitempty"`
 			EnvironmentOrder          []string                                    `json:"environmentOrder,omitempty"`
 			EnvironmentGeneration     int64                                       `json:"environmentGeneration,omitempty"`
 			ID                        string                                      `json:"id"`
@@ -72,7 +88,51 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 			Access                    string                                      `json:"access"`
 			Storage                   string                                      `json:"storage"`
 			DedicatedSpace            bool                                        `json:"dedicatedSpace,omitempty"`
-		}{DedicatedSpace: project.DedicatedSpace, Coordination: project.Coordination, CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environments, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
+			CloneSource               *models4datatug.CloudProjectCloneSource     `json:"cloneSource,omitempty"`
+		}{CloneSource: project.CloneSource, DedicatedSpace: project.DedicatedSpace, Coordination: project.Coordination, CoordinationByEnvironment: project.CoordinationByEnvironment, ID: projectID, Title: project.Title, Access: project.Access, Storage: models4datatug.FirestoreStoreID, Environments: environmentList, EnvironmentOrder: metadata.EnvironmentOrder, EnvironmentGeneration: metadata.EnvironmentGeneration})
+		// This concrete envelope contains only strings, integers, and the
+		// primitive environment maps produced above; it has no fallible codec.
+		if project.CloneSource != nil {
+			source, e := copiedProjectManifest(project.CloneFiles)
+			if e != nil {
+				return e
+			}
+			var current map[string]json.RawMessage
+			// result was just encoded from the concrete summary struct above.
+			_ = json.Unmarshal(result, &current)
+			for _, key := range []string{"id", "title", "access", "storage", "environments", "environmentOrder", "environmentGeneration", "dedicatedSpace", "cloneSource", "coordination", "coordinationByEnvironment", "archived", "userIDs", "github", "status", "related", "relatedIDs", "created", "cloneFiles", "queryFolders"} {
+				delete(source, key)
+			}
+			for key, value := range current {
+				source[key] = value
+			}
+			for key, kind := range map[string]string{"boards": "board", "cards": "card", "entities": "entity", "dbModels": "data-model", "servers": "server", "dbServers": "server"} {
+				var items []map[string]json.RawMessage
+				if len(source[key]) == 0 {
+					continue
+				}
+				if json.Unmarshal(source[key], &items) != nil {
+					return ErrSharedProjectQueryUnavailable
+				}
+				for _, item := range items {
+					var id string
+					if json.Unmarshal(item["id"], &id) != nil {
+						return ErrSharedProjectQueryUnavailable
+					}
+					archived, e := projectObjectArchived(txCtx, tx, spaceID, projectID, datatug.ProjectObjectRef{Kind: kind, ID: id})
+					if e != nil {
+						return e
+					}
+					if archived {
+						item["archived"] = json.RawMessage(`true`)
+					}
+				}
+				// Header objects were decoded from the valid manifest above. This
+				// array is one level shallower; adding a boolean adds no nesting.
+				source[key], _ = json.Marshal(items)
+			}
+			result, err = json.Marshal(source)
+		}
 		return err
 	})
 	return result, err
@@ -122,11 +182,17 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 		if err := requireProjectObjectActive(txCtx, tx, spaceID, projectID, hostedQueryObject(folderPath, queryID)); err != nil {
 			return err
 		}
-		queryJSON, _ := json.Marshal(stored.Query)
+		queryJSON, err := stored.ReadJSON()
+		if err != nil {
+			return ErrSharedProjectQueryUnavailable
+		}
 		result.Query = queryJSON
 		result.Revision = stored.Revision
 		result.UnsupportedSaveReason = "The current project role or paid service does not allow saving shared queries."
-		if access.CanSave {
+		if stored.CloneReadOnly {
+			result.UnsupportedSaveReason = "This copied query retains source metadata outside the supported editor contract."
+		}
+		if access.CanSave && !stored.CloneReadOnly {
 			at := s.now().UTC()
 			if at.IsZero() {
 				return ErrSharedProjectQueryUnavailable
@@ -253,6 +319,9 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 			return err
 		}
 		queryExists := queryRecord.Exists()
+		if queryExists && query.CloneReadOnly {
+			return ErrSharedProjectQueryInvalid
+		}
 		if queryExists && (query.Validate() != nil || query.SpaceID != spaceID || query.ProjectID != request.ProjectID || query.FolderPath != request.Query.FolderPath || query.QueryID != request.Query.ID) {
 			return ErrSharedProjectQueryUnavailable
 		}
@@ -290,10 +359,12 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 		if err != nil {
 			return err
 		}
+		cloneDefinition := query.CloneDefinition
 		*query = models4datatug.SharedProjectQuery{
 			Version: 1, SpaceID: spaceID, ProjectID: request.ProjectID,
 			FolderPath: request.Query.FolderPath, QueryID: request.Query.ID,
 			Query: persisted, Revision: revision, UpdatedAt: s.now().UTC(),
+			CloneDefinition: cloneDefinition,
 		}
 		result = dto.SaveQueryResponse{Query: persisted, Revision: revision}
 		*receipt = models4datatug.SharedProjectQuerySaveReceipt{

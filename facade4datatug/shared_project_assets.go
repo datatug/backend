@@ -222,6 +222,13 @@ func (s *DetectiveService) ListProjectEntities(ctx context.Context, actor, space
 				return err
 			}
 			for _, entity := range entities {
+				archived, err := projectObjectArchived(ctx, tx, space, project, datatug.ProjectObjectRef{Kind: "entity", ID: entity.ID})
+				if err != nil {
+					return err
+				}
+				if archived {
+					continue
+				}
 				out = append(out, datatug.ProjEntityBrief{ProjItemBrief: entity.ProjItemBrief})
 			}
 			return nil
@@ -286,6 +293,15 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 		access, err := s.assetAccess(ctx, tx, actor, space, condition.ProjectID, condition.Environment, true)
 		if err != nil {
 			return err
+		}
+		if entity, ok := asset.(*datatug.Entity); ok {
+			_, native, readErr := readNativeEntityDefinition(ctx, tx, space, condition.ProjectID, entity.ID)
+			if readErr != nil && !record.IsNotFound(readErr) {
+				return readErr
+			}
+			if readErr == nil && (native.CloneReadOnly || len(native.CloneDefinition) > 0) {
+				return ErrProjectAssetReadOnly
+			}
 		}
 		if board, ok := asset.(*datatug.Board); ok {
 			if err = s.admitBoard(ctx, tx, actor, space, condition.ProjectID, condition.Environment, board, access); err != nil {
