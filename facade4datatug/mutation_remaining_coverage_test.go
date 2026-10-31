@@ -147,7 +147,7 @@ func TestCopiedConnectionCatalogRejectsCorruptRetainedInputs(t *testing.T) {
 				p.CloneFiles = []byte("corrupt")
 			}
 			remainingSet(t, db, r)
-			if _, err := s.ReadProjectConnectionCatalog(context.Background(), "actor", ref.SpaceID, ref.ProjectID); !errors.Is(err, ErrSharedProjectQueryUnavailable) && !(mode == "archive" && errors.Is(err, io.ErrUnexpectedEOF)) {
+			if _, err := s.ReadProjectConnectionCatalog(context.Background(), "actor", ref.SpaceID, ref.ProjectID); !errors.Is(err, ErrSharedProjectQueryUnavailable) && (mode != "archive" || !errors.Is(err, io.ErrUnexpectedEOF)) {
 				t.Fatal(mode, err)
 			}
 		})
@@ -253,6 +253,7 @@ func TestProjectDefinitionVisibilityFailsClosedWithoutRevokingDirectAccess(t *te
 	ctx := context.Background()
 	db, s, _ := cloudProjectServiceFixture(t)
 	ref := mustCreateCloudProject(t, s)
+	//nolint:staticcheck // SA1012: intentionally verifies refusal of an invalid nil context.
 	if _, err := projectObjectArchived(nil, nil, "s", "p", datatug.ProjectObjectRef{}); !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
 		t.Fatal(err)
 	}
@@ -329,7 +330,7 @@ func TestCopiedSummaryRejectsMalformedHeadersAndPreservesArchiveAnnotations(t *t
 				if err != nil || !bytes.Contains(raw, []byte(`"schemas":[{"id":"s"}]`)) || !bytes.Contains(raw, []byte(`9007199254740993`)) || bytes.Count(raw, []byte(`"archived":true`)) != 2 {
 					t.Fatal(string(raw), err)
 				}
-			} else if !errors.Is(err, ErrSharedProjectQueryUnavailable) && !errors.Is(err, datatug.ErrProjectUsageIncomplete) && !(mode == "archive" && errors.Is(err, io.ErrUnexpectedEOF)) {
+			} else if !errors.Is(err, ErrSharedProjectQueryUnavailable) && !errors.Is(err, datatug.ErrProjectUsageIncomplete) && (mode != "archive" || !errors.Is(err, io.ErrUnexpectedEOF)) {
 				t.Fatal("corrupt source exposed", mode, string(raw), err)
 			}
 		})

@@ -24,6 +24,7 @@ func TestDetectiveStateVisibilityRejectsInvalidScopeAndCurrentReadFailures(t *te
 	if _, err := missing.DetectiveStateVisibilityJSON(ctx, "actor", ref.SpaceID, ref.ProjectID, value); !errors.Is(err, ErrDetectiveUnavailable) {
 		t.Fatal(err)
 	}
+	//nolint:staticcheck // SA1012: intentionally verifies refusal of an invalid nil context.
 	if _, err := service.DetectiveStateVisibilityJSON(nil, "actor", ref.SpaceID, ref.ProjectID, value); !errors.Is(err, ErrDetectiveUnavailable) {
 		t.Fatal(err)
 	}

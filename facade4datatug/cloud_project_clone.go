@@ -377,7 +377,7 @@ func decodeCloudCloneQuery(name string, body []byte, files map[string][]byte) (c
 	if !strings.HasSuffix(name, ".query.json") {
 		prefix = base + "."
 	}
-	candidates := []string{}
+	var candidates []string
 	switch q.Type {
 	case datatug.QueryTypeSQL:
 		candidates = []string{prefix + "sql"}

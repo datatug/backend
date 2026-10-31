@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -215,7 +214,7 @@ func TestCloudVisibilityCurrentSourceIdentityAndTitles(t *testing.T) {
 	}
 	for _, expected := range []struct{ kind, id, title string }{{"query-folder", "reports", "reports"}, {"query-folder", "reports/empty", "Empty"}, {"connection", "title", "Title"}, {"connection", "label", "Label"}, {"connection", "id", "id"}, {"query-validator", validator.QueryID, "Validators for " + validator.QueryID}, {"meaning", "project/person", "Person"}, {"meaning", "project/person-name", "Name"}} {
 		if titles[datatug.ProjectObjectRef{Kind: expected.kind, ID: expected.id}] != expected.title {
-			t.Fatal(fmt.Sprintf("source target %+v missing from %+v", expected, titles))
+			t.Fatalf("source target %+v missing from %+v", expected, titles)
 		}
 	}
 }
@@ -247,7 +246,8 @@ func TestCloudVisibilityRejectsUnusableNativeKeysAndLongQueryPaths(t *testing.T)
 			if err := db.Get(ctx, root); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "numeric key" || mode == "invalid key" {
+			switch mode {
+			case "numeric key", "invalid key":
 				var id any = 42
 				if mode == "invalid key" {
 					id = "../outside"
@@ -257,12 +257,12 @@ func TestCloudVisibilityRejectsUnusableNativeKeysAndLongQueryPaths(t *testing.T)
 				service.db = visibilityGuardReadDB{DB: db, wrap: func(tx dal.ReadTransaction) dal.ReadTransaction {
 					return &cloudVisibilitySelectedRowsTx{ReadTransaction: tx, row: row}
 				}}
-			} else if mode == "folder length" {
+			case "folder length":
 				p.QueryFolders = map[string]string{strings.Repeat("a", 600): "Long"}
 				if err := cloudVisibilitySet(ctx, db, root); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			default:
 				q := sharedQuerySaveRequest(ref.ProjectID, "native-long-query").Query
 				q.FolderPath = strings.Repeat("a", 600)
 				r, native := m.NewSharedProjectQueryRecord(ref.SpaceID, ref.ProjectID, q.FolderPath, q.ID)

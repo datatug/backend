@@ -92,6 +92,7 @@ func TestVisibilityPreparationFailurePreventsMetadataReadOrWrite(t *testing.T) {
 
 func TestVisibilityRejectsMissingRequestContextBeforeProvider(t *testing.T) {
 	f := newVisibilityGuardFixture(t)
+	//nolint:staticcheck // SA1012: intentionally verifies refusal of an invalid nil context.
 	if _, err := f.store.ListProjectLifecycle(nil, f.scope, false); !errors.Is(err, datatug.ErrProjectLifecycleInvalid) {
 		t.Fatal(err)
 	}

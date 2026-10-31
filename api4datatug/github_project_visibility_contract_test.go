@@ -34,6 +34,7 @@ func TestGitHubVisibilityPreparedInputsCannotCrossScopeOrAdapter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	//nolint:staticcheck // SA1012: intentionally verifies refusal of an invalid nil context.
 	if _, err := owner.PrepareProjectVisibility(nil, scope); !errors.Is(err, datatug.ErrProjectUsageIncomplete) {
 		t.Fatal(err)
 	}
