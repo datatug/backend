@@ -176,3 +176,28 @@ func TestCloudClonePreparationRequiresServerOwnedSourceReader(t *testing.T) {
 		t.Fatal("missing immutable reader accepted")
 	}
 }
+
+func TestCloudCloneRicherEntitiesStayWithinNativeReadBudgets(t *testing.T) {
+	for _, mode := range []string{"null definition", "full definition limit", "native collection budget"} {
+		t.Run(mode, func(t *testing.T) {
+			db, service, _ := cloudProjectServiceFixture(t)
+			files := minimalCloudCloneFiles()
+			switch mode {
+			case "null definition":
+				files["entities/e.entity.json"] = []byte(`null`)
+			case "full definition limit":
+				files["entities/e.entity.json"] = []byte(`{"id":"e","title":"Entity","extends":{"def":"` + strings.Repeat("x", 270000) + `"}}`)
+			case "native collection budget":
+				for i := 0; i < 39; i++ {
+					id := fmt.Sprintf("e%d", i)
+					files["entities/"+id+".entity.json"] = []byte(fmt.Sprintf(`{"id":%q,"title":"Entity","fields":[{"id":"id","type":"string","title":%q}],"extends":{"def":"source"}}`, id, strings.Repeat("x", 200000)))
+				}
+			}
+			command := cloudCommand()
+			command.Clone = &CloudProjectClone{Source: cloneSourceFixture(), ReadFiles: func(context.Context) (map[string][]byte, error) { return files, nil }}
+			if _, err := service.CreateCloudProject(context.Background(), command); err == nil || recordExists(t, db, cloudSpaceKey("spcmd1")) {
+				t.Fatal("unreadable native import published a project", err)
+			}
+		})
+	}
+}

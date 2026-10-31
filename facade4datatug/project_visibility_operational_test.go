@@ -46,7 +46,7 @@ func TestOperationalVisibilityInventoriesCurrentWorkAndOnlyActorsPrivateSessions
 		switch object.Ref {
 		case datatug.ProjectObjectRef{Kind: "work", ID: item.ID}:
 			foundWork = true
-		case datatug.ProjectObjectRef{Kind: "session", ID: "session-actor"}:
+		case datatug.ProjectObjectRef{Kind: "session", ID: visibilitySessionID(t, mounted, selected, "session-actor")}:
 			foundSession = true
 		default:
 			t.Fatalf("membership disclosed private or projected target: %+v", object)
@@ -61,7 +61,7 @@ func TestOperationalVisibilityInventoriesCurrentWorkAndOnlyActorsPrivateSessions
 	// Persist only the visibility overlay. Work detail/context and native session
 	// contents retain their versions and execution state.
 	workRef := datatug.ProjectObjectRef{Kind: "work", ID: item.ID}
-	sessionRef := datatug.ProjectObjectRef{Kind: "session", ID: "session-actor"}
+	sessionRef := datatug.ProjectObjectRef{Kind: "session", ID: visibilitySessionID(t, mounted, selected, "session-actor")}
 	err = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		state, err := readProjectLifecycleState(ctx, tx, scope, nil)
 		if err != nil {
@@ -98,7 +98,8 @@ func TestOperationalVisibilityInventoriesCurrentWorkAndOnlyActorsPrivateSessions
 	if err != nil {
 		t.Fatal(err)
 	}
-	visible, err := f.s.project.ActiveProjectSessions(f.ctx, scope, selected, []sessioncontext.Session{{ID: "session-actor"}})
+	selected = visibilityAttestedSessionScope(t, mounted, selected)
+	visible, err := f.s.project.ActiveProjectSessions(f.ctx, scope, selected, []sessioncontext.Session{visibilityListedSession(selected, "actor", "session-actor")})
 	if err != nil || len(visible) != 0 {
 		t.Fatalf("archived session still discoverable: %+v %v", visible, err)
 	}
@@ -132,7 +133,7 @@ func TestOperationalLegacyWorkAndSessionRestoreUsesOwningTransitions(t *testing.
 	}
 	inventory := NewOperationalProjectVisibilityInventory(OperationalProjectVisibilityOptions{Project: f.s.project, Work: f.s, Mounted: mounted}).(ProjectVisibilityLegacyRestorer)
 	scope := datatug.ProjectLifecycleScope{ActorID: "actor", Storage: m.FirestoreStoreID, SpaceID: f.space, Project: f.project}
-	for _, ref := range []datatug.ProjectObjectRef{{Kind: "work", ID: work.ID}, {Kind: "session", ID: "legacy-session"}} {
+	for _, ref := range []datatug.ProjectObjectRef{{Kind: "work", ID: work.ID}, {Kind: "session", ID: visibilitySessionID(t, mounted, selected, "legacy-session")}} {
 		err = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			prepared, err := inventory.PrepareProjectVisibilityRestore(ctx, tx, scope, ref)
 			if err != nil {

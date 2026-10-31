@@ -36,14 +36,16 @@ func (c *CloudProjectClone) valid() bool {
 }
 
 type preparedCloudClone struct {
-	source       *m.CloudProjectCloneSource
-	archive      []byte
-	queries      []clonedQuery
-	assets       []clonedAsset
-	definitions  []clonedAsset
-	environments []datatug.Environment
-	connections  map[string]string
-	folders      map[string]string
+	source            *m.CloudProjectCloneSource
+	archive           []byte
+	queries           []clonedQuery
+	assets            []clonedAsset
+	definitions       []clonedAsset
+	environments      []datatug.Environment
+	connections       map[string]string
+	folders           map[string]string
+	readOnlyEntities  map[string]bool
+	entityDefinitions map[string][]byte
 }
 type clonedQuery struct {
 	readOnly   bool
@@ -94,9 +96,9 @@ func prepareCloudClone(ctx context.Context, clone *CloudProjectClone) (*prepared
 	if provenance.Validate() != nil {
 		return nil, ErrSharedProjectInvalid
 	}
-	// Keep every byte of every declarative file, including metadata and source
-	// families newer than the current typed native readers. Never silently drop
-	// a file because one of those readers does not understand its schema.
+	// Retain every pinned declarative input supplied by the verified reader,
+	// including fields newer than current typed readers. The public source reader
+	// explicitly normalizes meaning-use URIs to this commit before import.
 	// These concrete values have no custom encoders, and the destination is
 	// an in-memory buffer: encoding and gzip writes cannot fail.
 	raw, _ := json.Marshal(files)
@@ -107,7 +109,7 @@ func prepareCloudClone(ctx context.Context, clone *CloudProjectClone) (*prepared
 	if archive.Len() > 700<<10 {
 		return nil, ErrSharedProjectInvalid
 	}
-	out := &preparedCloudClone{source: provenance, archive: archive.Bytes(), connections: map[string]string{}, folders: map[string]string{}}
+	out := &preparedCloudClone{source: provenance, archive: archive.Bytes(), connections: map[string]string{}, folders: map[string]string{}, readOnlyEntities: map[string]bool{}, entityDefinitions: map[string][]byte{}}
 	var catalogPath string
 	if body := manifest["connectionCatalog"]; len(body) > 0 && json.Unmarshal(body, &catalogPath) != nil {
 		return nil, ErrSharedProjectInvalid
@@ -282,6 +284,26 @@ func prepareCloudClone(ctx context.Context, clone *CloudProjectClone) (*prepared
 				return nil, fmt.Errorf("clone %s: %w", name, ErrSharedProjectInvalid)
 			}
 			encoded, e := json.Marshal(value)
+			if kind.collection == "entities" {
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(body, &fields) != nil || fields == nil {
+					return nil, ErrSharedProjectInvalid
+				}
+				// Preserve fields newer than the current Entity DTO. Only path-owned
+				// identity and the existing title fallback are authoritative overlays.
+				entity := value.(*datatug.Entity)
+				fields["id"], _ = json.Marshal(entity.ID)
+				fields["title"], _ = json.Marshal(entity.Title)
+				fullDefinition, _ := json.Marshal(fields)
+				if len(fullDefinition) > dalgostore.MaxProjectAssetBytes {
+					return nil, ErrSharedProjectInvalid
+				}
+				var strict datatug.Entity
+				out.readOnlyEntities[id] = strictAssetDecode(body, &strict) != nil
+				if out.readOnlyEntities[id] {
+					out.entityDefinitions[id] = fullDefinition
+				}
+			}
 			if e != nil || len(encoded) > dalgostore.MaxProjectAssetBytes {
 				return nil, ErrSharedProjectInvalid
 			}
@@ -387,8 +409,10 @@ func decodeCloudCloneQuery(name string, body []byte, files map[string][]byte) (c
 }
 
 type cloudCloneAssetDocument struct {
-	Content   []byte     `json:"content" firestore:"content"`
-	UpdatedAt *time.Time `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`
+	Content         []byte     `json:"content" firestore:"content"`
+	CloneReadOnly   bool       `json:"cloneReadOnly,omitempty" firestore:"cloneReadOnly,omitempty"`
+	CloneDefinition []byte     `json:"cloneDefinition,omitempty" firestore:"cloneDefinition,omitempty"`
+	UpdatedAt       *time.Time `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`
 }
 
 func (c *preparedCloudClone) records(space, project string, at time.Time) ([]record.Record, error) {
@@ -419,7 +443,11 @@ func (c *preparedCloudClone) records(space, project string, at time.Time) ([]rec
 		rows = append(rows, r)
 	}
 	for _, asset := range c.assets {
-		rows = append(rows, record.NewRecordWithData(record.NewKeyWithParentAndID(parent.Key(), asset.collection, asset.id), &cloudCloneAssetDocument{Content: asset.content, UpdatedAt: &at}))
+		var definition []byte
+		if asset.collection == "entities" {
+			definition = c.entityDefinitions[asset.id]
+		}
+		rows = append(rows, record.NewRecordWithData(record.NewKeyWithParentAndID(parent.Key(), asset.collection, asset.id), &cloudCloneAssetDocument{Content: asset.content, UpdatedAt: &at, CloneReadOnly: asset.collection == "entities" && c.readOnlyEntities[asset.id], CloneDefinition: definition}))
 	}
 	for _, env := range c.environments {
 		if env.ID == CloudProjectEnvironmentID {
@@ -428,6 +456,18 @@ func (c *preparedCloudClone) records(space, project string, at time.Time) ([]rec
 		// Preparation already encoded and validated this immutable environment.
 		body, _ := json.Marshal(env)
 		rows = append(rows, record.NewRecordWithData(record.NewKeyWithParentAndID(parent.Key(), "environments", env.ID), &cloudCloneAssetDocument{Content: body, UpdatedAt: &at}))
+	}
+	// The visibility adapter bounds each native collection's serialized reads.
+	// Reject an import before publication if its retained metadata would exceed
+	// that same budget; successful copies must remain discoverable/archivable.
+	sizes := map[string]int{}
+	for _, row := range rows {
+		body, _ := json.Marshal(row.Data())
+		collection := row.Key().Collection()
+		sizes[collection] += len(body)
+		if sizes[collection] > 16<<20 {
+			return nil, ErrSharedProjectInvalid
+		}
 	}
 	return rows, nil
 }

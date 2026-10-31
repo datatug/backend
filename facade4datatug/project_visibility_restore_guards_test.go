@@ -303,14 +303,14 @@ func TestLegacySessionRestoreRequiresExactOwnerNamespaceAndState(t *testing.T) {
 			f := newWorkTestFixture(t)
 			repo, session := legacyArchivedSession(t, f)
 			scope := legacyRestoreScope(f)
-			targets := legacyRestoreTargets(f.space, f.project, "session", session.ID)
+			targets := legacyRestoreTargets(f.space, f.project, "session", visibilitySessionID(t, migrationTestMount{f.db}, SessionOperationScope{Storage: scope.Storage, Project: scope.Project, SpaceID: f.space, ProjectID: f.project}, session.ID))
 			ref := targets.Objects[0].Ref
 			inv := &operationalProjectVisibilityInventory{options: OperationalProjectVisibilityOptions{Project: f.s.project, Mounted: migrationTestMount{f.db}}}
 			switch mode {
 			case "source namespace":
 				scope.Storage = "local"
 			case "missing session":
-				ref.ID = "missing"
+				ref.ID = visibilitySessionID(t, migrationTestMount{f.db}, SessionOperationScope{Storage: scope.Storage, Project: scope.Project, SpaceID: f.space, ProjectID: f.project}, "missing")
 				targets = legacyRestoreTargets(f.space, f.project, "session", ref.ID)
 			case "owner":
 				session.Owner = "foreign"

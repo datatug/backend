@@ -76,13 +76,31 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 	}
 	// This is the runtime boundary used by mounted session/Work routes. Private
 	// native source ownership alone does not grant runtime project membership.
+	runtimeAccess := true
 	access, err := s.options.Project.readSharedProjectQueryAccess(ctx, tx, scope.ActorID, out.SpaceID, out.ProjectID, false)
 	if err != nil {
 		if errors.Is(err, ErrSharedProjectUnauthorized) || errors.Is(err, ErrDetectiveUnauthorized) || record.IsNotFound(err) {
-			out.SourceRevision = projectLifecycleHash(out.Objects)
-			return out, nil
+			// The owning GitHub Session API admits private, actor-owned sessions
+			// using current registered source read authority. This does not admit
+			// Work, Watch or Detective operations through the native Cloud gate.
+			if scope.Storage != m.GithubStoreID || s.options.Mounted == nil {
+				out.SourceRevision = projectLifecycleHash(out.Objects)
+				return out, nil
+			}
+			if sharedProjectPortAbsent(s.options.GitHub) {
+				return out, datatug.ErrProjectUsageIncomplete
+			}
+			source, sourceErr := s.options.GitHub.ReadProjectVisibility(ctx, tx, scope)
+			if sourceErr != nil {
+				return out, sourceErr
+			}
+			if source.SpaceID != out.SpaceID || source.ProjectID != out.ProjectID {
+				return out, datatug.ErrProjectUsageIncomplete
+			}
+			runtimeAccess = false
+		} else {
+			return out, err
 		}
-		return out, err
 	}
 	add := func(kind, id, title, revision string, manage bool, archived ...bool) error {
 		ref := datatug.ProjectObjectRef{Kind: kind, ID: id}
@@ -96,7 +114,7 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 		out.Access[ref] = ProjectLifecyclePermissions{CanRead: true, CanManage: manage}
 		return nil
 	}
-	if work := s.options.Work; work != nil {
+	if work := s.options.Work; runtimeAccess && work != nil {
 		current, e := work.access(ctx, tx, scope.ActorID, out.SpaceID, out.ProjectID)
 		if e != nil {
 			return out, e
@@ -117,7 +135,7 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 		}
 	}
 
-	if service := s.options.Detective; service != nil {
+	if service := s.options.Detective; runtimeAccess && service != nil {
 		current, e := service.detectiveAccess(ctx, tx, scope.ActorID, out.SpaceID, out.ProjectID, false)
 		if e != nil {
 			return out, e
@@ -183,7 +201,11 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 				return out, e
 			}
 			for _, item := range page.Items {
-				if e = add("session", item.ID, item.Title, strconv.FormatInt(item.Version, 10), true, item.State == "archived"); e != nil {
+				id, identityErr := sessioncontext.SessionLifecycleID(repo.NativeNamespace(), item.ID)
+				if identityErr != nil {
+					return out, identityErr
+				}
+				if e = add("session", id, item.Title, strconv.FormatInt(item.Version, 10), true, item.State == "archived"); e != nil {
 					return out, e
 				}
 			}
@@ -196,7 +218,7 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 			cursor = page.NextCursor
 		}
 	}
-	if service := s.options.Watch; service != nil {
+	if service := s.options.Watch; runtimeAccess && service != nil {
 		for _, environment := range access.Environments {
 			if scope.Environment != "" && environment != scope.Environment {
 				continue
@@ -236,14 +258,25 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 // ActiveProjectSessions projects discovery after the session service has
 // admitted this actor. It does not change session state, scopes or fences.
 func (s *SharedProjectService) ActiveProjectSessions(ctx context.Context, scope datatug.ProjectLifecycleScope, selected SessionOperationScope, sessions []sessioncontext.Session) ([]sessioncontext.Session, error) {
+	namespace, err := s.visibilitySessionNamespace(scope, selected)
+	if err != nil {
+		return nil, err
+	}
 	visible := make([]sessioncontext.Session, 0, len(sessions))
-	err := s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+	err = s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		state, err := readOperationalVisibilityLifecycleState(ctx, tx, scope, ProjectVisibilityTargets{SpaceID: selected.SpaceID, ProjectID: selected.ProjectID})
 		if err != nil {
 			return err
 		}
 		for _, item := range sessions {
-			ref := visibilityMetadataObject(scope, datatug.ProjectObjectRef{Kind: "session", ID: item.ID})
+			if item.Owner != scope.ActorID || item.DatabaseID != namespace.DatabaseID || item.ProjectID != namespace.ProjectID {
+				return sessioncontext.ErrForbidden
+			}
+			id, e := sessioncontext.SessionLifecycleID(namespace, item.ID)
+			if e != nil {
+				return e
+			}
+			ref := visibilityMetadataObject(scope, datatug.ProjectObjectRef{Kind: "session", ID: id})
 			if item.State != "archived" && !state.archived[ref] && !state.deleted[ref] {
 				visible = append(visible, item)
 			}
@@ -325,3 +358,26 @@ func (s *SharedProjectService) activeProjectIncidentViews(ctx context.Context, a
 	})
 	return visible, err
 }
+
+// selected is the server-attested operation scope returned by the owning API
+// resolver. Rebuild its private parent and mount digest before reading flags.
+func (s *SharedProjectService) visibilitySessionNamespace(source datatug.ProjectLifecycleScope, selected SessionOperationScope) (sessioncontext.NativeNamespace, error) {
+	if s == nil || sharedProjectPortAbsent(s.db) || source.ActorID == "" || selected.DatabaseID == "" || selected.NamespaceID == "" || selected.Storage != source.Storage || selected.Project != source.Project ||
+		(source.Storage == m.FirestoreStoreID && (source.SpaceID != selected.SpaceID || source.Project != selected.ProjectID)) ||
+		(source.Storage == m.GithubStoreID && (source.SpaceID != "" || source.Branch == "")) {
+		return sessioncontext.NativeNamespace{}, sessioncontext.ErrForbidden
+	}
+	repo, err := SessionNativeRepository(visibilitySessionMount{database: selected.DatabaseID, db: s.db}, selected)
+	if err != nil {
+		return sessioncontext.NativeNamespace{}, err
+	}
+	return repo.NativeNamespace(), nil
+}
+
+type visibilitySessionMount struct {
+	database string
+	db       dal.DB
+}
+
+func (m visibilitySessionMount) ID() string { return m.database }
+func (m visibilitySessionMount) DB() dal.DB { return m.db }

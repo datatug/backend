@@ -294,6 +294,15 @@ func (s *DetectiveService) saveProjectAsset(ctx context.Context, actor, space st
 		if err != nil {
 			return err
 		}
+		if entity, ok := asset.(*datatug.Entity); ok {
+			_, native, readErr := readNativeEntityDefinition(ctx, tx, space, condition.ProjectID, entity.ID)
+			if readErr != nil && !record.IsNotFound(readErr) {
+				return readErr
+			}
+			if readErr == nil && (native.CloneReadOnly || len(native.CloneDefinition) > 0) {
+				return ErrProjectAssetReadOnly
+			}
+		}
 		if board, ok := asset.(*datatug.Board); ok {
 			if err = s.admitBoard(ctx, tx, actor, space, condition.ProjectID, condition.Environment, board, access); err != nil {
 				return err

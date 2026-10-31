@@ -66,7 +66,8 @@ type Project struct {
 	// QueryFolders retains explicit declarations, including empty copied folders.
 	QueryFolders map[string]string        `json:"queryFolders,omitempty" firestore:"queryFolders,omitempty"`
 	CloneSource  *CloudProjectCloneSource `json:"cloneSource,omitempty" firestore:"cloneSource,omitempty"`
-	// CloneFiles is the complete, verified original declarative source snapshot.
+	// CloneFiles retains verified pinned declarative inputs. The public reader
+	// normalizes meaning-use URIs to the pinned commit before these are stored.
 	// It is compressed JSON (path -> bytes), retained without lossy DTO conversion.
 	// Public summaries deliberately omit it.
 	CloneFiles []byte `json:"cloneFiles,omitempty" firestore:"cloneFiles,omitempty"`

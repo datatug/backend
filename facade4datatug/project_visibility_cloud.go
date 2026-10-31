@@ -137,7 +137,18 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 			if head.Title == "" {
 				head.Title = id
 			}
-			return addVisibilityTarget(&out, kind, id, head.Title, projectLifecycleHash(json.RawMessage(doc.Content)), manage)
+			revision := projectLifecycleHash(json.RawMessage(doc.Content))
+			if kind == "entity" && (doc.CloneReadOnly || len(doc.CloneDefinition) > 0) {
+				var definition map[string]json.RawMessage
+				if json.Unmarshal(doc.CloneDefinition, &definition) != nil || definition == nil {
+					return datatug.ErrProjectUsageIncomplete
+				}
+				revision = projectLifecycleHash(struct {
+					Content, Definition json.RawMessage
+					ReadOnly            bool
+				}{doc.Content, doc.CloneDefinition, doc.CloneReadOnly})
+			}
+			return addVisibilityTarget(&out, kind, id, head.Title, revision, manage)
 		})
 		if err != nil {
 			return out, err

@@ -40,7 +40,7 @@ func TestOperationalVisibilityNativeMountFailureAndPaginationAreFailClosed(t *te
 	scope := datatug.ProjectLifecycleScope{ActorID: "actor", Storage: m.FirestoreStoreID, SpaceID: f.space, Project: f.project}
 	options := OperationalProjectVisibilityOptions{Project: f.s.project, Mounted: migrationTestMount{f.db}}
 	sentinel := errors.New("native session unavailable")
-	for _, mode := range []string{"repository", "reader", "service", "list", "missing-cursor", "repeated-cursor", "duplicate-id", "invalid-title", "pages"} {
+	for _, mode := range []string{"repository", "reader", "service", "list", "missing-cursor", "repeated-cursor", "duplicate-id", "invalid-title", "invalid-id", "pages"} {
 		t.Run(mode, func(t *testing.T) {
 			repository, reader, service := operationalSessionRepository, operationalSessionReader, operationalSessionService
 			t.Cleanup(func() {
@@ -77,6 +77,8 @@ func TestOperationalVisibilityNativeMountFailureAndPaginationAreFailClosed(t *te
 						switch mode {
 						case "missing-cursor":
 							page.NextCursor = ""
+						case "invalid-id":
+							page.Items[0].ID = "bad/id"
 						case "invalid-title":
 							page.Items[0].Title = strings.Repeat("x", 1025)
 						case "duplicate-id":
@@ -208,8 +210,8 @@ func TestOperationalVisibilityFiltersFailClosedOnMetadataReadFailure(t *testing.
 	}}
 	project.db = faultDB
 	scope := datatug.ProjectLifecycleScope{ActorID: "actor", Storage: m.FirestoreStoreID, SpaceID: f.scope.SpaceID, Project: f.scope.ProjectID}
-	selected := SessionOperationScope{SpaceID: scope.SpaceID, ProjectID: scope.Project}
-	if _, err := project.ActiveProjectSessions(ctx, scope, selected, []sessioncontext.Session{{ID: "kept"}}); !errors.Is(err, sentinel) {
+	selected := visibilityAttestedSessionScope(t, migrationTestMount{base.db}, SessionOperationScope{Storage: scope.Storage, Project: scope.Project, SpaceID: scope.SpaceID, ProjectID: scope.Project})
+	if _, err := project.ActiveProjectSessions(ctx, scope, selected, []sessioncontext.Session{visibilityListedSession(selected, "actor", "kept")}); !errors.Is(err, sentinel) {
 		t.Fatal(err)
 	}
 	if _, err := project.activeProjectIncidentViews(ctx, "actor", scope.SpaceID, scope.Project, nil); !errors.Is(err, sentinel) {
@@ -228,7 +230,11 @@ func TestOperationalVisibilityFiltersFailClosedOnMetadataReadFailure(t *testing.
 		t.Fatal(err)
 	}
 	project.db = base.db
-	visible, err := project.ActiveProjectSessions(ctx, scope, selected, []sessioncontext.Session{{ID: "kept"}, {ID: "old", State: "archived"}})
+	visible, err := project.ActiveProjectSessions(ctx, scope, selected, []sessioncontext.Session{visibilityListedSession(selected, "actor", "kept"), func() sessioncontext.Session {
+		old := visibilityListedSession(selected, "actor", "old")
+		old.State = "archived"
+		return old
+	}()})
 	if err != nil || len(visible) != 1 || visible[0].ID != "kept" {
 		t.Fatalf("session discovery %+v %v", visible, err)
 	}

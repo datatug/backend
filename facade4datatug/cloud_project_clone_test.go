@@ -32,8 +32,11 @@ func demoCloneFilesFixture(t *testing.T) map[string][]byte {
 	return files
 }
 
-func TestCreateCloudClonePreservesPinnedSourceAndProjectItems(t *testing.T) {
+func TestCreateCloudCloneRetainsReaderInputsAndPinnedProvenance(t *testing.T) {
 	db, s, _ := cloudProjectServiceFixture(t)
+	// These are the server reader's delivered inputs. The real public reader
+	// additionally pins meaning-use URIs before delivery; this assertion does
+	// not claim those transformed files are original repository bytes.
 	files := demoCloneFilesFixture(t)
 	command := cloudCommand()
 	command.Clone = &CloudProjectClone{Source: cloneSourceFixture(), ReadFiles: func(context.Context) (map[string][]byte, error) { return files, nil }}
@@ -66,7 +69,7 @@ func TestCreateCloudClonePreservesPinnedSourceAndProjectItems(t *testing.T) {
 	}
 	for name, body := range files {
 		if !bytes.Equal(retained[name], body) {
-			t.Fatalf("source %s changed", name)
+			t.Fatalf("delivered pinned input %s changed", name)
 		}
 	}
 	detectiveService, e := NewDetectiveService(s, nil)

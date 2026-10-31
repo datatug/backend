@@ -170,7 +170,7 @@ func TestVisibilityLegacyRestoreAndReceiptCommitAtomically(t *testing.T) {
 	inventory := NewOperationalProjectVisibilityInventory(OperationalProjectVisibilityOptions{Project: f.s.project, Work: f.s, Mounted: mounted})
 	store, _ := NewProjectVisibilityStore(ProjectVisibilityOptions{Project: f.s.project, Additional: inventory})
 	scope := datatug.ProjectLifecycleScope{ActorID: "actor", Storage: models4datatug.FirestoreStoreID, SpaceID: f.space, Project: f.project}
-	for _, target := range []datatug.ProjectObjectRef{{Kind: "work", ID: work.ID}, {Kind: "session", ID: "legacy-session"}} {
+	for _, target := range []datatug.ProjectObjectRef{{Kind: "work", ID: work.ID}, {Kind: "session", ID: visibilitySessionID(t, mounted, selected, "legacy-session")}} {
 		review, err := store.ReviewProjectLifecycle(f.ctx, scope, target)
 		if err != nil || !review.CanRestore {
 			t.Fatalf("legacy review=%+v %v", review, err)

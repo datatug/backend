@@ -341,7 +341,7 @@ func TestVisibilityCatalogRejectsDeletedSourceIdentityAndOversizedInternalSessio
 		if mode == "deleted" {
 			state.source.deleted = map[datatug.ProjectObjectRef]bool{f.target: true}
 		} else {
-			ref := datatug.ProjectObjectRef{Kind: "session", ID: strings.Repeat("x", 512)}
+			ref := datatug.ProjectObjectRef{Kind: "session", ID: strings.Repeat("x", 513)}
 			view.Objects = []datatug.ProjectObjectUsage{{Ref: ref}}
 			view.Access = map[datatug.ProjectObjectRef]ProjectLifecyclePermissions{ref: {CanRead: true}}
 		}

@@ -130,6 +130,11 @@ func httpGetGitHubProjectSummary(options GitHubProjectRouteOptions) http.Handler
 			githubReadError(w, err)
 			return
 		}
+		manifest, err = gitHubSummaryVisibility(manifest, snapshot.ArchivedItems)
+		if err != nil {
+			githubReadError(w, err)
+			return
+		}
 		writeGitHubSnapshotJSON(w, snapshot.Head, manifest)
 	})
 }

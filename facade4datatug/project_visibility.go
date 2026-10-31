@@ -129,10 +129,10 @@ func operationalVisibilityKind(kind string) bool {
 	}
 	return false
 }
-func visibilityMetadataObject(scope datatug.ProjectLifecycleScope, ref datatug.ProjectObjectRef) datatug.ProjectObjectRef {
-	if ref.Kind == "session" && scope.Storage == m.GithubStoreID {
-		ref.ID = "github.com/" + ref.ID
-	}
+
+// Session refs already contain the Core native namespace, including source
+// storage, mount and private parent. Persist the canonical ref without aliases.
+func visibilityMetadataObject(_ datatug.ProjectLifecycleScope, ref datatug.ProjectObjectRef) datatug.ProjectObjectRef {
 	return ref
 }
 func readOperationalVisibilityLifecycleState(ctx context.Context, tx dal.ReadTransaction, scope datatug.ProjectLifecycleScope, targets ProjectVisibilityTargets) (projectLifecycleState, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
@@ -85,6 +86,11 @@ func (s *operationalProjectVisibilityInventory) prepareProjectVisibilityRestore(
 		if err != nil {
 			return out, err
 		}
+		_, sessionID, qualified := strings.Cut(ref.ID, "/")
+		canonical, identityErr := sessioncontext.SessionLifecycleID(repo.NativeNamespace(), sessionID)
+		if !qualified || identityErr != nil || canonical != ref.ID {
+			return out, sessioncontext.ErrForbidden
+		}
 		buffer, err := repo.BufferInTransaction(tx)
 		if err != nil {
 			return out, err
@@ -95,7 +101,7 @@ func (s *operationalProjectVisibilityInventory) prepareProjectVisibilityRestore(
 		service, _ := sessioncontext.NewService(buffer, sessionVisibilityRestoreAuthorizer(principal))
 		var session sessioncontext.Session
 		if err = buffer.View(ctx, func(reader sessioncontext.Reader) error {
-			_, err := reader.Load(ctx, sessioncontext.Sessions, ref.ID, &session)
+			_, err := reader.Load(ctx, sessioncontext.Sessions, sessionID, &session)
 			return err
 		}); err != nil {
 			return out, err
@@ -107,7 +113,7 @@ func (s *operationalProjectVisibilityInventory) prepareProjectVisibilityRestore(
 			Scope   datatug.ProjectLifecycleScope
 			Ref     datatug.ProjectObjectRef
 			Version int64
-		}{scope, ref, session.Version})[:32], Action: "transitionSession", SessionID: ref.ID, DatabaseID: principal.DatabaseID, ProjectID: principal.ProjectID, ExpectedVersion: session.Version, Transition: "restore"}
+		}{scope, ref, session.Version})[:32], Action: "transitionSession", SessionID: sessionID, DatabaseID: principal.DatabaseID, ProjectID: principal.ProjectID, ExpectedVersion: session.Version, Transition: "restore"}
 		receipt, err := service.Execute(ctx, principal, command)
 		if err != nil {
 			return out, err
