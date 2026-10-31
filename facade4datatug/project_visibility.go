@@ -206,9 +206,14 @@ func (s *ProjectVisibilityStore) load(ctx context.Context, tx dal.ReadTransactio
 	if m.ValidateSharedProjectIdentifier(targets.SpaceID) != nil || m.ValidateSharedProjectIdentifier(targets.ProjectID) != nil {
 		return targets, state, datatug.ProjectLifecycleCatalog{}, datatug.ErrProjectUsageIncomplete
 	}
-	if targets.Access == nil {
-		targets.Access = map[datatug.ProjectObjectRef]ProjectLifecyclePermissions{}
+	// A provider may reuse immutable source snapshots; never mutate its slices
+	// or capability maps while merging operational targets or preparing restore.
+	targets.Objects = append([]datatug.ProjectObjectUsage(nil), targets.Objects...)
+	access := make(map[datatug.ProjectObjectRef]ProjectLifecyclePermissions, len(targets.Access))
+	for ref, permission := range targets.Access {
+		access[ref] = permission
 	}
+	targets.Access = access
 	if !sharedProjectPortAbsent(s.options.Additional) {
 		extra, e := s.options.Additional.ReadProjectVisibility(context.WithValue(ctx, projectVisibilityOwnerContextKey{}, visibilityScope(scope, targets)), tx, scope)
 		if e != nil {
@@ -324,7 +329,7 @@ func (s *ProjectVisibilityStore) ChangeProjectLifecycle(ctx context.Context, sco
 		digest := lifecycleRequestDigest(scope, write)
 		if r.Exists() {
 			var receipt projectVisibilityReceipt
-			if strictAssetDecode(doc.Payload, &receipt) != nil || receipt.Version != 1 || receipt.Scope != scope || receipt.Digest != digest || receipt.Result.Change != write.Change || receipt.Result.OperationID != write.OperationID || !strings.HasPrefix(receipt.Result.Revision, "v1-") {
+			if strictAssetDecode(doc.Payload, &receipt) != nil || receipt.Version != 1 || receipt.Scope != scope || receipt.Digest != digest || receipt.Result.Change != write.Change || receipt.Result.OperationID != write.OperationID || (!strings.HasPrefix(receipt.Result.Revision, "v1-") || len(receipt.Result.Revision) != 67 || !shippingHex(strings.TrimPrefix(receipt.Result.Revision, "v1-"))) {
 				return datatug.ErrProjectLifecycleConflict
 			}
 			out = receipt.Result
