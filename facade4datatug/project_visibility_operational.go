@@ -30,6 +30,29 @@ type operationalProjectVisibilityInventory struct {
 	options OperationalProjectVisibilityOptions
 }
 
+type operationalSessionLister interface {
+	ListSessions(context.Context, sessioncontext.Principal, string, int) (sessioncontext.Page[sessioncontext.Session], error)
+}
+
+// Keep owning repository/service construction injectable so a failed native
+// mount can be tested without weakening the public inventory's authority gate.
+var operationalSessionRepository = SessionNativeRepository
+var operationalSessionReader = func(repo *sessioncontext.DALRepository, tx dal.ReadTransaction) (sessioncontext.Reader, error) {
+	return repo.ReaderInTransaction(tx)
+}
+var operationalSessionService = func(repo sessioncontext.Repository, authorize sessioncontext.Authorizer) (operationalSessionLister, error) {
+	return sessioncontext.NewService(repo, authorize)
+}
+
+type operationalWatchLister interface {
+	ListDefinitionsInTransaction(context.Context, dal.ReadTransaction, watch.Actor) ([]watch.Definition, error)
+}
+
+var operationalWatchStore = func(service *CloudWatchService, scope WatchCloudScope, authorize func(context.Context, dal.ReadTransaction) error) (operationalWatchLister, error) {
+	return service.store(scope, authorize)
+}
+var operationalIncidentItems = (*HostedIncidentStore).projectVisibilityItems
+
 func NewOperationalProjectVisibilityInventory(options OperationalProjectVisibilityOptions) ProjectVisibilityInventory {
 	return &operationalProjectVisibilityInventory{options: options}
 }
@@ -79,15 +102,14 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 			return out, e
 		}
 		work.applyWriteCapability(ctx, tx, &current)
-		e = listDetectiveDocuments(ctx, tx, out.SpaceID, out.ProjectID, m.WorkItemsCollection, "", 5001, func(raw []byte) error {
+		e = listDetectiveDocumentsWithID(ctx, tx, out.SpaceID, out.ProjectID, m.WorkItemsCollection, "", 5001, func(id string, raw []byte) error {
 			var item m.WorkItem
-			if json.Unmarshal(raw, &item) != nil || item.SpaceID != out.SpaceID || item.ProjectID != out.ProjectID || item.ID == "" {
+			if json.Unmarshal(raw, &item) != nil || item.SpaceID != out.SpaceID || item.ProjectID != out.ProjectID || item.ID != id {
 				return datatug.ErrProjectUsageIncomplete
 			}
 			capabilities := current.capabilities(scope.ActorID, &item)
-			if !capabilities.CanRead {
-				return nil
-			}
+			// Work's owning access admits project-wide reads; its per-item
+			// capabilities narrow editing, not visibility.
 			return add("work", item.ID, item.Title, strconv.FormatInt(item.Version, 10), capabilities.CanEdit, item.Lifecycle == "archived")
 		})
 		if e != nil {
@@ -101,9 +123,9 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 			return out, e
 		}
 		manage := current.CanSave && (current.Demo || service.project.verifyQueryProjectWriteService(ctx, tx, current, service.now().UTC()) == nil)
-		e = listDetectiveDocuments(ctx, tx, out.SpaceID, out.ProjectID, m.DetectiveCasesCollection, "", detectiveCatalogLimit, func(raw []byte) error {
+		e = listDetectiveDocumentsWithID(ctx, tx, out.SpaceID, out.ProjectID, m.DetectiveCasesCollection, "", detectiveCatalogLimit, func(id string, raw []byte) error {
 			var item detective.Case
-			if json.Unmarshal(raw, &item) != nil || item.ID == "" {
+			if json.Unmarshal(raw, &item) != nil || item.ID != id {
 				return datatug.ErrProjectUsageIncomplete
 			}
 			if item.WorkItemID != "" {
@@ -119,7 +141,7 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 				if scope.Environment != "" && environment != scope.Environment {
 					continue
 				}
-				items, e := store.projectVisibilityItems(ctx, tx, scope.ActorID, out.SpaceID, out.ProjectID, environment)
+				items, e := operationalIncidentItems(store, ctx, tx, scope.ActorID, out.SpaceID, out.ProjectID, environment)
 				if e != nil {
 					return out, e
 				}
@@ -136,16 +158,16 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 			return out, datatug.ErrProjectUsageIncomplete
 		}
 		selected := SessionOperationScope{Storage: scope.Storage, Project: scope.Project, SpaceID: out.SpaceID, ProjectID: out.ProjectID}
-		repo, e := SessionNativeRepository(mounted, selected)
+		repo, e := operationalSessionRepository(mounted, selected)
 		if e != nil {
 			return out, e
 		}
-		reader, e := repo.ReaderInTransaction(tx)
+		reader, e := operationalSessionReader(repo, tx)
 		if e != nil {
 			return out, e
 		}
 		principal := sessioncontext.Principal{Actor: scope.ActorID, DatabaseID: mounted.ID(), ProjectID: out.ProjectID}
-		service, e := sessioncontext.NewService(workReadContext{reader}, func(_ context.Context, request sessioncontext.Access) error {
+		service, e := operationalSessionService(workReadContext{reader}, func(_ context.Context, request sessioncontext.Access) error {
 			if request.Principal != principal || request.Action != "list" {
 				return sessioncontext.ErrForbidden
 			}
@@ -187,7 +209,7 @@ func (s *operationalProjectVisibilityInventory) ReadProjectVisibility(ctx contex
 			if e != nil {
 				return out, e
 			}
-			store, e := service.store(selected, func(ctx context.Context, tx dal.ReadTransaction) error {
+			store, e := operationalWatchStore(service, selected, func(ctx context.Context, tx dal.ReadTransaction) error {
 				_, _, err := service.currentUser(ctx, tx, scope.ActorID, selected, false)
 				return err
 			})
@@ -277,9 +299,7 @@ func (s *HostedIncidentStore) projectVisibilityItems(ctx context.Context, tx dal
 			return nil
 		}
 		items = append(items, item)
-		if len(items) > hostedIncidentListMaxIncidents {
-			return datatug.ErrProjectUsageIncomplete
-		}
+		// Every appended item has already passed the count bound above.
 		return nil
 	})
 	return items, err

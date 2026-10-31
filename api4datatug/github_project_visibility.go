@@ -13,43 +13,73 @@ import (
 // NewGitHubProjectVisibilityInventory binds metadata-only archive/restore to
 // fresh GitHub read authority, a pinned branch, and current DataTug project ACLs.
 // It performs no GitHub write and never archives the repository itself.
+type gitHubProjectVisibilityInventory struct{ options GitHubProjectRouteOptions }
+type preparedGitHubVisibilityKey struct{}
+type preparedGitHubVisibility struct {
+	owner   *gitHubProjectVisibilityInventory
+	scope   datatug.ProjectLifecycleScope
+	access  facade4datatug.GitHubProjectAccess
+	source  string
+	objects []datatug.ProjectObjectUsage
+}
+
 func NewGitHubProjectVisibilityInventory(options GitHubProjectRouteOptions) facade4datatug.ProjectVisibilityInventory {
-	return facade4datatug.ProjectVisibilityInventoryFunc(func(ctx context.Context, tx dal.ReadTransaction, scope datatug.ProjectLifecycleScope) (facade4datatug.ProjectVisibilityTargets, error) {
-		var out facade4datatug.ProjectVisibilityTargets
-		repo, owner, folder, ok := parseGitHubProjectKey(scope.Project)
-		if !ok || options.Service == nil || options.provider() == nil {
-			return out, datatug.ErrProjectUsageIncomplete
-		}
-		_, client, access, err := authorizeRegisteredGitHubProject(ctx, options, scope.ActorID, repo, owner, folder)
-		if err != nil {
-			return out, err
-		}
-		snapshot, err := githubstore4datatug.OpenProjectSnapshot(ctx, client, folder, scope.Branch)
-		if err != nil {
-			return out, err
-		}
-		summary, err := snapshot.ProjectSummary(ctx)
-		if err != nil {
-			return out, err
-		}
-		var identity struct{ ID string }
-		if json.Unmarshal(summary, &identity) != nil || identity.ID != access.SharedProjectID {
-			return out, githubstore4datatug.ErrInvalidProjectSnapshot
-		}
-		manage, err := options.Service.ReadGitHubVisibilityAccess(ctx, tx, scope.ActorID, access.SpaceID, access.SharedProjectID, access.Binding)
-		if err != nil {
-			return out, err
-		}
-		objects, err := snapshot.VisibilityTargets(ctx)
-		if err != nil {
-			return out, err
-		}
-		out = facade4datatug.ProjectVisibilityTargets{SpaceID: access.SpaceID, ProjectID: access.SharedProjectID, SourceRevision: snapshot.Head, Objects: objects, Access: map[datatug.ProjectObjectRef]facade4datatug.ProjectLifecyclePermissions{}}
-		for _, object := range objects {
-			out.Access[object.Ref] = facade4datatug.ProjectLifecyclePermissions{CanRead: true, CanManage: manage}
-		}
-		return out, nil
-	})
+	return &gitHubProjectVisibilityInventory{options: options}
+}
+
+// Provider credential refresh and project resolution can start their own DAL
+// transactions. Materialize the authorized immutable source before the metadata
+// transaction, then recheck current project authority in that transaction.
+func (s *gitHubProjectVisibilityInventory) PrepareProjectVisibility(ctx context.Context, scope datatug.ProjectLifecycleScope) (context.Context, error) {
+	repo, owner, folder, ok := parseGitHubProjectKey(scope.Project)
+	if ctx == nil || !ok || scope.Storage != "github.com" || scope.ActorID == "" || scope.Branch == "" || s.options.Service == nil || s.options.provider() == nil {
+		return ctx, datatug.ErrProjectUsageIncomplete
+	}
+	_, client, access, err := authorizeRegisteredGitHubProject(ctx, s.options, scope.ActorID, repo, owner, folder)
+	if err != nil {
+		return ctx, err
+	}
+	snapshot, err := githubstore4datatug.OpenProjectSnapshot(ctx, client, folder, scope.Branch)
+	if err != nil {
+		return ctx, err
+	}
+	summary, err := snapshot.ProjectSummary(ctx)
+	if err != nil {
+		return ctx, err
+	}
+	var identity struct{ ID string }
+	if json.Unmarshal(summary, &identity) != nil || identity.ID != access.SharedProjectID {
+		return ctx, githubstore4datatug.ErrInvalidProjectSnapshot
+	}
+	objects, err := snapshot.VisibilityTargets(ctx)
+	if err != nil {
+		return ctx, err
+	}
+	prepared := &preparedGitHubVisibility{owner: s, scope: scope, access: access, source: snapshot.Head, objects: objects}
+	return context.WithValue(ctx, preparedGitHubVisibilityKey{}, prepared), nil
+}
+
+func (s *gitHubProjectVisibilityInventory) ReadProjectVisibility(ctx context.Context, tx dal.ReadTransaction, scope datatug.ProjectLifecycleScope) (out facade4datatug.ProjectVisibilityTargets, err error) {
+	if ctx == nil || s.options.Service == nil {
+		return out, datatug.ErrProjectUsageIncomplete
+	}
+	prepared, ok := ctx.Value(preparedGitHubVisibilityKey{}).(*preparedGitHubVisibility)
+	if !ok || prepared == nil || prepared.owner != s || prepared.scope != scope {
+		return out, datatug.ErrProjectUsageIncomplete
+	}
+	access := prepared.access
+	manage, err := s.options.Service.ReadGitHubVisibilityAccess(ctx, tx, scope.ActorID, access.SpaceID, access.SharedProjectID, access.Binding)
+	if err != nil {
+		return out, err
+	}
+	objects := make([]datatug.ProjectObjectUsage, len(prepared.objects))
+	copy(objects, prepared.objects)
+	out = facade4datatug.ProjectVisibilityTargets{SpaceID: access.SpaceID, ProjectID: access.SharedProjectID, SourceRevision: prepared.source, Objects: objects, Access: map[datatug.ProjectObjectRef]facade4datatug.ProjectLifecyclePermissions{}}
+	for i, object := range objects {
+		out.Objects[i].References = append([]datatug.ProjectObjectRef(nil), object.References...)
+		out.Access[object.Ref] = facade4datatug.ProjectLifecyclePermissions{CanRead: true, CanManage: manage}
+	}
+	return out, nil
 }
 
 // Only the user-facing folder response is filtered. The pinned source and
