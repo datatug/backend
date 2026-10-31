@@ -152,8 +152,8 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 	// Work/Watch bridge adds three distinct Work watch routes. The cloud
 	// project routes are create_cloud_project and save_connection, and the
 	// share-and-join routes are create_invite, join_eligibility, join_project
-	// and project_access. Access control adds nine dormant protocol routes.
-	if len(routes) != 119+35*3+cloudProjectRouteCount+4+9 {
+	// and project_access. Access control adds eleven dormant protocol routes.
+	if len(routes) != 119+35*3+cloudProjectRouteCount+4+11 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []struct{ method, path string }{
@@ -163,6 +163,8 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 		{http.MethodPost, "/v0/datatug/access/requests"},
 		{http.MethodPost, "/v0/datatug/access/resolve"},
 		{http.MethodPost, "/v0/datatug/access/read"},
+		{http.MethodPost, "/v0/datatug/access/agent/resolve"},
+		{http.MethodPost, "/v0/datatug/access/agent/read"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/approve"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/refuse"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/revoke"},
@@ -173,7 +175,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		h(w, httptest.NewRequest(route.method, strings.ReplaceAll(route.path, ":id", "fixture"), nil))
-		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" {
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "ACCESS_CONTROL_UNAVAILABLE") {
 			t.Fatalf("unbound access route %s admitted request: status=%d", route.path, w.Code)
 		}
 	}

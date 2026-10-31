@@ -14,8 +14,8 @@ import (
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
 	// 113 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
-	// per environment-mode routes, plus the first-cloud-project routes, 4 share-and-join routes and 9 dormant access routes.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4 + 9})
+	// per environment-mode routes, plus the first-cloud-project routes, 4 share-and-join routes and 11 dormant access routes.
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4 + 11})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -66,6 +66,8 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		{method: http.MethodPost, path: "/v0/datatug/access/requests"},
 		{method: http.MethodPost, path: "/v0/datatug/access/resolve"},
 		{method: http.MethodPost, path: "/v0/datatug/access/read"},
+		{method: http.MethodPost, path: "/v0/datatug/access/agent/resolve"},
+		{method: http.MethodPost, path: "/v0/datatug/access/agent/read"},
 		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/approve"},
 		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/refuse"},
 		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/revoke"},
@@ -80,6 +82,9 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		expectedCache := "no-store"
 		if strings.Contains(route.path, "/projects/lifecycle/") {
 			expectedCache = "no-store, no-transform"
+		}
+		if strings.HasPrefix(route.path, "/v0/datatug/access/") && !strings.Contains(response.Body.String(), "ACCESS_CONTROL_UNAVAILABLE") {
+			t.Errorf("unconfigured access route %s did not return the closed unavailable response: %s", key, response.Body)
 		}
 		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != expectedCache {
 			t.Errorf("unconfigured extension route %s returned status=%d headers=%v; want fail-closed 503 with %s", key, response.Code, response.Header(), expectedCache)
