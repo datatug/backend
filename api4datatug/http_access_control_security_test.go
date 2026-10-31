@@ -1,7 +1,10 @@
 package api4datatug
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -75,6 +78,9 @@ func accessTestHTTP(t *testing.T, options AccessControlRouteOptions, action, pat
 	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Authorization", "Bearer verified")
+	if action == "read" {
+		r.Header.Set("X-DataTug-Result-Nonce", strings.Repeat("a", 32))
+	}
 	if change != nil {
 		change(r)
 	}
@@ -159,22 +165,27 @@ func TestAccessControlHTTPRejectsClientIdentityMalformedAndUnsupportedInput(t *t
 	}
 }
 
-type accessRecordReadFunc func(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand) (facade4datatug.AccessRecordReadResult, error)
+type accessRecordReadFunc func(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand, dataaccess.ResultRequest) (*dataaccess.Result, error)
 
-func (f accessRecordReadFunc) ReadAccessRecord(ctx context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessRecordReadCommand) (facade4datatug.AccessRecordReadResult, error) {
-	return f(ctx, a, c)
+func (f accessRecordReadFunc) ReadAccessRecord(ctx context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessRecordReadCommand, request dataaccess.ResultRequest) (*dataaccess.Result, error) {
+	return f(ctx, a, c, request)
 }
 
 func TestAccessControlHTTPRecordReadOnlyPassesVerifiedActorAndIDs(t *testing.T) {
 	options := accessRouteTestOptions(new(accessRouteRecorder))
 	calls := 0
-	options.RecordReader = accessRecordReadFunc(func(ctx context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessRecordReadCommand) (facade4datatug.AccessRecordReadResult, error) {
+	options.RecordReader = accessRecordReadFunc(func(ctx context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessRecordReadCommand, request dataaccess.ResultRequest) (*dataaccess.Result, error) {
 		calls++
 		deadline, _ := ctx.Deadline()
 		if a.Subject.ID != "uid" || a.Decision != nil || !deadline.Equal(a.ValidUntil) || c.ID != "42" || c.Collection != "customers" || c.ConnectionID != "catalog" {
 			t.Fatalf("mutated reader facts actor=%+v cmd=%+v deadline=%v", a, c, deadline)
 		}
-		return facade4datatug.AccessRecordReadResult{Record: map[string]any{"name": "controlled"}}, nil
+		canonical, _ := json.Marshal(c)
+		digest := sha256.Sum256(canonical)
+		if request.Nonce != strings.Repeat("a", 32) || request.RequestSHA256 != hex.EncodeToString(digest[:]) {
+			t.Fatalf("request binding: %+v", request)
+		}
+		return accessRetainedHTTPResult(t, ctx, a, request, nil), nil
 	})
 	body := `{"spaceID":"s","projectId":"p","connectionId":"catalog","collection":"customers","id":"42"}`
 	w := accessTestHTTP(t, options, "read", "/v0/datatug/access/read", body, nil)
@@ -187,8 +198,8 @@ func TestAccessControlHTTPRecordReadOnlyPassesVerifiedActorAndIDs(t *testing.T) 
 			t.Fatalf("invalid record selector reached port: %d calls=%d", w.Code, calls)
 		}
 	}
-	options.RecordReader = accessRecordReadFunc(func(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand) (facade4datatug.AccessRecordReadResult, error) {
-		return facade4datatug.AccessRecordReadResult{Record: map[string]any{"secret": "partial"}}, facade4datatug.ErrAccessControlDenied
+	options.RecordReader = accessRecordReadFunc(func(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand, dataaccess.ResultRequest) (*dataaccess.Result, error) {
+		return nil, facade4datatug.ErrAccessControlDenied
 	})
 	w = accessTestHTTP(t, options, "read", "/v0/datatug/access/read", body, nil)
 	if w.Code != 403 || strings.Contains(w.Body.String(), "partial") {
@@ -247,4 +258,128 @@ func TestAccessControlHTTPNilPortsSafeErrorsAndNoLeaks(t *testing.T) {
 		t.Fatalf("future scope response: %d %s", w.Code, w.Body)
 	}
 	var _ io.ReadCloser = accessBadBody{}
+}
+
+// Builds a real Core-owned buffer so HTTP tests cover the final release guard,
+// not a test substitute that can expose a raw map.
+func accessRetainedHTTPResult(t *testing.T, ctx context.Context, actor facade4datatug.AccessActor, request dataaccess.ResultRequest, denied *bool) *dataaccess.Result {
+	t.Helper()
+	fp := dataaccess.Fingerprint{Engine: "sqlite", Database: "controlled", EngineIdentity: "controlled-instance"}
+	connection := dataaccess.ConnectionRef{Space: "s", ID: "c", Fingerprint: fp}
+	authority, err := dataaccess.NewAuthority(actor.Subject, connection, func(context.Context, dataaccess.ResolveRequest) (dataaccess.Resolution, error) {
+		now := time.Now()
+		posture := dataaccess.ReadAll
+		if denied != nil && *denied {
+			posture = dataaccess.ReadNone
+		}
+		return dataaccess.Resolution{Subject: actor.Subject, Connection: connection, ServerTime: now, ValidUntil: now.Add(time.Minute), Protection: dataaccess.ConnectionProtection{ID: connection.ID, Fingerprint: fp, ReadPosture: posture, AgentRead: dataaccess.AgentInherit, Revision: 1}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := authority.CaptureResult(ctx, request, func(context.Context) ([]byte, error) { return []byte(`{"record":{"name":"controlled"}}`), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(result.Close)
+	return result
+}
+
+func TestAccessRecordReadRequiresFreshCanonicalNonceBeforePort(t *testing.T) {
+	options := accessRouteTestOptions(new(accessRouteRecorder))
+	calls := 0
+	options.RecordReader = accessRecordReadFunc(func(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRecordReadCommand, dataaccess.ResultRequest) (*dataaccess.Result, error) {
+		calls++
+		return nil, nil
+	})
+	body := `{"spaceID":"s","projectId":"p","connectionId":"catalog","collection":"customers","id":"42"}`
+	for _, nonces := range [][]string{nil, {""}, {strings.Repeat("a", 31)}, {strings.Repeat("A", 32)}, {strings.Repeat("g", 32)}, {strings.Repeat("a", 32), strings.Repeat("a", 32)}} {
+		w := accessTestHTTP(t, options, "read", "/v0/datatug/access/read", body, func(r *http.Request) {
+			r.Header.Del("X-DataTug-Result-Nonce")
+			for _, nonce := range nonces {
+				r.Header.Add("X-DataTug-Result-Nonce", nonce)
+			}
+		})
+		if w.Code != http.StatusBadRequest || calls != 0 {
+			t.Fatalf("nonce admitted: %d calls=%d", w.Code, calls)
+		}
+	}
+	w := accessTestHTTP(t, options, "read", "/v0/datatug/access/read", body, nil)
+	if w.Code != http.StatusServiceUnavailable || calls != 1 || strings.Contains(w.Body.String(), "record") {
+		t.Fatalf("nil result admitted: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAccessRecordFinalCoreReleaseDropsCancelledRevokedAndExpiredBuffers(t *testing.T) {
+	for _, mode := range []string{"cancelled", "revoked", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			options := accessRouteTestOptions(new(accessRouteRecorder))
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			original := options.Verifier
+			options.Verifier = accessVerifierFunc(func(ctx context.Context, bearer string, decision bool) (facade4datatug.AccessActor, error) {
+				actor, err := original.VerifyAccessActor(ctx, bearer, decision)
+				if mode == "expired" {
+					actor.ValidUntil = time.Now().Add(30 * time.Millisecond)
+				}
+				return actor, err
+			})
+			denied := false
+			options.RecordReader = accessRecordReadFunc(func(ctx context.Context, a facade4datatug.AccessActor, _ facade4datatug.AccessRecordReadCommand, request dataaccess.ResultRequest) (*dataaccess.Result, error) {
+				result := accessRetainedHTTPResult(t, ctx, a, request, &denied)
+				switch mode {
+				case "cancelled":
+					cancel()
+				case "revoked":
+					denied = true
+				case "expired":
+					<-ctx.Done()
+				}
+				return result, nil
+			})
+			body := `{"spaceID":"s","projectId":"p","connectionId":"catalog","collection":"customers","id":"42"}`
+			w := accessTestHTTP(t, options, "read", "/v0/datatug/access/read", body, func(r *http.Request) { *r = *r.WithContext(parent) })
+			if w.Code < 400 || strings.Contains(w.Body.String(), "controlled") || strings.Contains(w.Body.String(), "payload") {
+				t.Fatalf("buffer released: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+type accessFailedResultWriter struct {
+	header http.Header
+	writes int
+}
+
+func (w *accessFailedResultWriter) Header() http.Header       { return w.header }
+func (w *accessFailedResultWriter) WriteHeader(int)           {}
+func (w *accessFailedResultWriter) Write([]byte) (int, error) { w.writes++; return 0, io.ErrClosedPipe }
+func TestAccessRecordWriterFailureDoesNotAppendErrorJSON(t *testing.T) {
+	options := accessRouteTestOptions(new(accessRouteRecorder))
+	options.RecordReader = accessRecordReadFunc(func(ctx context.Context, a facade4datatug.AccessActor, _ facade4datatug.AccessRecordReadCommand, request dataaccess.ResultRequest) (*dataaccess.Result, error) {
+		return accessRetainedHTTPResult(t, ctx, a, request, nil), nil
+	})
+	r := httptest.NewRequest(http.MethodPost, "/v0/datatug/access/read", strings.NewReader(`{"spaceID":"s","projectId":"p","connectionId":"catalog","collection":"customers","id":"42"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer verified")
+	r.Header.Set("X-DataTug-Result-Nonce", strings.Repeat("a", 32))
+	w := &accessFailedResultWriter{header: make(http.Header)}
+	accessControlHandler(options, "read")(w, r)
+	if w.writes != 1 {
+		t.Fatalf("second JSON output attempted: %d", w.writes)
+	}
+}
+
+func TestAccessRecordPortErrorPurgesRetainedResult(t *testing.T) {
+	options := accessRouteTestOptions(new(accessRouteRecorder))
+	var retained *dataaccess.Result
+	options.RecordReader = accessRecordReadFunc(func(ctx context.Context, a facade4datatug.AccessActor, _ facade4datatug.AccessRecordReadCommand, request dataaccess.ResultRequest) (*dataaccess.Result, error) {
+		retained = accessRetainedHTTPResult(t, ctx, a, request, nil)
+		return retained, facade4datatug.ErrAccessControlDenied
+	})
+	w := accessTestHTTP(t, options, "read", "/v0/datatug/access/read", `{"spaceID":"s","projectId":"p","connectionId":"catalog","collection":"customers","id":"42"}`, nil)
+	var output bytes.Buffer
+	if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "controlled") || retained.WritePayload(context.Background(), &output) == nil || output.Len() != 0 {
+		t.Fatalf("failed port retained/releaseddata: %d %s %s", w.Code, w.Body, &output)
+	}
 }
