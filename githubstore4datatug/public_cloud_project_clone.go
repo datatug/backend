@@ -67,7 +67,8 @@ func verifyCanonicalDemoMainline(ctx context.Context, client *http.Client, commi
 	if err := readCanonicalDemoProof(ctx, client, endpoint, &comparison); err != nil {
 		return err
 	}
-	if comparison.Base.SHA != commit || comparison.MergeBase.SHA != commit || comparison.AheadBy == nil || comparison.BehindBy == nil || *comparison.BehindBy != 0 || !((comparison.Status == "identical" && *comparison.AheadBy == 0) || (comparison.Status == "ahead" && *comparison.AheadBy > 0)) {
+	mainlineStatus := comparison.AheadBy != nil && ((comparison.Status == "identical" && *comparison.AheadBy == 0) || (comparison.Status == "ahead" && *comparison.AheadBy > 0))
+	if comparison.Base.SHA != commit || comparison.MergeBase.SHA != commit || comparison.AheadBy == nil || comparison.BehindBy == nil || *comparison.BehindBy != 0 || !mainlineStatus {
 		return ErrInvalidProjectSnapshot
 	}
 	return nil
