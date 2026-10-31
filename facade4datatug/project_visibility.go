@@ -19,6 +19,14 @@ import (
 type ProjectVisibilityInventory interface {
 	ReadProjectVisibility(context.Context, dal.ReadTransaction, datatug.ProjectLifecycleScope) (ProjectVisibilityTargets, error)
 }
+
+// ProjectVisibilityPreparer obtains immutable provider inputs before opening the
+// metadata transaction. Inventory must still recheck current DataTug authority
+// in the supplied transaction and bind prepared inputs to the exact scope.
+type ProjectVisibilityPreparer interface {
+	PrepareProjectVisibility(context.Context, datatug.ProjectLifecycleScope) (context.Context, error)
+}
+
 type ProjectVisibilityTargets struct {
 	SpaceID, ProjectID, SourceRevision string
 	Objects                            []datatug.ProjectObjectUsage
@@ -74,6 +82,29 @@ func (s *ProjectVisibilityStore) ready() error {
 	}
 	return nil
 }
+func (s *ProjectVisibilityStore) prepare(ctx context.Context, scope datatug.ProjectLifecycleScope) (context.Context, error) {
+	if scope.Storage == m.FirestoreStoreID {
+		if !validHostedLifecycleScope(scope) {
+			return nil, datatug.ErrProjectLifecycleInvalid
+		}
+		return ctx, nil
+	}
+	if scope.Storage != m.GithubStoreID || scope.ActorID == "" || scope.SpaceID != "" || scope.Project == "" || scope.Branch == "" || len(scope.Branch) > 256 || strings.ContainsAny(scope.Branch, "\x00\r\n") || sharedProjectPortAbsent(s.options.GitHub) {
+		return nil, datatug.ErrProjectLifecycleInvalid
+	}
+	if preparer, ok := s.options.GitHub.(ProjectVisibilityPreparer); ok && !sharedProjectPortAbsent(preparer) {
+		prepared, err := preparer.PrepareProjectVisibility(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+		if prepared == nil {
+			return nil, datatug.ErrProjectUsageIncomplete
+		}
+		return prepared, nil
+	}
+	return ctx, nil
+}
+
 func readVisibilityLifecycleState(ctx context.Context, tx dal.ReadTransaction, scope datatug.ProjectLifecycleScope, targets ProjectVisibilityTargets) (projectLifecycleState, error) {
 	owned := visibilityScope(scope, targets)
 	if scope.Storage != m.GithubStoreID {
@@ -206,9 +237,14 @@ func (s *ProjectVisibilityStore) load(ctx context.Context, tx dal.ReadTransactio
 	if m.ValidateSharedProjectIdentifier(targets.SpaceID) != nil || m.ValidateSharedProjectIdentifier(targets.ProjectID) != nil {
 		return targets, state, datatug.ProjectLifecycleCatalog{}, datatug.ErrProjectUsageIncomplete
 	}
-	if targets.Access == nil {
-		targets.Access = map[datatug.ProjectObjectRef]ProjectLifecyclePermissions{}
+	// A provider may reuse immutable source snapshots; never mutate its slices
+	// or capability maps while merging operational targets or preparing restore.
+	targets.Objects = append([]datatug.ProjectObjectUsage(nil), targets.Objects...)
+	access := make(map[datatug.ProjectObjectRef]ProjectLifecyclePermissions, len(targets.Access))
+	for ref, permission := range targets.Access {
+		access[ref] = permission
 	}
+	targets.Access = access
 	if !sharedProjectPortAbsent(s.options.Additional) {
 		extra, e := s.options.Additional.ReadProjectVisibility(context.WithValue(ctx, projectVisibilityOwnerContextKey{}, visibilityScope(scope, targets)), tx, scope)
 		if e != nil {
@@ -239,7 +275,11 @@ func (s *ProjectVisibilityStore) ListProjectLifecycle(ctx context.Context, scope
 	if err := s.ready(); err != nil {
 		return out, err
 	}
-	err := s.options.Project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+	ctx, err := s.prepare(ctx, scope)
+	if err != nil {
+		return out, err
+	}
+	err = s.options.Project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		_, _, catalog, err := s.load(ctx, tx, scope)
 		if err != nil {
 			return err
@@ -260,7 +300,11 @@ func (s *ProjectVisibilityStore) ReviewProjectLifecycle(ctx context.Context, sco
 	if err := s.ready(); err != nil {
 		return out, err
 	}
-	err := s.options.Project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+	ctx, err := s.prepare(ctx, scope)
+	if err != nil {
+		return out, err
+	}
+	err = s.options.Project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		targets, _, catalog, err := s.load(ctx, tx, scope)
 		if err != nil {
 			return err
@@ -306,7 +350,11 @@ func (s *ProjectVisibilityStore) ChangeProjectLifecycle(ctx context.Context, sco
 		}
 		return out, datatug.ErrProjectUsageIncomplete
 	}
-	err := s.options.Project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	ctx, err := s.prepare(ctx, scope)
+	if err != nil {
+		return out, err
+	}
+	err = s.options.Project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		targets, state, catalog, err := s.load(ctx, tx, scope)
 		if err != nil {
 			return err
@@ -324,7 +372,7 @@ func (s *ProjectVisibilityStore) ChangeProjectLifecycle(ctx context.Context, sco
 		digest := lifecycleRequestDigest(scope, write)
 		if r.Exists() {
 			var receipt projectVisibilityReceipt
-			if strictAssetDecode(doc.Payload, &receipt) != nil || receipt.Version != 1 || receipt.Scope != scope || receipt.Digest != digest || receipt.Result.Change != write.Change || receipt.Result.OperationID != write.OperationID || !strings.HasPrefix(receipt.Result.Revision, "v1-") {
+			if strictAssetDecode(doc.Payload, &receipt) != nil || receipt.Version != 1 || receipt.Scope != scope || receipt.Digest != digest || receipt.Result.Change != write.Change || receipt.Result.OperationID != write.OperationID || (!strings.HasPrefix(receipt.Result.Revision, "v1-") || len(receipt.Result.Revision) != 67 || !shippingHex(strings.TrimPrefix(receipt.Result.Revision, "v1-"))) {
 				return datatug.ErrProjectLifecycleConflict
 			}
 			out = receipt.Result

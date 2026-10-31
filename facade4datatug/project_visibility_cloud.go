@@ -15,6 +15,8 @@ import (
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/storage/filestore"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
 // Direct, bounded project descendants only. Visibility needs current targets,
@@ -81,9 +83,9 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 		return out, ErrSharedProjectUnauthorized
 	}
 	manage := access.CanSave && !access.Demo
-	if manage && !access.PrivateOwner {
-		manage = s.verifyQueryProjectWriteService(ctx, tx, access, s.now().UTC()) == nil
-	}
+	// Visibility uses current source role authority. Definition writes and
+	// execution retain their separate current-service gates.
+
 	for folder, title := range project.QueryFolders {
 		if validSharedQueryLocation(folder, "placeholder") != nil {
 			return out, datatug.ErrProjectUsageIncomplete
@@ -248,18 +250,42 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 // immutable repository binding in the caller's transaction. Provider authority
 // and a pinned branch snapshot must additionally be supplied by the API adapter.
 func (s *SharedProjectService) ReadGitHubVisibilityAccess(ctx context.Context, tx dal.ReadTransaction, actor, space, project string, binding m.GitHubProjectBinding) (bool, error) {
-	access, err := s.readSharedProjectQueryAccess(ctx, tx, actor, space, project, false)
+	if s == nil || s.ownerLinks == nil || sharedProjectPortAbsent(s.ownerLinks.contacts) || sharedProjectPortAbsent(tx) {
+		return false, ErrSharedProjectUnavailable
+	}
+	if actor == "" || m.ValidateSharedProjectIdentifier(space) != nil || m.ValidateSharedProjectIdentifier(project) != nil || binding.Validate() != nil {
+		return false, ErrSharedProjectUnauthorized
+	}
+	locatorRecord, locator := m.NewGitHubProjectLocatorRecord(binding.RepositoryID, binding.Folder)
+	if err := tx.Get(ctx, locatorRecord); err != nil {
+		return false, err
+	}
+	if locator.Validate() != nil || locator.Status != m.GitHubProjectReady || locator.SpaceID != space || locator.ProjectID != project {
+		return false, ErrSharedProjectUnauthorized
+	}
+	r, p := m.NewSharedLinkedProjectRecord(space, project)
+	if err := tx.Get(ctx, r); err != nil {
+		return false, err
+	}
+	if p.GitHub == nil || !reflect.DeepEqual(*p.GitHub, binding) || p.Storage != m.GithubStoreID || p.Status != m.GitHubProjectReady || p.Access != m.AccessProtected || len(p.UserIDs) != 0 {
+		return false, ErrSharedProjectUnauthorized
+	}
+	ref := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(space), ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: project}}
+	admission, err := readCurrentGitHubProjectMember(ctx, tx, *s.ownerLinks, ref, p, actor, configuredBusinessMode(s))
+	if err != nil {
+		return false, ErrSharedProjectUnauthorized
+	}
+	if err = verifyGitHubAdmissionSource(ctx, tx, admission, p); err != nil {
+		return false, err
+	}
+	access, _, err := s.resolveActorProjectAccess(ctx, tx, actor, ref, p, admission)
 	if err != nil {
 		return false, err
 	}
-	r, p := m.NewSharedProjectRecord(space, project)
-	if err = tx.Get(ctx, r); err != nil {
-		return false, err
-	}
-	if p.GitHub == nil || !reflect.DeepEqual(*p.GitHub, binding) || p.Storage != m.GithubStoreID {
+	if access == nil || !access.CanRun {
 		return false, ErrSharedProjectUnauthorized
 	}
-	return access.CanSave && !access.Demo, nil
+	return access.CanSave, nil
 }
 
 // ReadGitHubArchivedItems is called after the source adapter freshly authorizes
