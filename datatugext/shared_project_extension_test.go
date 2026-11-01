@@ -14,8 +14,9 @@ import (
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
 	// 113 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
-	// per environment-mode routes, plus the first-cloud-project routes, 4 share-and-join routes and 13 dormant access routes.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4 + 13})
+	// per environment-mode routes, plus the first-cloud-project routes, 4 share-and-join routes,
+	// 13 dormant access routes and 2 ordinary metadata discovery GET projections.
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4 + 13 + 2})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -25,6 +26,28 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		}
 		routes[route] = handler
 	}, nil))
+	// These unbound handlers retain their own early refusal contract: server
+	// discovery requires a strict selector; Meaning discovery first needs a service.
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/v0/datatug/dbservers/discovery_refs", http.StatusBadRequest},
+		{"/v0/datatug/meanings/discovery", http.StatusServiceUnavailable},
+	} {
+		handler := routes[http.MethodGet+" "+tc.path]
+		if handler == nil {
+			t.Fatalf("missing discovery GET %s", tc.path)
+		}
+		if routes[http.MethodPost+" "+tc.path] != nil {
+			t.Fatalf("discovery unexpectedly permits POST %s", tc.path)
+		}
+		response := httptest.NewRecorder()
+		handler(response, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if response.Code != tc.status || response.Header().Get("Cache-Control") != "no-store, no-transform" {
+			t.Errorf("unbound discovery %s returned %d %v", tc.path, response.Code, response.Header())
+		}
+	}
 	for _, route := range []struct {
 		method string
 		path   string
