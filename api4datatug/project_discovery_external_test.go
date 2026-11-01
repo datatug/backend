@@ -1,0 +1,104 @@
+package api4datatug_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/datatug/backend/api4datatug"
+	"github.com/datatug/backend/facade4datatug"
+	m "github.com/datatug/backend/models4datatug"
+	"github.com/datatug/backend/testsupport4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/sneat-co/sneat-go-core/apicore"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatauth"
+)
+
+func ordinaryDiscoveryReadHTTP(t *testing.T, f *githubVisibilityFixture, actor, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	previous := apicore.GetAuthTokenFromHttpRequest
+	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = previous })
+	apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) { return &sneatauth.Token{UID: actor}, nil }
+	routes := map[string]http.HandlerFunc{}
+	api4datatug.RegisterHttpRoutesWithOptions(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, nil, api4datatug.RouteOptions{GitHubProjects: f.options})
+	request := httptest.NewRequest("GET", path+"?storage=github.com&project=repo@owner@demo&branch=work", nil)
+	request = request.WithContext(facade.WithSneatDB(request.Context(), f.project.DB))
+	response := httptest.NewRecorder()
+	before := f.refCalls
+	routes["GET "+path](response, request)
+	if response.Code == http.StatusOK && f.refCalls != before+1 {
+		t.Fatal("successful discovery did not use exactly one immutable source head")
+	}
+	return response
+}
+
+func TestOrdinaryGitHubDiscoveryRealAuthorizationAndFullCatalogBinding(t *testing.T) {
+	f := newGitHubVisibilityFixture(t)
+	f.files["demo/datatug-project.json"] = []byte(fmt.Sprintf(`{"id":%q,"title":"Owned","access":"protected","dbServers":[{"id":"postgres/warehouse"}]}`, f.project.ProjectID))
+	f.files["demo/dbs/postgres/warehouse.dbserver.json"] = []byte(`{"id":"warehouse","host":"private-host","password":"private-value"}`)
+	f.files["demo/dbs/postgres/unlisted.dbserver.json"] = []byte(`{"id":"unlisted","host":"private-host"}`)
+	f.files["demo/datatug-meanings.json"] = []byte(`{"version":1,"entities":[{"documentId":"project","conceptId":"active","name":"Active","origin":"project","fields":[]},{"documentId":"project","conceptId":"hidden","name":"Hidden","origin":"project","fields":[]}]}`)
+	store, err := facade4datatug.NewProjectVisibilityStore(facade4datatug.ProjectVisibilityOptions{Project: f.options.Service, GitHub: api4datatug.NewGitHubProjectVisibilityInventory(f.options)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := datatug.ProjectLifecycleScope{ActorID: testsupport4datatug.OwnerUID, Storage: m.GithubStoreID, Project: "repo@owner@demo", Branch: "work"}
+	for _, ref := range []datatug.ProjectObjectRef{{Kind: "server", ID: "postgres/warehouse"}, {Kind: "meaning", ID: "project/hidden"}} {
+		review, err := store.ReviewProjectLifecycle(t.Context(), scope, ref)
+		if err != nil || !review.CanArchive {
+			t.Fatal("owning source cannot archive fixture", review, err)
+		}
+		if _, err := store.ChangeProjectLifecycle(t.Context(), scope, datatug.ProjectLifecycleWrite{OperationID: "hide-" + ref.Kind, ExpectedRevision: review.Revision, Change: datatug.ProjectLifecycleChange{Object: ref, Action: "archive"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, actor := range []string{testsupport4datatug.OwnerUID, testsupport4datatug.MemberUID} {
+		response := ordinaryDiscoveryReadHTTP(t, f, actor, "/v0/datatug/dbservers/discovery_refs")
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "private") || strings.Contains(response.Body.String(), "warehouse") {
+			t.Fatalf("identity projection %d %s", response.Code, response.Body)
+		}
+		var refs []datatug.ProjectObjectRef
+		if json.Unmarshal(response.Body.Bytes(), &refs) != nil || !reflect.DeepEqual(refs, []datatug.ProjectObjectRef{{Kind: "server", ID: "postgres/unlisted"}}) {
+			t.Fatal("unlisted owned source lost", response.Body)
+		}
+		fullResponse := ordinaryDiscoveryReadHTTP(t, f, actor, "/v0/datatug/meanings/catalog")
+		activeResponse := ordinaryDiscoveryReadHTTP(t, f, actor, "/v0/datatug/meanings/discovery")
+		if fullResponse.Code != http.StatusOK || activeResponse.Code != http.StatusOK {
+			t.Fatalf("catalog/discovery %d %d %s", fullResponse.Code, activeResponse.Code, activeResponse.Body)
+		}
+		var full, active datatug.ProjectMeaningsCatalog
+		if json.Unmarshal(fullResponse.Body.Bytes(), &full) != nil || json.Unmarshal(activeResponse.Body.Bytes(), &active) != nil || len(full.Entities) != 2 || len(active.Entities) != 1 || active.Entities[0].ConceptID != "active" {
+			t.Fatal("wrong full/active source binding", full, active)
+		}
+		full.Entities = active.Entities
+		if !reflect.DeepEqual(full, active) {
+			t.Fatal("projection changed complete-snapshot revision, scope or flags")
+		}
+		if active.Scope.Branch != "work" || active.Scope.Project != scope.Project || active.Writable || active.Revision == "public-read-only" {
+			t.Fatal("hosted read invented browser metadata", active)
+		}
+	}
+	for _, route := range []string{"/v0/datatug/dbservers/discovery_refs", "/v0/datatug/meanings/discovery"} {
+		response := ordinaryDiscoveryReadHTTP(t, f, testsupport4datatug.TargetUID, route)
+		if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "unlisted") || strings.Contains(response.Body.String(), "Active") {
+			t.Fatal("unassigned actor read discovery", response.Code, response.Body)
+		}
+	}
+	failed, err := facade4datatug.NewBusinessSharedProjectService(visibilityReadFaultDB{DB: f.project.DB}, environmentUnusedAuthority{}, environmentUnusedAuthority{}, time.Now, f.project.Business)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.options.Service = failed
+	for _, route := range []string{"/v0/datatug/dbservers/discovery_refs", "/v0/datatug/meanings/discovery"} {
+		response := ordinaryDiscoveryReadHTTP(t, f, testsupport4datatug.OwnerUID, route)
+		if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "unlisted") || strings.Contains(response.Body.String(), "Active") {
+			t.Fatal("archive-state failure became all active", response.Code, response.Body)
+		}
+	}
+}

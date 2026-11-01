@@ -13,9 +13,17 @@ import (
 )
 
 func httpGetGitHubProjectMeanings(options GitHubProjectRouteOptions) http.HandlerFunc {
+	return httpGetGitHubMeaningProjection(options, false)
+}
+
+func httpGetGitHubMeaningProjection(options GitHubProjectRouteOptions, discovery bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store, no-transform")
 		if options.provider() == nil || options.service() == nil {
+			githubReadError(w, facade4datatug.ErrSharedProjectUnavailable)
+			return
+		}
+		if discovery && options.Service == nil {
 			githubReadError(w, facade4datatug.ErrSharedProjectUnavailable)
 			return
 		}
@@ -64,6 +72,18 @@ func httpGetGitHubProjectMeanings(options GitHubProjectRouteOptions) http.Handle
 		}
 		_, catalog, err := snapshot.ProjectMeanings(ctx, values.Get("project"), writable)
 		if err != nil {
+			githubReadError(w, err)
+			return
+		}
+		if discovery {
+			archived, archiveErr := options.Service.ReadGitHubArchivedItems(ctx, actor, access, values.Get("project"), values.Get("branch"))
+			if archiveErr != nil {
+				githubReadError(w, archiveErr)
+				return
+			}
+			catalog = facade4datatug.ProjectMeaningDiscoveryProjection(catalog, archived)
+		}
+		if err := ctx.Err(); err != nil {
 			githubReadError(w, err)
 			return
 		}

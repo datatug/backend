@@ -47,10 +47,18 @@ func meaningHTTPError(w http.ResponseWriter, err error) {
 	}
 }
 func httpGetProjectMeanings(options SharedProjectMeaningRouteOptions, github ...GitHubProjectRouteOptions) http.HandlerFunc {
+	return httpGetProjectMeaningProjection(options, false, github...)
+}
+
+func httpGetProjectMeaningDiscovery(options SharedProjectMeaningRouteOptions, github ...GitHubProjectRouteOptions) http.HandlerFunc {
+	return httpGetProjectMeaningProjection(options, true, github...)
+}
+
+func httpGetProjectMeaningProjection(options SharedProjectMeaningRouteOptions, discovery bool, github ...GitHubProjectRouteOptions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store, no-transform")
 		if r.URL.Query().Get("storage") == models4datatug.GithubStoreID && len(github) > 0 {
-			httpGetGitHubProjectMeanings(github[0])(w, r)
+			httpGetGitHubMeaningProjection(github[0], discovery)(w, r)
 			return
 		}
 		if options.Service == nil {
@@ -71,7 +79,19 @@ func httpGetProjectMeanings(options SharedProjectMeaningRouteOptions, github ...
 			sharedProjectError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		result, err := options.Service.ReadProjectMeanings(ctx, actor, scope.Get("spaceID"), scope.Get("project"))
+		var result datatug.ProjectMeaningsCatalog
+		if discovery {
+			reader, supported := options.Service.(interface {
+				ReadProjectMeaningDiscovery(context.Context, string, string, string) (datatug.ProjectMeaningsCatalog, error)
+			})
+			if !supported {
+				meaningHTTPError(w, facade4datatug.ErrSharedProjectQueryUnavailable)
+				return
+			}
+			result, err = reader.ReadProjectMeaningDiscovery(ctx, actor, scope.Get("spaceID"), scope.Get("project"))
+		} else {
+			result, err = options.Service.ReadProjectMeanings(ctx, actor, scope.Get("spaceID"), scope.Get("project"))
+		}
 		if err != nil {
 			meaningHTTPError(w, err)
 			return
