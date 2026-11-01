@@ -14,8 +14,8 @@ require (
 	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-cli v0.133.0
-	github.com/datatug/datatug-core v0.134.0
+	github.com/datatug/datatug-cli v0.134.0
+	github.com/datatug/datatug-core v0.134.1
 	github.com/googleapis/gax-go/v2 v2.26.2
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.2
@@ -63,7 +63,7 @@ require (
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/dal-go/dalgo2http v0.4.0 // indirect
 	github.com/dal-go/dalgo2mysql v0.2.2 // indirect
-	github.com/dal-go/dalgo2postgres v0.9.4 // indirect
+	github.com/dal-go/dalgo2postgres v0.10.1 // indirect
 	github.com/dal-go/dalgo2sql v0.31.0 // indirect
 	github.com/dal-go/dalgo2sqlite v0.5.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
