@@ -116,8 +116,14 @@ func (s *SharedProjectService) readProjectMeaningProjection(ctx context.Context,
 			shards := map[byte]bool{}
 			for _, entity := range out.Entities {
 				shards[projectLifecycleShard(meaningDiscoveryRef(entity.MeaningIdentity))] = true
+				for _, resource := range entity.Resources {
+					shards[projectLifecycleShard(datatug.ProjectObjectRef{Kind: resource.Kind, ID: resource.ID})] = true
+				}
 				for _, field := range entity.Fields {
 					shards[projectLifecycleShard(meaningDiscoveryRef(field.MeaningIdentity))] = true
+					for _, resource := range field.Resources {
+						shards[projectLifecycleShard(datatug.ProjectObjectRef{Kind: resource.Kind, ID: resource.ID})] = true
+					}
 				}
 			}
 			state, stateErr := readProjectLifecycleState(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: space, Project: project}, shards)

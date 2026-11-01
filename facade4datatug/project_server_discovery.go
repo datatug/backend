@@ -105,7 +105,7 @@ func projectServerDefinitionRefs(ctx context.Context, files map[string][]byte, r
 			return nil, ErrSharedProjectQueryUnavailable
 		}
 	}
-	manifest, err := serverDiscoveryObject(files["datatug-project.json"])
+	manifest, err := serverDiscoveryObjectWithHeaderKeys(files["datatug-project.json"], requireListed)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func projectServerDefinitionRefs(ctx context.Context, files map[string][]byte, r
 	listed := map[string]bool{}
 	for _, key := range []string{"servers", "dbServers"} {
 		if raw, declared := manifest[key]; declared {
-			if err := validateServerDiscoveryHeadersInto(raw, seen, listed); err != nil {
+			if err := validateServerDiscoveryHeadersInto(raw, seen, listed, requireListed); err != nil {
 				return nil, err
 			}
 		}
@@ -162,10 +162,10 @@ func projectServerDefinitionRefs(ctx context.Context, files map[string][]byte, r
 }
 
 func validateServerDiscoveryHeaders(raw []byte, owned map[datatug.ProjectObjectRef]bool) error {
-	return validateServerDiscoveryHeadersInto(raw, owned, nil)
+	return validateServerDiscoveryHeadersInto(raw, owned, nil, false)
 }
 
-func validateServerDiscoveryHeadersInto(raw []byte, owned map[datatug.ProjectObjectRef]bool, union map[string]bool) error {
+func validateServerDiscoveryHeadersInto(raw []byte, owned map[datatug.ProjectObjectRef]bool, union map[string]bool, exactKeys bool) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('[') {
@@ -180,7 +180,7 @@ func validateServerDiscoveryHeadersInto(raw []byte, owned map[datatug.ProjectObj
 		if decoder.Decode(&body) != nil {
 			return ErrSharedProjectQueryUnavailable
 		}
-		header, err := serverDiscoveryObject(body)
+		header, err := serverDiscoveryObjectWithHeaderKeys(body, exactKeys)
 		if err != nil {
 			return err
 		}
@@ -200,6 +200,10 @@ func validateServerDiscoveryHeadersInto(raw []byte, owned map[datatug.ProjectObj
 }
 
 func serverDiscoveryObject(body []byte) (map[string]json.RawMessage, error) {
+	return serverDiscoveryObjectWithHeaderKeys(body, false)
+}
+
+func serverDiscoveryObjectWithHeaderKeys(body []byte, exactKeys bool) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
@@ -213,6 +217,11 @@ func serverDiscoveryObject(body []byte) (map[string]json.RawMessage, error) {
 		// fields, while leaving unrelated future metadata keys untouched.
 		for _, field := range [...]string{"id", "server", "driver", "host", "port", "dbms", "servers", "dbServers"} {
 			if strings.EqualFold(key, field) {
+				// Full native sources retain existing case-insensitive compatibility.
+				// Viewer disclosure requires the exact keys used by summary headers.
+				if exactKeys && key != field && (field == "id" || field == "servers" || field == "dbServers") {
+					return nil, dto.ErrUnsupportedCapability
+				}
 				key = field
 				break
 			}
