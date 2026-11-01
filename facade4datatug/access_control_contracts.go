@@ -80,6 +80,13 @@ type AccessRecordReadCommand struct {
 	ID         string `json:"id"`
 }
 
+// AccessTableReadCommand selects Core's closed, bounded table preview. It carries
+// no native filename, query, source proof or caller-selected authorization.
+type AccessTableReadCommand struct {
+	AccessConnectionScope
+	Operation dataaccess.TableRead `json:"operation"`
+}
+
 type AccessRecordReadResult struct {
 	Record map[string]any `json:"record"`
 }

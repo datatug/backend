@@ -15,7 +15,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/dataaccess"
 )
 
-// AccessControlService is an additive, dormant connection-read control plane.
+// AccessControlService is an additive, dormant read-grant control plane.
 // Its independent decision gate is off unless explicitly configured by a host.
 type AccessControlService struct{ options AccessControlOptions }
 

@@ -60,7 +60,7 @@ func (s *AccessControlService) loadGrant(ctx context.Context, tx dal.ReadTransac
 	if err := tx.Get(ctx, r); err != nil || value.DecodeGrant() != nil || value.ProjectID != scope.ProjectID || value.Grant.ID != id ||
 		value.SubjectRealm != value.Grant.Subject.Realm || value.SubjectID != value.Grant.Subject.ID ||
 		value.Grant.Subject.Realm != actor.Subject.Realm || value.Grant.Subject.Kind != dataaccess.User || value.Grant.RequestedBy != value.Grant.Subject ||
-		value.Grant.ValidateMVP() != nil || len(value.Grant.Scope.Objects) != 0 || value.CreatedAt.IsZero() || value.CreatedAt.After(s.options.Project.now().UTC()) ||
+		value.Grant.ValidateMVP() != nil || value.CreatedAt.IsZero() || value.CreatedAt.After(s.options.Project.now().UTC()) ||
 		value.Grant.Scope.Connection != models4datatug.AccessProtectionID(scope.ProjectID, value.CatalogConnectionID) ||
 		((value.Grant.State == dataaccess.Approved || value.Grant.State == dataaccess.Refused) && value.Grant.Decision == nil) {
 		return nil, ErrAccessControlDenied

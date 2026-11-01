@@ -90,6 +90,11 @@ func (s *AccessControlService) RequestAccess(ctx context.Context, actor AccessAc
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
 	request := command.Request
+	// Freeze every scope slice before validation and any ID/store I/O. A caller
+	// retaining its request must never widen a pending exact-object approval.
+	request.Permissions = slices.Clone(request.Permissions)
+	request.Scope.Requires = slices.Clone(request.Scope.Requires)
+	request.Scope.Objects = slices.Clone(request.Scope.Objects)
 	if err := request.ValidateMVP(); err != nil {
 		var denial *dataaccess.Denial
 		if errors.As(err, &denial) {
@@ -100,11 +105,6 @@ func (s *AccessControlService) RequestAccess(ctx context.Context, actor AccessAc
 	if models4datatug.ValidateSharedProjectIdentifier(request.Scope.Connection) != nil || request.PriorGrant != "" && models4datatug.ValidateSharedProjectIdentifier(request.PriorGrant) != nil {
 		return result, ErrAccessControlInvalid
 	}
-	if len(request.Scope.Objects) != 0 {
-		return result, &dataaccess.Denial{Connection: request.Scope.Connection, Capability: dataaccess.DataRead, Code: "UNSUPPORTED_SCOPE"}
-	}
-	request.Permissions = slices.Clone(request.Permissions)
-	request.Scope.Requires = slices.Clone(request.Scope.Requires)
 	if request.CaseRef != nil {
 		caseRef := *request.CaseRef
 		request.CaseRef = &caseRef
