@@ -22,7 +22,7 @@ func (s *ProjectSnapshot) ServerDiscoveryRefs(ctx context.Context) ([]datatug.Pr
 		ref, mapped := filestore.ProjectFileVisibilityObject(name)
 		parts := strings.Split(name, "/")
 		candidate := (parts[0] == "dbs" || parts[0] == "servers" || parts[0] == "dbservers") && (strings.HasSuffix(name, ".dbserver.json") || strings.HasSuffix(name, ".server.json") || path.Base(name) == "server.json" || path.Base(name) == ".datatug-dbserver.json")
-		if name != "datatug-project.json" && !(mapped && ref.Kind == "server") && !candidate {
+		if name != "datatug-project.json" && (!mapped || ref.Kind != "server") && !candidate {
 			continue
 		}
 		body, err := s.ReadFile(ctx, name)

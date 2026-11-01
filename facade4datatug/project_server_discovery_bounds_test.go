@@ -41,7 +41,10 @@ func TestOrdinaryServerDefinitionDiscoveryRefusesAmbiguousSource(t *testing.T) {
 	if refs, err := ProjectServerDefinitionRefs(ctx, map[string][]byte{"datatug-project.json": manifest}); err == nil || refs != nil {
 		t.Fatal("canceled source admitted")
 	}
-	if _, err := ProjectServerDefinitionRefs(nil, map[string][]byte{"datatug-project.json": manifest}); err == nil {
-		t.Fatal("nil context admitted")
+	for _, requestContext := range []context.Context{nil, t.Context()} {
+		_, err := ProjectServerDefinitionRefs(requestContext, map[string][]byte{"datatug-project.json": manifest})
+		if (requestContext == nil) != (err != nil) {
+			t.Fatalf("context presence and refusal disagree: nil=%v err=%v", requestContext == nil, err)
+		}
 	}
 }
