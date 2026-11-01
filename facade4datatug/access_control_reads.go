@@ -40,10 +40,15 @@ func (s *AccessControlService) ReadAccessProtection(ctx context.Context, actor A
 				return err
 			}
 		}
+		objectScopes, err := s.accessObjectScopes(ctx, scope, connection)
+		if err != nil {
+			return err
+		}
 		if err = s.currentActor(actor, false); err != nil {
 			return err
 		}
 		result = s.protectionView(actor, scope, connection, policy, roles, owner, s.options.Project.now().UTC())
+		result.ObjectScopes = objectScopes
 		return nil
 	})
 	if err == nil {
