@@ -11,6 +11,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/githubauth4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -139,5 +140,16 @@ func TestOrdinaryHostedDiscoveryRoutesAreRegistered(t *testing.T) {
 		if !routes[path] {
 			t.Fatal("missing discovery route", path)
 		}
+	}
+}
+
+func TestHostedServerDiscoveryScopeLimitationIsExplicit(t *testing.T) {
+	assetRouteAuth(t)
+	service := &discoveryServerRouteFixture{}
+	service.err = dto.ErrUnsupportedCapability
+	response := httptest.NewRecorder()
+	httpGetProjectServerDiscoveryRefs(SharedProjectQueryRouteOptions{Service: service}, GitHubProjectRouteOptions{})(response, httptest.NewRequest("GET", "/?storage=firestore&spaceID=space&project=project", nil))
+	if response.Code != http.StatusNotImplemented || !strings.Contains(response.Body.String(), "server_discovery_scope_unsupported") || strings.Contains(response.Body.String(), "warehouse") || service.calls != 1 {
+		t.Fatal("scope limitation became success or leaked partial identities", response.Code, response.Body)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/datatug/datatug-core/pkg/storage/filestore"
 )
 
@@ -23,7 +24,8 @@ func (s *SharedProjectService) ReadProjectServerDiscoveryRefs(ctx context.Contex
 	}
 	var out []datatug.ProjectObjectRef
 	err := s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		if _, err := s.readProjectAccessAdmittingPrivateOwner(ctx, tx, actor, space, project, false); err != nil {
+		access, err := s.readProjectAccessAdmittingPrivateOwner(ctx, tx, actor, space, project, false)
+		if err != nil {
 			return err
 		}
 		rec, value := models4datatug.NewSharedLinkedProjectRecord(space, project)
@@ -49,7 +51,10 @@ func (s *SharedProjectService) ReadProjectServerDiscoveryRefs(ctx context.Contex
 		if err != nil {
 			return err
 		}
-		refs, err := ProjectServerDefinitionRefs(ctx, files)
+		// Source managers already receive owning identities through lifecycle management.
+		// Ordinary readers may only receive the identities already present in their
+		// full summary headers; an incomplete projection is an explicit limitation.
+		refs, err := projectServerDefinitionRefs(ctx, files, !access.CanSave || access.Demo)
 		if err != nil {
 			return err
 		}
@@ -79,9 +84,14 @@ func (s *SharedProjectService) ReadProjectServerDiscoveryRefs(ctx context.Contex
 }
 
 // ProjectServerDefinitionRefs validates a complete, already authorized native
-// source map and returns owning-file identities, never connection information.
+// source map and returns owning-file identities. Native IDs can contain host
+// names and ports, so callers must authorize disclosure of those identities.
 // The manifest is a consistency check; unlisted owned files are included too.
 func ProjectServerDefinitionRefs(ctx context.Context, files map[string][]byte) ([]datatug.ProjectObjectRef, error) {
+	return projectServerDefinitionRefs(ctx, files, false)
+}
+
+func projectServerDefinitionRefs(ctx context.Context, files map[string][]byte, requireListed bool) ([]datatug.ProjectObjectRef, error) {
 	if ctx == nil || len(files) == 0 || len(files) > 4096 {
 		return nil, ErrSharedProjectQueryUnavailable
 	}
@@ -103,10 +113,6 @@ func ProjectServerDefinitionRefs(ctx context.Context, files map[string][]byte) (
 	for name, body := range files {
 		ref, owned := filestore.ProjectFileVisibilityObject(name)
 		parts := strings.Split(name, "/")
-		if len(parts) == 4 && parts[0] == "dbs" && parts[3] == ".datatug-dbserver.json" {
-			ref = datatug.ProjectObjectRef{Kind: "server", ID: parts[1] + "/" + parts[2]}
-			owned = ref.Validate() == nil
-		}
 		potential := (parts[0] == "dbs" || parts[0] == "servers" || parts[0] == "dbservers") && (strings.HasSuffix(name, ".dbserver.json") || strings.HasSuffix(name, ".server.json") || path.Base(name) == "server.json" || path.Base(name) == ".datatug-dbserver.json")
 		if !owned || ref.Kind != "server" {
 			if potential {
@@ -136,12 +142,16 @@ func ProjectServerDefinitionRefs(ctx context.Context, files map[string][]byte) (
 		}
 		seen[ref] = true
 	}
+	listed := map[string]bool{}
 	for _, key := range []string{"servers", "dbServers"} {
 		if raw, declared := manifest[key]; declared {
-			if err := validateServerDiscoveryHeaders(raw, seen); err != nil {
+			if err := validateServerDiscoveryHeadersInto(raw, seen, listed); err != nil {
 				return nil, err
 			}
 		}
+	}
+	if requireListed && len(listed) != len(seen) {
+		return nil, dto.ErrUnsupportedCapability
 	}
 	out := make([]datatug.ProjectObjectRef, 0, len(seen))
 	for ref := range seen {
@@ -152,6 +162,10 @@ func ProjectServerDefinitionRefs(ctx context.Context, files map[string][]byte) (
 }
 
 func validateServerDiscoveryHeaders(raw []byte, owned map[datatug.ProjectObjectRef]bool) error {
+	return validateServerDiscoveryHeadersInto(raw, owned, nil)
+}
+
+func validateServerDiscoveryHeadersInto(raw []byte, owned map[datatug.ProjectObjectRef]bool, union map[string]bool) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('[') {
@@ -175,6 +189,9 @@ func validateServerDiscoveryHeaders(raw []byte, owned map[datatug.ProjectObjectR
 			return ErrSharedProjectQueryUnavailable
 		}
 		listed[id] = true
+		if union != nil {
+			union[id] = true
+		}
 	}
 	if token, err = decoder.Token(); err != nil || token != json.Delim(']') || decoder.Decode(new(any)) != io.EOF {
 		return ErrSharedProjectQueryUnavailable

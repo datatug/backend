@@ -14,6 +14,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/dto"
 )
 
 func TestOrdinaryHostedMeaningDiscoveryPreservesFullCatalog(t *testing.T) {
@@ -210,7 +211,7 @@ func TestOrdinaryHostedServerDiscoveryFailurePublishesNoPartialData(t *testing.T
 	}
 }
 
-func TestOrdinaryHostedServerDiscoveryIncludesUnlistedFiles(t *testing.T) {
+func TestSourceManagerHostedServerDiscoveryIncludesUnlistedFiles(t *testing.T) {
 	db, service := sharedProjectQueryServiceFixture(t)
 	files := map[string][]byte{
 		"datatug-project.json":                 []byte(`{"id":"demo","title":"Demo","access":"public","dbServers":[{"id":"postgres/warehouse","title":"Warehouse"}]}`),
@@ -239,7 +240,10 @@ func TestOrdinaryHostedServerDiscoveryIncludesUnlistedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	addProjectMember(t, db, created, "reader-contact", "reader", "viewer")
-	before, err := service.ReadProjectServerDiscoveryRefs(t.Context(), "reader", created.SpaceID, created.ProjectID)
+	if rows, err := service.ReadProjectServerDiscoveryRefs(t.Context(), "reader", created.SpaceID, created.ProjectID); !errors.Is(err, dto.ErrUnsupportedCapability) || rows != nil {
+		t.Fatal("unlisted source identities must not expand viewer metadata", rows, err)
+	}
+	before, err := service.ReadProjectServerDiscoveryRefs(t.Context(), "actor", created.SpaceID, created.ProjectID)
 	if err != nil || len(before) != 2 {
 		t.Fatalf("complete owned-file set %+v %v", before, err)
 	}
@@ -256,7 +260,7 @@ func TestOrdinaryHostedServerDiscoveryIncludesUnlistedFiles(t *testing.T) {
 	if _, err = store.ChangeProjectLifecycle(t.Context(), scope, datatug.ProjectLifecycleWrite{OperationID: "archive-warehouse", ExpectedRevision: review.Revision, Change: datatug.ProjectLifecycleChange{Object: ref, Action: "archive"}}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := service.ReadProjectServerDiscoveryRefs(t.Context(), "reader", created.SpaceID, created.ProjectID)
+	rows, err := service.ReadProjectServerDiscoveryRefs(t.Context(), "actor", created.SpaceID, created.ProjectID)
 	if err != nil || !reflect.DeepEqual(rows, []datatug.ProjectObjectRef{{Kind: "server", ID: "postgres/unlisted"}}) {
 		t.Fatalf("active identities %+v %v", rows, err)
 	}

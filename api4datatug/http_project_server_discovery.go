@@ -2,11 +2,13 @@ package api4datatug
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 )
 
@@ -68,7 +70,13 @@ func httpGetProjectServerDiscoveryRefs(options SharedProjectQueryRouteOptions, g
 			err = ctx.Err()
 		}
 		if err != nil {
-			githubReadError(w, err)
+			if errors.Is(err, dto.ErrUnsupportedCapability) {
+				sharedProjectError(w, http.StatusNotImplemented, "server_discovery_scope_unsupported")
+			} else if isGitHub {
+				githubReadError(w, err)
+			} else {
+				meaningHTTPError(w, err)
+			}
 			return
 		}
 		writeGitHubJSON(w, http.StatusOK, refs)
