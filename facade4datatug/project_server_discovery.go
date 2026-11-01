@@ -85,11 +85,6 @@ func ProjectServerDefinitionRefs(ctx context.Context, files map[string][]byte) (
 	if ctx == nil || len(files) == 0 || len(files) > 4096 {
 		return nil, ErrSharedProjectQueryUnavailable
 	}
-	manifest, err := serverDiscoveryObject(files["datatug-project.json"])
-	if err != nil {
-		return nil, err
-	}
-	seen := map[datatug.ProjectObjectRef]bool{}
 	total := 0
 	for name, body := range files {
 		if err := ctx.Err(); err != nil {
@@ -99,6 +94,13 @@ func ProjectServerDefinitionRefs(ctx context.Context, files map[string][]byte) (
 		if name == "" || len(name) > 1024 || path.Clean(name) != name || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "../") || strings.Contains(name, "\\") || len(body) > 4<<20 || total > 8<<20 {
 			return nil, ErrSharedProjectQueryUnavailable
 		}
+	}
+	manifest, err := serverDiscoveryObject(files["datatug-project.json"])
+	if err != nil {
+		return nil, err
+	}
+	seen := map[datatug.ProjectObjectRef]bool{}
+	for name, body := range files {
 		ref, owned := filestore.ProjectFileVisibilityObject(name)
 		parts := strings.Split(name, "/")
 		if len(parts) == 4 && parts[0] == "dbs" && parts[3] == ".datatug-dbserver.json" {
@@ -122,20 +124,22 @@ func ProjectServerDefinitionRefs(ctx context.Context, files map[string][]byte) (
 				return nil, ErrSharedProjectQueryUnavailable
 			}
 		}
+		server, canonical := object["server"]
+		if canonical || path.Base(name) == ".datatug-dbserver.json" {
+			if _, err := serverDiscoveryObject(server); err != nil {
+				return nil, ErrSharedProjectQueryUnavailable
+			}
+			var identity datatug.ServerRef
+			if json.Unmarshal(server, &identity) != nil || identity.Validate() != nil || identity.GetID() != path.Base(ref.ID) || parts[0] == "dbs" && identity.Driver != parts[1] {
+				return nil, ErrSharedProjectQueryUnavailable
+			}
+		}
 		seen[ref] = true
 	}
 	for _, key := range []string{"servers", "dbServers"} {
 		if raw, declared := manifest[key]; declared {
-			var headers []struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal(raw, &headers) != nil || headers == nil {
-				return nil, ErrSharedProjectQueryUnavailable
-			}
-			for _, header := range headers {
-				if !seen[datatug.ProjectObjectRef{Kind: "server", ID: header.ID}] {
-					return nil, ErrSharedProjectQueryUnavailable
-				}
+			if err := validateServerDiscoveryHeaders(raw, seen); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -145,6 +149,37 @@ func ProjectServerDefinitionRefs(ctx context.Context, files map[string][]byte) (
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+func validateServerDiscoveryHeaders(raw []byte, owned map[datatug.ProjectObjectRef]bool) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('[') {
+		return ErrSharedProjectQueryUnavailable
+	}
+	listed := map[string]bool{}
+	for decoder.More() {
+		if len(listed) >= len(owned) {
+			return ErrSharedProjectQueryUnavailable
+		}
+		var body json.RawMessage
+		if decoder.Decode(&body) != nil {
+			return ErrSharedProjectQueryUnavailable
+		}
+		header, err := serverDiscoveryObject(body)
+		if err != nil {
+			return err
+		}
+		var id string
+		if json.Unmarshal(header["id"], &id) != nil || listed[id] || !owned[datatug.ProjectObjectRef{Kind: "server", ID: id}] {
+			return ErrSharedProjectQueryUnavailable
+		}
+		listed[id] = true
+	}
+	if token, err = decoder.Token(); err != nil || token != json.Delim(']') || decoder.Decode(new(any)) != io.EOF {
+		return ErrSharedProjectQueryUnavailable
+	}
+	return nil
 }
 
 func serverDiscoveryObject(body []byte) (map[string]json.RawMessage, error) {
@@ -157,6 +192,14 @@ func serverDiscoveryObject(body []byte) (map[string]json.RawMessage, error) {
 	for decoder.More() {
 		token, err := decoder.Token()
 		key, ok := token.(string)
+		// Match encoding/json's case-insensitive interpretation of identity
+		// fields, while leaving unrelated future metadata keys untouched.
+		for _, field := range [...]string{"id", "server", "driver", "host", "port", "dbms", "servers", "dbServers"} {
+			if strings.EqualFold(key, field) {
+				key = field
+				break
+			}
+		}
 		if err != nil || !ok || out[key] != nil {
 			return nil, ErrSharedProjectQueryUnavailable
 		}

@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/datatug/datatug-core/pkg/datatug"
@@ -55,12 +56,14 @@ func TestOrdinaryGitHubServerDiscoveryPreservesOwnedSnapshot(t *testing.T) {
 type discoveryCancelAfterPoll struct {
 	context.Context
 	cancel context.CancelFunc
-	once   sync.Once
+	polls  atomic.Int32
 }
 
 func (ctx *discoveryCancelAfterPoll) Err() error {
 	err := ctx.Context.Err()
-	ctx.once.Do(ctx.cancel)
+	if ctx.polls.Add(1) == 2 {
+		ctx.cancel()
+	}
 	return err
 }
 
@@ -74,9 +77,64 @@ func TestOrdinaryGitHubServerDiscoveryRefusesUnreadableAndLateCanceledSource(t *
 	if rows, err := snapshot.ServerDiscoveryRefs(ctx); !errors.Is(err, context.Canceled) || rows != nil {
 		t.Fatal("late cancellation released projection", rows, err)
 	}
+	if ctx.polls.Load() < 3 {
+		t.Fatal("final source projection cancellation check was not reached")
+	}
 	client := snapshot.client.(*cloneMemoryClient)
 	client.files = map[string][]byte{}
 	if rows, err := snapshot.ServerDiscoveryRefs(t.Context()); err == nil || rows != nil {
 		t.Fatal("unreadable immutable blob became empty discovery", rows, err)
+	}
+}
+
+func TestOrdinaryGitHubServerDiscoveryMetadataAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*ProjectSnapshot)
+	}{
+		{"negative-size", func(s *ProjectSnapshot) {
+			e := s.files["datatug-project.json"]
+			e.Size = -1
+			s.files["datatug-project.json"] = e
+		}},
+		{"oversize-body", func(s *ProjectSnapshot) {
+			e := s.files["datatug-project.json"]
+			e.Size = (4 << 20) + 1
+			s.files["datatug-project.json"] = e
+		}},
+		{"oversize-name", func(s *ProjectSnapshot) {
+			s.files["dbs/postgres/"+strings.Repeat("x", 1024)+".dbserver.json"] = s.files["datatug-project.json"]
+		}},
+		{"too-many-selected-files", func(s *ProjectSnapshot) {
+			for i := 0; i < 4096; i++ {
+				s.files[fmt.Sprintf("dbs/postgres/server%d.dbserver.json", i)] = s.files["datatug-project.json"]
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := visibilitySnapshotFiles(map[string][]byte{"datatug-project.json": []byte(`{"id":"project"}`)})
+			s.ArchivedItems = map[datatug.ProjectObjectRef]bool{}
+			counter := &astraDiscoveryCountingClient{scopedReadClient: s.client}
+			s.client = counter
+			tc.change(s)
+			if refs, err := s.ServerDiscoveryRefs(t.Context()); err == nil || refs != nil || counter.calls != 0 {
+				t.Fatalf("inadmissible immutable metadata fetched bodies: %v %v calls=%d", refs, err, counter.calls)
+			}
+		})
+	}
+	s := visibilitySnapshotFiles(map[string][]byte{"datatug-project.json": []byte(`{"id":"project"}`)})
+	s.ArchivedItems = map[datatug.ProjectObjectRef]bool{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if refs, err := s.ServerDiscoveryRefs(ctx); !errors.Is(err, context.Canceled) || refs != nil {
+		t.Fatalf("already-canceled source: %v %v", refs, err)
+	}
+	// Preflight metadata is not sufficient: the existing immutable reader must
+	// still reject a body that disagrees with its admitted size/content binding.
+	e := s.files["datatug-project.json"]
+	e.Size++
+	s.files["datatug-project.json"] = e
+	if refs, err := s.ServerDiscoveryRefs(t.Context()); err == nil || refs != nil {
+		t.Fatalf("body disagrees with immutable source metadata: %v %v", refs, err)
 	}
 }

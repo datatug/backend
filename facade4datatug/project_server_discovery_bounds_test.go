@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/datatug/datatug-core/pkg/datatug"
 )
 
 func TestOrdinaryServerDefinitionDiscoveryRefusesAmbiguousSource(t *testing.T) {
@@ -45,6 +47,37 @@ func TestOrdinaryServerDefinitionDiscoveryRefusesAmbiguousSource(t *testing.T) {
 		_, err := ProjectServerDefinitionRefs(requestContext, map[string][]byte{"datatug-project.json": manifest})
 		if (requestContext == nil) != (err != nil) {
 			t.Fatalf("context presence and refusal disagree: nil=%v err=%v", requestContext == nil, err)
+		}
+	}
+}
+
+func TestOrdinaryServerDiscoveryHeaderGrammarAndIdentity(t *testing.T) {
+	files := map[string][]byte{
+		"datatug-project.json":                 []byte(`{"ID":"project","DBSERVERS":[{"ID":"postgres/warehouse","future":true}]}`),
+		"dbs/postgres/warehouse.dbserver.json": []byte(`{"ID":"warehouse","future":true}`),
+	}
+	if refs, err := ProjectServerDefinitionRefs(t.Context(), files); err != nil || len(refs) != 1 {
+		t.Fatalf("case-insensitive native identity compatibility: %v %v", refs, err)
+	}
+	for _, manifest := range []string{
+		`{"servers":[{"id":"postgres/warehouse","ID":"foreign"}]}`,
+		`{"servers":[{"id":"postgres/warehouse"},{"id":"postgres/warehouse"}]}`,
+		`{"servers":[false]}`,
+		`{"servers":[{"id":true}]}`,
+		`{"servers":[{"id":"postgres/foreign"}]}`,
+		`{"servers":[],"SERVERS":[]}`,
+	} {
+		files["datatug-project.json"] = []byte(manifest)
+		if refs, err := ProjectServerDefinitionRefs(t.Context(), files); err == nil || refs != nil {
+			t.Fatalf("ambiguous header admitted: %s %v %v", manifest, refs, err)
+		}
+	}
+	// Exercise the parser's standalone malformed/trailing-input refusal as well
+	// as nested inputs that the enclosing manifest decoder rejects earlier.
+	owned := map[datatug.ProjectObjectRef]bool{{Kind: "server", ID: "postgres/warehouse"}: true}
+	for _, raw := range []string{`[{`, `[{"id":"postgres/warehouse"}`, `[] {}`, `[{"id":"postgres/warehouse"},]`} {
+		if err := validateServerDiscoveryHeaders([]byte(raw), owned); err == nil {
+			t.Fatalf("malformed header input admitted: %s", raw)
 		}
 	}
 }
