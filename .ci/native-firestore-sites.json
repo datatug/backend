@@ -462,6 +462,26 @@
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
           "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
           "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/quicksearch4datatug/transactional_store_test.go#L57"
+        },
+        {
+          "file": "facade4datatug/cloud_query_firestore_codec_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "fd420709d24f967951767ea116534215958e06c84a4af284853a89d49f91f8d3",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only native SDK/protobuf codec roundtrip over an in-process bufconn transport. No machine port, credentials, remote database or production SDK authority; no emulator transaction/query or live-provider claim.",
+          "review": "sha256:faa578c656fa1121e12f0872f9e4c583ff206ee0f1678fe42224411cd29f52c9",
+          "test": "https://github.com/datatug/backend/blob/f1750021c946322cd79ab6ac62f8e50b5d0036ff/facade4datatug/cloud_query_firestore_codec_test.go#L68"
+        },
+        {
+          "file": "facade4datatug/cloud_query_firestore_codec_test.go",
+          "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
+          "sha256": "fd420709d24f967951767ea116534215958e06c84a4af284853a89d49f91f8d3",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Test-only native SDK/protobuf codec roundtrip over an in-process bufconn transport. No machine port, credentials, remote database or production SDK authority; no emulator transaction/query or live-provider claim.",
+          "review": "sha256:faa578c656fa1121e12f0872f9e4c583ff206ee0f1678fe42224411cd29f52c9",
+          "test": "https://github.com/datatug/backend/blob/f1750021c946322cd79ab6ac62f8e50b5d0036ff/facade4datatug/cloud_query_firestore_codec_test.go#L68"
         }
       ]
     }

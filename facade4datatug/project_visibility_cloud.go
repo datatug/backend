@@ -23,7 +23,7 @@ import (
 // not collection-group scans of other tenants' retained histories.
 func readVisibilityRows(ctx context.Context, tx dal.ReadTransaction, parent *record.Key, collection string, visit func(hostedLifecycleRow) error) error {
 	query := dal.From(dal.NewCollectionRef(collection, "", parent)).NewQuery().Limit(10001).SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithData(record.NewKeyWithParentAndID(parent, collection, "placeholder"), new(map[string]any))
+		return record.NewRecordWithData(record.NewIncompleteKey(collection, reflect.String, parent), new(map[string]any))
 	})
 	reader, err := tx.ExecuteQueryToRecordsReader(ctx, query)
 	if err != nil {
