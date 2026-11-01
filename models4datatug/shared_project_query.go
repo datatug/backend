@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,19 +39,76 @@ type SharedProjectQuery struct {
 	UpdatedAt       time.Time                      `json:"updatedAt" firestore:"updatedAt"`
 }
 
-func (q SharedProjectQuery) Validate() error {
+// Validate also hydrates the native SDK's persisted numeric representation,
+// after every invariant and the exact complete content revision have passed.
+// Public mutation input continues to use Core's strict request validation.
+func (q *SharedProjectQuery) Validate() error {
+	if q == nil {
+		return fmt.Errorf("invalid shared project query")
+	}
 	if q.CloneDefinition != "" {
 		var fields map[string]json.RawMessage
 		if len(q.CloneDefinition) > MaxSharedProjectQueryBytes || json.Unmarshal([]byte(q.CloneDefinition), &fields) != nil || fields == nil {
 			return fmt.Errorf("invalid cloned query definition")
 		}
 	}
-	if q.Version != 1 || ValidateSharedProjectIdentifier(q.SpaceID) != nil || ValidateSharedProjectIdentifier(q.ProjectID) != nil ||
-		q.Query.Validate() != nil || q.Query.ValidateCreationMetadata() != nil || q.Query.ID != q.QueryID || q.Query.FolderPath != q.FolderPath ||
-		q.Revision != SharedProjectQueryRevision(q.Query) || q.UpdatedAt.IsZero() || q.UpdatedAt.Location() != time.UTC {
+	query, err := restoreNativeQueryNumbers(q.Query)
+	if err != nil || q.Version != 1 || ValidateSharedProjectIdentifier(q.SpaceID) != nil || ValidateSharedProjectIdentifier(q.ProjectID) != nil ||
+		query.Validate() != nil || query.ValidateCreationMetadata() != nil || query.ID != q.QueryID || query.FolderPath != q.FolderPath ||
+		q.Revision == "" || q.Revision != SharedProjectQueryRevision(query) || q.UpdatedAt.IsZero() || q.UpdatedAt.Location() != time.UTC {
 		return fmt.Errorf("invalid shared project query")
 	}
+	// Hydrate only after the complete model and immutable content revision agree.
+	// Failed validation never changes the caller's model or aliased parameters.
+	q.Query = query
 	return nil
+}
+
+// Core's JSON codec preserves exact numeric defaults as json.Number. The native
+// Firestore SDK persists that string-backed Go type as a string; native integer
+// fields also decode to int64, which is outside Core's JSON-facing scalar types.
+// Restore only numeric parameter types on a copy. Callers must validate the
+// complete candidate and its existing content revision before installing it.
+// The public request validators remain unchanged and reject numeric-typed
+// string input before it can enter a write.
+func restoreNativeQueryNumbers(query datatug.QueryDefWithFolderPath) (datatug.QueryDefWithFolderPath, error) {
+	var copied bool
+	for i, parameter := range query.Parameters {
+		if parameter.Type != "number" && parameter.Type != "integer" && parameter.Type != "bit" {
+			continue
+		}
+		var encoded string
+		switch value := parameter.DefaultValue.(type) {
+		case string:
+			encoded = value
+		case int64:
+			encoded = strconv.FormatInt(value, 10)
+		default:
+			continue
+		}
+		decoder := json.NewDecoder(strings.NewReader(encoded))
+		decoder.UseNumber()
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			return datatug.QueryDefWithFolderPath{}, err
+		}
+		number, ok := value.(json.Number)
+		if !ok {
+			return datatug.QueryDefWithFolderPath{}, fmt.Errorf("invalid native query number")
+		}
+		if decoder.Decode(&value) != io.EOF {
+			return datatug.QueryDefWithFolderPath{}, fmt.Errorf("invalid native query number suffix")
+		}
+		if string(number) != encoded {
+			return datatug.QueryDefWithFolderPath{}, fmt.Errorf("invalid native query number whitespace")
+		}
+		if !copied {
+			query.Parameters = append(datatug.Parameters(nil), query.Parameters...)
+			copied = true
+		}
+		query.Parameters[i].DefaultValue = number
+	}
+	return query, nil
 }
 
 // ReadJSON retains unknown copied metadata while the typed current fields are
@@ -131,14 +190,19 @@ type SharedProjectQuerySaveReceipt struct {
 	CreatedAtUTC  time.Time             `json:"createdAtUTC" firestore:"createdAtUTC"`
 }
 
-func (r SharedProjectQuerySaveReceipt) Validate() error {
-	if r.Version != 1 || r.ActorID == "" || ValidateSharedProjectIdentifier(r.SpaceID) != nil ||
+func (r *SharedProjectQuerySaveReceipt) Validate() error {
+	if r == nil {
+		return fmt.Errorf("invalid shared project query receipt")
+	}
+	query, err := restoreNativeQueryNumbers(r.Result.Query)
+	if err != nil || r.Version != 1 || r.ActorID == "" || ValidateSharedProjectIdentifier(r.SpaceID) != nil ||
 		ValidateSharedProjectIdentifier(r.ProjectID) != nil || r.OperationID == "" || r.Kind != "query_save" ||
-		!validActivityDigest(r.RequestDigest) || r.Result.Query.Validate() != nil ||
-		r.Result.Revision != SharedProjectQueryRevision(r.Result.Query) ||
+		!validActivityDigest(r.RequestDigest) || query.Validate() != nil ||
+		r.Result.Revision == "" || r.Result.Revision != SharedProjectQueryRevision(query) ||
 		r.CreatedAtUTC.IsZero() || r.CreatedAtUTC.Location() != time.UTC {
 		return fmt.Errorf("invalid shared project query receipt")
 	}
+	r.Result.Query = query
 	return nil
 }
 
