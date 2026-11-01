@@ -51,10 +51,27 @@ type AccessConnectionBindingPort interface {
 	ResolveAccessConnection(context.Context, dal.ReadTransaction, models4datatug.SharedProjectRef, string) (dataaccess.ConnectionRef, error)
 }
 
+// AccessObjectCatalog contains trusted, preprovisioned request/display choices.
+// Connection independently binds those choices to the actual current source.
+// This descriptor grants no permission and is not native-source attestation.
+type AccessObjectCatalog struct {
+	Connection dataaccess.ConnectionRef
+	Objects    []dataaccess.ObjectRef
+}
+
+// AccessObjectCatalogPort returns a detached, preprovisioned descriptor only.
+// It must not open/probe a data source, evaluate permissions, mutate state or
+// derive source facts from a caller. current is a comparison input, not a
+// substitute for the independently provisioned descriptor's Connection.
+type AccessObjectCatalogPort interface {
+	ResolveAccessObjectCatalog(context.Context, AccessConnectionScope, dataaccess.ConnectionRef) (AccessObjectCatalog, error)
+}
+
 type AccessControlOptions struct {
 	Project               *SharedProjectService
 	IDs                   IDGenerator
 	Connections           AccessConnectionBindingPort
+	Objects               AccessObjectCatalogPort
 	Realm                 string
 	MaxReadSeconds        int
 	DecisionsEnabled      bool
@@ -115,6 +132,7 @@ type AccessDecisionCommand struct {
 
 type AccessProtectionView struct {
 	Connection             dataaccess.ConnectionRef          `json:"connection"`
+	ObjectScopes           []dataaccess.GrantScope           `json:"objectScopes,omitempty"`
 	Protection             dataaccess.ConnectionProtection   `json:"protection"`
 	CatalogConnectionID    string                            `json:"catalogConnectionId"`
 	CanRequest             bool                              `json:"canRequest"`
