@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,20 +134,52 @@ func TestNativeQueryNumberValidationFailureNeverMutatesModels(t *testing.T) {
 }
 
 func TestNativeQueryHydrationRequiresACompleteNonemptyContentHash(t *testing.T) {
+	for _, native := range []any{"1", int64(1)} {
+		query := modelSharedQuery()
+		query.Parameters = datatug.Parameters{{ID: "amount", Type: "number", DefaultValue: json.Number("1")}, {ID: "corrupt", Type: "number", DefaultValue: math.NaN()}}
+		stored, receipt := nativeCodecQuery(query), nativeCodecReceipt(query)
+		if stored.Revision != "" || receipt.Result.Revision != "" {
+			t.Fatal("unencodable content unexpectedly has a revision")
+		}
+		stored.Query.Parameters = append(datatug.Parameters(nil), query.Parameters...)
+		receipt.Result.Query.Parameters = append(datatug.Parameters(nil), query.Parameters...)
+		stored.Query.Parameters[0].DefaultValue = native
+		receipt.Result.Query.Parameters[0].DefaultValue = native
+		if stored.Validate() == nil || receipt.Validate() == nil {
+			t.Fatal("empty failed-encoding hash attested numeric hydration")
+		}
+		if stored.Query.Parameters[0].DefaultValue != native || receipt.Result.Query.Parameters[0].DefaultValue != native {
+			t.Fatal("unattested candidate mutated storage models")
+		}
+	}
+}
+
+// Already-typed validation is read-only. The race run guards against assigning
+// the unchanged Query struct while independent consumers inspect one model.
+func TestNativeQueryCanonicalValidationIsReadOnly(t *testing.T) {
 	query := modelSharedQuery()
-	query.Parameters = datatug.Parameters{{ID: "amount", Type: "number", DefaultValue: json.Number("1")}, {ID: "corrupt", Type: "number", DefaultValue: math.NaN()}}
+	query.Parameters = datatug.Parameters{{ID: "amount", Type: "number", DefaultValue: json.Number("1")}}
 	stored, receipt := nativeCodecQuery(query), nativeCodecReceipt(query)
-	if stored.Revision != "" || receipt.Result.Revision != "" {
-		t.Fatal("unencodable content unexpectedly has a revision")
+	var workers sync.WaitGroup
+	errors := make(chan error, 32)
+	for range 16 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			if err := stored.Validate(); err != nil {
+				errors <- err
+			}
+			if err := receipt.Validate(); err != nil {
+				errors <- err
+			}
+		}()
 	}
-	stored.Query.Parameters = append(datatug.Parameters(nil), query.Parameters...)
-	receipt.Result.Query.Parameters = append(datatug.Parameters(nil), query.Parameters...)
-	stored.Query.Parameters[0].DefaultValue = "1"
-	receipt.Result.Query.Parameters[0].DefaultValue = "1"
-	if stored.Validate() == nil || receipt.Validate() == nil {
-		t.Fatal("empty failed-encoding hash attested numeric hydration")
+	workers.Wait()
+	close(errors)
+	for err := range errors {
+		t.Fatal(err)
 	}
-	if stored.Query.Parameters[0].DefaultValue != "1" || receipt.Result.Query.Parameters[0].DefaultValue != "1" {
-		t.Fatal("unattested candidate mutated storage models")
+	if !reflect.DeepEqual(stored.Query, query) || !reflect.DeepEqual(receipt.Result.Query, query) {
+		t.Fatal("canonical validation changed current query")
 	}
 }

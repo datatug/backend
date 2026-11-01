@@ -52,15 +52,18 @@ func (q *SharedProjectQuery) Validate() error {
 			return fmt.Errorf("invalid cloned query definition")
 		}
 	}
-	query, err := restoreNativeQueryNumbers(q.Query)
+	query, restored, err := restoreNativeQueryNumbers(q.Query)
 	if err != nil || q.Version != 1 || ValidateSharedProjectIdentifier(q.SpaceID) != nil || ValidateSharedProjectIdentifier(q.ProjectID) != nil ||
 		query.Validate() != nil || query.ValidateCreationMetadata() != nil || query.ID != q.QueryID || query.FolderPath != q.FolderPath ||
-		q.Revision == "" || q.Revision != SharedProjectQueryRevision(query) || q.UpdatedAt.IsZero() || q.UpdatedAt.Location() != time.UTC {
+		(restored && q.Revision == "") || q.Revision != SharedProjectQueryRevision(query) || q.UpdatedAt.IsZero() || q.UpdatedAt.Location() != time.UTC {
 		return fmt.Errorf("invalid shared project query")
 	}
 	// Hydrate only after the complete model and immutable content revision agree.
 	// Failed validation never changes the caller's model or aliased parameters.
-	q.Query = query
+	// Already-typed values keep their existing downstream encoding boundaries.
+	if restored {
+		q.Query = query
+	}
 	return nil
 }
 
@@ -69,9 +72,10 @@ func (q *SharedProjectQuery) Validate() error {
 // fields also decode to int64, which is outside Core's JSON-facing scalar types.
 // Restore only numeric parameter types on a copy. Callers must validate the
 // complete candidate and its existing content revision before installing it.
+// The boolean distinguishes actual restoration from an already-typed value.
 // The public request validators remain unchanged and reject numeric-typed
 // string input before it can enter a write.
-func restoreNativeQueryNumbers(query datatug.QueryDefWithFolderPath) (datatug.QueryDefWithFolderPath, error) {
+func restoreNativeQueryNumbers(query datatug.QueryDefWithFolderPath) (datatug.QueryDefWithFolderPath, bool, error) {
 	var copied bool
 	for i, parameter := range query.Parameters {
 		if parameter.Type != "number" && parameter.Type != "integer" && parameter.Type != "bit" {
@@ -90,17 +94,17 @@ func restoreNativeQueryNumbers(query datatug.QueryDefWithFolderPath) (datatug.Qu
 		decoder.UseNumber()
 		var value any
 		if err := decoder.Decode(&value); err != nil {
-			return datatug.QueryDefWithFolderPath{}, err
+			return datatug.QueryDefWithFolderPath{}, false, err
 		}
 		number, ok := value.(json.Number)
 		if !ok {
-			return datatug.QueryDefWithFolderPath{}, fmt.Errorf("invalid native query number")
+			return datatug.QueryDefWithFolderPath{}, false, fmt.Errorf("invalid native query number")
 		}
 		if decoder.Decode(&value) != io.EOF {
-			return datatug.QueryDefWithFolderPath{}, fmt.Errorf("invalid native query number suffix")
+			return datatug.QueryDefWithFolderPath{}, false, fmt.Errorf("invalid native query number suffix")
 		}
 		if string(number) != encoded {
-			return datatug.QueryDefWithFolderPath{}, fmt.Errorf("invalid native query number whitespace")
+			return datatug.QueryDefWithFolderPath{}, false, fmt.Errorf("invalid native query number whitespace")
 		}
 		if !copied {
 			query.Parameters = append(datatug.Parameters(nil), query.Parameters...)
@@ -108,7 +112,7 @@ func restoreNativeQueryNumbers(query datatug.QueryDefWithFolderPath) (datatug.Qu
 		}
 		query.Parameters[i].DefaultValue = number
 	}
-	return query, nil
+	return query, copied, nil
 }
 
 // ReadJSON retains unknown copied metadata while the typed current fields are
@@ -194,15 +198,17 @@ func (r *SharedProjectQuerySaveReceipt) Validate() error {
 	if r == nil {
 		return fmt.Errorf("invalid shared project query receipt")
 	}
-	query, err := restoreNativeQueryNumbers(r.Result.Query)
+	query, restored, err := restoreNativeQueryNumbers(r.Result.Query)
 	if err != nil || r.Version != 1 || r.ActorID == "" || ValidateSharedProjectIdentifier(r.SpaceID) != nil ||
 		ValidateSharedProjectIdentifier(r.ProjectID) != nil || r.OperationID == "" || r.Kind != "query_save" ||
 		!validActivityDigest(r.RequestDigest) || query.Validate() != nil ||
-		r.Result.Revision == "" || r.Result.Revision != SharedProjectQueryRevision(query) ||
+		(restored && r.Result.Revision == "") || r.Result.Revision != SharedProjectQueryRevision(query) ||
 		r.CreatedAtUTC.IsZero() || r.CreatedAtUTC.Location() != time.UTC {
 		return fmt.Errorf("invalid shared project query receipt")
 	}
-	r.Result.Query = query
+	if restored {
+		r.Result.Query = query
+	}
 	return nil
 }
 
