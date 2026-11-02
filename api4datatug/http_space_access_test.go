@@ -6,7 +6,6 @@ import (
 	"github.com/datatug/backend/datatugext"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/testsupport4datatug"
-	"github.com/sneat-co/contactus/backend/contactusext"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +15,8 @@ import (
 // Native service/record wiring; credentials and financial provider composition
 // are separately proved by the Cloud emulator host, not this identity seam.
 func TestSpaceAccessMountedNativeHTTPJourney(t *testing.T) {
-	cloudImportProfiles.Do(func() { _ = contactusext.Extension(); _ = datatugext.Extension(shippingNativeFixtureAuthority{}) })
+	testsupport4datatug.EnsureNativeContactusComposition()
+	cloudImportProfiles.Do(func() { _ = datatugext.Extension(shippingNativeFixtureAuthority{}) })
 	f := testsupport4datatug.NewProtectedProject(t)
 	teams := testsupport4datatug.CreateNativeBusinessSpaces(t, f.DB, testsupport4datatug.OwnerUID, testsupport4datatug.MemberUID)
 	actor := testsupport4datatug.OwnerUID

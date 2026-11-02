@@ -233,6 +233,7 @@ func TestNativeSpaceMalformedAndNonreciprocalMembershipFailClosed(t *testing.T) 
 }
 
 func TestNativeSpaceSuppressionSurvivesMissingContactEpochsUntilOwnerReadmit(t *testing.T) {
+	testsupport4datatug.EnsureNativeContactusComposition()
 	fixture := testsupport4datatug.NewProtectedProject(t)
 	teams := testsupport4datatug.CreateNativeBusinessSpaces(t, fixture.DB, testsupport4datatug.OwnerUID, testsupport4datatug.MemberUID)
 	team := teams[0]
@@ -277,6 +278,7 @@ func TestNativeSpaceSuppressionSurvivesMissingContactEpochsUntilOwnerReadmit(t *
 }
 
 func TestNativeSpaceRootArchiveRestoreInvalidatesAdmissionAndTicket(t *testing.T) {
+	testsupport4datatug.EnsureNativeContactusComposition()
 	fixture := testsupport4datatug.NewProtectedProject(t)
 	teams := testsupport4datatug.CreateNativeBusinessSpaces(t, fixture.DB, testsupport4datatug.OwnerUID, testsupport4datatug.MemberUID)
 	team := teams[0]

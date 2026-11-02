@@ -28,7 +28,7 @@ import (
 	"github.com/datatug/backend/host4datatug"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
-	"github.com/sneat-co/contactus/backend/contactusext"
+	"github.com/datatug/backend/testsupport4datatug"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
@@ -79,7 +79,8 @@ func cloudImportService(t *testing.T, db dal.DB) *facade4datatug.SharedProjectSe
 
 func newCloudImportFixture(t *testing.T, version string) *cloudImportFixture {
 	t.Helper()
-	cloudImportProfiles.Do(func() { _ = contactusext.Extension(); _ = datatugext.Extension(shippingNativeFixtureAuthority{}) })
+	testsupport4datatug.EnsureNativeContactusComposition()
+	cloudImportProfiles.Do(func() { _ = datatugext.Extension(shippingNativeFixtureAuthority{}) })
 	db := &cloudImportDB{DB: sneatcoretesting.NewMemoryDB()}
 	projectContactFixture(t, db)
 	service := cloudImportService(t, db)

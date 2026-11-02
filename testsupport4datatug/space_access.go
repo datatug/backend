@@ -3,6 +3,7 @@ package testsupport4datatug
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -16,6 +17,20 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
+// nativeContactusCompositionOnce keeps backend-test composition of the real
+// Contactus extension idempotent for the whole test binary.
+var nativeContactusCompositionOnce sync.Once
+
+// EnsureNativeContactusComposition explicitly composes the real Contactus
+// extension for backend tests that exercise native Space creation. It is
+// backend-test-only setup, not production composition, and is safe to call
+// repeatedly: the package-level sync.Once prevents duplicate Core contributor
+// registration in the test binary. Hosts and fixtures that compose other
+// extensions must still register those separately.
+func EnsureNativeContactusComposition() {
+	nativeContactusCompositionOnce.Do(func() { _ = contactusext.Extension() })
+}
+
 type NativeBusinessSpace struct {
 	ID              string `json:"id"`
 	Title           string `json:"title"`
@@ -27,14 +42,14 @@ type NativeBusinessSpace struct {
 // users (hosts authenticate/create those users separately). Creation, contact
 // binding and membership epochs all use the real Core/Contactus writers; this
 // helper never fabricates generation tokens, grant roles or financial policy.
+//
+// The caller must compose the Contactus extension first, exactly as a
+// production host does, by calling EnsureNativeContactusComposition. This
+// helper consumes the caller's composition and never registers extensions
+// itself, so external host fixtures own their own composition and do not
+// double-register the Core Space contributor.
 func CreateNativeBusinessSpaces(t testing.TB, db dal.DB, ownerUID, memberUID string) []NativeBusinessSpace {
 	t.Helper()
-	// Real native composition, exactly as a production host does it: the
-	// Contactus extension registers the Core Space contributor that writes the
-	// creator's Contactus module membership during CreateSpace. Without this,
-	// CreateSpace correctly fails with "contactus space contributor is not
-	// registered" before the actual creator proof can run.
-	contactusext.Extension()
 	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), ownerUID)
 	member := dbo4userus.NewUserEntry(memberUID)
 	must(t, db.Get(ctx, member.Record))

@@ -6,7 +6,6 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/testsupport4datatug"
-	"github.com/sneat-co/contactus/backend/contactusext"
 	"github.com/sneat-co/contactus/backend/dal4contactus"
 	"github.com/sneat-co/contactus/backend/dto4contactus"
 	"github.com/sneat-co/contactus/backend/facade4contactus"
@@ -21,7 +20,7 @@ import (
 )
 
 func TestNativeSpaceAuthorityEventCrashRetryAndSuppression(t *testing.T) {
-	_ = contactusext.Extension()
+	testsupport4datatug.EnsureNativeContactusComposition()
 	f := testsupport4datatug.NewProtectedProject(t)
 	teams := testsupport4datatug.CreateNativeBusinessSpaces(t, f.DB, testsupport4datatug.OwnerUID, testsupport4datatug.MemberUID)
 	team := teams[0]
