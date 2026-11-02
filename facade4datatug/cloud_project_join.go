@@ -66,6 +66,9 @@ func (s *SharedProjectService) readCloudJoinTarget(ctx context.Context, tx dal.R
 	if err != nil {
 		return target, nil, err
 	}
+	if managedSpaceProject(project) {
+		return target, nil, spaceAccessError("typed_assignment_required")
+	}
 	owner, parties, err := s.readCloudProjectParties(ctx, tx, cloudProjectRef(command.SpaceID, command.ProjectID), project)
 	if err != nil {
 		return target, nil, err

@@ -45,7 +45,7 @@ func TestTeamProjectsHTTPPersistsUsingNativeProjectReadGate(t *testing.T) {
 	contact := dal4contactus.NewContactEntry(space.ID, "contact")
 	contact.Data.ContactBrief = user.Data.ContactBrief
 	contact.Data.UserID = "user1"
-	contact.Data.Roles = []string{"owner"}
+	contact.Data.Roles = []string{"owner", "member"}
 	contact.Data.Status = dbmodels.StatusActive
 	contact.Data.CreatedAt, contact.Data.CreatedBy = now, "user1"
 	contact.Data.RelatedIDs = []string{"-"}

@@ -139,6 +139,7 @@ func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, act
 }
 
 type sharedProjectQueryAccess struct {
+	spaceGrantProject         *models4datatug.TeamProjectRef
 	CoordinationByEnvironment map[string]models4datatug.WatchCoordination
 	builtinDemoCatalogue      bool
 	Admission                 *models4datatug.ProjectAdmission
@@ -477,6 +478,10 @@ func (s *SharedProjectService) readSharedProjectQueryAccessWith(ctx context.Cont
 // and the permissions of its assigned roles. It returns nil access when the
 // actor holds no role, and the roles it holds otherwise.
 func (s *SharedProjectService) resolveActorProjectAccess(ctx context.Context, tx dal.ReadTransaction, actorID string, projectRef contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, admission *models4datatug.ProjectAdmission) (*sharedProjectQueryAccess, []string, error) {
+	if managedSpaceProject(project) {
+		access, roles, err := s.nativeSpaceProjectAccess(ctx, tx, actorID, projectRef, project, false)
+		return &access, roles, err
+	}
 	rolesByContact, err := readProjectContactRoles(projectRef.SpaceID, project.WithRelatedAndIDs, s.ownerLinks.catalog)
 	if err != nil {
 		return nil, nil, err
@@ -525,6 +530,15 @@ func (s *SharedProjectService) resolveActorProjectAccess(ctx context.Context, tx
 }
 
 func (s *SharedProjectService) verifyQueryProjectWriteService(ctx context.Context, tx dal.ReadTransaction, access sharedProjectQueryAccess, at time.Time) error {
+	if access.spaceGrantProject != nil {
+		ref := nativeProjectSpaceRef(*access.spaceGrantProject)
+		r, p := models4datatug.NewSharedLinkedProjectRecord(string(ref.SpaceID), ref.ItemRef.ItemID)
+		if err := tx.Get(ctx, r); err != nil {
+			return err
+		}
+		_, err := s.spaceAccessFunding(ctx, tx, ref, p)
+		return err
+	}
 	if access.Demo || access.PrivateOwner {
 		return nil // Current owner/contact authority was checked in this transaction.
 	}

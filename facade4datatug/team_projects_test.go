@@ -44,7 +44,7 @@ func teamFixture(t *testing.T) (TeamProjectsService, m.TeamProjectRef) {
 		contact.Data.Status = dbmodels.StatusActive
 		contact.Data.Roles = []string{"owner"}
 		contact.Data.ContactBrief = user.Data.ContactBrief
-		contact.Data.UserID, contact.Data.Roles = "actor", []string{"owner"}
+		contact.Data.UserID, contact.Data.Roles = "actor", []string{"owner", "member"}
 		contact.Data.CreatedAt, contact.Data.CreatedBy = time.Now().UTC(), "actor"
 		contact.Data.RelatedIDs = []string{"-"}
 		records = append(records, space.Record, contact.Record)

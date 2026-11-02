@@ -116,6 +116,12 @@ func (p *PaidProjectLinkagePolicy) authorizeProject(ctx context.Context, tx dal.
 	if err := tx.Get(ctx, r); err != nil {
 		return err
 	}
+	if managedSpaceProject(project) {
+		// The generic policy has a read-only contract and cannot atomically
+		// suppress inherited admissions, reserve their union capacity or audit a
+		// direct unlink. Managed projects use the typed preview/commit endpoint.
+		return spaceAccessError("typed_assignment_required")
+	}
 	if project.IsCloudProject() {
 		// A cloud project's role edges, private or protected, are written only
 		// by create_cloud_project and join_project. A generic Linkage mutation

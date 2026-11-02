@@ -10,7 +10,7 @@ require (
 	github.com/bots-go-framework/bots-api-telegram v0.15.25
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
-	github.com/dal-go/dalgo v0.97.0
+	github.com/dal-go/dalgo v0.97.1
 	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
@@ -20,10 +20,10 @@ require (
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.2
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
-	github.com/sneat-co/contactus/backend v0.6.1
+	github.com/sneat-co/contactus/backend v0.8.1-0.20261102144944-8b23b0aa239b
 	github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc
-	github.com/sneat-co/sneat-core-modules v0.107.0
-	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
+	github.com/sneat-co/sneat-core-modules v0.110.0
+	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102143304-1110bd52fa0c
 	github.com/sneat-co/sneat-go-core v0.74.0
 	github.com/sneat-co/sneat-go-host v0.10.1-0.20261026111041-0968a9268a0f
 	github.com/sneat-dev/wb v0.171.0
@@ -57,10 +57,13 @@ require (
 	github.com/MicahParks/keyfunc v1.9.0 // indirect
 	github.com/RoaringBitmap/roaring/v2 v2.30.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
+	github.com/beevik/etree v1.7.0 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/bots-go-framework/bots-go-core v0.3.6 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
+	github.com/coreos/go-oidc/v3 v3.21.0 // indirect
+	github.com/crewjam/saml v0.5.1 // indirect
 	github.com/dal-go/dalgo2http v0.4.0 // indirect
 	github.com/dal-go/dalgo2mysql v0.2.2 // indirect
 	github.com/dal-go/dalgo2postgres v0.10.1 // indirect
@@ -94,6 +97,8 @@ require (
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/pgx/v5 v5.10.0 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
+	github.com/jonboulle/clockwork v0.5.0 // indirect
+	github.com/mattermost/xml-roundtrip-validator v0.1.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
@@ -103,6 +108,7 @@ require (
 	github.com/qri-io/jsonpointer v0.1.1 // indirect
 	github.com/qri-io/jsonschema v0.2.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	github.com/russellhaering/goxmldsig v1.6.1 // indirect
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2 // indirect
 	github.com/sneat-co/sneat-translations v0.10.15 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect

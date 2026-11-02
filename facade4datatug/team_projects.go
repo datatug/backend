@@ -81,7 +81,7 @@ func readTeam(ctx context.Context, tx dal.ReadTransaction, actor, team string) (
 		}
 		return false, err
 	}
-	if contact.Data.UserID != actor || contact.Data.Status != dbmodels.StatusActive {
+	if contact.Data.UserID != actor || contact.Data.Status != dbmodels.StatusActive || !slices.Contains(contact.Data.Roles, "member") {
 		return false, ErrTeamDenied
 	}
 	admin := (brief.HasRole("owner") || brief.HasRole("admin")) && (slices.Contains(contact.Data.Roles, "owner") || slices.Contains(contact.Data.Roles, "admin"))

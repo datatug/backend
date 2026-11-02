@@ -25,6 +25,16 @@ func (s *SharedProjectService) ReadQuickSearchAccess(ctx context.Context, actor,
 			return qs.ErrDenied
 		}
 		ref := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(space), ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: project}}
+		if managedSpaceProject(p) && !github {
+			access, _, e := s.nativeSpaceProjectAccess(ctx, tx, actor, ref, p, false)
+			if e != nil {
+				return qs.ErrDenied
+			}
+			manage = access.CanManageAssignments
+			_, e = s.spaceAccessFunding(ctx, tx, ref, p)
+			eligible = e == nil
+			return nil
+		}
 		admission, e := readCurrentProjectMemberForBusinessMode(ctx, tx, *s.ownerLinks, ref, p, actor, configuredBusinessMode(s))
 		if e != nil {
 			return qs.ErrDenied

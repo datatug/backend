@@ -15,9 +15,11 @@ import (
 // CloudProjectAccess is the project_access response. Members and Pending are
 // returned to an owner only; any other member sees only You.
 type CloudProjectAccess struct {
-	You     string                      `json:"you"`
-	Members []CloudProjectAccessMember  `json:"members,omitempty"`
-	Pending []CloudProjectAccessPending `json:"pending,omitempty"`
+	You     string                                     `json:"you"`
+	Members []CloudProjectAccessMember                 `json:"members,omitempty"`
+	Pending []CloudProjectAccessPending                `json:"pending,omitempty"`
+	Spaces  map[string]models4datatug.SpaceAccessGrant `json:"spaces,omitempty"`
+	Bases   []models4datatug.SpaceAccessBasis          `json:"bases,omitempty"`
 }
 
 type CloudProjectAccessMember struct {
@@ -50,6 +52,9 @@ func cloudProjectRole(party *cloudProjectParty) string {
 
 // ReadCloudProjectAccess answers project_access for a current project member.
 func (s *SharedProjectService) ReadCloudProjectAccess(ctx context.Context, actorID, spaceID, projectID string) (CloudProjectAccess, error) {
+	if result, found, err := s.readManagedCloudAccess(ctx, actorID, spaceID, projectID); found || err != nil {
+		return result, err
+	}
 	var result CloudProjectAccess
 	if !s.sharingReady() || sharedProjectPortAbsent(ctx) || actorID == "" || models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(projectID) != nil {
 		return result, ErrCloudProjectSharingUnavailable
@@ -164,6 +169,10 @@ type cloudWriteBasis struct {
 // owner's quota, through the owner's admission; a member admitted on their own
 // Pro, through that member's current paid plan. All need their role edge.
 func (s *SharedProjectService) readCloudProjectQueryAccess(ctx context.Context, tx dal.ReadTransaction, actorID string, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, requireSave bool) (sharedProjectQueryAccess, error) {
+	if managedSpaceProject(project) {
+		access, _, err := s.nativeSpaceProjectAccess(ctx, tx, actorID, ref, project, requireSave)
+		return access, err
+	}
 	var zero sharedProjectQueryAccess
 	owner, parties, err := s.readCloudProjectParties(ctx, tx, ref, project)
 	if err != nil {
@@ -253,6 +262,9 @@ func (s *SharedProjectService) verifyCloudProjectWrite(ctx context.Context, tx d
 // created by create_cloud_project. found is false for any other project, which
 // keeps the existing sponsor rule.
 func (s *SharedProjectService) readCloudProjectAIEligibility(ctx context.Context, actorID, spaceID, projectID string) (result ProjectAIEligibility, found bool, err error) {
+	if native, nativeFound, nativeErr := s.readManagedCloudAI(ctx, actorID, spaceID, projectID); nativeFound || nativeErr != nil {
+		return native, nativeFound, nativeErr
+	}
 	at := s.now().UTC()
 	var ownerID string
 	var actorIsOwner bool

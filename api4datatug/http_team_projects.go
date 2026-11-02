@@ -55,6 +55,14 @@ type nativeGitHubTeamReader interface {
 	ResolveGitHubProjectInTransaction(context.Context, dal.ReadTransaction, string, int64, string, string, string) (facade4datatug.GitHubProjectAccess, error)
 }
 
+type nativeSpaceProjectLister interface {
+	ListSpaceProjects(context.Context, string, string) ([]m.SpaceProjectListing, error)
+}
+
+type nativeSpaceLegacyGuard interface {
+	GuardLegacySpaceAssociation(context.Context, string, string, m.TeamProjectRef) error
+}
+
 var openPublicTeamProjectSnapshot = githubstore4datatug.OpenPublicProjectSnapshot
 
 func teamProjectReader(options RouteOptions) facade4datatug.TeamProjectReader {
@@ -189,10 +197,33 @@ func httpTeamProjects(options RouteOptions, operation string) http.HandlerFunc {
 		case "team_projects":
 			var projects []m.TeamProjectAssociation
 			projects, err = service.TeamProjects(ctx, actor, request.TeamID)
-			response = map[string]any{"projects": projects}
+			rows := make([]map[string]any, 0, len(projects))
+			seen := map[string]bool{}
+			if native, ok := options.SharedProjectQueries.Service.(nativeSpaceProjectLister); ok && err == nil {
+				var listed []m.SpaceProjectListing
+				listed, err = native.ListSpaceProjects(ctx, actor, request.TeamID)
+				if err == nil {
+					for _, p := range listed {
+						seen[p.ProjectRef.Key()] = true
+						rows = append(rows, map[string]any{"ref": p.ProjectRef, "title": p.Title, "accessRequired": p.AccessRequired})
+					}
+				}
+			}
+			for _, p := range projects {
+				if !seen[p.Ref.Key()] {
+					rows = append(rows, map[string]any{"ref": p.Ref, "title": p.Title, "accessRequired": false})
+				}
+			}
+			response = map[string]any{"projects": rows}
 		case "project_teams":
 			response, err = service.ProjectTeams(ctx, actor, request.ProjectRef)
 		case "set_project_team":
+			if guard, ok := options.SharedProjectQueries.Service.(nativeSpaceLegacyGuard); ok {
+				if e := guard.GuardLegacySpaceAssociation(ctx, actor, request.TeamID, request.ProjectRef); e != nil {
+					writeSpaceAccessError(w, e)
+					return
+				}
+			}
 			err = service.SetProjectTeam(ctx, actor, request.TeamID, request.ProjectRef, *request.Linked)
 			response = map[string]any{"teamID": request.TeamID, "linked": *request.Linked}
 		}

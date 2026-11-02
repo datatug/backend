@@ -63,6 +63,8 @@ type WatchCoordination struct {
 }
 
 type Project struct {
+	// LinkageRevision fences project↔Space relationship edits independently of metadata.
+	LinkageRevision int64 `json:"linkageRevision,omitempty" firestore:"linkageRevision,omitempty"`
 	// QueryFolders retains explicit declarations, including empty copied folders.
 	QueryFolders map[string]string        `json:"queryFolders,omitempty" firestore:"queryFolders,omitempty"`
 	CloneSource  *CloudProjectCloneSource `json:"cloneSource,omitempty" firestore:"cloneSource,omitempty"`

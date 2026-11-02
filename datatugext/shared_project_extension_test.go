@@ -16,7 +16,7 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	// 113 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
 	// per environment-mode routes, plus the first-cloud-project routes, 4 share-and-join routes,
 	// 13 dormant access routes and 2 ordinary metadata discovery GET projections.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4 + 13 + 2 + 3})
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4 + 13 + 2 + 3 + 4})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
