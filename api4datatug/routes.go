@@ -103,6 +103,8 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	registerCloudProjectSharingRoutes(handle, options.CloudProjectSharing)
 	handle(http.MethodGet, "/v0/datatug/projects/branches", httpGetGitHubProjectBranches(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/meanings/catalog", httpGetProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/meanings/discovery", httpGetProjectMeaningDiscovery(options.SharedProjectMeanings, options.GitHubProjects))
+	handle(http.MethodGet, "/v0/datatug/dbservers/discovery_refs", httpGetProjectServerDiscoveryRefs(options.SharedProjectQueries, options.GitHubProjects))
 	handle(http.MethodPost, "/v0/datatug/meanings/change", httpPostProjectMeanings(options.SharedProjectMeanings, options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/capabilities", httpGetProjectCapabilities(options.GitHubProjects, options.SharedProjectQueries))
 	handle(http.MethodGet, "/v0/datatug/projects/project_summary", httpGetProjectSummary(options.GitHubProjects, options.SharedProjectQueries))

@@ -77,6 +77,23 @@ func (s *DetectiveService) ReadProjectMeanings(ctx context.Context, actor, space
 	return s.project.readProjectMeanings(ctx, actor, space, project, s)
 }
 func (s *SharedProjectService) readProjectMeanings(ctx context.Context, actor, space, project string, assets *DetectiveService) (datatug.ProjectMeaningsCatalog, error) {
+	return s.readProjectMeaningProjection(ctx, actor, space, project, assets, false)
+}
+
+// ReadProjectMeaningDiscovery keeps the full catalog's reference revision and
+// capabilities while excluding archived definitions from ordinary browsing.
+func (s *SharedProjectService) ReadProjectMeaningDiscovery(ctx context.Context, actor, space, project string) (datatug.ProjectMeaningsCatalog, error) {
+	return s.readProjectMeaningProjection(ctx, actor, space, project, nil, true)
+}
+
+func (s *DetectiveService) ReadProjectMeaningDiscovery(ctx context.Context, actor, space, project string) (datatug.ProjectMeaningsCatalog, error) {
+	if s == nil {
+		return datatug.ProjectMeaningsCatalog{}, ErrSharedProjectQueryUnavailable
+	}
+	return s.project.readProjectMeaningProjection(ctx, actor, space, project, s, true)
+}
+
+func (s *SharedProjectService) readProjectMeaningProjection(ctx context.Context, actor, space, project string, assets *DetectiveService, discovery bool) (datatug.ProjectMeaningsCatalog, error) {
 	var out datatug.ProjectMeaningsCatalog
 	if s == nil || !validSharedProjectQueryRequest(ctx, actor, space, project) || sharedProjectPortAbsent(s.db) {
 		return out, ErrSharedProjectQueryInvalid
@@ -95,8 +112,34 @@ func (s *SharedProjectService) readProjectMeanings(ctx context.Context, actor, s
 			return err
 		}
 		out, err = projectMeaningProjection(doc, queries, boards, projectMeaningScope(space, project), writable, true)
+		if err == nil && discovery {
+			shards := map[byte]bool{}
+			for _, entity := range out.Entities {
+				shards[projectLifecycleShard(meaningDiscoveryRef(entity.MeaningIdentity))] = true
+				for _, resource := range entity.Resources {
+					shards[projectLifecycleShard(datatug.ProjectObjectRef{Kind: resource.Kind, ID: resource.ID})] = true
+				}
+				for _, field := range entity.Fields {
+					shards[projectLifecycleShard(meaningDiscoveryRef(field.MeaningIdentity))] = true
+					for _, resource := range field.Resources {
+						shards[projectLifecycleShard(datatug.ProjectObjectRef{Kind: resource.Kind, ID: resource.ID})] = true
+					}
+				}
+			}
+			state, stateErr := readProjectLifecycleState(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: models4datatug.FirestoreStoreID, SpaceID: space, Project: project}, shards)
+			if stateErr != nil {
+				return stateErr
+			}
+			out = ProjectMeaningDiscoveryProjection(out, state.archived)
+		}
 		return err
 	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return datatug.ProjectMeaningsCatalog{}, err
+	}
 	return out, err
 }
 

@@ -159,10 +159,21 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 		if e != nil {
 			return out, e
 		}
+		// The shared native classifier can recognize additional owning layouts.
+		// Preserve the ordinary-reader metadata boundary across catalog and direct
+		// review too; incomplete server visibility is unsupported, never partial.
+		if !manage {
+			if _, e = projectServerDefinitionRefs(ctx, files, true); e != nil {
+				return out, e
+			}
+		}
 		for name, body := range files {
 			ref, ok := filestore.ProjectFileVisibilityObject(name)
 			if !ok || (ref.Kind != "data-model" && ref.Kind != "server") {
 				continue
+			}
+			if _, duplicate := out.Access[ref]; ref.Kind == "server" && duplicate {
+				return out, datatug.ErrProjectUsageIncomplete
 			}
 			var head struct{ ID, Title string }
 			if json.Unmarshal(body, &head) != nil {
@@ -175,7 +186,9 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 			if head.ID != "" && head.ID != expectedID {
 				return out, datatug.ErrProjectUsageIncomplete
 			}
-			if head.Title == "" {
+			if head.Title == "" || !manage && ref.Kind == "server" {
+				// Reader server identity was admitted by the summary headers above;
+				// do not additionally publish a private owning-file label.
 				head.Title = ref.ID
 			}
 			// The shared source mapper already validated this exact ref.

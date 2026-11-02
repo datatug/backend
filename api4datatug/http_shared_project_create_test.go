@@ -127,6 +127,8 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 		"GET /v0/datatug/shipping/publication",
 		"GET /v0/datatug/shipping/component",
 		"POST /v0/datatug/shipping/component",
+		"GET /v0/datatug/dbservers/discovery_refs",
+		"GET /v0/datatug/meanings/discovery",
 		"GET /v0/datatug/boards/all_boards",
 		"GET /v0/datatug/boards/board",
 		"GET /v0/datatug/cards/all_cards",
@@ -152,8 +154,9 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 	// Work/Watch bridge adds three distinct Work watch routes. The cloud
 	// project routes are create_cloud_project and save_connection, and the
 	// share-and-join routes are create_invite, join_eligibility, join_project
-	// and project_access. Access control adds thirteen dormant protocol routes.
-	if len(routes) != 119+35*3+cloudProjectRouteCount+4+13 {
+	// and project_access. Access control adds thirteen dormant protocol routes,
+	// and ordinary metadata discovery adds two guarded GET projections.
+	if len(routes) != 119+35*3+cloudProjectRouteCount+4+13+2 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []struct{ method, path string }{

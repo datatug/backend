@@ -10,6 +10,7 @@ import (
 
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -163,5 +164,21 @@ func TestProjectVisibilityRouteAllowsArchiveWithoutDeleteCompleteness(t *testing
 	httpGetProjectLifecycle(ProjectLifecycleRouteOptions{Service: fixture}, false)(w, httptest.NewRequest("GET", "/?storage=firestore&spaceID=space&project=project&kind=query&id=q", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"archiveSupported":true`) || !strings.Contains(w.Body.String(), `"canArchive":true`) || !strings.Contains(w.Body.String(), `"canDelete":false`) {
 		t.Fatalf("visibility capability lost: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestProjectLifecycleMetadataScopeLimitationPublishesNoPartialResult(t *testing.T) {
+	assetRouteAuth(t)
+	for _, catalog := range []bool{false, true} {
+		f := &lifecycleRouteFixture{err: dto.ErrUnsupportedCapability}
+		response := httptest.NewRecorder()
+		query := "/?storage=firestore&spaceID=space&project=project"
+		if !catalog {
+			query += "&kind=server&id=mysql%2Fmysql%3Aprivate-host%3A3306"
+		}
+		httpGetProjectLifecycle(ProjectLifecycleRouteOptions{Service: f}, catalog)(response, httptest.NewRequest(http.MethodGet, query, nil))
+		if response.Code != http.StatusNotImplemented || !strings.Contains(response.Body.String(), "project_visibility_scope_unsupported") || strings.Contains(response.Body.String(), "private-host") || strings.Contains(response.Body.String(), `"revision"`) || response.Header().Get("Cache-Control") != "no-store, no-transform" || f.calls != 1 {
+			t.Fatal("visibility capability failed to refuse without partial data", response.Code, response.Body, f.calls)
+		}
 	}
 }
