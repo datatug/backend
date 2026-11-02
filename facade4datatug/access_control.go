@@ -17,7 +17,10 @@ import (
 
 // AccessControlService is an additive, dormant read-grant control plane.
 // Its independent decision gate is off unless explicitly configured by a host.
-type AccessControlService struct{ options AccessControlOptions }
+type AccessControlService struct {
+	options       AccessControlOptions
+	exactBindings map[AccessConnectionScope]AccessExactReadBinding
+}
 
 func NewAccessControlService(options AccessControlOptions) (*AccessControlService, error) {
 	project := options.Project
@@ -29,7 +32,12 @@ func NewAccessControlService(options AccessControlOptions) (*AccessControlServic
 	if sharedProjectPortAbsent(options.IDs) {
 		options.IDs = project.ids
 	}
-	return &AccessControlService{options: options}, nil
+	bindings, err := snapshotExactReadBindings(options.ExactReadBindings)
+	if err != nil {
+		return nil, err
+	}
+	options.ExactReadBindings = nil
+	return &AccessControlService{options: options, exactBindings: bindings}, nil
 }
 
 func accessText(value string, limit int) bool {
@@ -146,19 +154,28 @@ func accessSameFingerprint(a, b dataaccess.Fingerprint) bool {
 }
 
 func (s *AccessControlService) protection(ctx context.Context, tx dal.ReadTransaction, scope AccessConnectionScope, connection dataaccess.ConnectionRef) (*models4datatug.AccessProtection, error) {
+	policy, _, err := s.protectionWithExactSnapshot(ctx, tx, scope, connection)
+	return policy, err
+}
+
+func (s *AccessControlService) protectionWithExactSnapshot(ctx context.Context, tx dal.ReadTransaction, scope AccessConnectionScope, connection dataaccess.ConnectionRef) (*models4datatug.AccessProtection, *dataaccess.ExactReadSnapshot, error) {
 	r, value := models4datatug.NewAccessProtectionRecord(scope.SpaceID, connection.ID)
 	if err := tx.Get(ctx, r); err != nil {
-		return nil, ErrAccessControlDenied
+		return nil, nil, ErrAccessControlDenied
 	}
 	p := value.Protection
 	if value.ProjectID != scope.ProjectID || value.CatalogConnectionID != scope.ConnectionID || p.ID != connection.ID || p.Revision < 1 ||
 		!p.ReadOnly || p.MandatoryFineGrained || !accessSameFingerprint(p.Fingerprint, connection.Fingerprint) ||
-		(p.ReadPosture != dataaccess.ReadAll && p.ReadPosture != dataaccess.ReadNone) ||
+		(p.ReadPosture != dataaccess.ReadAll && p.ReadPosture != dataaccess.ReadNone && p.ReadPosture != dataaccess.ReadExact) ||
 		(p.AgentRead != dataaccess.AgentInherit && p.AgentRead != dataaccess.AgentNone) || p.MaxDuration[string(dataaccess.DataRead)] < 1 ||
 		s.validateDelegations(value.Delegations, p.MaxDuration[string(dataaccess.DataRead)]) != nil {
-		return nil, ErrAccessControlDenied
+		return nil, nil, ErrAccessControlDenied
 	}
-	return value, nil
+	snapshot, err := s.exactReadSnapshot(scope, connection, value)
+	if err != nil {
+		return nil, nil, err
+	}
+	return value, snapshot, nil
 }
 
 func (s *AccessControlService) validateDelegations(values []models4datatug.AccessDelegation, maximum int) error {

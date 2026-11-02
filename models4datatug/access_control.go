@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -20,14 +22,30 @@ type AccessDelegation struct {
 	AllowSelfApproval bool                    `json:"allowSelfApproval" firestore:"allowSelfApproval"`
 }
 
+// AccessExactReadPolicy is private, same-record exact policy storage. None of
+// its generations or source facts are part of a public access projection.
+type AccessExactReadPolicy struct {
+	Version        int     `json:"-" firestore:"version"`
+	Generation     int64   `json:"-" firestore:"generation"`
+	CoarseRevision int64   `json:"-" firestore:"coarseRevision"`
+	WriterRevision int64   `json:"-" firestore:"writerRevision"`
+	SnapshotJSON   *string `json:"-" firestore:"snapshotJSON"`
+}
+
+func (AccessExactReadPolicy) Format(state fmt.State, _ rune) {
+	_, _ = state.Write([]byte("[private exact policy]"))
+}
+func (AccessExactReadPolicy) LogValue() slog.Value { return slog.StringValue("[private exact policy]") }
+
 type AccessProtection struct {
-	ProjectID           string               `json:"projectId" firestore:"projectId"`
-	CatalogConnectionID string               `json:"catalogConnectionId" firestore:"catalogConnectionId"`
-	Protection          AccessProtectionData `json:"protection" firestore:"protection"`
-	Delegations         []AccessDelegation   `json:"delegations" firestore:"delegations"`
-	AllowSelfApproval   bool                 `json:"allowSelfApproval" firestore:"allowSelfApproval"`
-	UpdatedBy           dataaccess.Subject   `json:"updatedBy" firestore:"updatedBy"`
-	UpdatedAt           time.Time            `json:"updatedAt" firestore:"updatedAt"`
+	ExactRead           *AccessExactReadPolicy `json:"-" firestore:"exactRead,omitempty"`
+	ProjectID           string                 `json:"projectId" firestore:"projectId"`
+	CatalogConnectionID string                 `json:"catalogConnectionId" firestore:"catalogConnectionId"`
+	Protection          AccessProtectionData   `json:"protection" firestore:"protection"`
+	Delegations         []AccessDelegation     `json:"delegations" firestore:"delegations"`
+	AllowSelfApproval   bool                   `json:"allowSelfApproval" firestore:"allowSelfApproval"`
+	UpdatedBy           dataaccess.Subject     `json:"updatedBy" firestore:"updatedBy"`
+	UpdatedAt           time.Time              `json:"updatedAt" firestore:"updatedAt"`
 }
 
 // AccessProtectionData is the private storage shape of the shared protection.
@@ -109,7 +127,7 @@ func AccessProtectionID(projectID, catalogConnectionID string) string {
 
 func NewAccessProtectionRecord(spaceID, protectionID string) (record.Record, *AccessProtection) {
 	value := new(AccessProtection)
-	return record.NewRecordWithData(record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "accessProtections", protectionID), value), value
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "accessProtections", protectionID), &accessProtectionStorage{AccessProtection: value}), value
 }
 
 func NewAccessGrantRecord(spaceID, grantID string) (record.Record, *AccessGrant) {

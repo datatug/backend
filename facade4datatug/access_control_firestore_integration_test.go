@@ -4,7 +4,10 @@ package facade4datatug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -98,4 +101,101 @@ func TestAccessControlFirestoreAtomicDecisionsAndRealExpiry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Firestore contract roundtrip: %v", err)
 	}
+
+	t.Run("exact snapshot SDK roundtrip and atomic generation", func(t *testing.T) {
+		// This subtest stays inside the existing CI-selected emulator test. Its
+		// native identity port is still a controlled fixture, not source attestation.
+		enableHostedExact(t, f)
+		enter := exactHostedCommand(f, 1)
+		payload := exactHostedJSON(t, f, 1, "C")
+		if _, e := f.service.SetExactAccessProtection(ctx, f.owner, enter, 0, payload); e != nil {
+			t.Fatalf("exact owner entry: %v", e)
+		}
+		record, hydrated := models4datatug.NewAccessProtectionRecord(f.scope.SpaceID, exactHostedBinding(f).Connection.ID)
+		retained := hydrated
+		if retained.ExactRead != nil {
+			t.Fatal("fresh domain pointer unexpectedly had a capsule")
+		}
+		if e := db.Get(ctx, record); e != nil {
+			t.Fatalf("SDK exact hydration: %v", e)
+		}
+		capsule := retained.ExactRead
+		if capsule == nil || capsule.Version != 1 || capsule.Generation != 1 || capsule.CoarseRevision != 2 || capsule.WriterRevision != 1 || capsule.SnapshotJSON == nil || *capsule.SnapshotJSON != payload || retained.Protection.ReadPosture != dataaccess.ReadExact || retained.Protection.Revision != 2 {
+			t.Fatal("SDK did not hydrate the returned domain pointer with the complete exact capsule")
+		}
+		rawDoc := client.Doc("spaces/" + f.scope.SpaceID + "/ext/datatug/accessProtections/" + exactHostedBinding(f).Connection.ID)
+		before, e := rawDoc.Get(ctx)
+		if e != nil {
+			t.Fatalf("raw SDK exact read: %v", e)
+		}
+		private, ok := before.Data()["exactRead"].(map[string]any)
+		if !ok || private["version"] != int64(1) || private["generation"] != int64(1) || private["coarseRevision"] != int64(2) || private["writerRevision"] != int64(1) || private["snapshotJSON"] != payload {
+			t.Fatal("raw SDK private capsule fields/tags differ from the closed record shape")
+		}
+		resolved, snapshot, generation, e := f.service.ResolveAccessWithExactSnapshot(ctx, f.sam, f.scope)
+		if e != nil || snapshot == nil || generation != 1 || resolved.ExactRead == nil || !reflect.DeepEqual(resolved.ExactRead.Baseline, []dataaccess.ObjectRef{{Namespace: "main", Name: "A"}}) {
+			t.Fatalf("fresh exact projection failed: %v", e)
+		}
+		view, e := f.service.ReadAccessProtection(ctx, f.sam, f.scope)
+		if e != nil {
+			t.Fatalf("public exact view: %v", e)
+		}
+		for _, public := range []any{retained, view, resolved} {
+			body, marshalErr := json.Marshal(public)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			for _, hidden := range []string{"snapshotJSON", "coarseRevision", "writerRevision", "generation", "denials", `"C"`} {
+				if strings.Contains(string(body), hidden) {
+					t.Fatal("private exact storage facts escaped public/domain JSON")
+				}
+			}
+		}
+		legacy := exactHostedCommand(f, 2)
+		legacy.ReadPosture = dataaccess.ReadAll
+		if _, e = f.service.SetAccessProtection(ctx, f.owner, legacy); !errors.Is(e, ErrAccessControlDenied) {
+			t.Fatalf("generic coarse overwrite was not refused: %v", e)
+		}
+		after, e := rawDoc.Get(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if !reflect.DeepEqual(before.Data(), after.Data()) || !before.UpdateTime.Equal(after.UpdateTime) {
+			t.Fatal("refused coarse overwrite changed the raw SDK record")
+		}
+		update := exactHostedCommand(f, 2)
+		if _, e = f.service.SetExactAccessProtection(ctx, f.owner, update, 1, exactHostedJSON(t, f, 2, "B")); e != nil {
+			t.Fatalf("atomic private generation update: %v", e)
+		}
+		freshRecord, fresh := models4datatug.NewAccessProtectionRecord(f.scope.SpaceID, exactHostedBinding(f).Connection.ID)
+		if e = db.Get(ctx, freshRecord); e != nil {
+			t.Fatal(e)
+		}
+		if fresh.ExactRead == nil || fresh.ExactRead.Generation != 2 || fresh.ExactRead.CoarseRevision != 2 || fresh.Protection.Revision != 2 {
+			t.Fatal("private generation update changed or detached the coarse binding")
+		}
+		_, _, generation, e = f.service.ResolveAccessWithExactSnapshot(ctx, f.sam, f.scope)
+		if e != nil || generation != 2 {
+			t.Fatalf("fresh private generation was not resolved: %v", e)
+		}
+		stable, e := rawDoc.Get(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = f.service.SetExactAccessProtection(ctx, f.owner, update, 1, exactHostedJSON(t, f, 3, "C")); !errors.Is(e, ErrAccessControlConflict) {
+			t.Fatalf("stale private generation CAS was not refused: %v", e)
+		}
+		unchanged, e := rawDoc.Get(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if !reflect.DeepEqual(stable.Data(), unchanged.Data()) || !stable.UpdateTime.Equal(unchanged.UpdateTime) {
+			t.Fatal("stale generation CAS changed the raw SDK record")
+		}
+		audit, e := client.Collection("spaces/" + f.scope.SpaceID + "/ext/datatug/accessEvents").Documents(ctx).GetAll()
+		if e != nil || len(audit) != len(events)+2 {
+			t.Fatalf("exact atomic audit count=%d expected=%d err=%v", len(audit), len(events)+2, e)
+		}
+	})
+
 }

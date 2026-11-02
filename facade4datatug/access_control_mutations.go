@@ -13,6 +13,10 @@ import (
 )
 
 func (s *AccessControlService) SetAccessProtection(ctx context.Context, actor AccessActor, command AccessProtectionCommand) (AccessProtectionView, error) {
+	return s.setAccessProtection(ctx, actor, command, nil)
+}
+
+func (s *AccessControlService) setAccessProtection(ctx context.Context, actor AccessActor, command AccessProtectionCommand, exact *accessExactTransition) (AccessProtectionView, error) {
 	actor = snapshotAccessActor(actor)
 	command.Delegations = cloneAccessDelegations(command.Delegations)
 	var result AccessProtectionView
@@ -21,8 +25,8 @@ func (s *AccessControlService) SetAccessProtection(ctx context.Context, actor Ac
 	}
 	ctx, cancel := s.actorContext(ctx, actor, true)
 	defer cancel()
-	if !accessScopeValid(command.AccessConnectionScope) || command.ExpectedRevision < 0 ||
-		(command.ReadPosture != dataaccess.ReadAll && command.ReadPosture != dataaccess.ReadNone) ||
+	if !accessScopeValid(command.AccessConnectionScope) || command.ExpectedRevision < 0 || command.ExpectedRevision == int64(^uint64(0)>>1) ||
+		(command.ReadPosture != dataaccess.ReadAll && command.ReadPosture != dataaccess.ReadNone && (exact == nil || command.ReadPosture != dataaccess.ReadExact)) ||
 		command.MaxReadSeconds < 1 || command.MaxReadSeconds > s.options.MaxReadSeconds ||
 		(command.AllowSelfApproval && !s.options.AllowSelfApproval) || s.validateDelegations(command.Delegations, command.MaxReadSeconds) != nil {
 		return result, ErrAccessControlInvalid
@@ -50,6 +54,12 @@ func (s *AccessControlService) SetAccessProtection(ctx context.Context, actor Ac
 		if e != nil && !missing {
 			return e
 		}
+
+		// Generic legacy writes must never erase a selected or partially stored
+		// exact policy, including when a caller supplies the current coarse CAS.
+		if exact == nil && !missing && ((stored.Protection.ReadPosture != dataaccess.ReadAll && stored.Protection.ReadPosture != dataaccess.ReadNone) || stored.ExactRead != nil) {
+			return ErrAccessControlDenied
+		}
 		if missing && (!s.options.OwnerBootstrapEnabled || command.ExpectedRevision != 0) {
 			return ErrAccessControlDenied
 		}
@@ -61,11 +71,21 @@ func (s *AccessControlService) SetAccessProtection(ctx context.Context, actor Ac
 			return e
 		}
 		at = s.options.Project.now().UTC()
+		prior := *stored
 		*stored = models4datatug.AccessProtection{ProjectID: command.ProjectID, CatalogConnectionID: command.ConnectionID,
 			Protection: models4datatug.AccessProtectionData{ID: connection.ID, Fingerprint: connection.Fingerprint, Name: command.ConnectionID,
 				ReadOnly: true, ReadPosture: command.ReadPosture, AgentRead: dataaccess.AgentInherit,
 				MaxDuration: map[string]int{string(dataaccess.DataRead): command.MaxReadSeconds}, Revision: command.ExpectedRevision + 1},
 			Delegations: command.Delegations, AllowSelfApproval: command.AllowSelfApproval, UpdatedBy: actor.Subject, UpdatedAt: at}
+		if exact != nil {
+			var previous *models4datatug.AccessProtection
+			if !missing {
+				previous = &prior
+			}
+			if e = s.transitionExactRead(command, connection, previous, stored, exact); e != nil {
+				return e
+			}
+		}
 		if e = tx.Set(ctx, r); e != nil {
 			return e
 		}
