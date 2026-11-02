@@ -145,3 +145,22 @@ func accessSameCoarseProtection(a, b models4datatug.AccessProtectionData) bool {
 	right, _ := json.Marshal(b)
 	return string(left) == string(right)
 }
+
+// exactRequestEligible checks only syntax and the explicitly disclosed request
+// catalog. It does not evaluate native permissions or mandatory denials: Core
+// remains their evaluator. Nil is the validated legacy protection path.
+func exactRequestEligible(snapshot *dataaccess.ExactReadSnapshot, scope dataaccess.GrantScope, permissions []dataaccess.Permission) error {
+	if snapshot == nil {
+		return nil
+	}
+	if scope.ValidateMVP(permissions) != nil || len(scope.Objects) == 0 || len(scope.Requires) != 1 || scope.Requires[0] != dataaccess.ObjectsExact || scope.Schemas != nil || scope.Exclude != nil || scope.Records != nil || scope.Fields != nil || scope.Request != nil {
+		return ErrAccessControlDenied
+	}
+	requestable := snapshot.RequestableObjects()
+	for _, object := range scope.Objects {
+		if object.Namespace == "" || object.Name == "" || !slices.Contains(requestable, object) {
+			return ErrAccessControlDenied
+		}
+	}
+	return nil
+}

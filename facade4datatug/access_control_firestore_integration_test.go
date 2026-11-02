@@ -196,6 +196,50 @@ func TestAccessControlFirestoreAtomicDecisionsAndRealExpiry(t *testing.T) {
 		if e != nil || len(audit) != len(events)+2 {
 			t.Fatalf("exact atomic audit count=%d expected=%d err=%v", len(audit), len(events)+2, e)
 		}
+
+		// Full tx.Set replacement must remove the omitempty capsule on owner exit,
+		// not leave a stale private map merged into an otherwise legacy record.
+		exit := exactHostedCommand(f, 2)
+		exit.ReadPosture = dataaccess.ReadNone
+		if _, e = f.service.SetExactAccessProtection(ctx, f.owner, exit, 2, ""); e != nil {
+			t.Fatalf("owner exact exit: %v", e)
+		}
+		legacyRaw, e := rawDoc.Get(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, present := legacyRaw.Data()["exactRead"]; present {
+			t.Fatal("SDK full replacement retained the exact capsule after legacy exit")
+		}
+		legacyRecord, legacyDomain := models4datatug.NewAccessProtectionRecord(f.scope.SpaceID, exactHostedBinding(f).Connection.ID)
+		if e = db.Get(ctx, legacyRecord); e != nil {
+			t.Fatal(e)
+		}
+		if legacyDomain.ExactRead != nil || legacyDomain.Protection.ReadPosture != dataaccess.ReadNone || legacyDomain.Protection.Revision != 3 {
+			t.Fatal("legacy exit left an incoherent SDK protection")
+		}
+		if _, e = f.service.SetExactAccessProtection(ctx, f.owner, exactHostedCommand(f, 3), 0, exactHostedJSON(t, f, 1, "C")); e != nil {
+			t.Fatalf("owner exact reentry: %v", e)
+		}
+		reentryRecord, reentry := models4datatug.NewAccessProtectionRecord(f.scope.SpaceID, exactHostedBinding(f).Connection.ID)
+		if e = db.Get(ctx, reentryRecord); e != nil {
+			t.Fatal(e)
+		}
+		if reentry.ExactRead == nil || reentry.ExactRead.Generation != 1 || reentry.ExactRead.CoarseRevision != 4 || reentry.Protection.Revision != fresh.Protection.Revision+2 {
+			t.Fatal("exact reentry reused the old generation/coarse latch identity")
+		}
+		reentryRaw, e := rawDoc.Get(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		reentryPrivate, ok := reentryRaw.Data()["exactRead"].(map[string]any)
+		if !ok || reentryPrivate["generation"] != int64(1) || reentryPrivate["coarseRevision"] != int64(4) {
+			t.Fatal("raw SDK reentry capsule has the wrong latch identity")
+		}
+		finalAudit, e := client.Collection("spaces/" + f.scope.SpaceID + "/ext/datatug/accessEvents").Documents(ctx).GetAll()
+		if e != nil || len(finalAudit) != len(events)+4 {
+			t.Fatalf("owner exit/reentry audit count=%d expected=%d err=%v", len(finalAudit), len(events)+4, e)
+		}
 	})
 
 }

@@ -152,9 +152,12 @@ func (s *AccessControlService) RequestAccess(ctx context.Context, actor AccessAc
 		if e != nil {
 			return e
 		}
-		policy, e := s.protection(ctx, tx, scope, connection)
+		policy, snapshot, e := s.protectionWithExactSnapshot(ctx, tx, scope, connection)
 		if e != nil || request.Scope.Connection != connection.ID {
 			return ErrAccessControlDenied
+		}
+		if e = exactRequestEligible(snapshot, request.Scope, request.Permissions); e != nil {
+			return e
 		}
 		maximum := min(s.options.MaxReadSeconds, policy.Protection.MaxDuration[string(dataaccess.DataRead)])
 		if !request.ExpiresAt.After(at) || request.ExpiresAt.After(at.Add(time.Duration(maximum)*time.Second)) {
@@ -233,12 +236,17 @@ func (s *AccessControlService) DecideAccess(ctx context.Context, actor AccessAct
 		if e != nil {
 			return e
 		}
-		policy, e := s.protection(ctx, tx, scope, connection)
+		policy, snapshot, e := s.protectionWithExactSnapshot(ctx, tx, scope, connection)
 		if e != nil || !accessSameFingerprint(stored.Fingerprint, connection.Fingerprint) {
 			return ErrAccessControlDenied
 		}
 		if stored.Grant.Revision != command.ExpectedRevision {
 			return ErrAccessControlConflict
+		}
+		if state == dataaccess.Approved {
+			if e = exactRequestEligible(snapshot, stored.Grant.Scope, stored.Grant.Permissions); e != nil {
+				return e
+			}
 		}
 		if e = s.applyDecision(ctx, tx, actor, command, stored, policy, roles, state, at); e != nil {
 			return e

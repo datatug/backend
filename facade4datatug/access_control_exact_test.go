@@ -407,9 +407,12 @@ func TestHostedExactBindingRotationFailsClosedWithoutRecoveryBypass(t *testing.T
 func TestHostedExactLegacyUnqualifiedGrantCannotRetargetAndGenerationCannotWrap(t *testing.T) {
 	f := newAccessUnitFixture(t)
 	installHostedExact(t, f)
-	requested, err := f.service.RequestAccess(context.Background(), f.sam, AccessRequestCommand{AccessProjectScope: f.scope.AccessProjectScope, Request: dataaccess.AccessRequest{Permissions: []dataaccess.Permission{dataaccess.DataRead}, Scope: dataaccess.GrantScope{Connection: exactHostedBinding(f).Connection.ID, Objects: []dataaccess.ObjectRef{{Name: "B"}}, Requires: []string{dataaccess.ObjectsExact}}, Reason: "legacy exact object", ExpiresAt: f.at.Add(20 * time.Second)}})
-	require.NoError(t, err)
-	f.decide(t, f.owner, requested, dataaccess.Approved)
+	// Simulate a pre-exact stored grant; the new request path refuses it.
+	grant := dataaccess.Grant{ID: "legacy-unqualified", Subject: f.sam.Subject, RequestedBy: f.sam.Subject, Permissions: []dataaccess.Permission{dataaccess.DataRead}, Scope: dataaccess.GrantScope{Connection: exactHostedBinding(f).Connection.ID, Objects: []dataaccess.ObjectRef{{Name: "B"}}, Requires: []string{dataaccess.ObjectsExact}}, Reason: "legacy exact object", ExpiresAt: f.at.Add(20 * time.Second), State: dataaccess.Approved, Revision: 2, Decision: &dataaccess.Decision{By: f.owner.Subject, At: f.at}}
+	record, value := models4datatug.NewAccessGrantRecord(f.scope.SpaceID, grant.ID)
+	*value = models4datatug.AccessGrant{ProjectID: f.scope.ProjectID, CatalogConnectionID: f.scope.ConnectionID, SubjectRealm: f.sam.Subject.Realm, SubjectID: f.sam.Subject.ID, Fingerprint: f.connections.fingerprint, Grant: grant, CreatedAt: f.at}
+	require.NoError(t, value.EncodeGrant())
+	require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, record) }))
 	r, s, g, err := f.service.ResolveAccessWithExactSnapshot(context.Background(), f.sam, f.scope)
 	require.ErrorIs(t, err, ErrAccessControlDenied)
 	require.Zero(t, r.Subject)
@@ -431,4 +434,99 @@ func TestHostedExactLegacyUnqualifiedGrantCannotRetargetAndGenerationCannotWrap(
 	sorted := exactObjectsCopy(objects)
 	require.Equal(t, []dataaccess.ObjectRef{{Namespace: "a", Name: "A"}, {Namespace: "a", Name: "B"}, {Namespace: "z", Name: "Z"}}, sorted)
 	require.Equal(t, "z", objects[0].Namespace)
+}
+
+func hostedExactRequest(f *accessUnitFixture, objects []dataaccess.ObjectRef) AccessRequestCommand {
+	requires := []string{dataaccess.ObjectsExact}
+	if objects == nil {
+		requires = []string{}
+	}
+	return AccessRequestCommand{AccessProjectScope: f.scope.AccessProjectScope, Request: dataaccess.AccessRequest{Permissions: []dataaccess.Permission{dataaccess.DataRead}, Scope: dataaccess.GrantScope{Connection: exactHostedBinding(f).Connection.ID, Objects: objects, Requires: requires}, Reason: "controlled requestable scope", ExpiresAt: f.at.Add(30 * time.Second)}}
+}
+func setHostedRequestable(t *testing.T, f *accessUnitFixture, generation int64, objects []dataaccess.ObjectRef) {
+	t.Helper()
+	var document map[string]any
+	require.NoError(t, json.Unmarshal([]byte(exactHostedJSON(t, f, generation, "C")), &document))
+	document["requestable"] = objects
+	encoded, err := json.Marshal(document)
+	require.NoError(t, err)
+	_, err = f.service.SetExactAccessProtection(context.Background(), f.owner, exactHostedCommand(f, 2), generation-1, string(encoded))
+	require.NoError(t, err)
+}
+func TestHostedExactRequestsRequireEveryQualifiedRequestableObject(t *testing.T) {
+	f := newAccessUnitFixture(t)
+	installHostedExact(t, f)
+	for name, objects := range map[string][]dataaccess.ObjectRef{
+		"connection wide": nil, "unqualified": {{Name: "B"}}, "unknown": {{Namespace: "main", Name: "Unknown"}}, "not requestable": {{Namespace: "main", Name: "C"}}, "mixed requestable": {{Namespace: "main", Name: "B"}, {Namespace: "main", Name: "C"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.service.RequestAccess(context.Background(), f.sam, hostedExactRequest(f, objects))
+			require.ErrorIs(t, err, ErrAccessControlDenied)
+		})
+	}
+	rejected, err := f.service.ListAccessRequests(context.Background(), f.sam, f.scope)
+	require.NoError(t, err)
+	require.Empty(t, rejected.Grants, "ineligible requests must leave no pending grant")
+	single, err := f.service.RequestAccess(context.Background(), f.sam, hostedExactRequest(f, []dataaccess.ObjectRef{{Namespace: "main", Name: "B"}}))
+	require.NoError(t, err)
+	approved := f.decide(t, f.owner, single, dataaccess.Approved)
+	require.Equal(t, dataaccess.Approved, approved.Grant.State)
+	setHostedRequestable(t, f, 2, []dataaccess.ObjectRef{{Namespace: "main", Name: "A"}, {Namespace: "main", Name: "B"}})
+	multiple := []dataaccess.ObjectRef{{Namespace: "main", Name: "A"}, {Namespace: "main", Name: "B"}}
+	pending, err := f.service.RequestAccess(context.Background(), f.sam, hostedExactRequest(f, multiple))
+	require.NoError(t, err)
+	approved = f.decide(t, f.owner, pending, dataaccess.Approved)
+	require.Equal(t, multiple, approved.Grant.Scope.Objects)
+}
+func TestHostedExactApprovalRechecksCurrentCatalogWithoutBlockingCleanup(t *testing.T) {
+	f := newAccessUnitFixture(t)
+	installHostedExact(t, f)
+	request := hostedExactRequest(f, []dataaccess.ObjectRef{{Namespace: "main", Name: "B"}})
+	approved, err := f.service.RequestAccess(context.Background(), f.sam, request)
+	require.NoError(t, err)
+	approved = f.decide(t, f.owner, approved, dataaccess.Approved)
+	pending, err := f.service.RequestAccess(context.Background(), f.sam, request)
+	require.NoError(t, err)
+	withdraw, err := f.service.RequestAccess(context.Background(), f.sam, request)
+	require.NoError(t, err)
+	setHostedRequestable(t, f, 2, []dataaccess.ObjectRef{})
+	_, err = f.service.DecideAccess(context.Background(), f.owner, AccessDecisionCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: pending.Grant.ID, ExpectedRevision: pending.Grant.Revision}, dataaccess.Approved)
+	require.ErrorIs(t, err, ErrAccessControlDenied)
+	storedRecord, stored := models4datatug.NewAccessGrantRecord(f.scope.SpaceID, pending.Grant.ID)
+	require.NoError(t, f.db.Get(context.Background(), storedRecord))
+	require.NoError(t, stored.DecodeGrant())
+	require.Equal(t, dataaccess.Requested, stored.Grant.State)
+	require.Equal(t, int64(1), stored.Grant.Revision)
+	refused := f.decide(t, f.owner, pending, dataaccess.Refused)
+	require.Equal(t, dataaccess.Refused, refused.Grant.State)
+	revoked := f.decide(t, f.sam, approved, dataaccess.Revoked)
+	require.Equal(t, dataaccess.Revoked, revoked.Grant.State)
+	withdrawn := f.decide(t, f.sam, withdraw, dataaccess.Revoked)
+	require.Equal(t, dataaccess.Withdrawn, withdrawn.Grant.State)
+}
+func TestHostedExactApprovalRejectsLegacyPendingConnectionScope(t *testing.T) {
+	f := newAccessUnitFixture(t)
+	f.protect(t, 0)
+	pending := f.request(t, "")
+	enableHostedExact(t, f)
+	_, err := f.service.SetExactAccessProtection(context.Background(), f.owner, exactHostedCommand(f, 1), 0, exactHostedJSON(t, f, 1, "C"))
+	require.NoError(t, err)
+	_, err = f.service.DecideAccess(context.Background(), f.owner, AccessDecisionCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: pending.Grant.ID, ExpectedRevision: pending.Grant.Revision}, dataaccess.Approved)
+	require.ErrorIs(t, err, ErrAccessControlDenied)
+	refused := f.decide(t, f.owner, pending, dataaccess.Refused)
+	require.Equal(t, dataaccess.Refused, refused.Grant.State)
+}
+func TestHostedExactRequestableEligibilityNeverOverridesCoreMandatoryDenial(t *testing.T) {
+	f := newAccessUnitFixture(t)
+	installHostedExact(t, f)
+	_, err := f.service.SetExactAccessProtection(context.Background(), f.owner, exactHostedCommand(f, 2), 1, exactHostedJSON(t, f, 2, "B"))
+	require.NoError(t, err)
+	pending, err := f.service.RequestAccess(context.Background(), f.sam, hostedExactRequest(f, []dataaccess.ObjectRef{{Namespace: "main", Name: "B"}}))
+	require.NoError(t, err)
+	approved := f.decide(t, f.owner, pending, dataaccess.Approved)
+	require.Equal(t, dataaccess.Approved, approved.Grant.State)
+	resolution, err := f.service.ResolveAccess(context.Background(), f.sam, f.scope)
+	require.NoError(t, err)
+	require.Empty(t, resolution.Grants)
+	require.Equal(t, []dataaccess.ObjectRef{{Namespace: "main", Name: "A"}}, resolution.ExactRead.Baseline)
 }
