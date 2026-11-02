@@ -41,16 +41,26 @@ func (s *SharedProjectService) spaceDispatchAuthority(ctx context.Context, tx da
 		}
 		return "", false, nil
 	}
-	if _, _, err := s.nativeSpaceProjectAccess(ctx, tx, op.ActorID, ref, p, op.RequiresWrite); err != nil {
+	access, _, err := s.nativeSpaceProjectAccess(ctx, tx, op.ActorID, ref, p, op.RequiresWrite)
+	if err != nil {
 		return "", true, err
 	}
 	_, state, err := readSpaceAccessState(ctx, tx, ref)
 	if err != nil {
 		return "", true, err
 	}
-	funding, err := s.spaceAccessFunding(ctx, tx, ref, p)
-	if err != nil {
-		return "", true, err
+	funding := spaceAccessFunding{Kind: "independent_direct"}
+	if access.cloud != nil {
+		if op.RequiresWrite {
+			if err = s.verifyCloudProjectWrite(ctx, tx, access, s.now().UTC()); err != nil {
+				return "", true, err
+			}
+		}
+	} else {
+		funding, err = s.spaceAccessFunding(ctx, tx, ref, p)
+		if err != nil {
+			return "", true, err
+		}
 	}
 	roles, bases, _, err := s.spaceAccessRoles(ctx, tx, op.ActorID, ref, p)
 	if err != nil {

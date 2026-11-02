@@ -213,6 +213,9 @@ func (s *SharedProjectService) commitContactAccess(ctx context.Context, tx dal.R
 	if err := tx.Set(ctx, snap.StateRecord); err != nil {
 		return out, err
 	}
+	if err := applyPendingSpaceFunding(ctx, tx, snap.Ref, snap.Funding); err != nil {
+		return out, err
+	}
 	audit := &spaceAccessAudit{Actor: actor, Intent: string(snap.Request.Intent), SpaceID: string(snap.ContactRef.SpaceID), Policy: m.SpaceAccessPolicyVersion, Reason: "confirmed", Before: snap.Before, After: snap.Roles, Revision: snap.State.Revision, At: s.now().UTC()}
 	if err := tx.Set(ctx, m.NewSpaceAccessRecord(string(snap.Ref.SpaceID), snap.Ref.ItemRef.ItemID, "spaceGrantAudit", key, audit)); err != nil {
 		return out, err

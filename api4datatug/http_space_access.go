@@ -103,6 +103,19 @@ func httpSpaceAccess(options RouteOptions, operation string) http.HandlerFunc {
 			result, err = service.PreviewSpaceAccess(ctx, actor, m.SpaceAccessRequest{ProjectRef: request.ProjectRef, GranteeSpaceID: request.GranteeSpaceID, Intent: request.Intent, Roles: request.Roles, ContactRef: request.ContactRef})
 		case "commit":
 			result, err = service.CommitSpaceAccess(ctx, actor, request.ProjectRef, request.PreviewID, request.OperationID)
+		case "admit":
+			admitting, ok := options.SharedProjectQueries.Service.(interface {
+				AdmitSpaceAccess(facade.ContextWithUser, string, m.TeamProjectRef, string) (string, error)
+			})
+			if !ok {
+				sharedProjectError(w, 503, "unavailable")
+				return
+			}
+			var state string
+			state, err = admitting.AdmitSpaceAccess(ctx, actor, request.ProjectRef, request.GranteeSpaceID)
+			result = struct {
+				State string `json:"state"`
+			}{State: state}
 		case "read":
 			result, err = service.ReadSpaceAccess(ctx, actor, request.ProjectRef)
 		}

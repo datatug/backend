@@ -188,6 +188,22 @@ func TestNativeSpaceGrantExplicitContactSuppressionAndReadmission(t *testing.T) 
 			if err == nil {
 				t.Fatal("explicit contact unlink left inherited access alive")
 			}
+			view, e := fixture.Service.ReadSpaceAccess(ctx, testsupport4datatug.OwnerUID, ref)
+			if e != nil {
+				t.Fatal(e)
+			}
+			found := false
+			for _, row := range view.Contacts {
+				if row.ContactRef.SpaceID == "sales" && row.ContactRef.ContactID == testsupport4datatug.MemberContactID {
+					found = true
+					if len(row.Roles) != 0 || row.State != "readmission_required" || len(row.EffectiveRoles) != 0 {
+						t.Fatalf("suppressed projection %+v", row)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("visible suppressed contact has no safe readmit selector")
+			}
 			state, e := fixture.Service.AdmitSpaceAccess(member, testsupport4datatug.MemberUID, ref, "sales")
 			if e != nil || state != "suppressed" {
 				t.Fatalf("same-generation suppression lost %q %v", state, e)

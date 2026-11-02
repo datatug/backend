@@ -147,7 +147,16 @@ type SpaceAccessGrant struct {
 	Revision   int64    `json:"revision"`
 	State      string   `json:"state"`
 }
+type SpaceAccessContact struct {
+	ContactRef     SpaceAccessContactRef `json:"contactRef"`
+	Title          string                `json:"title,omitempty"`
+	Roles          []string              `json:"roles"`
+	EffectiveRoles []string              `json:"effectiveRoles"`
+	State          string                `json:"state"`
+	BlockedReason  string                `json:"blockedReason,omitempty"`
+}
 type SpaceAccessView struct {
+	Contacts          []SpaceAccessContact        `json:"contacts,omitempty"`
 	ProjectRef        TeamProjectRef              `json:"projectRef"`
 	Spaces            map[string]SpaceAccessGrant `json:"spaces"`
 	EffectiveRoles    []string                    `json:"effectiveRoles"`

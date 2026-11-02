@@ -210,6 +210,12 @@ func (s *SharedProjectService) PreviewSpaceAccess(ctx context.Context, actor str
 	if s == nil || s.db == nil {
 		return result, spaceAccessError("unavailable")
 	}
+	if req.Validate() != nil {
+		return result, spaceAccessError("unsupported_ref")
+	}
+	if err := s.ensureCloudSpaceQuota(ctx, actor, req); err != nil {
+		return result, err
+	}
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return result, err
@@ -375,6 +381,9 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 				return err
 			}
 		}
+		if err = applyPendingSpaceFunding(txCtx, tx, ref, snap.Funding); err != nil {
+			return err
+		}
 		if err = tx.Set(txCtx, snap.StateRecord); err != nil {
 			return err
 		}
@@ -430,6 +439,12 @@ func (s *SharedProjectService) ReadSpaceAccess(ctx context.Context, actor string
 			}
 			slot := state.Slots[id]
 			out.Spaces[id] = m.SpaceAccessGrant{Roles: assigned, Generation: slot.Generation, Revision: state.Revision, State: "active"}
+		}
+		if out.CanManage {
+			out.Contacts, err = s.spaceAccessContactProjection(ctx, tx, actor, ref, p)
+			if err != nil {
+				return err
+			}
 		}
 		out.Blockers = []m.SpaceAccessBlocker{{Code: "recovery_unavailable", Message: "Space-only ownership is unavailable until trusted recovery is qualified."}}
 		return nil

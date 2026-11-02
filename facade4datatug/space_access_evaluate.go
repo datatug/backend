@@ -21,8 +21,11 @@ import (
 const maxSpaceGrantAdmissions = 100
 
 func readActiveSpaceAdmissions(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef) (map[string]*m.SpaceGrantAdmission, error) {
+	return readSpaceAdmissionsByState(ctx, tx, ref, "admitted")
+}
+func readSpaceAdmissionsByState(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, state string) (map[string]*m.SpaceGrantAdmission, error) {
 	anchor := m.NewSpaceAccessRecord(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", "anchor", new(m.SpaceGrantAdmission))
-	q := dal.From(dal.NewCollectionRef("spaceGrantAdmissions", "", anchor.Key().Parent())).NewQuery().Where(dal.WhereField("state", dal.Equal, "admitted")).Limit(maxSpaceGrantAdmissions + 1).SelectIntoRecord(func() record.Record {
+	q := dal.From(dal.NewCollectionRef("spaceGrantAdmissions", "", anchor.Key().Parent())).NewQuery().Where(dal.WhereField("state", dal.Equal, state)).Limit(maxSpaceGrantAdmissions + 1).SelectIntoRecord(func() record.Record {
 		return record.NewRecordWithIncompleteKey("spaceGrantAdmissions", reflect.String, new(m.SpaceGrantAdmission))
 	})
 	reader, err := tx.ExecuteQueryToRecordsReader(ctx, q)
@@ -147,8 +150,13 @@ func (s *SharedProjectService) currentDirectRoles(ctx context.Context, tx dal.Re
 }
 
 type spaceAccessFunding struct {
-	Kind, Fence  string
-	ContactLimit int64
+	Kind, Fence      string
+	ContactLimit     int64
+	PendingAdmission *m.ProjectAdmission      `json:"-"`
+	QuotaRecord      record.Record            `json:"-"`
+	Quota            *m.ProtectedProjectQuota `json:"-"`
+	ChargeQuota      bool                     `json:"-"`
+	ClearSlot        bool                     `json:"-"`
 }
 
 func (s *SharedProjectService) spaceAccessFunding(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, p *m.SharedLinkedProject) (spaceAccessFunding, error) {
@@ -157,6 +165,9 @@ func (s *SharedProjectService) spaceAccessFunding(ctx context.Context, tx dal.Re
 	var err error
 	if p.IsCloudProject() {
 		admission, err = readCloudOwnerAdmission(ctx, tx, ref)
+		if err == nil && admission == nil {
+			return s.pendingCloudSpaceFunding(ctx, tx, ref, p)
+		}
 	} else {
 		admission, err = readLinkedProjectAdmissionForBusinessMode(ctx, tx, ref, p, configuredBusinessMode(s))
 	}
@@ -251,6 +262,30 @@ func (s *SharedProjectService) nativeSpaceProjectAccess(ctx context.Context, tx 
 	}
 	if !spaceRolesPermit(roles, requireSave) {
 		return out, nil, ErrSharedProjectUnauthorized
+	}
+	// A role-free organization link must not turn the existing direct Cloud
+	// owner's independent write authority into a paid Space grant. Once a
+	// native privilege generation or immutable funding exists, use the typed
+	// grant policy permanently (even after grants are cleared).
+	if p.IsCloudProject() {
+		admission, e := readCloudOwnerAdmission(ctx, tx, ref)
+		if e != nil {
+			return out, nil, e
+		}
+		_, state, e := readSpaceAccessState(ctx, tx, ref)
+		if e != nil {
+			return out, nil, e
+		}
+		activated := admission != nil
+		for _, slot := range state.Slots {
+			if slot.Generation > 0 && !slot.Revoked {
+				activated = true
+			}
+		}
+		if !activated {
+			legacy, e := s.readLegacyCloudProjectQueryAccess(ctx, tx, actor, ref, p, requireSave)
+			return legacy, roles, e
+		}
 	}
 	out = sharedProjectQueryAccess{CoordinationByEnvironment: p.CoordinationByEnvironment, CanRun: true, CanSave: spaceRolesPermit(roles, true), CanManageAssignments: slices.Contains(roles, "owner"), spaceGrantProject: &m.TeamProjectRef{StoreID: m.FirestoreStoreID, SpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID}}
 	return out, roles, nil

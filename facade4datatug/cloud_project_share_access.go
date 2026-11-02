@@ -173,6 +173,9 @@ func (s *SharedProjectService) readCloudProjectQueryAccess(ctx context.Context, 
 		access, _, err := s.nativeSpaceProjectAccess(ctx, tx, actorID, ref, project, requireSave)
 		return access, err
 	}
+	return s.readLegacyCloudProjectQueryAccess(ctx, tx, actorID, ref, project, requireSave)
+}
+func (s *SharedProjectService) readLegacyCloudProjectQueryAccess(ctx context.Context, tx dal.ReadTransaction, actorID string, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, requireSave bool) (sharedProjectQueryAccess, error) {
 	var zero sharedProjectQueryAccess
 	owner, parties, err := s.readCloudProjectParties(ctx, tx, ref, project)
 	if err != nil {

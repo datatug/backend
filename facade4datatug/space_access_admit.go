@@ -17,6 +17,9 @@ func (s *SharedProjectService) AdmitSpaceAccess(ctx facade.ContextWithUser, acto
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() != actor || project.Validate() != nil || project.SpaceID == "" || project.StoreID != m.FirestoreStoreID || m.ValidateSharedProjectIdentifier(space) != nil {
 		return "", spaceAccessError("denied")
 	}
+	if s == nil || s.db == nil {
+		return "", spaceAccessError("unavailable")
+	}
 	stateResult := "blocked"
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		member, err := nativeSpaceMember(ctx, tx, space, actor)
