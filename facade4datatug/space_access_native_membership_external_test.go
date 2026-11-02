@@ -283,7 +283,24 @@ func TestNativeSpaceRootArchiveRestoreInvalidatesAdmissionAndTicket(t *testing.T
 	teams := testsupport4datatug.CreateNativeBusinessSpaces(t, fixture.DB, testsupport4datatug.OwnerUID, testsupport4datatug.MemberUID)
 	team := teams[0]
 	ref := grantProjectRef(fixture)
-	changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, team.ID, []string{"viewer"}, m.SpaceAccessSetRoles, "root_lifecycle_grant")
+	initial := changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, team.ID, []string{"viewer"}, m.SpaceAccessSetRoles, "root_lifecycle_grant")
+	member := facade.NewContextWithUserID(context.Background(), testsupport4datatug.MemberUID)
+	if state, err := fixture.Service.AdmitSpaceAccess(member, testsupport4datatug.MemberUID, ref, team.ID); err != nil || state != "admitted" {
+		t.Fatalf("initial explicit admission = %q, %v", state, err)
+	}
+	oldRootEpoch := rootEpoch(t, fixture, team.ID)
+	contact := nativeContact(t, fixture.DB, team.ID, team.MemberContactID)
+	oldExpected := m.SpaceGrantAdmission{OwningSpaceID: ref.SpaceID, ProjectID: ref.ProjectID, GranteeSpaceID: team.ID, GrantGeneration: initial.Generation, RootLifecycleEpoch: oldRootEpoch, ProjectLifecycleEpoch: projectLifecycleEpoch(t, fixture), MembershipGeneration: contact.Data.MembershipGeneration, BindingGeneration: contact.Data.BindingGeneration, ContactSpaceID: team.ID, ContactID: contact.ID, State: "admitted"}
+	oldKey := oldExpected.Key()
+	oldStored := new(m.SpaceGrantAdmission)
+	if err := fixture.DB.Get(context.Background(), m.NewSpaceAccessRecord(ref.SpaceID, ref.ProjectID, "spaceGrantAdmissions", oldKey, oldStored)); err != nil {
+		t.Fatal(err)
+	}
+	if *oldStored != oldExpected || oldStored.RootLifecycleEpoch != oldRootEpoch {
+		t.Fatalf("initial persisted admission = %+v, want %+v", oldStored, oldExpected)
+	}
+	oldIdentity := oldStored.AdmissionIdentity
+
 	authority := host4datatug.RootSpaceLifecycle()
 	ownerCtx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), fixture.DB), testsupport4datatug.OwnerUID)
 	var before contract4spaceus.RootSpaceLifecycleSnapshot
@@ -313,10 +330,35 @@ func TestNativeSpaceRootArchiveRestoreInvalidatesAdmissionAndTicket(t *testing.T
 	if restored.LifecycleEpoch == archived.LifecycleEpoch {
 		t.Fatal("restore did not rotate root lifecycle epoch")
 	}
-	if _, err = fixture.Service.ReadSharedProjectSummary(context.Background(), testsupport4datatug.MemberUID, ref.SpaceID, ref.ProjectID); err == nil {
-		t.Fatal("old admission survived root archive and restore")
+	// The readonly fence proves the OLD persisted tuple is denied without the
+	// draining read that could legitimately fresh-admit this healthy member.
+	if err = fixture.Service.FinalSpaceAccessFence(context.Background(), testsupport4datatug.MemberUID, ref, false); err == nil {
+		t.Fatal("old admission survived root archive and restore before any drain")
 	}
-	op := m.SpaceAccessOperation{ActorID: testsupport4datatug.OwnerUID, ProjectRef: ref, SourceID: "native_root_source", OperationID: "root_lifecycle_operation", RequestDigest: strings.Repeat("a", 64)}
+	stillOld := new(m.SpaceGrantAdmission)
+	if err = fixture.DB.Get(context.Background(), m.NewSpaceAccessRecord(ref.SpaceID, ref.ProjectID, "spaceGrantAdmissions", oldKey, stillOld)); err != nil {
+		t.Fatal(err)
+	}
+	if stillOld.AdmissionIdentity != oldIdentity || stillOld.RootLifecycleEpoch != oldRootEpoch {
+		t.Fatalf("fence read drained or replaced the old admission: %+v", stillOld)
+	}
+	if state, err := fixture.Service.AdmitSpaceAccess(member, testsupport4datatug.MemberUID, ref, team.ID); err != nil || state != "admitted" {
+		t.Fatalf("explicit re-admission after restore = %q, %v", state, err)
+	}
+	readmitted := new(m.SpaceGrantAdmission)
+	if err = fixture.DB.Get(context.Background(), m.NewSpaceAccessRecord(ref.SpaceID, ref.ProjectID, "spaceGrantAdmissions", oldKey, readmitted)); err != nil {
+		t.Fatal(err)
+	}
+	if readmitted.RootLifecycleEpoch != restored.LifecycleEpoch || readmitted.AdmissionIdentity == oldIdentity || readmitted.State != "admitted" {
+		t.Fatalf("explicit re-admission did not persist the restored root epoch: %+v", readmitted)
+	}
+	if _, err = fixture.Service.ReadSharedProjectSummary(context.Background(), testsupport4datatug.MemberUID, ref.SpaceID, ref.ProjectID); err != nil {
+		t.Fatal("current admission did not authorize after restore", err)
+	}
+
+	// This actor's authority is the admitted grantee Space itself, not an
+	// independent direct Owner basis that would survive an unrelated root change.
+	op := m.SpaceAccessOperation{ActorID: testsupport4datatug.MemberUID, ProjectRef: ref, SourceID: "native_root_source", OperationID: "root_lifecycle_operation", RequestDigest: strings.Repeat("a", 64)}
 	ticket, err := fixture.Service.IssueSpaceAccessDispatchTicket(context.Background(), op)
 	if err != nil {
 		t.Fatal(err)
@@ -330,11 +372,11 @@ func TestNativeSpaceRootArchiveRestoreInvalidatesAdmissionAndTicket(t *testing.T
 	if err = fixture.Service.ConsumeSpaceAccessDispatchTicket(context.Background(), op, ticket); err == nil {
 		t.Fatal("dispatch ticket survived root archive->restore without an intermediate read")
 	}
-	if _, err = fixture.Service.AdmitSpaceAccess(facade.NewContextWithUserID(context.Background(), testsupport4datatug.MemberUID), testsupport4datatug.MemberUID, ref, team.ID); err != nil {
-		t.Fatal("current explicit re-admission failed after restore", err)
-	}
-	if _, err = fixture.Service.ReadSharedProjectSummary(context.Background(), testsupport4datatug.MemberUID, ref.SpaceID, ref.ProjectID); err != nil {
-		t.Fatal("current admission did not authorize after restore", err)
+
+	// A current admission still cannot survive loss of the root epoch that it
+	// binds. The readonly fence must deny it before any draining read.
+	if state, err := fixture.Service.AdmitSpaceAccess(member, testsupport4datatug.MemberUID, ref, team.ID); err != nil || state != "admitted" {
+		t.Fatalf("pre-metadata-loss admission = %q, %v", state, err)
 	}
 	root := nativeSpace(t, fixture.DB, team.ID)
 	oldEpoch := root.Data.LifecycleEpoch
@@ -342,7 +384,7 @@ func TestNativeSpaceRootArchiveRestoreInvalidatesAdmissionAndTicket(t *testing.T
 	if err = fixture.DB.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, root.Record) }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = fixture.Service.ReadSharedProjectSummary(context.Background(), testsupport4datatug.MemberUID, ref.SpaceID, ref.ProjectID); err == nil {
+	if err = fixture.Service.FinalSpaceAccessFence(context.Background(), testsupport4datatug.MemberUID, ref, false); err == nil {
 		t.Fatal("lost root lifecycle metadata left an old admission authorized")
 	}
 	changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, team.ID, []string{"viewer"}, m.SpaceAccessSetRoles, "lost_root_metadata_regrant")

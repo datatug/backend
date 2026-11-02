@@ -97,17 +97,15 @@ func TestShippingQueryFinalizationRefusesChangedAcceptedState(t *testing.T) {
 			before, err := s.ProjectIncident(ctx, "actor", a.SpaceID, a.ProjectID, request.Environment, request.Evidence.IncidentRef)
 			assetAssert.NoError(t, err)
 			base := s.project.db
-			calls, reads := 0, -1000
-			wrapped := dal.DB(base)
+			reads := -1000
+			acceptRecord, _ := models4datatug.NewDetectiveQueryAcceptanceRecord(a.SpaceID, a.ProjectID, "actor", request.OperationID)
+			fault := &shippingFinalizationFaultDB{DB: base, acceptanceKey: acceptRecord.Key()}
 			if mode == "incident-read" {
-				wrapped = shippingReadFaultDB{DB: base, collection: models4datatug.DetectiveIncidentRecordsCollection, nth: 2, seen: &reads}
+				fault.readFaultCollection = models4datatug.DetectiveIncidentRecordsCollection
+				fault.readFaultNth = 2
+				fault.reads = &reads
 			}
-			s.project.db = shippingFaultDB{DB: wrapped, before: func() {
-				calls++
-				if calls != 2 {
-					return
-				}
-				reads = 0
+			fault.before = func() {
 				if mode == "manifest" {
 					assetAssert.NoError(t, base.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 						r, accepted := models4datatug.NewDetectiveQueryAcceptanceRecord(a.SpaceID, a.ProjectID, "actor", request.OperationID)
@@ -132,17 +130,18 @@ func TestShippingQueryFinalizationRefusesChangedAcceptedState(t *testing.T) {
 						return tx.Set(ctx, r)
 					}))
 				}
-			}}
+			}
+			s.project.db = fault
 			result, err := s.RunSavedQuery(ctx, "actor", request)
 			assetAssert.Error(t, err)
-			if calls != 2 {
-				t.Fatalf("expected acceptance and finalization, got %d transactions", calls)
+			if !fault.finalizationSelected || !fault.finalizationEntered {
+				t.Fatal("did not enter the actual query finalization transaction")
 			}
 			if result.Result.Execution != nil {
 				t.Fatal("refused finalization exposed available execution")
 			}
-			if mode == "incident-read" && reads != 2 {
-				t.Fatalf("did not fail actual attachment-stage read: %d", reads)
+			if mode == "incident-read" && (!fault.injected || reads != 2) {
+				t.Fatalf("did not fail actual attachment-stage read: injected=%t reads=%d", fault.injected, reads)
 			}
 			s.project.db = base
 			shippingAssertNoQueryPublication(t, s, request, before.Incident.LastSeq)

@@ -101,17 +101,27 @@ func TestCloudProjectDeleteReturnsAnUnadmittedSlot(t *testing.T) {
 	for name, tc := range map[string]struct {
 		allocated *int64
 		consumed  bool
+		paid      bool
 		want      int64
 	}{
-		"held slot is returned":        {count(1), false, 0},
-		"consumed slot stays":          {count(1), true, 1},
-		"nothing to return":            {count(0), false, 0},
-		"owner without a quota record": {nil, false, -1},
+		"held slot is returned":        {count(1), false, true, 0},
+		"consumed slot stays":          {count(1), true, false, 1},
+		"nothing to return":            {count(0), false, true, 0},
+		"owner without a quota record": {nil, false, true, -1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newCloudFixture(t)
 			f.seedCloudLifecycle()
 			f.seedPro(cloudOwner, f.now.Add(24*time.Hour), tc.allocated)
+			if tc.paid {
+				// The held slot is refunded only from immutable paid-create
+				// provenance, matching the quota namespace seedPro allocated.
+				receipt, _ := models4datatug.NewSharedProjectCreateReceiptRecord(cloudSpace, "cmd-"+cloudProject)
+				f.update(receipt.Key(),
+					update.ByFieldPath([]string{"payerID"}, "acct-"+cloudOwner),
+					update.ByFieldPath([]string{"mode"}, "live"),
+					update.ByFieldPath([]string{"product"}, "datatug"))
+			}
 			updates := []update.Update{update.ByFieldPath([]string{"quotaSlot"}, slot), update.ByFieldPath([]string{"quotaReservations", "inv9"}, &models4datatug.CloudProjectQuotaReservation{UserID: cloudFriend, ReservedAt: sharedTestTime})}
 			if tc.consumed {
 				updates = append(updates, update.ByFieldPath([]string{"members", "c9"}, &models4datatug.CloudProjectMember{UserID: cloudFriend2, Role: "viewer", Basis: models4datatug.CloudJoinBasisOwnerQuota}))

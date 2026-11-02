@@ -43,11 +43,12 @@ type NativeBusinessSpace struct {
 // binding and membership epochs all use the real Core/Contactus writers; this
 // helper never fabricates generation tokens, grant roles or financial policy.
 //
-// The caller must compose the Contactus extension first, exactly as a
-// production host does, by calling EnsureNativeContactusComposition. This
-// helper consumes the caller's composition and never registers extensions
-// itself, so external host fixtures own their own composition and do not
-// double-register the Core Space contributor.
+// The Contactus extension must already be composed before this helper runs: a
+// real host composes it as part of its own startup, while backend tests that
+// create Spaces directly call EnsureNativeContactusComposition explicitly. This
+// helper only consumes that existing composition and never registers extensions
+// itself, so external host fixtures keep their own composition lifecycle and do
+// not double-register the Core Space contributor.
 func CreateNativeBusinessSpaces(t testing.TB, db dal.DB, ownerUID, memberUID string) []NativeBusinessSpace {
 	t.Helper()
 	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), ownerUID)
