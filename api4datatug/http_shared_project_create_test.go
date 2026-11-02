@@ -156,7 +156,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 	// share-and-join routes are create_invite, join_eligibility, join_project
 	// and project_access. Access control adds thirteen dormant protocol routes,
 	// and ordinary metadata discovery adds two guarded GET projections.
-	if len(routes) != 119+35*3+cloudProjectRouteCount+4+13+2 {
+	if len(routes) != 119+35*3+cloudProjectRouteCount+4+13+2+3 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []struct{ method, path string }{
