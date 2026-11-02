@@ -12,6 +12,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
+	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 )
 
@@ -71,6 +72,8 @@ func lifecycleQueryScope(r *http.Request, extra ...string) (projectLifecycleScop
 }
 func projectLifecycleHTTPError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, dto.ErrUnsupportedCapability):
+		sharedProjectError(w, http.StatusNotImplemented, "project_visibility_scope_unsupported")
 	case errors.Is(err, datatug.ErrProjectUsageIncomplete):
 		sharedProjectError(w, http.StatusServiceUnavailable, "references_incomplete")
 	case errors.Is(err, datatug.ErrProjectObjectReferenced):

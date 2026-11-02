@@ -159,6 +159,14 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 		if e != nil {
 			return out, e
 		}
+		// The shared native classifier can recognize additional owning layouts.
+		// Preserve the ordinary-reader metadata boundary across catalog and direct
+		// review too; incomplete server visibility is unsupported, never partial.
+		if !manage {
+			if _, e = projectServerDefinitionRefs(ctx, files, true); e != nil {
+				return out, e
+			}
+		}
 		for name, body := range files {
 			ref, ok := filestore.ProjectFileVisibilityObject(name)
 			if !ok || (ref.Kind != "data-model" && ref.Kind != "server") {
