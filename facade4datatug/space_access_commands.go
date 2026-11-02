@@ -261,9 +261,9 @@ func (s *SharedProjectService) PreviewSpaceAccess(ctx context.Context, actor str
 		return result, err
 	}
 	nonce := make([]byte, 16)
-	if _, err := rand.Read(nonce); err != nil {
-		return result, err
-	}
+	// crypto/rand.Read is specified to fill the buffer and return a nil error on
+	// supported Go; an underlying entropy failure is fatal, not a returned error.
+	_, _ = rand.Read(nonce)
 	id := hex.EncodeToString(nonce)
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		snap, err := s.readSpaceAccessSnapshot(ctx, tx, actor, req)

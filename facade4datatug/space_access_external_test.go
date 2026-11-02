@@ -116,7 +116,14 @@ func grantAuthorityRevision(t *testing.T, db dal.DB, ref m.TeamProjectRef) (int6
 		}
 		t.Fatal(err)
 	}
-	switch revision := data["revision"].(type) {
+	// The in-memory DAL exposes the typed stored fields under their Go names,
+	// while a Firestore-shaped map may use the lower-cased field tag. Accept
+	// both so the helper measures the real persisted revision either way.
+	value, ok := data["revision"]
+	if !ok {
+		value = data["Revision"]
+	}
+	switch revision := value.(type) {
 	case int64:
 		return revision, true
 	case float64:
@@ -124,7 +131,7 @@ func grantAuthorityRevision(t *testing.T, db dal.DB, ref m.TeamProjectRef) (int6
 	case int:
 		return int64(revision), true
 	default:
-		t.Fatalf("unexpected grant authority revision %T %v", data["revision"], data["revision"])
+		t.Fatalf("unexpected grant authority revision %T %v", value, value)
 		return 0, false
 	}
 }

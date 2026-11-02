@@ -36,9 +36,9 @@ func (p *SharedLinkedProject) InitializeProjectLifecycleEpoch() error {
 		return ValidateProjectLifecycleEpoch(p.ProjectLifecycleEpoch)
 	}
 	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return err
-	}
+	// crypto/rand.Read is specified to fill the buffer and return a nil error on
+	// supported Go; an underlying entropy failure is fatal, not a returned error.
+	_, _ = rand.Read(b)
 	p.ProjectLifecycleEpoch = hex.EncodeToString(b)
 	return nil
 }
@@ -58,9 +58,7 @@ func (p *SharedLinkedProject) RotateProjectLifecycleEpoch() error {
 	}
 	for attempt := 0; attempt < 8; attempt++ {
 		b := make([]byte, 16)
-		if _, err := rand.Read(b); err != nil {
-			return err
-		}
+		_, _ = rand.Read(b)
 		next := hex.EncodeToString(b)
 		if next != previous {
 			p.ProjectLifecycleEpoch = next

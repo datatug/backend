@@ -110,6 +110,21 @@ func cloneTypedInputs(inputs map[string]apicontract.TypedValueOrSet) (map[string
 	return out, nil
 }
 
+// cloneShippingEvidenceRequest is an explicit deep copy of the small, closed
+// ShippingEvidenceRequest DTO: strings, one int64, a scope of strings and a
+// binding slice. It preserves nil versus empty and never shares the slice.
+func cloneShippingEvidenceRequest(request *m.ShippingEvidenceRequest) *m.ShippingEvidenceRequest {
+	if request == nil {
+		return nil
+	}
+	out := *request
+	if request.Context.Bindings != nil {
+		out.Context.Bindings = make([]m.ShippingEvidenceBinding, len(request.Context.Bindings))
+		copy(out.Context.Bindings, request.Context.Bindings)
+	}
+	return &out
+}
+
 // cloneHostedSavedQueryExecution deep-copies every mutable payload, including
 // the unexported comparison/evidence/manifest association and the single-use
 // dispatch pointer (which is deliberately cleared).
@@ -134,11 +149,7 @@ func cloneHostedSavedQueryExecution(request HostedSavedQueryExecution) (HostedSa
 			return HostedSavedQueryExecution{}, err
 		}
 	}
-	if request.shippingEvidence != nil {
-		if out.shippingEvidence, err = cloneJSONValue(request.shippingEvidence); err != nil {
-			return HostedSavedQueryExecution{}, err
-		}
-	}
+	out.shippingEvidence = cloneShippingEvidenceRequest(request.shippingEvidence)
 	if request.shippingManifest != nil {
 		if out.shippingManifest, err = cloneJSONValue(request.shippingManifest); err != nil {
 			return HostedSavedQueryExecution{}, err
@@ -168,9 +179,9 @@ func (s *DetectiveService) newSpaceSourceDispatch(request HostedSavedQueryExecut
 		return request, nil, ErrDetectiveUnavailable
 	}
 	nonce := make([]byte, 16)
-	if _, err = rand.Read(nonce); err != nil {
-		return request, nil, ErrDetectiveUnavailable
-	}
+	// crypto/rand.Read is specified to fill the buffer and return a nil error on
+	// supported Go; an underlying entropy failure is fatal, not a returned error.
+	_, _ = rand.Read(nonce)
 	dispatch := &spaceSourceDispatch{service: s.project, capture: capture, nonce: hex.EncodeToString(nonce), commitment: commitment}
 	outgoing.dispatch = dispatch
 	return outgoing, dispatch, nil

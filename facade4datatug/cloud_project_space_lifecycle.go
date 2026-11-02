@@ -585,6 +585,18 @@ type cloudSpaceEdgeRemoval struct {
 	graph   contract4linkage.WithRelatedAndIDs
 }
 
+// cloudProjectRemovalItemRef returns the project item ref exactly as it is keyed
+// in a graph owned by ownerSpace: bare when the graph's Space owns the project,
+// and qualified as projectID@owningSpace otherwise. The removal must name the
+// same key graphItem matched, or a foreign grantee's roles survive untouched.
+func cloudProjectRemovalItemRef(ownerSpace coretypes.SpaceID, projectRef contract4linkage.RelationshipEntityRef) coretypes.ItemRef {
+	itemRef := projectRef.ItemRef
+	if ownerSpace != projectRef.SpaceID {
+		itemRef.ItemID = projectRef.ItemRef.ItemID + coretypes.SpaceItemIDSeparator + string(projectRef.SpaceID)
+	}
+	return itemRef
+}
+
 // readCloudProjectSpaceEdgeRemovals reads the grantee Space side of every
 // project-to-Space association so deleting the project also removes its stale
 // reciprocal reference. The project side disappears with the project record.
@@ -610,7 +622,8 @@ func readCloudProjectSpaceEdgeRemovals(ctx context.Context, tx dal.ReadwriteTran
 			continue
 		}
 		next := cloneProjectLinkage(before.Linkage)
-		if _, err = next.ApplyDirectedRelationshipAndID(at, actorID, coretypes.SpaceID(id), contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}}); err != nil {
+		removeRef := cloudProjectRemovalItemRef(coretypes.SpaceID(id), projectRef)
+		if _, err = next.ApplyDirectedRelationshipAndID(at, actorID, coretypes.SpaceID(id), contract4linkage.RelationshipItemRolesCommand{ItemRef: removeRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}}); err != nil {
 			return nil, err
 		}
 		out = append(out, cloudSpaceEdgeRemoval{adapter: adapter, before: before, graph: next})
@@ -639,7 +652,10 @@ func readCloudProjectEdgeRemovals(ctx context.Context, tx dal.ReadwriteTransacti
 			continue
 		}
 		next := cloneProjectLinkage(*graph)
-		_, _ = next.ApplyDirectedRelationshipAndID(at, actorID, contactRef.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}})
+		removeRef := cloudProjectRemovalItemRef(contactRef.SpaceID, projectRef)
+		if _, err = next.ApplyDirectedRelationshipAndID(at, actorID, contactRef.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: removeRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}}); err != nil {
+			return nil, err
+		}
 		out = append(out, cloudContactEdgeRemoval{key: contactRecord.Key(), graph: next})
 	}
 	return out, nil
