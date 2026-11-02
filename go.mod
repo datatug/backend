@@ -20,7 +20,7 @@ require (
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.2
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
-	github.com/sneat-co/contactus/backend v0.8.1-0.20261102212446-453098429a63
+	github.com/sneat-co/contactus/backend v0.8.1-0.20261102214754-13140ca03841
 	github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc
 	github.com/sneat-co/sneat-core-modules v0.112.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639
