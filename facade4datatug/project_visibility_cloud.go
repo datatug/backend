@@ -172,7 +172,7 @@ func (s *SharedProjectService) readCloudProjectVisibility(ctx context.Context, t
 			if !ok || (ref.Kind != "data-model" && ref.Kind != "server") {
 				continue
 			}
-			if _, duplicate := out.Access[ref]; duplicate {
+			if _, duplicate := out.Access[ref]; ref.Kind == "server" && duplicate {
 				return out, datatug.ErrProjectUsageIncomplete
 			}
 			var head struct{ ID, Title string }

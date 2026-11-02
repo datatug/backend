@@ -120,3 +120,38 @@ func TestCloudVisibilityRejectsDuplicateNativeServerLayouts(t *testing.T) {
 		t.Fatal("ambiguous native layout produced an unstable catalog", catalog, err)
 	}
 }
+
+func TestCloudVisibilityRetainsSupportedDualLayoutDataModel(t *testing.T) {
+	db, s := sharedProjectQueryServiceFixture(t)
+	created, err := s.Create(t.Context(), sharedCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Core's model store explicitly supports agreeing flat and nested files.
+	const body = `{"id":"owned-model","title":"Owned model"}`
+	files := map[string][]byte{"datatug-project.json": []byte(`{"id":"demo","title":"Demo","access":"public"}`), "dbmodels/owned-model.dbmodel.json": []byte(body), "dbmodels/owned-model/owned-model.dbmodel.json": []byte(body)}
+	prepared, err := prepareCloudClone(t.Context(), &CloudProjectClone{Source: cloneSourceFixture(), ReadFiles: func(context.Context) (map[string][]byte, error) { return files, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		r, p := models4datatug.NewSharedLinkedProjectRecord(created.SpaceID, created.ProjectID)
+		if e := tx.Get(ctx, r); e != nil {
+			return e
+		}
+		p.CloneSource, p.CloneFiles = prepared.source, prepared.archive
+		return tx.Set(ctx, r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewProjectVisibilityStore(ProjectVisibilityOptions{Project: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := datatug.ProjectLifecycleScope{ActorID: "actor", Storage: models4datatug.FirestoreStoreID, SpaceID: created.SpaceID, Project: created.ProjectID}
+	catalog, err := store.ListProjectLifecycle(t.Context(), scope, false)
+	ref := datatug.ProjectObjectRef{Kind: "data-model", ID: "owned-model"}
+	if err != nil || len(catalog.Items) != 1 || catalog.Items[0].Ref != ref || catalog.Items[0].Title != "Owned model" {
+		t.Fatal("supported data-model layout lost lifecycle availability", catalog, err)
+	}
+}
