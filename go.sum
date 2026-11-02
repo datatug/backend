@@ -276,8 +276,8 @@ github.com/shopspring/decimal v1.4.0 h1:bxl37RwXBklmTi0C79JfXCEBD1cqqHt0bbgBAGFp
 github.com/shopspring/decimal v1.4.0/go.mod h1:gawqmDU56v4yIKSwfBSFip1HdCCXN8/+DMd9qYNcwME=
 github.com/sijms/go-ora/v3 v3.0.1 h1:BU9j2MEji/hqprUFvY8DBbnfmVrt5TpVf4ngy9tqpWY=
 github.com/sijms/go-ora/v3 v3.0.1/go.mod h1:9NMI4/C/J9ExE/YNgQQlZXic2U1aCLHchJmmnDOK0jM=
-github.com/sneat-co/contactus/backend v0.8.1-0.20261102214754-13140ca03841 h1:AdGw3keQcm+5Qh4c+nm6sswt503mo57GaeQsqzcrmUM=
-github.com/sneat-co/contactus/backend v0.8.1-0.20261102214754-13140ca03841/go.mod h1:hXpp3uhsTbDcuwKhrwFB6HMJ3RrosrTwi/S1nL4Z5Wk=
+github.com/sneat-co/contactus/backend v0.9.0 h1:fsmB2ZRztGgENygIiY/DgHpW8CHkh8ifnvWflXOCGBk=
+github.com/sneat-co/contactus/backend v0.9.0/go.mod h1:hXpp3uhsTbDcuwKhrwFB6HMJ3RrosrTwi/S1nL4Z5Wk=
 github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc h1:x3Ciqd/VWlYCtmeHEuau7qAoAhNxdQQTzBL4l8Noljc=
 github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc/go.mod h1:+qIM4m+6NKp1qPapfTiHvpxVvOd2gBUuRN0eX7QcBIg=
 github.com/sneat-co/sneat-core-modules v0.112.1 h1:f0wyl65W6ZYuoKxNevFFHp3QpEMLifVNOEDKEl4By1Y=
