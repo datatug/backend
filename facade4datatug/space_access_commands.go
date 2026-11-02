@@ -289,7 +289,7 @@ func (p authorizedSpaceMutation) AuthorizeRelationshipMutation(ctx context.Conte
 	if p.Snapshot == nil || b.ActorUserID != p.Actor || b.Source != p.Snapshot.Ref {
 		return spaceAccessError("denied")
 	}
-	if len(b.Entities) != 2 && !(p.Snapshot.OrphanReduction && len(b.Entities) == 1 && len(p.Snapshot.Roles) == 0) {
+	if len(b.Entities) != 2 && (!p.Snapshot.OrphanReduction || len(b.Entities) != 1 || len(p.Snapshot.Roles) != 0) {
 		return spaceAccessError("denied")
 	}
 	found := false

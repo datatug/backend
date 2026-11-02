@@ -43,9 +43,10 @@ func (s *SharedProjectService) readContactAccessSnapshot(ctx context.Context, tx
 	if err != nil || !slices.Equal(rolesOf(edge, false), before) {
 		return nil, spaceAccessError("conflict")
 	}
-	if req.Intent == m.SpaceAccessUnlinkContact {
+	switch req.Intent {
+	case m.SpaceAccessUnlinkContact:
 		req.Roles = []string{}
-	} else if req.Intent == m.SpaceAccessReadmitContact {
+	case m.SpaceAccessReadmitContact:
 		req.Roles = slices.Clone(before)
 	}
 	if len(req.Roles) > 0 && (!current.Exists || !current.Active || current.UserID == "") {
