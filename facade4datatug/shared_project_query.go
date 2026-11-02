@@ -36,6 +36,7 @@ type SharedProjectQueryReadResult struct {
 }
 
 func (s *SharedProjectService) ReadSharedProjectSummary(ctx context.Context, actorID, spaceID, projectID string) (json.RawMessage, error) {
+	s.drainSpaceAccessBeforeRead(ctx, actorID, spaceID, projectID)
 	if s == nil || !validSharedProjectQueryRequest(ctx, actorID, spaceID, projectID) || sharedProjectPortAbsent(s.db) {
 		return nil, ErrSharedProjectQueryInvalid
 	}
@@ -164,6 +165,7 @@ type sharedProjectQueryAccess struct {
 // access. It is the Cloud counterpart of the existing selected-branch query
 // reader and deliberately has no GitHub or provider dependency.
 func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actorID, spaceID, projectID, folderPath, queryID string) (*SharedProjectQueryReadResult, error) {
+	s.drainSpaceAccessBeforeRead(ctx, actorID, spaceID, projectID)
 	if s == nil || !validSharedProjectQueryRequest(ctx, actorID, spaceID, projectID) || validSharedQueryLocation(folderPath, queryID) != nil || sharedProjectPortAbsent(s.db) {
 		return nil, ErrSharedProjectQueryInvalid
 	}
@@ -217,6 +219,7 @@ func (s *SharedProjectService) ReadSharedProjectQuery(ctx context.Context, actor
 // assigned contact. Query bodies are omitted from the folder items, matching
 // the existing GitHub folder-tree response; bodies are loaded by revision.
 func (s *SharedProjectService) ListSharedProjectQueries(ctx context.Context, actorID, spaceID, projectID string) ([]datatug.QueryDefWithFolderPath, error) {
+	s.drainSpaceAccessBeforeRead(ctx, actorID, spaceID, projectID)
 	if s == nil || !validSharedProjectQueryRequest(ctx, actorID, spaceID, projectID) || sharedProjectPortAbsent(s.db) {
 		return nil, ErrSharedProjectQueryInvalid
 	}
@@ -400,6 +403,7 @@ func (s *SharedProjectService) SaveSharedProjectQuery(ctx context.Context, actor
 }
 
 func (s *SharedProjectService) SharedProjectQueryCapabilities(ctx context.Context, actorID, spaceID, projectID string) (dto.ProjectCapabilities, error) {
+	s.drainSpaceAccessBeforeRead(ctx, actorID, spaceID, projectID)
 	if s == nil || !validSharedProjectQueryRequest(ctx, actorID, spaceID, projectID) || sharedProjectPortAbsent(s.db) {
 		return dto.ProjectCapabilities{}, ErrSharedProjectQueryInvalid
 	}

@@ -310,6 +310,8 @@ github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102142710-2e3f
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102142710-2e3ffa0b8c91/go.mod h1:fohlUpj9axkzgAufrOq6yTBXoYdUzuYnpjh26c4fj/A=
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102143304-1110bd52fa0c h1:duWyvdbCq2mxoG9rm5hSUJSGvtj3BvbLK0m3eGNWjqo=
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102143304-1110bd52fa0c/go.mod h1:fohlUpj9axkzgAufrOq6yTBXoYdUzuYnpjh26c4fj/A=
+github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102161611-c571110d5610 h1:grawB7vaXGrlN3oFw7Da8kXs/dpNDiV0Na4smf115oQ=
+github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102161611-c571110d5610/go.mod h1:fohlUpj9axkzgAufrOq6yTBXoYdUzuYnpjh26c4fj/A=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2 h1:xskxD0M5c3yiA/GPr12he3XJDbYogjOuB7yB0GDc1FI=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2/go.mod h1:h9Oe1tfafplZzHu8JhDNmyHkKKiYSP77qKPH6TAFj9k=
 github.com/sneat-co/sneat-go-core v0.74.0 h1:CyHWJYj5bb+RaOLQQTsipkS59GuCauU2fIexCOKDyCg=

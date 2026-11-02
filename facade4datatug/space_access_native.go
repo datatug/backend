@@ -106,6 +106,12 @@ func (adapter nativeProjectSpaceAdapter) UpdateProjectSpaceEndpoint(ctx context.
 }
 
 func nativeSpaceMember(ctx context.Context, tx dal.ReadTransaction, spaceID, userID string) (spaceAccessMember, error) {
+	return nativeBoundSpaceMember(ctx, tx, spaceID, userID, true, true)
+}
+func nativeDirectoryMember(ctx context.Context, tx dal.ReadTransaction, spaceID, userID string) (spaceAccessMember, error) {
+	return nativeBoundSpaceMember(ctx, tx, spaceID, userID, false, false)
+}
+func nativeBoundSpaceMember(ctx context.Context, tx dal.ReadTransaction, spaceID, userID string, businessOnly, requireEpochs bool) (spaceAccessMember, error) {
 	var out spaceAccessMember
 	if m.ValidateSharedProjectIdentifier(spaceID) != nil || userID == "" {
 		return out, spaceAccessError("denied")
@@ -116,14 +122,14 @@ func nativeSpaceMember(ctx context.Context, tx dal.ReadTransaction, spaceID, use
 		return out, err
 	}
 	brief := user.Data.Spaces[spaceID]
-	if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || space.Data.Status != dbmodels.StatusActive || !m.IsBusinessTeamSpaceType(string(space.Data.Type)) || !slices.Contains(space.Data.UserIDs, userID) || !slices.Contains(user.Data.SpaceIDs, spaceID) || brief == nil || m.ValidateSharedProjectIdentifier(brief.UserContactID) != nil {
+	if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || space.Data.Status != dbmodels.StatusActive || businessOnly && !m.IsBusinessTeamSpaceType(string(space.Data.Type)) || !slices.Contains(space.Data.UserIDs, userID) || !slices.Contains(user.Data.SpaceIDs, spaceID) || brief == nil || m.ValidateSharedProjectIdentifier(brief.UserContactID) != nil {
 		return out, spaceAccessError("denied")
 	}
 	contact := dal4contactus.NewContactEntry(space.ID, brief.UserContactID)
 	if err := tx.Get(ctx, contact.Record); err != nil {
 		return out, err
 	}
-	if contact.Data.Status != dbmodels.StatusActive || contact.Data.UserID != userID || !slices.Contains(contact.Data.Roles, "member") || contact.Data.MembershipGeneration == "" || contact.Data.BindingGeneration == "" {
+	if contact.Data.Status != dbmodels.StatusActive || contact.Data.UserID != userID || (businessOnly && !slices.Contains(contact.Data.Roles, "member") || !businessOnly && !slices.Contains(contact.Data.Roles, "member") && !slices.Contains(contact.Data.Roles, "owner") && !slices.Contains(contact.Data.Roles, "admin")) || requireEpochs && (contact.Data.MembershipGeneration == "" || contact.Data.BindingGeneration == "") {
 		return out, spaceAccessError("membership_unavailable")
 	}
 	return spaceAccessMember{SpaceID: spaceID, ContactID: brief.UserContactID, UserID: userID, MembershipGeneration: contact.Data.MembershipGeneration, BindingGeneration: contact.Data.BindingGeneration}, nil
@@ -140,7 +146,7 @@ func nativeSpaceCohort(ctx context.Context, tx dal.ReadTransaction, spaceID stri
 	result := make([]spaceAccessMember, 0)
 	seen := map[string]bool{}
 	for _, uid := range space.Data.UserIDs {
-		member, err := nativeSpaceMember(ctx, tx, spaceID, uid)
+		member, err := nativeBoundSpaceMember(ctx, tx, spaceID, uid, true, false)
 		if err != nil {
 			var denied *SpaceAccessError
 			if errors.As(err, &denied) || record.IsNotFound(err) {

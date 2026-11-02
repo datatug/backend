@@ -21,26 +21,34 @@ func (s *SharedProjectService) spaceAccessContactProjection(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	for _, state := range []string{"suppressed", "blocked"} {
-		rows, e := readSpaceAdmissionsByState(ctx, tx, ref, state)
-		if e != nil {
-			return nil, e
+	// Read only current directory members' deterministic current rows. A
+	// long suppressed/blocked history must not exhaust the active envelope or
+	// turn an Owner view into an unbounded history query.
+	for id, slot := range authority.Slots {
+		if slot.Revoked || slot.Generation < 1 {
+			continue
 		}
-		for _, a := range rows {
-			if _, e = nativeSpaceMember(ctx, tx, a.ContactSpaceID, actor); e != nil {
+		if _, e := nativeDirectoryMember(ctx, tx, id, actor); e != nil {
+			continue
+		}
+		cohort, e := nativeSpaceCohort(ctx, tx, id)
+		if e != nil {
+			continue
+		}
+		roles, associated, e := nativeReciprocalSpaceRoles(ctx, tx, ref, p, id)
+		if e != nil || !associated || len(roles) == 0 {
+			continue
+		}
+		for _, member := range cohort {
+			a := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: id, GrantGeneration: slot.Generation, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: id, ContactID: member.ContactID}
+			stored := new(m.SpaceGrantAdmission)
+			if tx.Get(ctx, m.NewSpaceAccessRecord(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", a.Key(), stored)) != nil {
 				continue
 			}
-			contact := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(a.ContactSpaceID), ItemRef: coretypes.ItemRef{ExtID: "contactus", Collection: "contacts", ItemID: a.ContactID}}
-			current, e := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, tx, contact)
-			if e != nil || !current.Exists || !current.Active || current.UserID == "" {
+			if stored.AdmissionIdentity != a.AdmissionIdentity || stored.AdmissionIdentity != stored.Identity() || stored.State != "suppressed" && stored.State != "blocked" {
 				continue
 			}
-			member, e := nativeSpaceMember(ctx, tx, a.GranteeSpaceID, current.UserID)
-			slot := authority.Slots[a.GranteeSpaceID]
-			roles, associated, e2 := nativeReciprocalSpaceRoles(ctx, tx, ref, p, a.GranteeSpaceID)
-			if e != nil || e2 != nil || !associated || len(roles) == 0 || slot.Revoked || slot.Generation != a.GrantGeneration || member.ContactID != a.ContactID || member.MembershipGeneration != a.MembershipGeneration || member.BindingGeneration != a.BindingGeneration {
-				continue
-			}
+			contact := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(id), ItemRef: coretypes.ItemRef{ExtID: "contactus", Collection: "contacts", ItemID: member.ContactID}}
 			if _, ok := direct[contact]; !ok {
 				direct[contact] = []string{}
 			}
@@ -51,7 +59,7 @@ func (s *SharedProjectService) spaceAccessContactProjection(ctx context.Context,
 	for contact, roles := range direct {
 		row := m.SpaceAccessContact{ContactRef: m.SpaceAccessContactRef{SpaceID: string(contact.SpaceID), ContactID: contact.ItemRef.ItemID}, Roles: roles, EffectiveRoles: []string{}, State: "unavailable"}
 		// Project ownership alone is no authority to disclose a foreign directory.
-		if _, e := nativeSpaceMember(ctx, tx, string(contact.SpaceID), actor); e != nil {
+		if _, e := nativeDirectoryMember(ctx, tx, string(contact.SpaceID), actor); e != nil {
 			continue
 		}
 		current, e := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, tx, contact)

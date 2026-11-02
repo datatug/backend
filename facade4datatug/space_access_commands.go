@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -28,6 +29,8 @@ type spaceAccessCommandRecord struct {
 	Result                      m.SpaceAccessCommit
 }
 type spaceAccessAudit struct {
+	AdmissionTuples                        []m.SpaceGrantAdmission `firestore:"admissionTuples,omitempty"`
+	AdmissionIdentities                    []string                `firestore:"admissionIdentities,omitempty"`
 	Actor, Intent, SpaceID, Policy, Reason string
 	Before, After                          []string
 	Revision, Generation                   int64
@@ -90,7 +93,7 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 	reducing := req.Intent == m.SpaceAccessClearRoles || req.Intent == m.SpaceAccessUnlink || req.Intent == m.SpaceAccessSetRoles && len(req.Roles) == 0
 	var managerMember spaceAccessMember
 	if !reducing {
-		if managerMember, err = nativeSpaceMember(ctx, tx, req.GranteeSpaceID, actor); err != nil {
+		if managerMember, err = nativeBoundSpaceMember(ctx, tx, req.GranteeSpaceID, actor, true, false); err != nil {
 			return nil, spaceAccessError("denied")
 		}
 	}
@@ -128,9 +131,12 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 		}
 		req.Roles = slices.Clone(before)
 	}
-	admissions, err := readActiveSpaceAdmissions(ctx, tx, ref)
-	if err != nil {
-		return nil, err
+	admissions := map[string]*m.SpaceGrantAdmission{}
+	if !reducing {
+		admissions, err = readActiveSpaceAdmissions(ctx, tx, ref)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cohort := []spaceAccessMember{}
 	if !reducing && len(req.Roles) > 0 {
@@ -168,7 +174,7 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 				if e != nil && !record.IsNotFound(e) {
 					return nil, e
 				}
-				if e == nil && (stored.State == "suppressed" || stored.State == "blocked") {
+				if e == nil && stored.Identity() == a.Identity() && (stored.State == "suppressed" || stored.State == "blocked") {
 					return nil, spaceAccessError("readmission_required")
 				}
 			}
@@ -190,15 +196,22 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 		if funding.ContactLimit >= 0 && int64(len(contacts)) > funding.ContactLimit {
 			return nil, spaceAccessError("capacity_exceeded")
 		}
-		existing := 0
-		for _, a := range admissions {
-			if a.GranteeSpaceID != req.GranteeSpaceID {
-				existing++
-			}
+		currentKeys := map[string]bool{}
+		for key := range admissions {
+			currentKeys[key] = true
 		}
-		if existing+len(cohort) > maxSpaceGrantAdmissions {
+		generation := state.Slots[req.GranteeSpaceID].Generation
+		if len(before) == 0 || state.Slots[req.GranteeSpaceID].Revoked || generation == 0 {
+			generation = state.Revision + 1
+		}
+		for _, member := range cohort {
+			a := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: req.GranteeSpaceID, GrantGeneration: generation, ContactSpaceID: member.SpaceID, ContactID: member.ContactID}
+			currentKeys[a.Key()] = true
+		}
+		if len(currentKeys) > maxSpaceGrantAdmissions {
 			return nil, spaceAccessError("cohort_too_large")
 		}
+
 	}
 	// Bind complete current authorities, including epochs, to confirmation.
 	body, _ := json.Marshal([]any{req, p, state, endpoint.Linkage, endpoint.Version, orphan, managerMember, cohort, admissions, sortedContactKeys(contacts), funding, owners, m.SpaceAccessPolicyVersion})
@@ -327,6 +340,11 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		if err != nil {
 			return err
 		}
+		for _, member := range snap.Cohort {
+			if member.MembershipGeneration == "" || member.BindingGeneration == "" {
+				return spaceAccessError("membership_unavailable")
+			}
+		}
 		if snap.Digest != preview.Snapshot {
 			return spaceAccessError("conflict")
 		}
@@ -340,10 +358,14 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		}
 		slot := snap.State.Slots[snap.Request.GranteeSpaceID]
 		if slot.Generation == 0 || slot.Revoked || len(snap.Roles) == 0 {
-			slot.Generation++
+			slot.Generation = snap.State.Revision + 1
 		}
 		slot.Revoked = len(snap.Roles) == 0
-		snap.State.Slots[snap.Request.GranteeSpaceID] = slot
+		if snap.Request.Intent == m.SpaceAccessUnlink {
+			delete(snap.State.Slots, snap.Request.GranteeSpaceID)
+		} else {
+			snap.State.Slots[snap.Request.GranteeSpaceID] = slot
+		}
 		snap.State.Policy = m.SpaceAccessPolicyVersion
 		snap.State.Revision++
 		// Preload every new admission before the first write. Receipt history has
@@ -388,7 +410,15 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 			return err
 		}
 		result = m.SpaceAccessCommit{GranteeSpaceID: snap.Request.GranteeSpaceID, Generation: slot.Generation, Revision: snap.State.Revision, AdmissionCounts: snap.Counts, AuditReceipt: commandKey}
-		audit := &spaceAccessAudit{Actor: actor, Intent: string(snap.Request.Intent), SpaceID: snap.Request.GranteeSpaceID, Policy: m.SpaceAccessPolicyVersion, Reason: "confirmed", Before: snap.Before, After: snap.Roles, Revision: snap.State.Revision, Generation: slot.Generation, At: s.now().UTC()}
+		tuples := []m.SpaceGrantAdmission{}
+		identities := []string{}
+		for _, a := range admissions {
+			identities = append(identities, a.AdmissionIdentity)
+			tuples = append(tuples, *a)
+		}
+		slices.Sort(identities)
+		slices.SortFunc(tuples, func(a, b m.SpaceGrantAdmission) int { return strings.Compare(a.AdmissionIdentity, b.AdmissionIdentity) })
+		audit := &spaceAccessAudit{AdmissionTuples: tuples, AdmissionIdentities: identities, Actor: actor, Intent: string(snap.Request.Intent), SpaceID: snap.Request.GranteeSpaceID, Policy: m.SpaceAccessPolicyVersion, Reason: "confirmed", Before: snap.Before, After: snap.Roles, Revision: snap.State.Revision, Generation: slot.Generation, At: s.now().UTC()}
 		if err = tx.Set(txCtx, m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantAudit", commandKey, audit)); err != nil {
 			return err
 		}
@@ -399,6 +429,7 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 }
 
 func (s *SharedProjectService) ReadSpaceAccess(ctx context.Context, actor string, project m.TeamProjectRef) (m.SpaceAccessView, error) {
+	s.drainSpaceAccessBeforeRead(ctx, actor, project.SpaceID, project.ProjectID)
 	out := m.SpaceAccessView{ProjectRef: project, Spaces: map[string]m.SpaceAccessGrant{}, EffectiveRoles: []string{}, Bases: []m.SpaceAccessBasis{}, Blockers: []m.SpaceAccessBlocker{}}
 	if project.Validate() != nil || project.SpaceID == "" || project.StoreID != m.FirestoreStoreID {
 		return out, spaceAccessError("unsupported_ref")
@@ -430,7 +461,7 @@ func (s *SharedProjectService) ReadSpaceAccess(ctx context.Context, actor string
 			return err
 		}
 		for _, id := range ids {
-			if _, e := nativeSpaceMember(ctx, tx, id, actor); e != nil {
+			if _, e := nativeBoundSpaceMember(ctx, tx, id, actor, true, false); e != nil {
 				continue
 			}
 			assigned, associated, e := nativeReciprocalSpaceRoles(ctx, tx, ref, p, id)

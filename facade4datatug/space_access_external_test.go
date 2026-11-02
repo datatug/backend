@@ -327,3 +327,85 @@ func TestNativeSpaceGrantMembershipEpochRevocationAndReplay(t *testing.T) {
 		t.Fatal("stale admission survived membership epoch change")
 	}
 }
+
+func TestNativeSpacePersonalDirectoryDirectContactsRemainVisible(t *testing.T) {
+	fixture := testsupport4datatug.NewProtectedProject(t)
+	fixture.LinkMemberAsViewer(t)
+	ctx := context.Background()
+	space := dbo4spaceus.NewSpaceEntry(testsupport4datatug.SpaceID)
+	if err := fixture.DB.Get(ctx, space.Record); err != nil {
+		t.Fatal(err)
+	}
+	space.Data.Type = "personal"
+	if err := fixture.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, space.Record) }); err != nil {
+		t.Fatal(err)
+	}
+	view, err := fixture.Service.ReadSpaceAccess(ctx, testsupport4datatug.OwnerUID, grantProjectRef(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range view.Contacts {
+		if row.ContactRef.ContactID == testsupport4datatug.MemberContactID {
+			found = true
+			if len(row.Roles) != 1 || row.Roles[0] != "viewer" {
+				t.Fatalf("direct roles %+v", row)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("personal owning-Space directory vanished behind business grant eligibility")
+	}
+}
+
+func TestNativeSpaceRepeatedEpochsReplaceCurrentAdmissionAndClearIgnoresHistory(t *testing.T) {
+	fixture := testsupport4datatug.NewProtectedProject(t)
+	seedGrantSpace(t, fixture, "sales")
+	ctx := context.Background()
+	ref := grantProjectRef(fixture)
+	initial := changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "sales", []string{"viewer"}, m.SpaceAccessSetRoles, "initial_epoch_grant")
+	contact := dal4contactus.NewContactEntry("sales", testsupport4datatug.MemberContactID)
+	if err := fixture.DB.Get(ctx, contact.Record); err != nil {
+		t.Fatal(err)
+	}
+	member := facade.NewContextWithUserID(ctx, testsupport4datatug.MemberUID)
+	var previousIdentity string
+	for i := 0; i < 405; i++ {
+		contact.Data.MembershipGeneration = fmt.Sprintf("epoch_%d", i)
+		if err := fixture.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, contact.Record) }); err != nil {
+			t.Fatal(err)
+		}
+		state, err := fixture.Service.AdmitSpaceAccess(member, testsupport4datatug.MemberUID, ref, "sales")
+		if err != nil || state != "admitted" {
+			t.Fatalf("epoch %d state %s %v", i, state, err)
+		}
+		expected := m.SpaceGrantAdmission{OwningSpaceID: ref.SpaceID, ProjectID: ref.ProjectID, GranteeSpaceID: "sales", GrantGeneration: initial.Generation, MembershipGeneration: contact.Data.MembershipGeneration, BindingGeneration: contact.Data.BindingGeneration, ContactSpaceID: "sales", ContactID: contact.ID, State: "admitted"}
+		key := expected.Key()
+		stored := new(m.SpaceGrantAdmission)
+		if err = fixture.DB.Get(ctx, m.NewSpaceAccessRecord(ref.SpaceID, ref.ProjectID, "spaceGrantAdmissions", key, stored)); err != nil {
+			t.Fatal(err)
+		}
+		if *stored != expected || stored.AdmissionIdentity == previousIdentity {
+			t.Fatalf("current epoch tuple not replaced %+v", stored)
+		}
+		previousIdentity = stored.AdmissionIdentity
+	}
+	// Retained historical generations exceed the supported current envelope;
+	// they must neither consume current slots nor prevent privilege reduction.
+	if err := fixture.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		for i := 0; i < 405; i++ {
+			a := &m.SpaceGrantAdmission{OwningSpaceID: ref.SpaceID, ProjectID: ref.ProjectID, GranteeSpaceID: "sales", GrantGeneration: int64(1000 + i), MembershipGeneration: "history", BindingGeneration: "history", ContactSpaceID: "sales", ContactID: fmt.Sprintf("historical_%d", i), State: "admitted"}
+			if err := tx.Set(ctx, m.NewSpaceAccessRecord(ref.SpaceID, ref.ProjectID, "spaceGrantAdmissions", a.Key(), a)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "sales", []string{"contributor"}, m.SpaceAccessSetRoles, "after_epoch_history")
+	changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "sales", nil, m.SpaceAccessClearRoles, "clear_despite_history")
+	if _, err := fixture.Service.ReadSharedProjectSummary(ctx, testsupport4datatug.MemberUID, ref.SpaceID, ref.ProjectID); err == nil {
+		t.Fatal("historical admitted payload restored revoked grant")
+	}
+}

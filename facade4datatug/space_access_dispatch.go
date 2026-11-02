@@ -71,6 +71,7 @@ func (s *SharedProjectService) spaceDispatchAuthority(ctx context.Context, tx da
 }
 
 func (s *SharedProjectService) IssueSpaceAccessDispatchTicket(ctx context.Context, op m.SpaceAccessOperation) (m.SpaceAccessDispatchTicket, error) {
+	s.drainSpaceAccessBeforeRead(ctx, op.ActorID, op.ProjectRef.SpaceID, op.ProjectRef.ProjectID)
 	var out m.SpaceAccessDispatchTicket
 	if s == nil || s.db == nil || s.now == nil {
 		return out, spaceAccessError("unavailable")

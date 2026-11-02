@@ -190,6 +190,8 @@ type SpaceProjectListing struct {
 // Private provenance records hold no authoritative role sets. Access roles
 // always come from the current reciprocal native project/Space graph.
 type SpaceGrantAdmission struct {
+	AdmissionIdentity    string `json:"admissionIdentity" firestore:"admissionIdentity"`
+	GenerationIndex      string `json:"generationIndex" firestore:"generationIndex"`
 	OwningSpaceID        string `json:"owningSpaceID" firestore:"owningSpaceID"`
 	ProjectID            string `json:"projectID" firestore:"projectID"`
 	GranteeSpaceID       string `json:"granteeSpaceID" firestore:"granteeSpaceID"`
@@ -201,12 +203,33 @@ type SpaceGrantAdmission struct {
 	State                string `json:"state" firestore:"state"`
 }
 
-func (a SpaceGrantAdmission) Key() string {
-	b, _ := json.Marshal([]any{SpaceAccessPolicyVersion, a.OwningSpaceID, a.ProjectID, a.GranteeSpaceID, a.GrantGeneration, a.MembershipGeneration, a.BindingGeneration, a.ContactSpaceID, a.ContactID})
+// The document is the CURRENT row for one qualified contact in one grant
+// generation. Epoch changes replace this payload; the full tuple identity is
+// retained separately and every read verifies it against current native facts.
+func (a SpaceGrantAdmission) Identity() string {
+	b, _ := json.Marshal([]any{SpaceAccessPolicyVersion, "admission", a.OwningSpaceID, a.ProjectID, a.GranteeSpaceID, a.GrantGeneration, a.MembershipGeneration, a.BindingGeneration, a.ContactSpaceID, a.ContactID})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+func SpaceAdmissionGenerationIndex(owner, project, grantee string, generation int64, state string) string {
+	b, _ := json.Marshal([]any{SpaceAccessPolicyVersion, "generation", owner, project, grantee, generation, state})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+func (a *SpaceGrantAdmission) Seal() {
+	a.AdmissionIdentity = a.Identity()
+	a.GenerationIndex = SpaceAdmissionGenerationIndex(a.OwningSpaceID, a.ProjectID, a.GranteeSpaceID, a.GrantGeneration, a.State)
+}
+func (a *SpaceGrantAdmission) Key() string {
+	a.Seal()
+	b, _ := json.Marshal([]any{SpaceAccessPolicyVersion, "current", a.OwningSpaceID, a.ProjectID, a.GranteeSpaceID, a.GrantGeneration, a.ContactSpaceID, a.ContactID})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 func NewSpaceAccessRecord(space, project, collection, id string, data any) record.Record {
+	if a, ok := data.(*SpaceGrantAdmission); ok && a.ContactID != "" && a.GrantGeneration > 0 {
+		a.Seal()
+	}
 	p, _ := NewSharedProjectRecord(space, project)
 	return record.NewRecordWithData(record.NewKeyWithParentAndID(p.Key(), collection, id), data)
 }

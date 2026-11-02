@@ -18,39 +18,75 @@ import (
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
-const maxSpaceGrantAdmissions = 100
+const maxSpaceGrantAdmissions = m.SpaceAccessMaxCohort * m.SpaceAccessMaxGrants
 
 func readActiveSpaceAdmissions(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef) (map[string]*m.SpaceGrantAdmission, error) {
 	return readSpaceAdmissionsByState(ctx, tx, ref, "admitted")
 }
+
+// Query only each current nonrevoked grant's state index. Retained generations
+// and blocked/suppressed history never consume the active technical envelope.
 func readSpaceAdmissionsByState(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, state string) (map[string]*m.SpaceGrantAdmission, error) {
-	anchor := m.NewSpaceAccessRecord(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", "anchor", new(m.SpaceGrantAdmission))
-	q := dal.From(dal.NewCollectionRef("spaceGrantAdmissions", "", anchor.Key().Parent())).NewQuery().Where(dal.WhereField("state", dal.Equal, state)).Limit(maxSpaceGrantAdmissions + 1).SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithIncompleteKey("spaceGrantAdmissions", reflect.String, new(m.SpaceGrantAdmission))
-	})
-	reader, err := tx.ExecuteQueryToRecordsReader(ctx, q)
+	_, authority, err := readSpaceAccessState(ctx, tx, ref)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = reader.Close() }()
-	out := map[string]*m.SpaceGrantAdmission{}
-	for {
-		row, e := reader.Next()
-		if errors.Is(e, dal.ErrNoMoreRecords) || errors.Is(e, io.EOF) {
-			return out, nil
+	activeSlots := 0
+	for _, slot := range authority.Slots {
+		if !slot.Revoked && slot.Generation > 0 {
+			activeSlots++
 		}
+	}
+	if activeSlots > m.SpaceAccessMaxGrants {
+		return nil, spaceAccessError("grant_map_limit")
+	}
+	anchor := m.NewSpaceAccessRecord(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", "anchor", new(m.SpaceGrantAdmission))
+	out := map[string]*m.SpaceGrantAdmission{}
+	ids := make([]string, 0, len(authority.Slots))
+	for id := range authority.Slots {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		slot := authority.Slots[id]
+		if slot.Revoked || slot.Generation < 1 {
+			continue
+		}
+		index := m.SpaceAdmissionGenerationIndex(string(ref.SpaceID), ref.ItemRef.ItemID, id, slot.Generation, state)
+		q := dal.From(dal.NewCollectionRef("spaceGrantAdmissions", "", anchor.Key().Parent())).NewQuery().Where(dal.WhereField("generationIndex", dal.Equal, index)).Limit(maxSpaceGrantAdmissions + 1).SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithIncompleteKey("spaceGrantAdmissions", reflect.String, new(m.SpaceGrantAdmission))
+		})
+		reader, e := tx.ExecuteQueryToRecordsReader(ctx, q)
 		if e != nil {
 			return nil, e
 		}
-		a, ok := row.Data().(*m.SpaceGrantAdmission)
-		if !ok || a.Key() != row.Key().ID || a.OwningSpaceID != string(ref.SpaceID) || a.ProjectID != ref.ItemRef.ItemID {
-			return nil, spaceAccessError("conflict")
+		for {
+			row, e := reader.Next()
+			if errors.Is(e, dal.ErrNoMoreRecords) || errors.Is(e, io.EOF) {
+				break
+			}
+			if e != nil {
+				_ = reader.Close()
+				return nil, e
+			}
+			a, ok := row.Data().(*m.SpaceGrantAdmission)
+			if !ok || a.OwningSpaceID != string(ref.SpaceID) || a.ProjectID != ref.ItemRef.ItemID || a.GranteeSpaceID != id || a.GrantGeneration != slot.Generation || a.State != state || a.GenerationIndex != index || a.AdmissionIdentity != a.Identity() {
+				_ = reader.Close()
+				return nil, spaceAccessError("conflict")
+			}
+			if a.Key() != row.Key().ID {
+				_ = reader.Close()
+				return nil, spaceAccessError("conflict")
+			}
+			out[a.Key()] = a
+			if len(out) > maxSpaceGrantAdmissions {
+				_ = reader.Close()
+				return nil, spaceAccessError("cohort_too_large")
+			}
 		}
-		out[a.Key()] = a
-		if len(out) > maxSpaceGrantAdmissions {
-			return nil, spaceAccessError("cohort_too_large")
-		}
+		_ = reader.Close()
 	}
+	return out, nil
 }
 
 // readSpaceDerivedRoles is read-only and never creates an admission on first

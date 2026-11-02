@@ -2,6 +2,7 @@ package facade4datatug
 
 import (
 	"context"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contract4contactus"
 	"slices"
 
 	"github.com/dal-go/dalgo/dal"
@@ -14,6 +15,9 @@ import (
 // creates no native role edge, changes no direct assignment and never retries a
 // blocked/suppressed same-generation member into capacity without Owner consent.
 func (s *SharedProjectService) AdmitSpaceAccess(ctx facade.ContextWithUser, actor string, project m.TeamProjectRef, space string) (string, error) {
+	return s.admitSpaceAccessEvent(ctx, actor, project, space, nil, 0)
+}
+func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser, actor string, project m.TeamProjectRef, space string, event *contract4contactus.ContactAuthorityEvent, grantGeneration int64) (string, error) {
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() != actor || project.Validate() != nil || project.SpaceID == "" || project.StoreID != m.FirestoreStoreID || m.ValidateSharedProjectIdentifier(space) != nil {
 		return "", spaceAccessError("denied")
 	}
@@ -31,7 +35,7 @@ func (s *SharedProjectService) AdmitSpaceAccess(ctx facade.ContextWithUser, acto
 		if err = tx.Get(ctx, r); err != nil {
 			return spaceAccessError("denied")
 		}
-		if !managedSpaceProject(p) || p.Archived != nil {
+		if !managedSpaceProject(p) || p.Archived != nil || p.Status == "archived" || p.Status == "deleted" {
 			return spaceAccessError("denied")
 		}
 		roles, associated, err := nativeReciprocalSpaceRoles(ctx, tx, ref, p, space)
@@ -43,6 +47,9 @@ func (s *SharedProjectService) AdmitSpaceAccess(ctx facade.ContextWithUser, acto
 			return err
 		}
 		slot := state.Slots[space]
+		if event != nil && (event.SpaceID != member.SpaceID || event.ContactID != member.ContactID || event.UserID != actor || event.MembershipGeneration != member.MembershipGeneration || event.BindingGeneration != member.BindingGeneration || !event.Member || event.Status != "active" || slot.Generation != grantGeneration) {
+			return spaceAccessError("conflict")
+		}
 		if slot.Revoked || slot.Generation < 1 {
 			return spaceAccessError("denied")
 		}
@@ -51,13 +58,24 @@ func (s *SharedProjectService) AdmitSpaceAccess(ctx facade.ContextWithUser, acto
 		ar := m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantAdmissions", admission.Key(), stored)
 		err = tx.Get(ctx, ar)
 		if err == nil {
+			if stored.AdmissionIdentity != stored.Identity() || stored.GenerationIndex != m.SpaceAdmissionGenerationIndex(stored.OwningSpaceID, stored.ProjectID, stored.GranteeSpaceID, stored.GrantGeneration, stored.State) {
+				return spaceAccessError("conflict")
+			}
 			if stored.Key() != admission.Key() {
 				return spaceAccessError("conflict")
 			}
-			stateResult = stored.State
-			return nil
+			if stored.AdmissionIdentity != stored.Identity() {
+				return spaceAccessError("conflict")
+			}
+			if stored.State != "admitted" && stored.State != "blocked" && stored.State != "suppressed" {
+				return spaceAccessError("conflict")
+			}
+			if stored.AdmissionIdentity == admission.AdmissionIdentity {
+				stateResult = stored.State
+				return nil
+			}
 		}
-		if !record.IsNotFound(err) {
+		if err != nil && !record.IsNotFound(err) {
 			return err
 		}
 		funding, err := s.spaceAccessFunding(ctx, tx, ref, p)
@@ -74,7 +92,7 @@ func (s *SharedProjectService) AdmitSpaceAccess(ctx facade.ContextWithUser, acto
 		}
 		union := admissionContactUnion(direct, active, "")
 		union[qualifiedContactKey(space, member.ContactID)] = true
-		if funding.ContactLimit >= 0 && int64(len(union)) > funding.ContactLimit || len(active) >= maxSpaceGrantAdmissions {
+		if funding.ContactLimit >= 0 && int64(len(union)) > funding.ContactLimit || len(active) >= maxSpaceGrantAdmissions && active[admission.Key()] == nil {
 			admission.State = "blocked"
 		}
 		// Mutating the shared revision serializes admissions, Owner edits and
@@ -87,8 +105,8 @@ func (s *SharedProjectService) AdmitSpaceAccess(ctx facade.ContextWithUser, acto
 		if err = tx.Set(ctx, sr); err != nil {
 			return err
 		}
-		event := m.SpaceAccessIdentity("admit", admission.Key())
-		audit := &spaceAccessAudit{Actor: actor, Intent: "admit", SpaceID: space, Policy: m.SpaceAccessPolicyVersion, Reason: stateResult, Revision: state.Revision, Generation: slot.Generation, At: s.now().UTC()}
+		event := m.SpaceAccessIdentity("admit", admission.AdmissionIdentity)
+		audit := &spaceAccessAudit{Actor: actor, Intent: "admit", SpaceID: space, Policy: m.SpaceAccessPolicyVersion, Reason: stateResult, AdmissionTuples: []m.SpaceGrantAdmission{*admission}, AdmissionIdentities: []string{admission.AdmissionIdentity}, Revision: state.Revision, Generation: slot.Generation, At: s.now().UTC()}
 		return tx.Set(ctx, m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantAudit", event, audit))
 	})
 	return stateResult, err
