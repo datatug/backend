@@ -21,6 +21,22 @@ import (
 // Contactus extension idempotent for the whole test binary.
 var nativeContactusCompositionOnce sync.Once
 
+// These package variables are test-only seams over reads this helper makes
+// directly. Their defaults are the real reads (Core's stored brief lookup, a
+// plain DAL read, and the canonical Contactus authority reader), so composing
+// the fixture in production-of-the-test helpers is unchanged. Backend tests
+// replace them with t.Cleanup restoration only to exercise defensive failure
+// branches a healthy native writer/reader cannot produce.
+var (
+	ownerSpaceBrief = func(user *dbo4userus.UserDbo, spaceID string) *dbo4userus.UserSpaceBrief {
+		return user.Spaces[spaceID]
+	}
+	getNativeContact = func(ctx context.Context, db dal.DB, entry dal4contactus.ContactEntry) error {
+		return db.Get(ctx, entry.Record)
+	}
+	readCurrentMemberAuthority = dal4contactus.ReadCurrentMemberAuthority
+)
+
 // EnsureNativeContactusComposition explicitly composes the real Contactus
 // extension for backend tests that exercise native Space creation. It is
 // backend-test-only setup, not production composition, and is safe to call
@@ -60,7 +76,7 @@ func CreateNativeBusinessSpaces(t testing.TB, db dal.DB, ownerUID, memberUID str
 		must(t, err)
 		owner := dbo4userus.NewUserEntry(ownerUID)
 		must(t, db.Get(ctx, owner.Record))
-		brief := owner.Data.Spaces[string(created.Space.ID)]
+		brief := ownerSpaceBrief(owner.Data, string(created.Space.ID))
 		if brief == nil {
 			t.Fatal("native Space creator membership missing")
 		}
@@ -74,7 +90,7 @@ func CreateNativeBusinessSpaces(t testing.TB, db dal.DB, ownerUID, memberUID str
 		must(t, facade4contactus.EnsureSpaceMember(ctx, dto4contactus.EnsureSpaceMemberRequest{ContactRequest: dto4contactus.ContactRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: created.Space.ID}, ContactID: contact.ID}, RequestID: "datatug-access-member-" + name, UserID: memberUID, Authorisation: dto4contactus.SpaceMembershipByManager}))
 		for _, id := range []string{brief.UserContactID, contact.ID} {
 			native := dal4contactus.NewContactEntry(created.Space.ID, id)
-			must(t, db.Get(ctx, native.Record))
+			must(t, getNativeContact(ctx, db, native))
 			if native.Data.MembershipGeneration == "" || native.Data.BindingGeneration == "" {
 				t.Fatal("native membership writer did not establish authority epochs")
 			}
@@ -87,7 +103,7 @@ func CreateNativeBusinessSpaces(t testing.TB, db dal.DB, ownerUID, memberUID str
 			{memberUID, contact.ID},
 		} {
 			if err = db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-				authority, e := dal4contactus.ReadCurrentMemberAuthority(ctx, tx, created.Space.ID, identity.contactID, identity.userID)
+				authority, e := readCurrentMemberAuthority(ctx, tx, created.Space.ID, identity.contactID, identity.userID)
 				if e != nil {
 					return e
 				}
