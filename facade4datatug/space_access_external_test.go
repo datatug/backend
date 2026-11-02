@@ -2,6 +2,8 @@ package facade4datatug_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -30,7 +32,11 @@ func seedGrantSpace(t *testing.T, fixture *testsupport4datatug.ProtectedProject,
 	space.Data.CreatedAt, space.Data.UpdatedAt = time.Now().UTC(), time.Now().UTC()
 	space.Data.CreatedBy, space.Data.UpdatedBy, space.Data.Version = testsupport4datatug.OwnerUID, testsupport4datatug.OwnerUID, 1
 	err := fixture.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		records := []record.Record{space.Record}
+		// The Contactus Space module is part of the canonical native evidence,
+		// not an optional fixture convenience.
+		spaceContacts := dal4contactus.NewContactusSpaceEntry(coretypes.SpaceID(id))
+		spaceContacts.Data.UserIDs = []string{testsupport4datatug.OwnerUID, testsupport4datatug.MemberUID}
+		records := []record.Record{space.Record, spaceContacts.Record}
 		for _, identity := range []struct{ user, contact string }{{testsupport4datatug.OwnerUID, testsupport4datatug.OwnerContactID}, {testsupport4datatug.MemberUID, testsupport4datatug.MemberContactID}} {
 			user := dbo4userus.NewUserEntry(identity.user)
 			if err := tx.Get(ctx, user.Record); err != nil {
@@ -43,8 +49,11 @@ func seedGrantSpace(t *testing.T, fixture *testsupport4datatug.ProtectedProject,
 			contact := dal4contactus.NewContactEntry(space.ID, identity.contact)
 			*contact.Data = *source.Data
 			contact.Data.Roles = []string{"member"}
-			contact.Data.MembershipGeneration = id + "_member_1"
-			contact.Data.BindingGeneration = id + "_binding_1"
+			// Deterministic stored-policy fixture values must still be canonical
+			// 128-bit lowercase epochs, not invalid free-form strings.
+			contact.Data.MembershipGeneration = fixtureEpoch(id, identity.contact, "membership")
+			contact.Data.BindingGeneration = fixtureEpoch(id, identity.contact, "binding")
+			spaceContacts.Data.AddContact(identity.contact, &contact.Data.ContactBrief)
 			contact.Data.Related = nil
 			contact.Data.RelatedIDs = []string{"-"}
 			user.Data.SetSpaceBrief(space.ID, &dbo4userus.UserSpaceBrief{SpaceBrief: space.Data.SpaceBrief, UserContactID: identity.contact, Roles: []string{"member"}})
@@ -55,6 +64,87 @@ func seedGrantSpace(t *testing.T, fixture *testsupport4datatug.ProtectedProject,
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func fixtureEpoch(parts ...string) string {
+	sum := sha256.Sum256([]byte("fixture/" + strings.Join(parts, "/")))
+	return hex.EncodeToString(sum[:16])
+}
+
+// seedLegacyBlankEpochGrantSpace keeps the complete reciprocal native
+// membership/binding/module indices from seedGrantSpace but deliberately clears
+// only the lifecycle metadata that pre-dates explicit enrollment. It is a real
+// legacy seed, not a newly created Space with blank producer output.
+func seedLegacyBlankEpochGrantSpace(t *testing.T, fixture *testsupport4datatug.ProtectedProject, id string) {
+	t.Helper()
+	seedGrantSpace(t, fixture, id)
+	ctx := context.Background()
+	err := fixture.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		space := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(id))
+		contacts := []dal4contactus.ContactEntry{
+			dal4contactus.NewContactEntry(space.ID, testsupport4datatug.OwnerContactID),
+			dal4contactus.NewContactEntry(space.ID, testsupport4datatug.MemberContactID),
+		}
+		// Read every record before writing any of them.
+		if err := tx.Get(ctx, space.Record); err != nil {
+			return err
+		}
+		records := []record.Record{space.Record}
+		for _, contact := range contacts {
+			if err := tx.Get(ctx, contact.Record); err != nil {
+				return err
+			}
+			contact.Data.MembershipGeneration = ""
+			contact.Data.BindingGeneration = ""
+			records = append(records, contact.Record)
+		}
+		space.Data.LifecycleEpoch = ""
+		return tx.SetMulti(ctx, records)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func grantAuthorityRevision(t *testing.T, db dal.DB, ref m.TeamProjectRef) (int64, bool) {
+	t.Helper()
+	data := map[string]any{}
+	r := m.NewSpaceAccessRecord(ref.SpaceID, ref.ProjectID, "spaceGrantCommands", "authority", &data)
+	if err := db.Get(context.Background(), r); err != nil {
+		if record.IsNotFound(err) {
+			return 0, false
+		}
+		t.Fatal(err)
+	}
+	switch revision := data["revision"].(type) {
+	case int64:
+		return revision, true
+	case float64:
+		return int64(revision), true
+	case int:
+		return int64(revision), true
+	default:
+		t.Fatalf("unexpected grant authority revision %T %v", data["revision"], data["revision"])
+		return 0, false
+	}
+}
+
+func rootEpoch(t *testing.T, fixture *testsupport4datatug.ProtectedProject, space string) string {
+	t.Helper()
+	root := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(space))
+	if err := fixture.DB.Get(context.Background(), root.Record); err != nil {
+		t.Fatal(err)
+	}
+	return root.Data.LifecycleEpoch
+}
+
+func projectLifecycleEpoch(t *testing.T, fixture *testsupport4datatug.ProtectedProject) string {
+	t.Helper()
+	projectRecord, project := m.NewSharedLinkedProjectRecord(testsupport4datatug.SpaceID, fixture.ProjectID)
+	if err := fixture.DB.Get(context.Background(), projectRecord); err != nil {
+		t.Fatal(err)
+	}
+	return project.ProjectLifecycleEpoch
 }
 
 func TestNativeSpaceGrantRevocationSurvivesTargetMembershipLossAndGrowth(t *testing.T) {
@@ -319,7 +409,7 @@ func TestNativeSpaceGrantMembershipEpochRevocationAndReplay(t *testing.T) {
 	if err = fixture.DB.Get(ctx, contact.Record); err != nil {
 		t.Fatal(err)
 	}
-	contact.Data.MembershipGeneration = "left_and_rejoined"
+	contact.Data.MembershipGeneration = fixtureEpoch("sales", "left_and_rejoined")
 	if err = fixture.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, contact.Record) }); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +461,7 @@ func TestNativeSpaceRepeatedEpochsReplaceCurrentAdmissionAndClearIgnoresHistory(
 	member := facade.NewContextWithUserID(ctx, testsupport4datatug.MemberUID)
 	var previousIdentity string
 	for i := 0; i < 405; i++ {
-		contact.Data.MembershipGeneration = fmt.Sprintf("epoch_%d", i)
+		contact.Data.MembershipGeneration = fixtureEpoch("sales", "epoch", fmt.Sprint(i))
 		if err := fixture.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, contact.Record) }); err != nil {
 			t.Fatal(err)
 		}
@@ -379,7 +469,7 @@ func TestNativeSpaceRepeatedEpochsReplaceCurrentAdmissionAndClearIgnoresHistory(
 		if err != nil || state != "admitted" {
 			t.Fatalf("epoch %d state %s %v", i, state, err)
 		}
-		expected := m.SpaceGrantAdmission{OwningSpaceID: ref.SpaceID, ProjectID: ref.ProjectID, GranteeSpaceID: "sales", GrantGeneration: initial.Generation, MembershipGeneration: contact.Data.MembershipGeneration, BindingGeneration: contact.Data.BindingGeneration, ContactSpaceID: "sales", ContactID: contact.ID, State: "admitted"}
+		expected := m.SpaceGrantAdmission{OwningSpaceID: ref.SpaceID, ProjectID: ref.ProjectID, GranteeSpaceID: "sales", GrantGeneration: initial.Generation, RootLifecycleEpoch: rootEpoch(t, fixture, "sales"), ProjectLifecycleEpoch: projectLifecycleEpoch(t, fixture), MembershipGeneration: contact.Data.MembershipGeneration, BindingGeneration: contact.Data.BindingGeneration, ContactSpaceID: "sales", ContactID: contact.ID, State: "admitted"}
 		key := expected.Key()
 		stored := new(m.SpaceGrantAdmission)
 		if err = fixture.DB.Get(ctx, m.NewSpaceAccessRecord(ref.SpaceID, ref.ProjectID, "spaceGrantAdmissions", key, stored)); err != nil {
@@ -394,7 +484,7 @@ func TestNativeSpaceRepeatedEpochsReplaceCurrentAdmissionAndClearIgnoresHistory(
 	// they must neither consume current slots nor prevent privilege reduction.
 	if err := fixture.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		for i := 0; i < 405; i++ {
-			a := &m.SpaceGrantAdmission{OwningSpaceID: ref.SpaceID, ProjectID: ref.ProjectID, GranteeSpaceID: "sales", GrantGeneration: int64(1000 + i), MembershipGeneration: "history", BindingGeneration: "history", ContactSpaceID: "sales", ContactID: fmt.Sprintf("historical_%d", i), State: "admitted"}
+			a := &m.SpaceGrantAdmission{OwningSpaceID: ref.SpaceID, ProjectID: ref.ProjectID, GranteeSpaceID: "sales", GrantGeneration: int64(1000 + i), MembershipGeneration: fixtureEpoch("history", fmt.Sprint(i)), BindingGeneration: fixtureEpoch("history", fmt.Sprint(i)), ContactSpaceID: "sales", ContactID: fmt.Sprintf("historical_%d", i), State: "admitted"}
 			if err := tx.Set(ctx, m.NewSpaceAccessRecord(ref.SpaceID, ref.ProjectID, "spaceGrantAdmissions", a.Key(), a)); err != nil {
 				return err
 			}
@@ -407,5 +497,104 @@ func TestNativeSpaceRepeatedEpochsReplaceCurrentAdmissionAndClearIgnoresHistory(
 	changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "sales", nil, m.SpaceAccessClearRoles, "clear_despite_history")
 	if _, err := fixture.Service.ReadSharedProjectSummary(ctx, testsupport4datatug.MemberUID, ref.SpaceID, ref.ProjectID); err == nil {
 		t.Fatal("historical admitted payload restored revoked grant")
+	}
+}
+
+func deleteNativeSpaceRoot(t *testing.T, fixture *testsupport4datatug.ProtectedProject, id string) {
+	t.Helper()
+	if err := fixture.DB.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(ctx, dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(id)).Record.Key())
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setProjectLifecycleEpoch(t *testing.T, fixture *testsupport4datatug.ProtectedProject, epoch string) {
+	t.Helper()
+	if err := fixture.DB.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		r, project := m.NewSharedLinkedProjectRecord(testsupport4datatug.SpaceID, fixture.ProjectID)
+		if err := tx.Get(ctx, r); err != nil {
+			return err
+		}
+		project.ProjectLifecycleEpoch = epoch
+		return tx.Set(ctx, r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeSpaceDispatchUsesOnlyReliedUponCapabilityBases(t *testing.T) {
+	t.Run("direct owner survives an unreadable unrelated Space root", func(t *testing.T) {
+		fixture := testsupport4datatug.NewProtectedProject(t)
+		seedGrantSpace(t, fixture, "sales")
+		changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "sales", []string{"viewer"}, m.SpaceAccessSetRoles, "direct_owner_with_broken_basis")
+		deleteNativeSpaceRoot(t, fixture, "sales")
+		op := m.SpaceAccessOperation{ActorID: testsupport4datatug.OwnerUID, ProjectRef: grantProjectRef(fixture), SourceID: "native_direct_source", OperationID: "direct_owner_broken_basis", RequestDigest: strings.Repeat("b", 64), RequiresWrite: true}
+		ticket, err := fixture.Service.IssueSpaceAccessDispatchTicket(context.Background(), op)
+		if err != nil {
+			t.Fatalf("unreadable unrelated Space vetoed the independent direct Owner: %v", err)
+		}
+		if !ticket.Fenced {
+			t.Fatal("managed direct authority escaped the final dispatch fence")
+		}
+		if err = fixture.Service.ConsumeSpaceAccessDispatchTicket(context.Background(), op, ticket); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("independent other Space survives one failed root", func(t *testing.T) {
+		fixture := testsupport4datatug.NewProtectedProject(t)
+		seedGrantSpace(t, fixture, "sales")
+		seedGrantSpace(t, fixture, "support")
+		changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "sales", []string{"viewer"}, m.SpaceAccessSetRoles, "sales_basis")
+		changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "support", []string{"viewer"}, m.SpaceAccessSetRoles, "support_basis")
+		deleteNativeSpaceRoot(t, fixture, "sales")
+		op := m.SpaceAccessOperation{ActorID: testsupport4datatug.MemberUID, ProjectRef: grantProjectRef(fixture), SourceID: "native_other_space_source", OperationID: "independent_other_space", RequestDigest: strings.Repeat("c", 64)}
+		ticket, err := fixture.Service.IssueSpaceAccessDispatchTicket(context.Background(), op)
+		if err != nil {
+			t.Fatalf("one failed Space vetoed the independently valid other Space: %v", err)
+		}
+		if !ticket.Fenced {
+			t.Fatal("managed Space authority escaped the final dispatch fence")
+		}
+		if err = fixture.Service.ConsumeSpaceAccessDispatchTicket(context.Background(), op, ticket); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestNativeSpaceDispatchRefusesSpaceBasisWithInvalidProjectEpoch(t *testing.T) {
+	for _, epoch := range []string{"", "not-a-canonical-epoch"} {
+		t.Run("epoch="+epoch, func(t *testing.T) {
+			fixture := testsupport4datatug.NewProtectedProject(t)
+			seedGrantSpace(t, fixture, "sales")
+			changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "sales", []string{"viewer"}, m.SpaceAccessSetRoles, "space_basis_epoch")
+			setProjectLifecycleEpoch(t, fixture, epoch)
+			op := m.SpaceAccessOperation{ActorID: testsupport4datatug.MemberUID, ProjectRef: grantProjectRef(fixture), SourceID: "native_space_epoch_source", OperationID: "space_epoch_" + epoch, RequestDigest: strings.Repeat("d", 64)}
+			if _, err := fixture.Service.IssueSpaceAccessDispatchTicket(context.Background(), op); err == nil {
+				t.Fatalf("Space-derived authority accepted project epoch %q", epoch)
+			}
+		})
+	}
+}
+
+func TestNativeSpaceRoleFreeLinkKeepsIndependentOwnerAndNoProjectEpoch(t *testing.T) {
+	fixture := testsupport4datatug.NewProtectedProject(t)
+	seedGrantSpace(t, fixture, "sales")
+	// Simulate an original legacy project incarnation before the first link.
+	setProjectLifecycleEpoch(t, fixture, "")
+	changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, "sales", nil, m.SpaceAccessLink, "role_free_link")
+	if got := projectLifecycleEpoch(t, fixture); got != "" {
+		t.Fatalf("role-free link minted a project epoch: %q", got)
+	}
+	op := m.SpaceAccessOperation{ActorID: testsupport4datatug.OwnerUID, ProjectRef: grantProjectRef(fixture), SourceID: "native_role_free_source", OperationID: "role_free_owner", RequestDigest: strings.Repeat("e", 64)}
+	ticket, err := fixture.Service.IssueSpaceAccessDispatchTicket(context.Background(), op)
+	if err != nil {
+		t.Fatalf("list-only association denied the independent direct Owner: %v", err)
+	}
+	if !ticket.Fenced {
+		t.Fatal("managed direct authority escaped the final dispatch fence")
+	}
+	if err = fixture.Service.ConsumeSpaceAccessDispatchTicket(context.Background(), op, ticket); err != nil {
+		t.Fatal(err)
 	}
 }

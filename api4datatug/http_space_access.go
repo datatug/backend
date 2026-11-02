@@ -56,6 +56,27 @@ func (v *spaceAccessHTTP) UnmarshalJSON(b []byte) error {
 func httpSpaceAccess(options RouteOptions, operation string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		// The service guard is deliberately before body decoding: an
+		// unconfigured deployment must fail closed with 503/no-store on every
+		// space-access route, including admit, rather than surfacing a decode
+		// error as a 400 for a route that cannot be served at all.
+		service, ok := options.SharedProjectQueries.Service.(spaceAccessRouteService)
+		if !ok {
+			sharedProjectError(w, 503, "unavailable")
+			return
+		}
+		var admitting interface {
+			AdmitSpaceAccess(facade.ContextWithUser, string, m.TeamProjectRef, string) (string, error)
+		}
+		if operation == "admit" {
+			admitting, ok = options.SharedProjectQueries.Service.(interface {
+				AdmitSpaceAccess(facade.ContextWithUser, string, m.TeamProjectRef, string) (string, error)
+			})
+			if !ok {
+				sharedProjectError(w, 503, "unavailable")
+				return
+			}
+		}
 		var request spaceAccessHTTP
 		if r.Method == http.MethodGet {
 			q := r.URL.Query()
@@ -92,11 +113,6 @@ func httpSpaceAccess(options RouteOptions, operation string) http.HandlerFunc {
 			sharedProjectError(w, 400, "unsupported_ref")
 			return
 		}
-		service, ok := options.SharedProjectQueries.Service.(spaceAccessRouteService)
-		if !ok {
-			sharedProjectError(w, 503, "unavailable")
-			return
-		}
 		var result any
 		switch operation {
 		case "preview":
@@ -104,13 +120,6 @@ func httpSpaceAccess(options RouteOptions, operation string) http.HandlerFunc {
 		case "commit":
 			result, err = service.CommitSpaceAccess(ctx, actor, request.ProjectRef, request.PreviewID, request.OperationID)
 		case "admit":
-			admitting, ok := options.SharedProjectQueries.Service.(interface {
-				AdmitSpaceAccess(facade.ContextWithUser, string, m.TeamProjectRef, string) (string, error)
-			})
-			if !ok {
-				sharedProjectError(w, 503, "unavailable")
-				return
-			}
 			var state string
 			state, err = admitting.AdmitSpaceAccess(ctx, actor, request.ProjectRef, request.GranteeSpaceID)
 			result = struct {

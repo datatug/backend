@@ -169,6 +169,21 @@ func TestCloudProjectSpacesRefusals(t *testing.T) {
 	if _, err := prepare(ctx, request); !errors.Is(err, facade4datatug.ErrSharedProjectConflict) {
 		t.Fatalf("existing Space = %v", err)
 	}
+	t.Run("existing Space preflight precedes worker", func(t *testing.T) {
+		original := createSpaceTxWorker
+		t.Cleanup(func() { createSpaceTxWorker = original })
+		called := false
+		createSpaceTxWorker = func(context.Context, dal.ReadwriteTransaction, time.Time, dto4spaceus.CreateSpaceRequest, *facade4spaceus.CreateSpaceParams) error {
+			called = true
+			return errors.New("worker must not run for an existing Space")
+		}
+		if _, err := prepare(ctx, request); !errors.Is(err, facade4datatug.ErrSharedProjectConflict) {
+			t.Fatalf("existing Space preflight = %v", err)
+		}
+		if called {
+			t.Fatal("existing Space reached the worker")
+		}
+	})
 	// A broken owner graph is refused before anything is written.
 	broken := request
 	broken.CommandID = "broken"

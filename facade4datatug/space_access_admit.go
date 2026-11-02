@@ -38,8 +38,15 @@ func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser,
 		if !managedSpaceProject(p) || p.Archived != nil || p.Status == "archived" || p.Status == "deleted" {
 			return spaceAccessError("denied")
 		}
+		if p.ProjectLifecycleEpoch != "" && !validProjectLifecycleEpoch(p.ProjectLifecycleEpoch) {
+			return spaceAccessError("conflict")
+		}
 		roles, associated, err := nativeReciprocalSpaceRoles(ctx, tx, ref, p, space)
 		if err != nil || !associated || len(roles) == 0 {
+			return spaceAccessError("denied")
+		}
+		rootProof, err := s.readRootLifecycleProof(ctx, tx, space)
+		if err != nil {
 			return spaceAccessError("denied")
 		}
 		sr, state, err := readSpaceAccessState(ctx, tx, ref)
@@ -53,26 +60,55 @@ func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser,
 		if slot.Revoked || slot.Generation < 1 {
 			return spaceAccessError("denied")
 		}
-		admission := &m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: space, GrantGeneration: slot.Generation, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: space, ContactID: member.ContactID, State: "admitted"}
+		admission := &m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: space, GrantGeneration: slot.Generation, RootLifecycleEpoch: rootProof.LifecycleEpoch, ProjectLifecycleEpoch: p.ProjectLifecycleEpoch, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: space, ContactID: member.ContactID, State: "admitted"}
+		// The EXPECTED admission must be fully sealed before it is compared with
+		// the stored row; an unsealed expected identity is permanently empty.
+		admission.Seal()
 		stored := new(m.SpaceGrantAdmission)
-		ar := m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantAdmissions", admission.Key(), stored)
+		// Read RAW: a record constructor that calls Seal() would overwrite the
+		// persisted AdmissionIdentity/GenerationIndex before they are validated.
+		ar := m.NewSpaceAccessRecordRaw(project.SpaceID, project.ProjectID, "spaceGrantAdmissions", admission.Key(), stored)
+		storedExists := false
 		err = tx.Get(ctx, ar)
 		if err == nil {
+			storedExists = true
+			// Validate the raw persisted identity/index BEFORE deriving a key
+			// from the stored value (Key() seals and would mask corruption).
 			if stored.AdmissionIdentity != stored.Identity() || stored.GenerationIndex != m.SpaceAdmissionGenerationIndex(stored.OwningSpaceID, stored.ProjectID, stored.GranteeSpaceID, stored.GrantGeneration, stored.State) {
-				return spaceAccessError("conflict")
-			}
-			if stored.Key() != admission.Key() {
-				return spaceAccessError("conflict")
-			}
-			if stored.AdmissionIdentity != stored.Identity() {
 				return spaceAccessError("conflict")
 			}
 			if stored.State != "admitted" && stored.State != "blocked" && stored.State != "suppressed" {
 				return spaceAccessError("conflict")
 			}
+			storedProbe := *stored
+			if storedProbe.Key() != admission.Key() {
+				return spaceAccessError("conflict")
+			}
 			if stored.AdmissionIdentity == admission.AdmissionIdentity {
+				if (stored.State == "suppressed" || stored.State == "blocked") && (rootProof.NeedsEnrollment || member.NeedsEnrollment || p.ProjectLifecycleEpoch == "") {
+					return spaceAccessError("readmission_required")
+				}
+				// An exact same-tuple replay is idempotent. A refusal state is
+				// returned unchanged (never promoted to access); the delivery
+				// boundary acknowledges it as a refusal rather than as success.
 				stateResult = stored.State
 				return nil
+			}
+			// Same current row, different identity. A refused row may only
+			// request fresh admission when it has a RELIABLE current-native anchor
+			// and the delivered event is an exact native authority transition with
+			// a genuinely different MEMBERSHIP generation. Binding-only,
+			// root/project-lifecycle-only, metadata-repair, creation and legacy
+			// unknown events cannot revive a refusal.
+			if stored.State == "suppressed" || stored.State == "blocked" {
+				if !stored.RefusalAnchorReliable || stored.MembershipGeneration == "" {
+					return spaceAccessError("readmission_required")
+				}
+				if event == nil || event.TransitionKind != contract4contactus.ContactAuthorityTransitionNative || event.MembershipGeneration == stored.MembershipGeneration {
+					return spaceAccessError("readmission_required")
+				}
+			} else if event == nil && (p.ProjectLifecycleEpoch == "" || rootProof.NeedsEnrollment || member.NeedsEnrollment) {
+				return spaceAccessError("readmission_required")
 			}
 		}
 		if err != nil && !record.IsNotFound(err) {
@@ -90,10 +126,56 @@ func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser,
 		if err != nil {
 			return err
 		}
+		// Metadata enrollment reads finish before any Apply/write.
+		enrollment := newSpaceAccessEnrollment(s, tx)
+		rootSnapshot, err := enrollment.roots.prepare(ctx, space)
+		if err != nil {
+			return err
+		}
+		contactSnapshot, err := enrollment.contacts.prepare(ctx, space, member.ContactID, actor)
+		if err != nil {
+			return err
+		}
+		projectEpochPending := false
+		if p.ProjectLifecycleEpoch == "" {
+			if err = p.InitializeProjectLifecycleEpoch(); err != nil {
+				return err
+			}
+			projectEpochPending = true
+		}
+		admission.RootLifecycleEpoch = rootSnapshot.LifecycleEpoch
+		admission.ProjectLifecycleEpoch = p.ProjectLifecycleEpoch
+		admission.MembershipGeneration = contactSnapshot.MembershipGeneration
+		admission.BindingGeneration = contactSnapshot.BindingGeneration
+		// Metadata repair of the same real member preserves its decision; a
+		// genuine root/project lifecycle change must run fresh current checks.
+		preserveState := storedExists && event == nil && (rootProof.NeedsEnrollment || member.NeedsEnrollment)
+		reliableAnchor := !rootProof.NeedsEnrollment && !member.NeedsEnrollment && rootProof.LifecycleEpoch != "" && validProjectLifecycleEpoch(admission.ProjectLifecycleEpoch)
+		if preserveState {
+			admission.State = stored.State
+			admission.RefusalAnchorReliable = stored.RefusalAnchorReliable
+		}
 		union := admissionContactUnion(direct, active, "")
 		union[qualifiedContactKey(space, member.ContactID)] = true
-		if funding.ContactLimit >= 0 && int64(len(union)) > funding.ContactLimit || len(active) >= maxSpaceGrantAdmissions && active[admission.Key()] == nil {
+		if !preserveState && (funding.ContactLimit >= 0 && int64(len(union)) > funding.ContactLimit || len(active) >= maxSpaceGrantAdmissions && active[admission.Key()] == nil) {
+			// A new blocked decision is anchored to this current native tuple.
+			// A legacy blank/malformed proof is explicitly marked unreliable so
+			// a later event cannot be mistaken for a newer genuine join.
 			admission.State = "blocked"
+			admission.RefusalAnchorReliable = reliableAnchor
+		}
+		if admission.State == "admitted" {
+			admission.RefusalAnchorReliable = false
+		}
+		// Set the FINAL state before sealing the identity/index that are stored.
+		admission.Seal()
+		if err = enrollment.apply(ctx); err != nil {
+			return err
+		}
+		if projectEpochPending {
+			if err = s.writeProjectLifecycleEpoch(ctx, tx, ref, p); err != nil {
+				return err
+			}
 		}
 		// Mutating the shared revision serializes admissions, Owner edits and
 		// capacity changes without ordering by event arrival or a client list.
@@ -105,9 +187,9 @@ func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser,
 		if err = tx.Set(ctx, sr); err != nil {
 			return err
 		}
-		event := m.SpaceAccessIdentity("admit", admission.AdmissionIdentity)
-		audit := &spaceAccessAudit{Actor: actor, Intent: "admit", SpaceID: space, Policy: m.SpaceAccessPolicyVersion, Reason: stateResult, AdmissionTuples: []m.SpaceGrantAdmission{*admission}, AdmissionIdentities: []string{admission.AdmissionIdentity}, Revision: state.Revision, Generation: slot.Generation, At: s.now().UTC()}
-		return tx.Set(ctx, m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantAudit", event, audit))
+		eventKey := m.SpaceAccessIdentity("admit", admission.AdmissionIdentity)
+		audit := &spaceAccessAudit{Actor: actor, Intent: "admit", SpaceID: space, Policy: m.SpaceAccessPolicyVersion, Reason: stateResult, AdmissionTuples: []m.SpaceGrantAdmission{*admission}, AdmissionIdentities: []string{admission.AdmissionIdentity}, Revision: state.Revision, Generation: slot.Generation, RootLifecycleEpoch: admission.RootLifecycleEpoch, At: s.now().UTC()}
+		return tx.Set(ctx, m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantAudit", eventKey, audit))
 	})
 	return stateResult, err
 }

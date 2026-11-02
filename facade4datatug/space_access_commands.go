@@ -34,6 +34,7 @@ type spaceAccessAudit struct {
 	Actor, Intent, SpaceID, Policy, Reason string
 	Before, After                          []string
 	Revision, Generation                   int64
+	RootLifecycleEpoch                     string
 	At                                     time.Time
 }
 type spaceAccessSnapshot struct {
@@ -51,11 +52,17 @@ type spaceAccessSnapshot struct {
 	Counts               m.SpaceAccessCounts
 	Digest               string
 	ContactRecord        record.Record
+	ContactRecordExists  bool
 	ContactGraph         *contract4linkage.WithRelatedAndIDs
 	ContactRef           contract4linkage.RelationshipEntityRef
 	ProposedProjectGraph contract4linkage.WithRelatedAndIDs
 	ProposedContactGraph contract4linkage.WithRelatedAndIDs
 	ReadmitAdmission     *m.SpaceGrantAdmission
+	ReadmitMember        *spaceAccessMember
+	RootLifecycleProofs  []spaceRootLifecycleProof
+	ContactAnchors       []spaceContactAnchor
+	Enrollment           *spaceAccessEnrollment
+	ProjectEpochPending  bool
 	OrphanReduction      bool
 }
 
@@ -75,6 +82,9 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 	if p.Access != m.AccessProtected || p.Storage == m.GithubStoreID || p.GitHub != nil || len(p.UserIDs) != 0 || p.Archived != nil || p.Status == "archived" || p.Status == "deleted" {
 		return nil, spaceAccessError("unsupported_ref")
 	}
+	if p.ProjectLifecycleEpoch != "" && !validProjectLifecycleEpoch(p.ProjectLifecycleEpoch) {
+		return nil, spaceAccessError("conflict")
+	}
 	roles, _, owners, err := s.spaceAccessRoles(ctx, tx, actor, ref, p)
 	if err != nil {
 		return nil, err
@@ -93,7 +103,7 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 	reducing := req.Intent == m.SpaceAccessClearRoles || req.Intent == m.SpaceAccessUnlink || req.Intent == m.SpaceAccessSetRoles && len(req.Roles) == 0
 	var managerMember spaceAccessMember
 	if !reducing {
-		if managerMember, err = nativeBoundSpaceMember(ctx, tx, req.GranteeSpaceID, actor, true, false); err != nil {
+		if managerMember, err = nativeSpaceMember(ctx, tx, req.GranteeSpaceID, actor); err != nil {
 			return nil, spaceAccessError("denied")
 		}
 	}
@@ -149,6 +159,16 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 	if err != nil {
 		return nil, err
 	}
+	rootProofs := []spaceRootLifecycleProof{}
+	if len(req.Roles) > 0 {
+		spaces := []string{req.GranteeSpaceID}
+		for _, member := range cohort {
+			spaces = append(spaces, member.SpaceID)
+		}
+		if rootProofs, err = s.readSpaceRootProofs(ctx, tx, spaces...); err != nil {
+			return nil, err
+		}
+	}
 	contacts := admissionContactUnion(direct, admissions, req.GranteeSpaceID)
 	// Nonempty role edits retain inactive reservations. Only explicit clear or
 	// unlink releases this basis; leave/suspension never silently frees a slot.
@@ -168,14 +188,25 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 		if len(before) > 0 && req.Intent != m.SpaceAccessReadmit {
 			slot := state.Slots[req.GranteeSpaceID]
 			for _, member := range cohort {
-				a := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: req.GranteeSpaceID, GrantGeneration: slot.Generation, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: member.SpaceID, ContactID: member.ContactID}
+				a := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: req.GranteeSpaceID, GrantGeneration: slot.Generation, ProjectLifecycleEpoch: p.ProjectLifecycleEpoch, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: member.SpaceID, ContactID: member.ContactID}
+				key := a.Key()
 				stored := new(m.SpaceGrantAdmission)
-				e := tx.Get(ctx, m.NewSpaceAccessRecord(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", a.Key(), stored))
+				e := tx.Get(ctx, m.NewSpaceAccessRecordRaw(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", key, stored))
 				if e != nil && !record.IsNotFound(e) {
 					return nil, e
 				}
-				if e == nil && stored.Identity() == a.Identity() && (stored.State == "suppressed" || stored.State == "blocked") {
-					return nil, spaceAccessError("readmission_required")
+				if e == nil {
+					// Validate the RAW stored row before deriving its key.
+					if stored.AdmissionIdentity != stored.Identity() || stored.GenerationIndex != m.SpaceAdmissionGenerationIndex(stored.OwningSpaceID, stored.ProjectID, stored.GranteeSpaceID, stored.GrantGeneration, stored.State) {
+						return nil, spaceAccessError("conflict")
+					}
+					storedProbe := *stored
+					// Suppression is a decision about this current row, not about one
+					// epoch tuple. Compare the stable current-row key so a metadata
+					// enrollment that mints fresh epochs cannot silently clear it.
+					if storedProbe.Key() == key && (stored.State == "suppressed" || stored.State == "blocked") {
+						return nil, spaceAccessError("readmission_required")
+					}
 				}
 			}
 		}
@@ -205,7 +236,7 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 			generation = state.Revision + 1
 		}
 		for _, member := range cohort {
-			a := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: req.GranteeSpaceID, GrantGeneration: generation, ContactSpaceID: member.SpaceID, ContactID: member.ContactID}
+			a := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: req.GranteeSpaceID, GrantGeneration: generation, ProjectLifecycleEpoch: p.ProjectLifecycleEpoch, ContactSpaceID: member.SpaceID, ContactID: member.ContactID}
 			currentKeys[a.Key()] = true
 		}
 		if len(currentKeys) > maxSpaceGrantAdmissions {
@@ -214,8 +245,8 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 
 	}
 	// Bind complete current authorities, including epochs, to confirmation.
-	body, _ := json.Marshal([]any{req, p, state, endpoint.Linkage, endpoint.Version, orphan, managerMember, cohort, admissions, sortedContactKeys(contacts), funding, owners, m.SpaceAccessPolicyVersion})
-	return &spaceAccessSnapshot{Request: req, Ref: ref, Project: p, StateRecord: stateRecord, State: state, SpaceEndpoint: endpoint, Cohort: cohort, Admissions: admissions, Roles: req.Roles, Before: before, Funding: funding, Counts: counts, Digest: m.SpaceAccessIdentity(string(body)), OrphanReduction: orphan}, nil
+	body, _ := json.Marshal([]any{req, p, state, endpoint.Linkage, endpoint.Version, orphan, managerMember, cohort, admissions, sortedContactKeys(contacts), funding, owners, rootProofs, m.SpaceAccessPolicyVersion})
+	return &spaceAccessSnapshot{Request: req, Ref: ref, Project: p, StateRecord: stateRecord, State: state, SpaceEndpoint: endpoint, Cohort: cohort, Admissions: admissions, Roles: req.Roles, Before: before, Funding: funding, Counts: counts, Digest: m.SpaceAccessIdentity(string(body)), RootLifecycleProofs: rootProofs, OrphanReduction: orphan}, nil
 }
 
 func (s *SharedProjectService) PreviewSpaceAccess(ctx context.Context, actor string, req m.SpaceAccessRequest) (m.SpaceAccessPreview, error) {
@@ -340,15 +371,38 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		if err != nil {
 			return err
 		}
-		for _, member := range snap.Cohort {
-			if member.MembershipGeneration == "" || member.BindingGeneration == "" {
-				return spaceAccessError("membership_unavailable")
-			}
-		}
 		if snap.Digest != preview.Snapshot {
 			return spaceAccessError("conflict")
 		}
+		// Confirmation rereads the ORIGINAL proof above and compares it before
+		// preparing any randomized metadata. All native enrollment/root/contact
+		// reads finish here, before the first Apply/write.
+		if err = s.prepareSpaceAccessEnrollment(txCtx, tx, snap); err != nil {
+			return err
+		}
+		// A genuine activation/reduction may initialize the project incarnation
+		// in this same atomic grant. A pure list-only link deliberately does not:
+		// it must not turn a legacy independent Cloud owner into a managed basis.
+		needsProjectEpoch := snap.Project.ProjectLifecycleEpoch == "" && !snap.OrphanReduction &&
+			(len(snap.Roles) > 0 || snap.Request.ContactIntent() || snap.Request.Intent == m.SpaceAccessClearRoles ||
+				snap.Request.Intent == m.SpaceAccessUnlink || snap.Request.Intent == m.SpaceAccessSetRoles && len(snap.Roles) == 0)
+		if needsProjectEpoch {
+			if err = snap.Project.InitializeProjectLifecycleEpoch(); err != nil {
+				return err
+			}
+			snap.ProjectEpochPending = true
+		}
 		if snap.Request.ContactIntent() {
+			// Direct contact commits are write-only. Metadata enrollment writes may
+			// run first; no provider read follows them.
+			if err = snap.Enrollment.apply(txCtx); err != nil {
+				return err
+			}
+			if snap.ProjectEpochPending {
+				if err = s.writeProjectLifecycleEpoch(txCtx, tx, ref, snap.Project); err != nil {
+					return err
+				}
+			}
 			result, err = s.commitContactAccess(txCtx, tx, actor, snap, commandKey)
 			if err != nil {
 				return err
@@ -380,10 +434,22 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		}
 		if len(snap.Roles) > 0 {
 			for _, member := range snap.Cohort {
-				a := &m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: snap.Request.GranteeSpaceID, GrantGeneration: slot.Generation, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: member.SpaceID, ContactID: member.ContactID, State: "admitted"}
+				contactSnapshot, ok := snap.Enrollment.contacts.contactSnapshot(member.SpaceID, member.ContactID)
+				if !ok {
+					return spaceAccessError("conflict")
+				}
+				rootSnapshot, ok := snap.Enrollment.roots.snapshot(member.SpaceID)
+				if !ok {
+					return spaceAccessError("conflict")
+				}
+				a := &m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: snap.Request.GranteeSpaceID, GrantGeneration: slot.Generation, RootLifecycleEpoch: rootSnapshot.LifecycleEpoch, ProjectLifecycleEpoch: snap.Project.ProjectLifecycleEpoch, MembershipGeneration: contactSnapshot.MembershipGeneration, BindingGeneration: contactSnapshot.BindingGeneration, ContactSpaceID: member.SpaceID, ContactID: member.ContactID, State: "admitted"}
 				admissions[a.Key()] = a
 			}
 		}
+		// The Core whole-batch mutation (or the orphan reducer's own fenced
+		// endpoint load) is the FIRST writer. Its endpoint loads/policy therefore
+		// happen before any graph write; the prepared enrollment, project epoch,
+		// admissions, funding, state and audit below are write-only.
 		if snap.OrphanReduction {
 			if err = s.applyOrphanSpaceReduction(txCtx, tx, actor, snap); err != nil {
 				return err
@@ -395,6 +461,14 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 			}
 			caller := facade.NewContextWithUser(txCtx, ctx.User())
 			if err = lf.ApplyTx(caller, tx, contract4linkage.ProjectSpaceCommand{Project: ref, SpaceID: coretypes.SpaceID(snap.Request.GranteeSpaceID), Roles: snap.Roles, Unlink: snap.Request.Intent == m.SpaceAccessUnlink, ExpectedProjectVersion: snap.Project.LinkageRevision, ExpectedSpaceVersion: snap.SpaceEndpoint.Version}); err != nil {
+				return err
+			}
+		}
+		if err = snap.Enrollment.apply(txCtx); err != nil {
+			return err
+		}
+		if snap.ProjectEpochPending {
+			if err = s.writeProjectLifecycleEpoch(txCtx, tx, ref, snap.Project); err != nil {
 				return err
 			}
 		}
@@ -418,7 +492,11 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		}
 		slices.Sort(identities)
 		slices.SortFunc(tuples, func(a, b m.SpaceGrantAdmission) int { return strings.Compare(a.AdmissionIdentity, b.AdmissionIdentity) })
-		audit := &spaceAccessAudit{AdmissionTuples: tuples, AdmissionIdentities: identities, Actor: actor, Intent: string(snap.Request.Intent), SpaceID: snap.Request.GranteeSpaceID, Policy: m.SpaceAccessPolicyVersion, Reason: "confirmed", Before: snap.Before, After: snap.Roles, Revision: snap.State.Revision, Generation: slot.Generation, At: s.now().UTC()}
+		rootEpoch := ""
+		if rootSnapshot, ok := snap.Enrollment.roots.snapshot(snap.Request.GranteeSpaceID); ok {
+			rootEpoch = rootSnapshot.LifecycleEpoch
+		}
+		audit := &spaceAccessAudit{AdmissionTuples: tuples, AdmissionIdentities: identities, Actor: actor, Intent: string(snap.Request.Intent), SpaceID: snap.Request.GranteeSpaceID, Policy: m.SpaceAccessPolicyVersion, Reason: "confirmed", Before: snap.Before, After: snap.Roles, Revision: snap.State.Revision, Generation: slot.Generation, RootLifecycleEpoch: rootEpoch, At: s.now().UTC()}
 		if err = tx.Set(txCtx, m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantAudit", commandKey, audit)); err != nil {
 			return err
 		}
@@ -461,7 +539,7 @@ func (s *SharedProjectService) ReadSpaceAccess(ctx context.Context, actor string
 			return err
 		}
 		for _, id := range ids {
-			if _, e := nativeBoundSpaceMember(ctx, tx, id, actor, true, false); e != nil {
+			if _, e := nativeSpaceMember(ctx, tx, id, actor); e != nil {
 				continue
 			}
 			assigned, associated, e := nativeReciprocalSpaceRoles(ctx, tx, ref, p, id)

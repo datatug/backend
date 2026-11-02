@@ -2,6 +2,7 @@ package facade4datatug
 
 import (
 	"context"
+	"errors"
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contract4contactus"
@@ -84,7 +85,25 @@ func (s *SharedProjectService) DrainSpaceAccessEvents(ctx context.Context, actor
 		commandCtx := facade.NewContextWithUserID(ctx, actor)
 		state, err := s.admitSpaceAccessEvent(commandCtx, actor, project, delivery.Event.SpaceID, &delivery.Event, delivery.Generation)
 		if err != nil {
+			var refused *SpaceAccessError
+			if errors.As(err, &refused) && refused.Code == "readmission_required" {
+				// A refused replay is a terminal delivery outcome for this event:
+				// preserve the refusal decision and keep the event acknowledged so a
+				// suppressed row cannot make ordinary independent bases fail.
+				if ackErr := s.ackSpaceAuthorityRefusal(ctx, actor, project, delivery); ackErr != nil {
+					return ackErr
+				}
+				continue
+			}
 			return err
+		}
+		if state == "suppressed" || state == "blocked" {
+			// The replay matched the CURRENT refusal row. Acknowledge the event
+			// while preserving the refusal decision; never ack it as access.
+			if ackErr := s.ackSpaceAuthorityRefusal(ctx, actor, project, delivery); ackErr != nil {
+				return ackErr
+			}
+			continue
 		}
 		// A crash here leaves the event unacknowledged. The next delivery reuses
 		// the same current row, preserving blocked/suppressed states and capacity.
@@ -111,20 +130,82 @@ func (s *SharedProjectService) ackSpaceAuthorityEvent(ctx context.Context, actor
 		if err != nil {
 			return err
 		}
+		projectRecord, projectData := m.NewSharedLinkedProjectRecord(project.SpaceID, project.ProjectID)
+		if err = tx.Get(ctx, projectRecord); err != nil {
+			return err
+		}
+		if !validProjectLifecycleEpoch(projectData.ProjectLifecycleEpoch) {
+			return spaceAccessError("conflict")
+		}
+		rootProof, err := s.readRootLifecycleProof(ctx, tx, event.SpaceID)
+		if err != nil || rootProof.NeedsEnrollment || rootProof.LifecycleEpoch == "" {
+			return spaceAccessError("conflict")
+		}
 		slot := authority.Slots[event.SpaceID]
 		if slot.Revoked || slot.Generation != delivery.Generation {
 			return spaceAccessError("conflict")
 		}
-		expected := m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: event.SpaceID, GrantGeneration: delivery.Generation, MembershipGeneration: event.MembershipGeneration, BindingGeneration: event.BindingGeneration, ContactSpaceID: event.SpaceID, ContactID: event.ContactID, State: result}
+		expected := m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: event.SpaceID, GrantGeneration: delivery.Generation, RootLifecycleEpoch: rootProof.LifecycleEpoch, ProjectLifecycleEpoch: projectData.ProjectLifecycleEpoch, MembershipGeneration: event.MembershipGeneration, BindingGeneration: event.BindingGeneration, ContactSpaceID: event.SpaceID, ContactID: event.ContactID, State: result}
+		// Seal the EXPECTED admission explicitly before it is compared with the
+		// raw stored row. Key() would otherwise seal it implicitly later.
+		expected.Seal()
 		key := expected.Key()
 		stored := new(m.SpaceGrantAdmission)
-		if err = tx.Get(ctx, m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantAdmissions", key, stored)); err != nil {
+		if err = tx.Get(ctx, m.NewSpaceAccessRecordRaw(project.SpaceID, project.ProjectID, "spaceGrantAdmissions", key, stored)); err != nil {
 			return err
+		}
+		// Validate the RAW persisted identity/index before Key() can seal it.
+		if stored.AdmissionIdentity != stored.Identity() || stored.GenerationIndex != m.SpaceAdmissionGenerationIndex(stored.OwningSpaceID, stored.ProjectID, stored.GranteeSpaceID, stored.GrantGeneration, stored.State) {
+			return spaceAccessError("conflict")
+		}
+		storedProbe := *stored
+		if storedProbe.Key() != key || stored.AdmissionIdentity != expected.AdmissionIdentity {
+			return spaceAccessError("conflict")
 		}
 		if *stored != expected {
 			return spaceAccessError("conflict")
 		}
 		ack := &spaceAuthorityAck{EventID: event.ID(), AdmissionIdentity: expected.AdmissionIdentity, State: result, GrantGeneration: delivery.Generation}
+		return tx.Set(ctx, m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantCommands", m.SpaceAccessIdentity("authority_event", event.ID(), fmtGeneration(delivery.Generation)), ack))
+	})
+}
+
+// ackSpaceAuthorityRefusal records a refused replay without changing the
+// suppressed/blocked admission. It never converts the refusal into access and
+// keeps the same event/generation acknowledgement key, so a later real native
+// transition (which has a different event ID) is still delivered.
+func (s *SharedProjectService) ackSpaceAuthorityRefusal(ctx context.Context, actor string, project m.TeamProjectRef, delivery spaceAuthorityDelivery) error {
+	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		event := delivery.Event
+		member, err := nativeSpaceMember(ctx, tx, event.SpaceID, actor)
+		if err != nil {
+			return err
+		}
+		if member.ContactID != event.ContactID {
+			return spaceAccessError("conflict")
+		}
+		_, authority, err := readSpaceAccessState(ctx, tx, nativeProjectSpaceRef(project))
+		if err != nil {
+			return err
+		}
+		slot := authority.Slots[event.SpaceID]
+		if slot.Revoked || slot.Generation != delivery.Generation {
+			return spaceAccessError("conflict")
+		}
+		probe := m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: event.SpaceID, GrantGeneration: delivery.Generation, ContactSpaceID: event.SpaceID, ContactID: event.ContactID}
+		key := probe.Key()
+		stored := new(m.SpaceGrantAdmission)
+		if err = tx.Get(ctx, m.NewSpaceAccessRecordRaw(project.SpaceID, project.ProjectID, "spaceGrantAdmissions", key, stored)); err != nil {
+			return err
+		}
+		if stored.AdmissionIdentity != stored.Identity() || stored.GenerationIndex != m.SpaceAdmissionGenerationIndex(stored.OwningSpaceID, stored.ProjectID, stored.GranteeSpaceID, stored.GrantGeneration, stored.State) {
+			return spaceAccessError("conflict")
+		}
+		storedProbe := *stored
+		if storedProbe.Key() != key || stored.State != "suppressed" && stored.State != "blocked" {
+			return spaceAccessError("conflict")
+		}
+		ack := &spaceAuthorityAck{EventID: event.ID(), AdmissionIdentity: stored.AdmissionIdentity, State: stored.State, GrantGeneration: delivery.Generation}
 		return tx.Set(ctx, m.NewSpaceAccessRecord(project.SpaceID, project.ProjectID, "spaceGrantCommands", m.SpaceAccessIdentity("authority_event", event.ID(), fmtGeneration(delivery.Generation)), ack))
 	})
 }

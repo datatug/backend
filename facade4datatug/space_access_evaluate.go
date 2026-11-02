@@ -93,9 +93,32 @@ func readSpaceAdmissionsByState(ctx context.Context, tx dal.ReadTransaction, ref
 // access. A broken/unavailable individual Space basis is discarded; direct
 // authority and other independently verified bases can still succeed.
 func (s *SharedProjectService) readSpaceDerivedRoles(ctx context.Context, tx dal.ReadTransaction, actor string, ref contract4linkage.RelationshipEntityRef, p *m.SharedLinkedProject) ([]string, []m.SpaceAccessBasis) {
+	return s.readSpaceDerivedRolesMode(ctx, tx, actor, ref, p, false)
+}
+
+// readSpaceDerivedLifecycleRoles is the narrow control-plane variant used only
+// by whole-project archive/restore/delete. An archived project's derived grants
+// are intentionally suppressed for content; lifecycle control still requires
+// the same current native grant generation, member/binding, root and admission
+// proof. It never makes archived content readable.
+func (s *SharedProjectService) readSpaceDerivedLifecycleRoles(ctx context.Context, tx dal.ReadTransaction, actor string, ref contract4linkage.RelationshipEntityRef, p *m.SharedLinkedProject) ([]string, []m.SpaceAccessBasis) {
+	return s.readSpaceDerivedRolesMode(ctx, tx, actor, ref, p, true)
+}
+
+func (s *SharedProjectService) readSpaceDerivedRolesMode(ctx context.Context, tx dal.ReadTransaction, actor string, ref contract4linkage.RelationshipEntityRef, p *m.SharedLinkedProject, lifecycle bool) ([]string, []m.SpaceAccessBasis) {
 	roles := []string{}
 	bases := []m.SpaceAccessBasis{}
-	if p.Access != m.AccessProtected || p.Archived != nil || p.Status == "archived" || p.Status == "deleted" || p.Storage == m.GithubStoreID || p.GitHub != nil {
+	if p.Access != m.AccessProtected || p.Storage == m.GithubStoreID || p.GitHub != nil {
+		return roles, bases
+	}
+	if lifecycle {
+		if p.Status == "deleted" {
+			return roles, bases
+		}
+	} else if p.Archived != nil || p.Status == "archived" || p.Status == "deleted" {
+		return roles, bases
+	}
+	if !validProjectLifecycleEpoch(p.ProjectLifecycleEpoch) {
 		return roles, bases
 	}
 	_, state, err := readSpaceAccessState(ctx, tx, ref)
@@ -116,14 +139,43 @@ func (s *SharedProjectService) readSpaceDerivedRoles(ctx context.Context, tx dal
 			continue
 		}
 		member, e := nativeSpaceMember(ctx, tx, id, actor)
-		if e != nil {
+		if e != nil || member.NeedsEnrollment {
 			continue
 		}
-		admission := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: id, GrantGeneration: slot.Generation, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: id, ContactID: member.ContactID, State: "admitted"}
+		rootProof, e := s.readRootLifecycleProof(ctx, tx, id)
+		if e != nil || rootProof.NeedsEnrollment || rootProof.LifecycleEpoch == "" {
+			continue
+		}
+		if lifecycle && (rootProof.Status != string(dbmodels.StatusActive) || rootProof.SpaceType == "") {
+			continue
+		}
+		admission := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: id, GrantGeneration: slot.Generation, RootLifecycleEpoch: rootProof.LifecycleEpoch, ProjectLifecycleEpoch: p.ProjectLifecycleEpoch, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: id, ContactID: member.ContactID, State: "admitted"}
+		admission.Seal()
 		key := admission.Key()
 		stored := new(m.SpaceGrantAdmission)
-		r := m.NewSpaceAccessRecord(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", key, stored)
-		if tx.Get(ctx, r) != nil || *stored != admission {
+		r := m.NewSpaceAccessRecordRaw(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", key, stored)
+		if tx.Get(ctx, r) != nil {
+			continue
+		}
+		if stored.AdmissionIdentity != stored.Identity() || stored.GenerationIndex != m.SpaceAdmissionGenerationIndex(stored.OwningSpaceID, stored.ProjectID, stored.GranteeSpaceID, stored.GrantGeneration, stored.State) {
+			continue
+		}
+		storedProbe := *stored
+		if storedProbe.Key() != key || stored.State != "admitted" {
+			continue
+		}
+		if lifecycle {
+			// The PROJECT's own archive/restore rotates ProjectLifecycleEpoch,
+			// which is the control-plane transition being authorized. Every other
+			// part of the admission tuple (grant, root, member/binding, contact)
+			// must still match the current native proof.
+			expected := admission
+			expected.ProjectLifecycleEpoch = stored.ProjectLifecycleEpoch
+			expected.Seal()
+			if *stored != expected {
+				continue
+			}
+		} else if *stored != admission {
 			continue
 		}
 		roles = append(roles, native...)
@@ -288,16 +340,24 @@ func managedSpaceProject(p *m.SharedLinkedProject) bool {
 }
 
 func (s *SharedProjectService) nativeSpaceProjectAccess(ctx context.Context, tx dal.ReadTransaction, actor string, ref contract4linkage.RelationshipEntityRef, p *m.SharedLinkedProject, requireSave bool) (sharedProjectQueryAccess, []string, error) {
+	out, roles, _, err := s.nativeSpaceProjectAccessWithBases(ctx, tx, actor, ref, p, requireSave)
+	return out, roles, err
+}
+
+// nativeSpaceProjectAccessWithBases keeps the actual authority bases that
+// produced the decision. Callers that fence an operation must bind only those
+// bases, not every list-only or unrelated association on the project.
+func (s *SharedProjectService) nativeSpaceProjectAccessWithBases(ctx context.Context, tx dal.ReadTransaction, actor string, ref contract4linkage.RelationshipEntityRef, p *m.SharedLinkedProject, requireSave bool) (sharedProjectQueryAccess, []string, []m.SpaceAccessBasis, error) {
 	var out sharedProjectQueryAccess
 	if !managedSpaceProject(p) || p.Archived != nil || p.Status == "archived" || p.Status == "deleted" {
-		return out, nil, ErrSharedProjectUnauthorized
+		return out, nil, nil, ErrSharedProjectUnauthorized
 	}
-	roles, _, _, err := s.spaceAccessRoles(ctx, tx, actor, ref, p)
+	roles, bases, _, err := s.spaceAccessRoles(ctx, tx, actor, ref, p)
 	if err != nil {
-		return out, nil, err
+		return out, nil, nil, err
 	}
 	if !spaceRolesPermit(roles, requireSave) {
-		return out, nil, ErrSharedProjectUnauthorized
+		return out, nil, nil, ErrSharedProjectUnauthorized
 	}
 	// A role-free organization link must not turn the existing direct Cloud
 	// owner's independent write authority into a paid Space grant. Once a
@@ -306,11 +366,11 @@ func (s *SharedProjectService) nativeSpaceProjectAccess(ctx context.Context, tx 
 	if p.IsCloudProject() {
 		admission, e := readCloudOwnerAdmission(ctx, tx, ref)
 		if e != nil {
-			return out, nil, e
+			return out, nil, nil, e
 		}
 		_, state, e := readSpaceAccessState(ctx, tx, ref)
 		if e != nil {
-			return out, nil, e
+			return out, nil, nil, e
 		}
 		activated := admission != nil
 		for _, slot := range state.Slots {
@@ -320,9 +380,9 @@ func (s *SharedProjectService) nativeSpaceProjectAccess(ctx context.Context, tx 
 		}
 		if !activated {
 			legacy, e := s.readLegacyCloudProjectQueryAccess(ctx, tx, actor, ref, p, requireSave)
-			return legacy, roles, e
+			return legacy, roles, bases, e
 		}
 	}
 	out = sharedProjectQueryAccess{CoordinationByEnvironment: p.CoordinationByEnvironment, CanRun: true, CanSave: spaceRolesPermit(roles, true), CanManageAssignments: slices.Contains(roles, "owner"), spaceGrantProject: &m.TeamProjectRef{StoreID: m.FirestoreStoreID, SpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID}}
-	return out, roles, nil
+	return out, roles, bases, nil
 }

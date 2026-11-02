@@ -2,9 +2,11 @@ package testsupport4datatug
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/contactus/backend/contactusext"
 	"github.com/sneat-co/contactus/backend/dal4contactus"
 	"github.com/sneat-co/contactus/backend/dto4contactus"
 	"github.com/sneat-co/contactus/backend/facade4contactus"
@@ -27,6 +29,12 @@ type NativeBusinessSpace struct {
 // helper never fabricates generation tokens, grant roles or financial policy.
 func CreateNativeBusinessSpaces(t testing.TB, db dal.DB, ownerUID, memberUID string) []NativeBusinessSpace {
 	t.Helper()
+	// Real native composition, exactly as a production host does it: the
+	// Contactus extension registers the Core Space contributor that writes the
+	// creator's Contactus module membership during CreateSpace. Without this,
+	// CreateSpace correctly fails with "contactus space contributor is not
+	// registered" before the actual creator proof can run.
+	contactusext.Extension()
 	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), ownerUID)
 	member := dbo4userus.NewUserEntry(memberUID)
 	must(t, db.Get(ctx, member.Record))
@@ -53,6 +61,29 @@ func CreateNativeBusinessSpaces(t testing.TB, db dal.DB, ownerUID, memberUID str
 			must(t, db.Get(ctx, native.Record))
 			if native.Data.MembershipGeneration == "" || native.Data.BindingGeneration == "" {
 				t.Fatal("native membership writer did not establish authority epochs")
+			}
+		}
+		// Epoch presence alone is not membership. Exercise the canonical reader
+		// for BOTH identities so a producer that omits the creator's module UID
+		// index fails visibly instead of passing on nonempty tokens.
+		for _, identity := range []struct{ userID, contactID string }{
+			{ownerUID, brief.UserContactID},
+			{memberUID, contact.ID},
+		} {
+			if err = db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+				authority, e := dal4contactus.ReadCurrentMemberAuthority(ctx, tx, created.Space.ID, identity.contactID, identity.userID)
+				if e != nil {
+					return e
+				}
+				if authority.NeedsEnrollment {
+					return fmt.Errorf("canonical authority still needs enrollment")
+				}
+				if authority.SpaceID != string(created.Space.ID) || authority.ContactID != identity.contactID || authority.UserID != identity.userID {
+					return fmt.Errorf("canonical authority identity mismatch")
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("native canonical membership for user %s in Space %s is unavailable (pending Contactus creator module-index bootstrap): %v", identity.userID, created.Space.ID, err)
 			}
 		}
 		result = append(result, NativeBusinessSpace{ID: string(created.Space.ID), Title: created.Space.Data.Title, OwnerContactID: brief.UserContactID, MemberContactID: contact.ID})

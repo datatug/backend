@@ -306,6 +306,17 @@ func executeShippingSQLConnection(ctx context.Context, conn *sql.Conn, pin model
 	if err := configureShippingSQLConnection(ctx, conn); err != nil {
 		return out, err
 	}
+	if request.dispatch != nil {
+		pinJSON, _ := json.Marshal(pin)
+		fingerprint := spaceAccessNativeSourceFingerprint("shipping", request.SpaceID, request.ProjectID, request.Environment, models4datatug.ShippingSourceID, string(pinJSON))
+		wire, _ := json.Marshal(struct {
+			Text string
+			Args []any
+		}{Text: q.Text, Args: args})
+		if err := request.dispatch.fence(ctx, request, fingerprint, wire); err != nil {
+			return out, err
+		}
+	}
 	rows, err := conn.QueryContext(ctx, q.Text, args...)
 	if err != nil {
 		return out, ErrDetectiveInvalid

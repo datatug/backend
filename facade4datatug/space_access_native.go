@@ -41,7 +41,14 @@ type spaceLinkageEndpoint struct {
 	contract4linkage.WithRelatedAndIDs
 	Version int64 `json:"projectSpaceVersion" firestore:"projectSpaceVersion"`
 }
-type spaceAccessMember struct{ SpaceID, ContactID, UserID, MembershipGeneration, BindingGeneration string }
+type spaceAccessMember struct {
+	SpaceID, ContactID, UserID, MembershipGeneration, BindingGeneration string
+	// NeedsEnrollment records the ORIGINAL canonical proof. It is true when a
+	// legacy active member has a missing native epoch. It is deliberately kept
+	// separate from a prepared enrollment snapshot, whose NeedsEnrollment is
+	// always false after native Core/Contactus mints metadata.
+	NeedsEnrollment bool
+}
 
 type nativeProjectSpaceAdapter struct{ spaceFields map[string]map[string]any }
 
@@ -105,13 +112,10 @@ func (adapter nativeProjectSpaceAdapter) UpdateProjectSpaceEndpoint(ctx context.
 	return tx.Set(ctx, record.NewRecordWithData(key, &fields))
 }
 
+// nativeSpaceMember is the canonical Contactus reciprocal business-membership
+// proof. Legacy blank epochs are eligible for explicit metadata enrollment;
+// malformed nonempty epochs are never evidence.
 func nativeSpaceMember(ctx context.Context, tx dal.ReadTransaction, spaceID, userID string) (spaceAccessMember, error) {
-	return nativeBoundSpaceMember(ctx, tx, spaceID, userID, true, true)
-}
-func nativeDirectoryMember(ctx context.Context, tx dal.ReadTransaction, spaceID, userID string) (spaceAccessMember, error) {
-	return nativeBoundSpaceMember(ctx, tx, spaceID, userID, false, false)
-}
-func nativeBoundSpaceMember(ctx context.Context, tx dal.ReadTransaction, spaceID, userID string, businessOnly, requireEpochs bool) (spaceAccessMember, error) {
 	var out spaceAccessMember
 	if m.ValidateSharedProjectIdentifier(spaceID) != nil || userID == "" {
 		return out, spaceAccessError("denied")
@@ -122,17 +126,44 @@ func nativeBoundSpaceMember(ctx context.Context, tx dal.ReadTransaction, spaceID
 		return out, err
 	}
 	brief := user.Data.Spaces[spaceID]
-	if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || space.Data.Status != dbmodels.StatusActive || businessOnly && !m.IsBusinessTeamSpaceType(string(space.Data.Type)) || !slices.Contains(space.Data.UserIDs, userID) || !slices.Contains(user.Data.SpaceIDs, spaceID) || brief == nil || m.ValidateSharedProjectIdentifier(brief.UserContactID) != nil {
+	if space.Data.Status != dbmodels.StatusActive || !m.IsBusinessTeamSpaceType(string(space.Data.Type)) || brief == nil || m.ValidateSharedProjectIdentifier(brief.UserContactID) != nil {
+		return out, spaceAccessError("denied")
+	}
+	authority, err := dal4contactus.ReadCurrentMemberAuthority(ctx, tx, coretypes.SpaceID(spaceID), brief.UserContactID, userID)
+	if err != nil {
+		if record.IsNotFound(err) {
+			return out, err
+		}
+		return out, spaceAccessError("membership_unavailable")
+	}
+	return spaceAccessMember{SpaceID: authority.SpaceID, ContactID: authority.ContactID, UserID: authority.UserID, MembershipGeneration: authority.MembershipGeneration, BindingGeneration: authority.BindingGeneration, NeedsEnrollment: authority.NeedsEnrollment}, nil
+}
+
+// nativeDirectoryMember is the separate personal owning-Space/direct-guest
+// visibility proof. It intentionally does not require a business team or a
+// reciprocal "member" role, so direct project roles keep their own authority.
+func nativeDirectoryMember(ctx context.Context, tx dal.ReadTransaction, spaceID, userID string) (spaceAccessMember, error) {
+	var out spaceAccessMember
+	if m.ValidateSharedProjectIdentifier(spaceID) != nil || userID == "" {
+		return out, spaceAccessError("denied")
+	}
+	user := dbo4userus.NewUserEntry(userID)
+	space := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(spaceID))
+	if err := tx.GetMulti(ctx, []record.Record{user.Record, space.Record}); err != nil {
+		return out, err
+	}
+	brief := user.Data.Spaces[spaceID]
+	if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || space.Data.Status != dbmodels.StatusActive || !slices.Contains(space.Data.UserIDs, userID) || !slices.Contains(user.Data.SpaceIDs, spaceID) || brief == nil || m.ValidateSharedProjectIdentifier(brief.UserContactID) != nil {
 		return out, spaceAccessError("denied")
 	}
 	contact := dal4contactus.NewContactEntry(space.ID, brief.UserContactID)
 	if err := tx.Get(ctx, contact.Record); err != nil {
 		return out, err
 	}
-	if contact.Data.Status != dbmodels.StatusActive || contact.Data.UserID != userID || (businessOnly && !slices.Contains(contact.Data.Roles, "member") || !businessOnly && !slices.Contains(contact.Data.Roles, "member") && !slices.Contains(contact.Data.Roles, "owner") && !slices.Contains(contact.Data.Roles, "admin")) || requireEpochs && (contact.Data.MembershipGeneration == "" || contact.Data.BindingGeneration == "") {
+	if contact.Data.Status != dbmodels.StatusActive || contact.Data.UserID != userID || !slices.Contains(contact.Data.Roles, "member") && !slices.Contains(contact.Data.Roles, "owner") && !slices.Contains(contact.Data.Roles, "admin") {
 		return out, spaceAccessError("membership_unavailable")
 	}
-	return spaceAccessMember{SpaceID: spaceID, ContactID: brief.UserContactID, UserID: userID, MembershipGeneration: contact.Data.MembershipGeneration, BindingGeneration: contact.Data.BindingGeneration}, nil
+	return spaceAccessMember{SpaceID: spaceID, ContactID: brief.UserContactID, UserID: userID, MembershipGeneration: contact.Data.MembershipGeneration, BindingGeneration: contact.Data.BindingGeneration, NeedsEnrollment: contact.Data.MembershipGeneration == "" || contact.Data.BindingGeneration == ""}, nil
 }
 
 func nativeSpaceCohort(ctx context.Context, tx dal.ReadTransaction, spaceID string) ([]spaceAccessMember, error) {
@@ -146,7 +177,7 @@ func nativeSpaceCohort(ctx context.Context, tx dal.ReadTransaction, spaceID stri
 	result := make([]spaceAccessMember, 0)
 	seen := map[string]bool{}
 	for _, uid := range space.Data.UserIDs {
-		member, err := nativeBoundSpaceMember(ctx, tx, spaceID, uid, true, false)
+		member, err := nativeSpaceMember(ctx, tx, spaceID, uid)
 		if err != nil {
 			var denied *SpaceAccessError
 			if errors.As(err, &denied) || record.IsNotFound(err) {

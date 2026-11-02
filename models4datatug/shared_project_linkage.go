@@ -2,7 +2,11 @@
 package models4datatug
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"strings"
+
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 )
@@ -13,6 +17,71 @@ import (
 type SharedLinkedProject struct {
 	Project
 	contract4linkage.WithRelatedAndIDs
+	// ProjectLifecycleEpoch is a server-owned opaque incarnation. It is minted
+	// on every supported managed-project creation and advanced only by an
+	// actual archive/restore transition. It is never derived from timestamps or
+	// caller data, and ordinary metadata edits leave it stable.
+	ProjectLifecycleEpoch string `json:"projectLifecycleEpoch,omitempty" firestore:"projectLifecycleEpoch,omitempty"`
+}
+
+// InitializeProjectLifecycleEpoch mints the opaque incarnation once. No-op
+// callers (reads, repeated archive/restore, unrelated edits) must not call it.
+// An existing nonempty value is still canonical-validated, never silently
+// accepted as malformed evidence.
+func (p *SharedLinkedProject) InitializeProjectLifecycleEpoch() error {
+	if p == nil {
+		return nil
+	}
+	if p.ProjectLifecycleEpoch != "" {
+		return ValidateProjectLifecycleEpoch(p.ProjectLifecycleEpoch)
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	p.ProjectLifecycleEpoch = hex.EncodeToString(b)
+	return nil
+}
+
+// RotateProjectLifecycleEpoch advances the opaque incarnation for a genuine
+// archive/restore transition. It refuses to overwrite malformed nonempty
+// evidence and always mints a value different from the prior epoch.
+func (p *SharedLinkedProject) RotateProjectLifecycleEpoch() error {
+	if p == nil {
+		return fmt.Errorf("invalid project lifecycle epoch")
+	}
+	previous := p.ProjectLifecycleEpoch
+	if previous != "" {
+		if err := ValidateProjectLifecycleEpoch(previous); err != nil {
+			return err
+		}
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		next := hex.EncodeToString(b)
+		if next != previous {
+			p.ProjectLifecycleEpoch = next
+			return nil
+		}
+	}
+	return fmt.Errorf("could not mint a fresh project lifecycle epoch")
+}
+
+// ValidateProjectLifecycleEpoch accepts only the canonical opaque 128-bit
+// lowercase epoch minted by supported native project creation/transition. A
+// blank value is not valid evidence for admission or readonly authorization.
+func ValidateProjectLifecycleEpoch(epoch string) error {
+	if len(epoch) != 32 || epoch != strings.ToLower(epoch) {
+		return fmt.Errorf("invalid project lifecycle epoch")
+	}
+	raw, err := hex.DecodeString(epoch)
+	if err != nil || len(raw) != 16 {
+		return fmt.Errorf("invalid project lifecycle epoch")
+	}
+	return nil
 }
 
 func NewSharedLinkedProjectRecord(space, project string) (record.Record, *SharedLinkedProject) {

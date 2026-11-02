@@ -39,13 +39,23 @@ func (s *SharedProjectService) spaceAccessContactProjection(ctx context.Context,
 		if e != nil || !associated || len(roles) == 0 {
 			continue
 		}
+		rootProof, e := s.readRootLifecycleProof(ctx, tx, id)
+		if e != nil || rootProof.NeedsEnrollment {
+			continue
+		}
 		for _, member := range cohort {
-			a := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: id, GrantGeneration: slot.Generation, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: id, ContactID: member.ContactID}
+			a := m.SpaceGrantAdmission{OwningSpaceID: string(ref.SpaceID), ProjectID: ref.ItemRef.ItemID, GranteeSpaceID: id, GrantGeneration: slot.Generation, RootLifecycleEpoch: rootProof.LifecycleEpoch, ProjectLifecycleEpoch: p.ProjectLifecycleEpoch, MembershipGeneration: member.MembershipGeneration, BindingGeneration: member.BindingGeneration, ContactSpaceID: id, ContactID: member.ContactID}
+			a.Seal()
+			key := a.Key()
 			stored := new(m.SpaceGrantAdmission)
-			if tx.Get(ctx, m.NewSpaceAccessRecord(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", a.Key(), stored)) != nil {
+			if tx.Get(ctx, m.NewSpaceAccessRecordRaw(string(ref.SpaceID), ref.ItemRef.ItemID, "spaceGrantAdmissions", key, stored)) != nil {
 				continue
 			}
-			if stored.AdmissionIdentity != a.AdmissionIdentity || stored.AdmissionIdentity != stored.Identity() || stored.State != "suppressed" && stored.State != "blocked" {
+			if stored.AdmissionIdentity != stored.Identity() || stored.GenerationIndex != m.SpaceAdmissionGenerationIndex(stored.OwningSpaceID, stored.ProjectID, stored.GranteeSpaceID, stored.GrantGeneration, stored.State) {
+				continue
+			}
+			storedProbe := *stored
+			if storedProbe.Key() != key || stored.AdmissionIdentity != a.AdmissionIdentity || stored.State != "suppressed" && stored.State != "blocked" {
 				continue
 			}
 			contact := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(id), ItemRef: coretypes.ItemRef{ExtID: "contactus", Collection: "contacts", ItemID: member.ContactID}}

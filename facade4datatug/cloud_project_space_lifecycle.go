@@ -14,6 +14,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
+	"github.com/sneat-co/sneat-core-modules/linkage/facade4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -190,32 +191,126 @@ func (r CloudProjectDeleteResult) Pending() bool {
 	return r.PurgePending || r.InvitesRevokePending || r.MembersRemovePending || r.SpaceDeletePending
 }
 
-// readOwnedCloudProject reads the project and the caller's role. A missing
-// project, a project not served here and a non-member all read as
-// ErrProjectNotFound; a member without the owner role is ErrCloudProjectNotOwner.
-func (s *SharedProjectService) readOwnedCloudProject(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string) (record.Record, *models4datatug.SharedLinkedProject, map[string]*cloudProjectParty, error) {
+// ownedCloudProject is the current project plus the separate cleanup roster.
+// Permission is decided by the native effective-Owner union for managed
+// projects; byUser is directory/cleanup bookkeeping only and is never used to
+// derive or widen permission.
+type ownedCloudProject struct {
+	record  record.Record
+	project *models4datatug.SharedLinkedProject
+	byUser  map[string]*cloudProjectParty
+}
+
+// readCloudProjectLifecycleRoles returns the current effective roles for a
+// managed protected Cloud project. Archive/restore of the PROJECT itself stays
+// a narrow control-plane operation: content evaluators keep suppressing
+// archived grants, while lifecycle authorization still proves the current
+// native grant generation, member/binding, root and admission tuple.
+func (s *SharedProjectService) readCloudProjectLifecycleRoles(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string, project *models4datatug.SharedLinkedProject) ([]string, error) {
+	if project.Status == "deleted" {
+		return nil, ErrProjectNotFound
+	}
+	ref := cloudProjectRef(spaceID, projectID)
+	if project.Archived == nil && project.Status != "archived" {
+		roles, _, _, err := s.spaceAccessRoles(ctx, tx, actorID, ref, project)
+		return roles, err
+	}
+	if !validProjectLifecycleEpoch(project.ProjectLifecycleEpoch) {
+		return nil, ErrProjectNotFound
+	}
+	direct, _, err := s.currentDirectRoles(ctx, tx, actorID, ref, project)
+	if err != nil {
+		return nil, err
+	}
+	derived, _ := s.readSpaceDerivedLifecycleRoles(ctx, tx, actorID, ref, project)
+	return models4datatug.NormalizeSpaceAccessRoles(append(direct, derived...))
+}
+
+// readCloudProjectDirectParties is the cleanup/directory roster of genuinely
+// current direct project contact edges. It deliberately does not require a
+// singleton Owner: multiple direct Owners and a Space-derived acting Owner are
+// allowed, and a derived Owner simply has no direct party entry.
+func (s *SharedProjectService) readCloudProjectDirectParties(ctx context.Context, tx dal.ReadTransaction, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject) (map[string]*cloudProjectParty, error) {
+	rolesByContact, err := readProjectContactRoles(ref.SpaceID, project.WithRelatedAndIDs, s.ownerLinks.catalog)
+	if err != nil {
+		return nil, err
+	}
+	byUser := make(map[string]*cloudProjectParty)
+	for contactRef, roles := range rolesByContact {
+		if contactRef.SpaceID != ref.SpaceID || len(roles) == 0 {
+			continue
+		}
+		state, err := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contactRef)
+		if err != nil {
+			return nil, ErrSharedProjectQueryUnavailable
+		}
+		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID == "" {
+			continue
+		}
+		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
+		if err := tx.Get(ctx, contactRecord); err != nil || contactGraph.Validate() != nil {
+			return nil, ErrSharedProjectQueryUnavailable
+		}
+		edge, err := graphItem(*contactGraph, contactRef.SpaceID, ref)
+		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), roles) {
+			return nil, ErrSharedProjectConflict
+		}
+		if _, duplicate := byUser[state.UserID]; duplicate {
+			return nil, ErrSharedProjectUnauthorized
+		}
+		byUser[state.UserID] = &cloudProjectParty{contact: contactRef, state: state, roles: roles}
+	}
+	return byUser, nil
+}
+
+// readOwnedCloudProject reads the project and proves the caller's effective
+// Owner role. Managed protected projects use the current native direct+Space
+// union; the legacy singleton party reader remains unchanged for
+// private/unmanaged projects. The cleanup roster is read separately so a
+// Space-derived Owner cannot cause a nil party lookup or a forged party entry.
+func (s *SharedProjectService) readOwnedCloudProject(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID, projectID string) (*ownedCloudProject, error) {
 	projectRecord, project, err := readCloudProject(ctx, tx, spaceID, projectID)
 	if errors.Is(err, ErrCloudProjectUnavailable) || errors.Is(err, ErrSharedProjectUnauthorized) {
-		return nil, nil, nil, ErrProjectNotFound
+		return nil, ErrProjectNotFound
 	}
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
+	}
+	if managedSpaceProject(project) {
+		roles, err := s.readCloudProjectLifecycleRoles(ctx, tx, actorID, spaceID, projectID, project)
+		if err != nil {
+			if errors.Is(err, ErrSharedProjectUnauthorized) {
+				return nil, ErrProjectNotFound
+			}
+			return nil, err
+		}
+		if len(roles) == 0 {
+			return nil, ErrProjectNotFound
+		}
+		if !slices.Contains(roles, s.ownerLinks.catalog.owner) {
+			return nil, ErrCloudProjectNotOwner
+		}
+		byUser, err := s.readCloudProjectDirectParties(ctx, tx, cloudProjectRef(spaceID, projectID), project)
+		if err != nil {
+			return nil, err
+		}
+		return &ownedCloudProject{record: projectRecord, project: project, byUser: byUser}, nil
 	}
 	_, byUser, err := s.readCloudProjectParties(ctx, tx, cloudProjectRef(spaceID, projectID), project)
 	if errors.Is(err, ErrSharedProjectUnauthorized) {
-		return nil, nil, nil, ErrProjectNotFound
+		return nil, ErrProjectNotFound
 	}
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	party := byUser[actorID]
 	if party == nil {
-		return nil, nil, nil, ErrProjectNotFound
+		return nil, ErrProjectNotFound
 	}
 	if !party.has(s.ownerLinks.catalog.owner) {
-		return nil, nil, nil, ErrCloudProjectNotOwner
+		return nil, ErrCloudProjectNotOwner
 	}
-	return projectRecord, project, byUser, nil
+	return &ownedCloudProject{record: projectRecord, project: project, byUser: byUser}, nil
 }
 
 // cloudProjectUsers are the project's current parties and recorded members.
@@ -233,21 +328,28 @@ func cloudProjectUsers(project *models4datatug.SharedLinkedProject, byUser map[s
 }
 
 // cloudProjectMemberContacts are the Space contacts of every member but the
-// owner: the recorded members and every other current party.
+// acting owner: the recorded members and every other current direct party. An
+// inherited/Space-derived Owner has no direct party here, so there is no
+// singleton party assumption and no nil dereference.
 func cloudProjectMemberContacts(project *models4datatug.SharedLinkedProject, byUser map[string]*cloudProjectParty, ownerID string) []string {
 	contacts := make(map[string]bool, len(project.Members))
 	for contactID, member := range project.Members {
-		if member != nil && member.UserID != ownerID {
+		if member != nil && member.UserID != "" && member.UserID != ownerID {
 			contacts[contactID] = true
 		}
 	}
 	for userID, party := range byUser {
-		if userID != ownerID {
-			contacts[party.contact.ItemRef.ItemID] = true
+		if userID == ownerID || party == nil {
+			continue
+		}
+		if contactID := party.contact.ItemRef.ItemID; contactID != "" {
+			contacts[contactID] = true
 		}
 	}
-	// The owner's own contact is never removed, whatever a stray entry says.
-	delete(contacts, byUser[ownerID].contact.ItemRef.ItemID)
+	// The acting owner's own direct contact is never removed.
+	if ownerParty := byUser[ownerID]; ownerParty != nil {
+		delete(contacts, ownerParty.contact.ItemRef.ItemID)
+	}
 	return slices.Sorted(maps.Keys(contacts))
 }
 
@@ -285,10 +387,11 @@ func (s *SharedProjectService) SetCloudProjectArchived(ctx context.Context, acto
 	at := s.now().UTC()
 	briefKey := models4datatug.SpaceProjectBriefKey(command.SpaceID, command.ProjectID)
 	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		projectRecord, project, byUser, err := s.readOwnedCloudProject(txCtx, tx, actorID, command.SpaceID, command.ProjectID)
+		owned, err := s.readOwnedCloudProject(txCtx, tx, actorID, command.SpaceID, command.ProjectID)
 		if err != nil {
 			return err
 		}
+		projectRecord, project, byUser := owned.record, owned.project, owned.byUser
 		briefs, err := readCloudProjectBriefs(txCtx, tx, cloudProjectUsers(project, byUser), briefKey)
 		if err != nil {
 			return err
@@ -300,7 +403,20 @@ func (s *SharedProjectService) SetCloudProjectArchived(ctx context.Context, acto
 				stamp = project.Archived // Archiving again keeps the first stamp.
 			}
 		}
-		if err := tx.Update(txCtx, projectRecord.Key(), []update.Update{update.ByFieldName("archived", stamp)}); err != nil {
+		// Only an actual archive/restore transition advances the opaque
+		// incarnation. Repeated archive/restore is a no-op for admissions and an
+		// ordinary title/profile edit never touches it. The fresh epoch is
+		// written in the same transaction as the archived stamp, and a malformed
+		// previous value fails closed instead of being accepted/repaired.
+		transition := command.Archived && project.Archived == nil || !command.Archived && project.Archived != nil
+		updates := []update.Update{update.ByFieldName("archived", stamp)}
+		if transition {
+			if err := project.RotateProjectLifecycleEpoch(); err != nil {
+				return err
+			}
+			updates = append(updates, update.ByFieldName("projectLifecycleEpoch", project.ProjectLifecycleEpoch))
+		}
+		if err := tx.Update(txCtx, projectRecord.Key(), updates); err != nil {
 			return err
 		}
 		for _, key := range briefs {
@@ -351,10 +467,11 @@ func (s *SharedProjectService) DeleteCloudProject(ctx facade.ContextWithUser, co
 func (s *SharedProjectService) deleteCloudProjectCore(ctx context.Context, tx dal.ReadwriteTransaction, actorID string, payer cloudOwnerPayer, command CloudProjectDeleteCommand, at time.Time) (*record.Key, models4datatug.SharedProjectDeletion, error) {
 	var deletion models4datatug.SharedProjectDeletion
 	// Every read precedes the first write (Firestore transaction rule).
-	projectRecord, project, byUser, err := s.readOwnedCloudProject(ctx, tx, actorID, command.SpaceID, command.ProjectID)
+	owned, err := s.readOwnedCloudProject(ctx, tx, actorID, command.SpaceID, command.ProjectID)
 	if err != nil {
 		return nil, deletion, err
 	}
+	projectRecord, project, byUser := owned.record, owned.project, owned.byUser
 	if command.ConfirmTitle != project.Title {
 		return nil, deletion, ErrCloudProjectConfirmTitleMismatch
 	}
@@ -363,7 +480,7 @@ func (s *SharedProjectService) deleteCloudProjectCore(ctx context.Context, tx da
 	if project.DedicatedSpace {
 		deletion.MemberContacts = cloudProjectMemberContacts(project, byUser, actorID)
 	}
-	receipt, _, err := findCloudProjectReceipt(ctx, tx, command.SpaceID, command.ProjectID)
+	receipt, receiptData, err := findCloudProjectReceipt(ctx, tx, command.SpaceID, command.ProjectID)
 	if errors.Is(err, ErrProjectNotFound) {
 		err = ErrSharedProjectConflict // A live cloud project always has its receipt.
 	}
@@ -374,17 +491,26 @@ func (s *SharedProjectService) deleteCloudProjectCore(ctx context.Context, tx da
 	if err != nil {
 		return nil, deletion, err
 	}
+	spaceEdges, err := readCloudProjectSpaceEdgeRemovals(ctx, tx, command.SpaceID, command.ProjectID, project, actorID, at)
+	if err != nil {
+		return nil, deletion, err
+	}
 	briefKey := models4datatug.SpaceProjectBriefKey(command.SpaceID, command.ProjectID)
 	briefs, err := readCloudProjectBriefs(ctx, tx, deletion.Users, briefKey)
 	if err != nil {
 		return nil, deletion, err
 	}
-	admissionKey, quotaKey, quota, err := s.readCloudProjectQuotaRelease(ctx, tx, command.SpaceID, command.ProjectID, project, payer)
+	admissionKey, quotaKey, quota, err := s.readCloudProjectQuotaRelease(ctx, tx, command.SpaceID, command.ProjectID, project, receiptData, payer)
 	if err != nil {
 		return nil, deletion, err
 	}
 	for _, edge := range edges {
 		if err := tx.Update(ctx, edge.key, []update.Update{update.ByFieldPath([]string{"related"}, edge.graph.Related), update.ByFieldPath([]string{"relatedIDs"}, edge.graph.RelatedIDs)}); err != nil {
+			return nil, deletion, err
+		}
+	}
+	for _, edge := range spaceEdges {
+		if err := edge.adapter.UpdateProjectSpaceEndpoint(ctx, tx, edge.before, edge.before.Version, edge.graph); err != nil {
 			return nil, deletion, err
 		}
 	}
@@ -453,6 +579,45 @@ type cloudContactEdgeRemoval struct {
 	graph contract4linkage.WithRelatedAndIDs
 }
 
+type cloudSpaceEdgeRemoval struct {
+	adapter nativeProjectSpaceAdapter
+	before  contract4linkage.ProjectSpaceEndpoint
+	graph   contract4linkage.WithRelatedAndIDs
+}
+
+// readCloudProjectSpaceEdgeRemovals reads the grantee Space side of every
+// project-to-Space association so deleting the project also removes its stale
+// reciprocal reference. The project side disappears with the project record.
+func readCloudProjectSpaceEdgeRemovals(ctx context.Context, tx dal.ReadwriteTransaction, spaceID, projectID string, project *models4datatug.SharedLinkedProject, actorID string, at time.Time) ([]cloudSpaceEdgeRemoval, error) {
+	projectRef := cloudProjectRef(spaceID, projectID)
+	spaceIDs, err := projectSpaceIDs(project)
+	if err != nil {
+		return nil, err
+	}
+	adapter := nativeProjectSpaceAdapter{spaceFields: map[string]map[string]any{}}
+	var out []cloudSpaceEdgeRemoval
+	for _, id := range spaceIDs {
+		spaceRef := facade4linkage.RootSpaceRelationshipRef(coretypes.SpaceID(id))
+		before, err := adapter.LoadProjectSpaceEndpoint(ctx, tx, spaceRef)
+		if err != nil {
+			return nil, err
+		}
+		item, err := graphItem(before.Linkage, coretypes.SpaceID(id), projectRef)
+		if err != nil {
+			return nil, err
+		}
+		if item == nil {
+			continue
+		}
+		next := cloneProjectLinkage(before.Linkage)
+		if _, err = next.ApplyDirectedRelationshipAndID(at, actorID, coretypes.SpaceID(id), contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}}); err != nil {
+			return nil, err
+		}
+		out = append(out, cloudSpaceEdgeRemoval{adapter: adapter, before: before, graph: next})
+	}
+	return out, nil
+}
+
 // readCloudProjectEdgeRemovals reads the contact side of every project-contact
 // edge and returns the contact graphs without the project. The project side
 // goes with the project record.
@@ -511,7 +676,18 @@ func (s *SharedProjectService) resolveCloudOwnerPayer(ctx context.Context, userI
 // the owner's protected-project quota: an owner admission releases its slot;
 // an unadmitted, unconsumed quotaSlot returns its count to the owner's quota.
 // A Business project has no counter, so its quota record is absent.
-func (s *SharedProjectService) readCloudProjectQuotaRelease(ctx context.Context, tx dal.ReadwriteTransaction, spaceID, projectID string, project *models4datatug.SharedLinkedProject, payer cloudOwnerPayer) (admissionKey, quotaKey *record.Key, quota *models4datatug.ProtectedProjectQuota, err error) {
+//
+// Refund identity is immutable funding provenance, never the CURRENT binding of
+// the original owner contact. The r8 fallback resolved receipt.OwnerContact to
+// the contact's current UserID and then to that user's current payer; a contact
+// rebind or account change therefore redirected the release to another
+// account. An admission carries the exact mode/product/payer. An immutable paid
+// create receipt carries the same fields for a funded project without an
+// admission. With neither, a held slot is unprovable and fails closed; the
+// acting user, the current contact payer and the creator are never substitutes.
+// Legacy projects with no payer evidence and no held owner slot keep their
+// existing no-refund semantics.
+func (s *SharedProjectService) readCloudProjectQuotaRelease(ctx context.Context, tx dal.ReadwriteTransaction, spaceID, projectID string, project *models4datatug.SharedLinkedProject, receipt *models4datatug.SharedProjectCreateReceipt, payer cloudOwnerPayer) (admissionKey, quotaKey *record.Key, quota *models4datatug.ProtectedProjectQuota, err error) {
 	admissionRecord, admission := models4datatug.NewProjectAdmissionRecord(spaceID, projectID)
 	var mode, product, payerID string
 	switch err = tx.Get(ctx, admissionRecord); {
@@ -522,13 +698,26 @@ func (s *SharedProjectService) readCloudProjectQuotaRelease(ctx context.Context,
 		return nil, nil, nil, err
 	case project.QuotaSlot == nil || project.OwnerQuotaMembers() > 0 || s.paid == nil:
 		return nil, nil, nil, nil
+	case receipt != nil && receipt.PayerID != "":
+		// Immutable paid-create funding. It is independent of the current
+		// owner-contact binding and of the acting user's payer.
+		if models4datatug.ValidateSharedProjectIdentifier(receipt.PayerID) != nil || models4datatug.ValidateSharedProjectIdentifier(receipt.Product) != nil || (receipt.Mode != "test" && receipt.Mode != "live") {
+			return nil, nil, nil, ErrSharedProjectUnavailable
+		}
+		mode, product, payerID = receipt.Mode, receipt.Product, receipt.PayerID
+	case receipt != nil && receipt.OwnerContact.Present():
+		// An owner-contact proof names the contact, not its immutable payer. A
+		// later rebind must not redirect the old slot's refund.
+		return nil, nil, nil, ErrSharedProjectUnavailable
 	case payer.err != nil:
 		// A directory failure is retried, never turned into a skipped refund.
 		return nil, nil, nil, ErrSharedProjectUnavailable
 	case payer.id == "":
 		return nil, nil, nil, nil // An owner without an account holds no quota to refund.
 	default:
-		mode, product, payerID = s.paid.Mode, s.paid.Product, payer.id
+		// A nonempty acting-user payer is still not proof of the original
+		// allocation. Fail closed rather than release someone else's slot.
+		return nil, nil, nil, ErrSharedProjectUnavailable
 	}
 	quotaRecord, value := models4datatug.NewProtectedProjectQuotaRecord(mode, product, payerID)
 	if err := tx.Get(ctx, quotaRecord); err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
@@ -84,6 +85,7 @@ type SharedProjectService struct {
 	cloudSpaces               CloudProjectSpacePort
 	sharing                   *cloudProjectSharing
 	lifecycle                 *cloudProjectLifecycle
+	rootLifecycle             contract4spaceus.RootSpaceLifecycleAuthority
 }
 
 func sharedProjectPortAbsent(v any) bool {
@@ -260,6 +262,9 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 			projectRecord, linked = models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, projectID)
 			project = &linked.Project
 			linked.WithRelatedAndIDs = ownerPlan.graph
+			if err = linked.InitializeProjectLifecycleEpoch(); err != nil {
+				return err
+			}
 		}
 		project.Title = command.Title
 		project.Access = models4datatug.AccessProtected

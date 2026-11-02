@@ -190,24 +190,42 @@ type SpaceProjectListing struct {
 // Private provenance records hold no authoritative role sets. Access roles
 // always come from the current reciprocal native project/Space graph.
 type SpaceGrantAdmission struct {
-	AdmissionIdentity    string `json:"admissionIdentity" firestore:"admissionIdentity"`
-	GenerationIndex      string `json:"generationIndex" firestore:"generationIndex"`
-	OwningSpaceID        string `json:"owningSpaceID" firestore:"owningSpaceID"`
-	ProjectID            string `json:"projectID" firestore:"projectID"`
-	GranteeSpaceID       string `json:"granteeSpaceID" firestore:"granteeSpaceID"`
-	GrantGeneration      int64  `json:"grantGeneration" firestore:"grantGeneration"`
-	MembershipGeneration string `json:"membershipGeneration" firestore:"membershipGeneration"`
-	BindingGeneration    string `json:"bindingGeneration" firestore:"bindingGeneration"`
-	ContactSpaceID       string `json:"contactSpaceID" firestore:"contactSpaceID"`
-	ContactID            string `json:"contactID" firestore:"contactID"`
-	State                string `json:"state" firestore:"state"`
+	AdmissionIdentity string `json:"admissionIdentity" firestore:"admissionIdentity"`
+	GenerationIndex   string `json:"generationIndex" firestore:"generationIndex"`
+	OwningSpaceID     string `json:"owningSpaceID" firestore:"owningSpaceID"`
+	ProjectID         string `json:"projectID" firestore:"projectID"`
+	GranteeSpaceID    string `json:"granteeSpaceID" firestore:"granteeSpaceID"`
+	GrantGeneration   int64  `json:"grantGeneration" firestore:"grantGeneration"`
+	// RootLifecycleEpoch binds the admission to the current native grantee
+	// Space (root) incarnation. Archive/restore of that root rotates it. It is
+	// part of the full tuple identity but not of the stable current-row key:
+	// a lifecycle transition replaces the current payload in place.
+	RootLifecycleEpoch string `json:"rootLifecycleEpoch,omitempty" firestore:"rootLifecycleEpoch,omitempty"`
+	// ProjectLifecycleEpoch binds the admission to the current project
+	// incarnation. It is part of the full tuple identity but deliberately not
+	// part of the stable current-row key: archive/restore replaces the payload,
+	// it does not create a second current row for the same contact.
+	ProjectLifecycleEpoch string `json:"projectLifecycleEpoch,omitempty" firestore:"projectLifecycleEpoch,omitempty"`
+	MembershipGeneration  string `json:"membershipGeneration" firestore:"membershipGeneration"`
+	BindingGeneration     string `json:"bindingGeneration" firestore:"bindingGeneration"`
+	ContactSpaceID        string `json:"contactSpaceID" firestore:"contactSpaceID"`
+	ContactID             string `json:"contactID" firestore:"contactID"`
+	State                 string `json:"state" firestore:"state"`
+	// RefusalAnchorReliable records whether a suppressed/blocked decision was
+	// anchored to a complete CURRENT native tuple (member/binding/root/project).
+	// A legacy, missing or metadata-repaired proof is recorded as false: the
+	// refusal then survives every replayed event and only an explicit Owner
+	// readmission can restore the member. It is deliberately excluded from
+	// Identity()/GenerationIndex so existing immutable admission identities keep
+	// their meaning.
+	RefusalAnchorReliable bool `json:"refusalAnchorReliable,omitempty" firestore:"refusalAnchorReliable,omitempty"`
 }
 
 // The document is the CURRENT row for one qualified contact in one grant
 // generation. Epoch changes replace this payload; the full tuple identity is
 // retained separately and every read verifies it against current native facts.
 func (a SpaceGrantAdmission) Identity() string {
-	b, _ := json.Marshal([]any{SpaceAccessPolicyVersion, "admission", a.OwningSpaceID, a.ProjectID, a.GranteeSpaceID, a.GrantGeneration, a.MembershipGeneration, a.BindingGeneration, a.ContactSpaceID, a.ContactID})
+	b, _ := json.Marshal([]any{SpaceAccessPolicyVersion, "admission", a.OwningSpaceID, a.ProjectID, a.GranteeSpaceID, a.GrantGeneration, a.RootLifecycleEpoch, a.ProjectLifecycleEpoch, a.MembershipGeneration, a.BindingGeneration, a.ContactSpaceID, a.ContactID})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -230,6 +248,15 @@ func NewSpaceAccessRecord(space, project, collection, id string, data any) recor
 	if a, ok := data.(*SpaceGrantAdmission); ok && a.ContactID != "" && a.GrantGeneration > 0 {
 		a.Seal()
 	}
+	p, _ := NewSharedProjectRecord(space, project)
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(p.Key(), collection, id), data)
+}
+
+// NewSpaceAccessRecordRaw builds the same key as NewSpaceAccessRecord but
+// never seals its data. Read paths must validate the RAW stored
+// AdmissionIdentity/GenerationIndex before any Key() or sealing constructor can
+// overwrite them; a sealing read would make a corrupted row look self-consistent.
+func NewSpaceAccessRecordRaw(space, project, collection, id string, data any) record.Record {
 	p, _ := NewSharedProjectRecord(space, project)
 	return record.NewRecordWithData(record.NewKeyWithParentAndID(p.Key(), collection, id), data)
 }

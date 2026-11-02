@@ -45,14 +45,19 @@ func TestNativeSpaceAuthorityEventCrashRetryAndSuppression(t *testing.T) {
 		t.Fatal(err)
 	}
 	event := contract4contactus.ContactAuthorityEvent{V: 1, SpaceID: team.ID, ContactID: team.MemberContactID, UserID: testsupport4datatug.MemberUID, MembershipGeneration: contact.Data.MembershipGeneration, BindingGeneration: contact.Data.BindingGeneration, Status: "active", Member: true, ObservedAt: time.Now().UTC()}
-	// Consumer fixture for a committed neutral producer event. Native transition
-	// and epochs above are real; final provider-pin tests prove event emission.
+	// The native producer (ArchiveContact/EnsureSpaceMember) must have written
+	// this immutable event in the contact mutation's own transaction. The test
+	// deliberately does not insert a consumer fixture here.
 	er, err := eventdal.NewAuthorityEventRecord(event)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, er) }); err != nil {
-		t.Fatal(err)
+	if err = f.DB.Get(ctx, er); err != nil {
+		t.Fatalf("native producer authority event missing: %v", err)
+	}
+	produced, ok := er.Data().(*contract4contactus.ContactAuthorityEvent)
+	if !ok || produced.ID() != event.ID() || produced.MembershipGeneration != contact.Data.MembershipGeneration || produced.BindingGeneration != contact.Data.BindingGeneration {
+		t.Fatalf("native producer event mismatch: %+v", produced)
 	}
 	// Historical archive events cannot occupy a first page and starve this
 	// current join: delivery uses its exact native tuple event ID.

@@ -64,6 +64,12 @@ func TestNativeSpaceListOnlyPreservesIndependentCloudOwnerExecution(t *testing.T
 	if err = f.service.ConsumeSpaceAccessDispatchTicket(ctx, op, ticket); err != nil {
 		t.Fatal(err)
 	}
+	if project := f.project(cloudSpace, cloudProject); project.ProjectLifecycleEpoch != "" {
+		t.Fatalf("list-only association minted a project epoch: %q", project.ProjectLifecycleEpoch)
+	}
+	if f.ownerAdmission() != nil {
+		t.Fatal("list-only association created a paid/grant admission")
+	}
 }
 
 func TestNativeSpaceFreshCloudFundingReservesOriginalOwnerAtomically(t *testing.T) {

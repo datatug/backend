@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -41,13 +42,47 @@ func (s *SharedProjectService) spaceDispatchAuthority(ctx context.Context, tx da
 		}
 		return "", false, nil
 	}
-	access, _, err := s.nativeSpaceProjectAccess(ctx, tx, op.ActorID, ref, p, op.RequiresWrite)
+	// A malformed nonempty project incarnation is corruption, not legacy blank
+	// evidence, and is never eligible for any managed route. A blank value is
+	// deliberately NOT rejected here: the independent direct Cloud owner route
+	// must remain executable until a real managed basis is activated.
+	if p.ProjectLifecycleEpoch != "" && !validProjectLifecycleEpoch(p.ProjectLifecycleEpoch) {
+		return "", true, spaceAccessError("denied")
+	}
+	access, roles, bases, err := s.nativeSpaceProjectAccessWithBases(ctx, tx, op.ActorID, ref, p, op.RequiresWrite)
 	if err != nil {
 		return "", true, err
 	}
 	_, state, err := readSpaceAccessState(ctx, tx, ref)
 	if err != nil {
 		return "", true, err
+	}
+	// Root lifecycle proofs and the project incarnation bind only the
+	// Space-derived bases that actually contributed authority. A list-only
+	// association, or an unrelated Space whose root is missing/corrupt, must
+	// not veto an independently valid direct or other-Space basis.
+	applicable := map[string]bool{}
+	for _, basis := range bases {
+		if basis.Kind == "space" && basis.SpaceID != "" && len(basis.Roles) > 0 {
+			applicable[basis.SpaceID] = true
+		}
+	}
+	spaces := make([]string, 0, len(applicable))
+	for id := range applicable {
+		spaces = append(spaces, id)
+	}
+	sort.Strings(spaces)
+	rootProofs := []spaceRootLifecycleProof{}
+	if len(spaces) > 0 {
+		// Space-derived evidence is epoch-dependent. A blank or malformed
+		// nonempty project incarnation fails closed here rather than silently
+		// authorizing an applicable basis.
+		if !validProjectLifecycleEpoch(p.ProjectLifecycleEpoch) {
+			return "", true, spaceAccessError("denied")
+		}
+		if rootProofs, err = s.readSpaceRootProofs(ctx, tx, spaces...); err != nil {
+			return "", true, err
+		}
 	}
 	funding := spaceAccessFunding{Kind: "independent_direct"}
 	if access.cloud != nil {
@@ -62,11 +97,7 @@ func (s *SharedProjectService) spaceDispatchAuthority(ctx context.Context, tx da
 			return "", true, err
 		}
 	}
-	roles, bases, _, err := s.spaceAccessRoles(ctx, tx, op.ActorID, ref, p)
-	if err != nil {
-		return "", true, err
-	}
-	b, _ := json.Marshal([]any{op, p.WithRelatedAndIDs, p.LinkageRevision, state, roles, bases, funding, m.SpaceAccessPolicyVersion})
+	b, _ := json.Marshal([]any{op, p.WithRelatedAndIDs, p.LinkageRevision, p.ProjectLifecycleEpoch, state, roles, bases, funding, rootProofs, m.SpaceAccessPolicyVersion})
 	return m.SpaceAccessIdentity(string(b)), true, nil
 }
 
@@ -114,6 +145,15 @@ func (s *SharedProjectService) IssueSpaceAccessDispatchTicket(ctx context.Contex
 // committed before this fence. Later revocation cannot cancel an accepted
 // external operation; the existing Core result handoff still checks release.
 func (s *SharedProjectService) ConsumeSpaceAccessDispatchTicket(ctx context.Context, op m.SpaceAccessOperation, ticket m.SpaceAccessDispatchTicket) error {
+	return s.consumeSpaceAccessDispatchTicket(ctx, op, ticket, nil)
+}
+
+// consumeSpaceAccessDispatchTicket is the private source-bound variant. The
+// source policy callback runs inside the ORIGINAL consuming transaction,
+// before any write and before the Fenced:false early return, so a source,
+// publication, environment, membership or plan change committed before the
+// acceptance point denies the dispatch.
+func (s *SharedProjectService) consumeSpaceAccessDispatchTicket(ctx context.Context, op m.SpaceAccessOperation, ticket m.SpaceAccessDispatchTicket, sourceCheck func(context.Context, dal.ReadwriteTransaction) error) error {
 	if s == nil || s.db == nil || s.now == nil {
 		return spaceAccessError("unavailable")
 	}
@@ -121,6 +161,11 @@ func (s *SharedProjectService) ConsumeSpaceAccessDispatchTicket(ctx context.Cont
 		authority, fenced, err := s.spaceDispatchAuthority(ctx, tx, op)
 		if err != nil {
 			return err
+		}
+		if sourceCheck != nil {
+			if err = sourceCheck(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if !fenced {
 			if ticket.Fenced || ticket.ID != "" {

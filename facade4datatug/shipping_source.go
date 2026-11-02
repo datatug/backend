@@ -191,6 +191,10 @@ func (s *DetectiveService) PublishShippingSource(ctx context.Context, actor stri
 	return out, nil
 }
 func (s *DetectiveService) executeHostedQuery(ctx context.Context, request HostedSavedQueryExecution) (HostedSavedQueryResult, error) {
+	request, dispatch, err := s.newSpaceSourceDispatch(request)
+	if err != nil {
+		return HostedSavedQueryResult{}, err
+	}
 	q, shipping, err := shippingQuery(request.QueryJSON)
 	if err != nil {
 		return HostedSavedQueryResult{}, err
@@ -199,6 +203,10 @@ func (s *DetectiveService) executeHostedQuery(ctx context.Context, request Hoste
 		if request.SourcePin != nil || s.execute == nil {
 			return HostedSavedQueryResult{}, ErrDetectiveUnavailable
 		}
+		if err = s.requireManagedDispatchQualification(ctx, request); err != nil {
+			return HostedSavedQueryResult{}, err
+		}
+		dispatch.sourceCheck = s.nonshippingExecutionSourceCheck(request)
 		return s.execute.ExecuteSavedQuery(ctx, request)
 	}
 	if request.SourcePin == nil {
@@ -208,33 +216,11 @@ func (s *DetectiveService) executeHostedQuery(ctx context.Context, request Hoste
 	if err != nil {
 		return HostedSavedQueryResult{}, err
 	}
+	dispatch.sourceCheck = func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return s.verifyShippingExecutionSource(ctx, tx, request, authority)
+	}
 	err = s.project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		if request.comparison != nil {
-			if _, e := s.shippingOperationAccess(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID, request.Environment); e != nil {
-				return e
-			}
-		}
-		access, e := s.detectiveExecutionAccess(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID)
-		if e != nil {
-			return e
-		}
-		_, e = s.admitExecutionSource(ctx, tx, request.SpaceID, request.ProjectID, request.Environment, request.QueryJSON, access, request.SourcePin)
-		if e != nil {
-			return e
-		}
-		if request.shippingManifest != nil {
-			if !reflect.DeepEqual(request.Inputs["order_id"], request.shippingManifest.Inputs["order_id"]) {
-				return ErrDetectiveUnauthorized
-			}
-			current, e := s.captureShippingManifest(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID, request.Environment, request.shippingEvidence, authority, request.SourcePin, request.shippingManifest.Inputs)
-			if e != nil {
-				return e
-			}
-			if !reflect.DeepEqual(current, request.shippingManifest) {
-				return ErrDetectiveConflict
-			}
-		}
-		return nil
+		return s.verifyShippingExecutionSource(ctx, tx, request, authority)
 	})
 	if err != nil {
 		return HostedSavedQueryResult{}, err
@@ -244,6 +230,49 @@ func (s *DetectiveService) executeHostedQuery(ctx context.Context, request Hoste
 		return HostedSavedQueryResult{}, err
 	}
 	return executeShippingSQL(ctx, blob, meta, q, request, s.now())
+}
+
+// nonshippingExecutionSourceCheck is the fresh source admission reused inside
+// the final consuming transaction. The nonshipping early branch previously had
+// no source recheck at this location.
+func (s *DetectiveService) nonshippingExecutionSourceCheck(request HostedSavedQueryExecution) func(context.Context, dal.ReadwriteTransaction) error {
+	return func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		access, err := s.detectiveExecutionAccess(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID)
+		if err != nil {
+			return err
+		}
+		_, err = s.admitExecutionSource(ctx, tx, request.SpaceID, request.ProjectID, request.Environment, request.QueryJSON, access, request.SourcePin)
+		return err
+	}
+}
+
+func (s *DetectiveService) verifyShippingExecutionSource(ctx context.Context, tx dal.ReadTransaction, request HostedSavedQueryExecution, authority *shippingContextAuthority) error {
+	if request.comparison != nil {
+		if _, e := s.shippingOperationAccess(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID, request.Environment); e != nil {
+			return e
+		}
+	}
+	access, e := s.detectiveExecutionAccess(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID)
+	if e != nil {
+		return e
+	}
+	_, e = s.admitExecutionSource(ctx, tx, request.SpaceID, request.ProjectID, request.Environment, request.QueryJSON, access, request.SourcePin)
+	if e != nil {
+		return e
+	}
+	if request.shippingManifest != nil {
+		if !reflect.DeepEqual(request.Inputs["order_id"], request.shippingManifest.Inputs["order_id"]) {
+			return ErrDetectiveUnauthorized
+		}
+		current, e := s.captureShippingManifest(ctx, tx, request.ActorID, request.SpaceID, request.ProjectID, request.Environment, request.shippingEvidence, authority, request.SourcePin, request.shippingManifest.Inputs)
+		if e != nil {
+			return e
+		}
+		if !reflect.DeepEqual(current, request.shippingManifest) {
+			return ErrDetectiveConflict
+		}
+	}
+	return nil
 }
 
 // ReadShippingPublication distinguishes authorized absence from denied or failed reads.

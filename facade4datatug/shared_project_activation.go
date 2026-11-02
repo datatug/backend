@@ -62,7 +62,8 @@ func NewActivatingPaidSharedProjectService(
 	paidSnapshot := snapshotPaidSharedProjectOptions(paid)
 	return &SharedProjectService{
 		db: db, ids: ids, now: now, paid: &paidSnapshot, ownerLinks: ownerLinks,
-		activation: activationSnapshot,
+		activation:    activationSnapshot,
+		rootLifecycle: paid.RootLifecycle,
 	}, nil
 }
 

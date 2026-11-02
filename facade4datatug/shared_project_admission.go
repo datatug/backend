@@ -11,6 +11,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 )
 
 var ErrProtectedProjectQuota = errors.New("protected project quota unavailable or exhausted")
@@ -33,6 +34,7 @@ type PaidSharedProjectOptions struct {
 	Owner                     interface {
 		ReadOwner(context.Context, dal.ReadTransaction, string, string, string) (PlanOwnerFence, error)
 	}
+	RootLifecycle contract4spaceus.RootSpaceLifecycleAuthority
 }
 
 func (o PaidSharedProjectOptions) validate() error {
@@ -59,6 +61,7 @@ func NewPaidSharedProjectService(db dal.DB, ids IDGenerator, authority SharedPro
 		return nil, err
 	}
 	s.ownerLinks = ownerLinks
+	s.rootLifecycle = options.RootLifecycle
 	options = snapshotPaidSharedProjectOptions(options)
 	s.paid = &options
 	s.recordQueryEditCandidates = options.EnableQueryEditCandidates

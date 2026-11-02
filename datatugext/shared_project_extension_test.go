@@ -14,9 +14,10 @@ import (
 func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
 	// 113 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
-	// per environment-mode routes, plus the first-cloud-project routes, 4 share-and-join routes,
-	// 13 dormant access routes and 2 ordinary metadata discovery GET projections.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 4 + 13 + 2 + 3 + 4})
+	// per environment-mode routes, plus the first-cloud-project routes, 5 space-access routes
+	// (preview, commit, POST/GET read and admit), 13 dormant access routes and 2 ordinary
+	// metadata discovery GET projections.
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 5 + 13 + 2 + 3 + 4})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -65,6 +66,7 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		{method: http.MethodGet, path: "/v0/datatug/projects/lifecycle/review"},
 		{method: http.MethodGet, path: "/v0/datatug/projects/lifecycle/catalog"},
 		{method: http.MethodPost, path: "/v0/datatug/projects/lifecycle/change"},
+		{method: http.MethodPost, path: "/v0/datatug/projects/space_access_admit"},
 		{method: http.MethodGet, path: "/v0/datatug/projects/query_activity_context"},
 		{method: http.MethodPost, path: "/v0/datatug/projects/query_activity_report"},
 		{method: http.MethodGet, path: "/v0/datatug/detective/state"},

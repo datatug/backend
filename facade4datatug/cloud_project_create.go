@@ -173,6 +173,9 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 			return ErrSharedProjectConflict
 		}
 		projectRecord, linked := models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
+		if err = linked.InitializeProjectLifecycleEpoch(); err != nil {
+			return err
+		}
 		ownerRole := s.ownerLinks.catalog.owner
 		linked.WithRelatedAndIDs = contract4linkage.WithRelatedAndIDs{WithRelatedIDs: contract4linkage.WithRelatedIDs{RelatedIDs: []string{contract4linkage.NoRelatedID}}}
 		_, _ = linked.ApplyDirectedRelationshipAndID(createdAt, command.ActorID, coretypes.SpaceID(spaceID), contract4linkage.RelationshipItemRolesCommand{ItemRef: space.OwnerContact.ItemRef, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{ownerRole}}})
