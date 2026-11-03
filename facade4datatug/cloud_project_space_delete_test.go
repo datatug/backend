@@ -101,17 +101,27 @@ func TestCloudProjectDeleteReturnsAnUnadmittedSlot(t *testing.T) {
 	for name, tc := range map[string]struct {
 		allocated *int64
 		consumed  bool
+		paid      bool
 		want      int64
 	}{
-		"held slot is returned":        {count(1), false, 0},
-		"consumed slot stays":          {count(1), true, 1},
-		"nothing to return":            {count(0), false, 0},
-		"owner without a quota record": {nil, false, -1},
+		"held slot is returned":        {count(1), false, true, 0},
+		"consumed slot stays":          {count(1), true, false, 1},
+		"nothing to return":            {count(0), false, true, 0},
+		"owner without a quota record": {nil, false, true, -1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newCloudFixture(t)
 			f.seedCloudLifecycle()
 			f.seedPro(cloudOwner, f.now.Add(24*time.Hour), tc.allocated)
+			if tc.paid {
+				// The held slot is refunded only from immutable paid-create
+				// provenance, matching the quota namespace seedPro allocated.
+				receipt, _ := models4datatug.NewSharedProjectCreateReceiptRecord(cloudSpace, "cmd-"+cloudProject)
+				f.update(receipt.Key(),
+					update.ByFieldPath([]string{"payerID"}, "acct-"+cloudOwner),
+					update.ByFieldPath([]string{"mode"}, "live"),
+					update.ByFieldPath([]string{"product"}, "datatug"))
+			}
 			updates := []update.Update{update.ByFieldPath([]string{"quotaSlot"}, slot), update.ByFieldPath([]string{"quotaReservations", "inv9"}, &models4datatug.CloudProjectQuotaReservation{UserID: cloudFriend, ReservedAt: sharedTestTime})}
 			if tc.consumed {
 				updates = append(updates, update.ByFieldPath([]string{"members", "c9"}, &models4datatug.CloudProjectMember{UserID: cloudFriend2, Role: "viewer", Basis: models4datatug.CloudJoinBasisOwnerQuota}))
@@ -735,5 +745,60 @@ func TestCloudProjectDeleteWithHeldSlotAndNoOwnerAccount(t *testing.T) {
 				t.Fatal("the delete did not complete, or refunded without a payer")
 			}
 		})
+	}
+}
+
+// A held slot refunds the immutable paid-create receipt payer, not the current
+// binding of the owner contact or the acting user's current payer. The failing
+// directory proves no current-account lookup is attempted.
+func TestCloudProjectDeleteUsesImmutableReceiptPayer(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(1))
+	f.update(f.projectKey(), update.ByFieldPath([]string{"quotaSlot"}, &models4datatug.CloudProjectQuotaSlot{InviteID: "inv9", UserID: cloudFriend, ReservedAt: sharedTestTime}))
+	receipt, _ := models4datatug.NewSharedProjectCreateReceiptRecord(cloudSpace, "cmd-"+cloudProject)
+	f.update(receipt.Key(),
+		update.ByFieldPath([]string{"payerID"}, "acct-"+cloudOwner),
+		update.ByFieldPath([]string{"mode"}, "live"),
+		update.ByFieldPath([]string{"product"}, "datatug"))
+	f.service.paid.Directory = failingDirectory{}
+	f.mustDelete(cloudOwner)
+	if f.exists(f.projectKey()) || f.quota(cloudOwner).Allocated != 0 {
+		t.Fatal("the immutable receipt payer was not the refund identity")
+	}
+}
+
+// An immutable owner-contact proof names a contact, never its payer. Without
+// an admission or receipt payer the held slot is unprovable and must fail
+// closed instead of refunding the contact's CURRENT payer.
+func TestCloudProjectDeleteFailsClosedWithoutImmutablePayer(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(1))
+	f.update(f.projectKey(), update.ByFieldPath([]string{"quotaSlot"}, &models4datatug.CloudProjectQuotaSlot{InviteID: "inv9", UserID: cloudFriend, ReservedAt: sharedTestTime}))
+	receipt, _ := models4datatug.NewSharedProjectCreateReceiptRecord(cloudSpace, "cmd-"+cloudProject)
+	f.update(receipt.Key(), update.ByFieldPath([]string{"ownerContact"}, models4datatug.ProjectOwnerContactProof{
+		Version: 1, Contact: cloudContactRef(cloudSpace, "owner-contact"), Role: "owner", CatalogVersion: "v1",
+	}))
+	if _, err := f.delete(cloudOwner, cloudTitle); !errors.Is(err, ErrSharedProjectUnavailable) {
+		t.Fatalf("unprovable owner-contact refund = %v", err)
+	}
+	if !f.exists(f.projectKey()) || f.quota(cloudOwner).Allocated != 1 {
+		t.Fatal("a failed-closed refund must not delete the project or release the slot")
+	}
+}
+
+// A current actor payer is not proof of the original allocation either.
+func TestCloudProjectDeleteDoesNotRefundTheActingPayer(t *testing.T) {
+	f := newCloudFixture(t)
+	f.seedCloudLifecycle()
+	f.seedPro(cloudOwner, f.now.Add(24*time.Hour), count(1))
+	f.update(f.projectKey(), update.ByFieldPath([]string{"quotaSlot"}, &models4datatug.CloudProjectQuotaSlot{InviteID: "inv9", UserID: cloudFriend, ReservedAt: sharedTestTime}))
+	f.service.paid.Directory = fixedDirectory{account: PersonalAccount{ID: "acct-other"}}
+	if _, err := f.delete(cloudOwner, cloudTitle); !errors.Is(err, ErrSharedProjectUnavailable) {
+		t.Fatalf("acting-payer refund = %v", err)
+	}
+	if !f.exists(f.projectKey()) || f.quota(cloudOwner).Allocated != 1 {
+		t.Fatal("an unproved refund must not release another account's slot")
 	}
 }

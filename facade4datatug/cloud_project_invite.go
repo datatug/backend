@@ -78,6 +78,9 @@ func (s *SharedProjectService) readCloudInviteAuthority(ctx context.Context, tx 
 	if err != nil {
 		return out, err
 	}
+	if managedSpaceProject(project) {
+		return out, spaceAccessError("typed_assignment_required")
+	}
 	if project.Archived != nil {
 		return out, ErrCloudProjectUnavailable
 	}

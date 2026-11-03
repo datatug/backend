@@ -10,7 +10,7 @@ require (
 	github.com/bots-go-framework/bots-api-telegram v0.15.25
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
-	github.com/dal-go/dalgo v0.97.0
+	github.com/dal-go/dalgo v0.97.1
 	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
 	github.com/dal-go/record v0.1.5
@@ -20,13 +20,14 @@ require (
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.2
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
-	github.com/sneat-co/contactus/backend v0.6.1
+	github.com/sneat-co/contactus/backend v0.9.0
 	github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc
-	github.com/sneat-co/sneat-core-modules v0.107.0
-	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
+	github.com/sneat-co/sneat-core-modules v0.112.1
+	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639
 	github.com/sneat-co/sneat-go-core v0.74.0
 	github.com/sneat-co/sneat-go-host v0.10.1-0.20261026111041-0968a9268a0f
 	github.com/sneat-dev/wb v0.171.0
+	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.3
 	github.com/strongo/logus v0.4.8
 	github.com/strongo/strongoapp v0.31.72
@@ -126,6 +127,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.46.0 // indirect
 	go.starlark.net v0.0.0-20261021141710-4f4267fb140d // indirect
 	go.uber.org/mock v0.6.0 // indirect
+	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.61.0 // indirect

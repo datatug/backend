@@ -14,6 +14,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/sneat-co/contactus/backend/dbo4contactus"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
@@ -63,6 +64,16 @@ func (cloudProjectSpaces) PrepareCloudProjectSpace(ctx context.Context, tx dal.R
 	}
 	if err := user.Data.Validate(); err != nil {
 		return zero, fmt.Errorf("%w: user record is not valid", facade4datatug.ErrSharedProjectUnavailable)
+	}
+	// The derived Space id is a command receipt. CreateSpaceTxWorker now checks
+	// an existing Space's invite gate before it reports Created=false, so an
+	// already-existing Space (whose gate may not match this command's gate)
+	// must be refused here, before the worker runs, as the documented conflict.
+	existing := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(cloudProjectSpaces{}.CloudProjectSpaceID(request.ActorID, request.CommandID)))
+	if err := tx.Get(ctx, existing.Record); err == nil {
+		return zero, facade4datatug.ErrSharedProjectConflict
+	} else if !record.IsNotFound(err) {
+		return zero, err
 	}
 	params := facade4spaceus.CreateSpaceParams{User: user, Changes: new(record.Changes)}
 	err := createSpaceTxWorker(ctx, tx, request.CreatedAt, dto4spaceus.CreateSpaceRequest{Type: profile.SpaceType, Title: request.Title, RequestID: request.CommandID}, &params)

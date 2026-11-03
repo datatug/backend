@@ -314,19 +314,6 @@ func TestShippingComparisonActualCorrectionReplayAndFreshOrder(t *testing.T) {
 	}
 }
 
-type comparisonPublicationMovingDB struct {
-	dal.DB
-	writes int
-	before func()
-}
-
-func (db *comparisonPublicationMovingDB) RunReadwriteTransaction(ctx context.Context, work dal.RWTxWorker, opts ...dal.TransactionOption) error {
-	db.writes++
-	if db.writes == 2 {
-		db.before()
-	}
-	return db.DB.RunReadwriteTransaction(ctx, work, opts...)
-}
 func TestShippingComparisonPublicationMovementReturnsNoPartialEvidence(t *testing.T) {
 	for _, mode := range []string{"query", "source", "account", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
@@ -336,7 +323,8 @@ func TestShippingComparisonPublicationMovementReturnsNoPartialEvidence(t *testin
 			before, err := s.ProjectIncident(ctx, "actor", a.SpaceID, a.ProjectID, "demo", r.Evidence.IncidentRef)
 			assetAssert.NoError(t, err)
 			base := s.project.db
-			moving := &comparisonPublicationMovingDB{DB: base}
+			acceptRecord, _ := models4datatug.NewDetectiveQueryAcceptanceRecord(r.SpaceID, r.Project, "actor", r.OperationID)
+			moving := &shippingFinalizationFaultDB{DB: base, acceptanceKey: acceptRecord.Key()}
 			moving.before = func() {
 				s.project.db = base
 				defer func() { s.project.db = moving }()
@@ -365,8 +353,11 @@ func TestShippingComparisonPublicationMovementReturnsNoPartialEvidence(t *testin
 				t.Fatal("partial publication", result, err)
 			}
 			s.project.db = base
-			if moving.writes != 2 {
-				t.Fatal("did not exercise final publication fence", moving.writes)
+			if !moving.finalizationSelected {
+				t.Fatal("did not select the actual final publication transaction")
+			}
+			if mode != "cancel" && !moving.finalizationEntered {
+				t.Fatal("final publication transaction did not reach the acceptance read")
 			}
 			shippingAssertNoQueryPublication(t, s, r, before.Incident.LastSeq)
 		})
@@ -524,12 +515,18 @@ func TestShippingComparisonFinalWriteFailuresAreAtomic(t *testing.T) {
 			before, err := s.ProjectIncident(ctx, "actor", r.SpaceID, r.Project, "demo", r.Evidence.IncidentRef)
 			assetAssert.NoError(t, err)
 			base := s.project.db
-			calls := 0
-			s.project.db = shippingFinalWriteFaultDB{DB: base, calls: &calls, collection: collection}
+			acceptRecord, _ := models4datatug.NewDetectiveQueryAcceptanceRecord(r.SpaceID, r.Project, "actor", r.OperationID)
+			fault := &shippingFinalizationFaultDB{DB: base, acceptanceKey: acceptRecord.Key(), failCollection: collection}
+			s.project.db = fault
 			result, err := s.RunSavedQuery(ctx, "actor", r)
 			assetAssert.Error(t, err)
 			assetAssert.Equal(t, HostedQueryRunResponse{}, result)
-			assetAssert.Equal(t, 2, calls)
+			if !fault.finalizationSelected || !fault.finalizationEntered {
+				t.Fatal("did not enter the actual final publication transaction")
+			}
+			if !fault.injected || fault.injectedCollection != collection || fault.injectedKey == "" {
+				t.Fatalf("injected=%t collection=%q key=%q", fault.injected, fault.injectedCollection, fault.injectedKey)
+			}
 			s.project.db = base
 			shippingAssertNoQueryPublication(t, s, r, before.Incident.LastSeq)
 		})

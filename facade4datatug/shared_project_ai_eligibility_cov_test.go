@@ -141,7 +141,7 @@ func TestReadCurrentProjectMemberForBusinessMode_UncoveredBranches(t *testing.T)
 
 	// 1. actorID == "" (line 159)
 	err := f.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f.service.ownerLinks, ref, project, "", "live")
+		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f.service.ownerLinks, nil, ref, project, "", "live")
 		return err
 	})
 	if !errors.Is(err, ErrSharedProjectUnauthorized) {
@@ -153,7 +153,7 @@ func TestReadCurrentProjectMemberForBusinessMode_UncoveredBranches(t *testing.T)
 		RolesOfItem: map[string]*contract4linkage.RelationshipRole{"role-b": {}},
 	}
 	err = f.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		adm, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f.service.ownerLinks, ref, project, "reader", "live")
+		adm, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f.service.ownerLinks, nil, ref, project, "reader", "live")
 		if err != nil || adm == nil {
 			t.Fatalf("unexpected error with other space contact: %v", err)
 		}
@@ -167,7 +167,7 @@ func TestReadCurrentProjectMemberForBusinessMode_UncoveredBranches(t *testing.T)
 	origContacts := f.service.ownerLinks.contacts
 	f.service.ownerLinks.contacts = faultContactsPort{err: errors.New("simulated contact error")}
 	err = f.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f.service.ownerLinks, ref, project, "reader", "live")
+		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f.service.ownerLinks, nil, ref, project, "reader", "live")
 		return err
 	})
 	if !errors.Is(err, ErrProjectAIEligibilityUnavailable) {
@@ -265,7 +265,7 @@ func TestReadCurrentProjectMemberForBusinessMode_AdditionalErrors(t *testing.T) 
 		RolesOfItem: map[string]*contract4linkage.RelationshipRole{},
 	}
 	err := f0.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f0.service.ownerLinks, ref0, project0, "non-existent", "live")
+		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f0.service.ownerLinks, nil, ref0, project0, "non-existent", "live")
 		return err
 	})
 	if !errors.Is(err, ErrSharedProjectUnauthorized) {
@@ -286,7 +286,7 @@ func TestReadCurrentProjectMemberForBusinessMode_AdditionalErrors(t *testing.T) 
 		RolesOfItem: map[string]*contract4linkage.RelationshipRole{"unknown-role": {}},
 	}
 	err = f1.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f1.service.ownerLinks, ref1, project1, "reader", "live")
+		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f1.service.ownerLinks, nil, ref1, project1, "reader", "live")
 		return err
 	})
 	if !errors.Is(err, ErrSharedProjectUnauthorized) {
@@ -315,7 +315,7 @@ func TestReadCurrentProjectMemberForBusinessMode_AdditionalErrors(t *testing.T) 
 		return tx.Set(txCtx, record.NewRecordWithData(r.Key(), &contactVal))
 	})
 	err = f2.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
-		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f2.service.ownerLinks, ref2, project2, "reader", "live")
+		_, err := readCurrentProjectMemberForBusinessMode(txCtx, tx, *f2.service.ownerLinks, nil, ref2, project2, "reader", "live")
 		return err
 	})
 	if !errors.Is(err, ErrProjectAIEligibilityUnavailable) {

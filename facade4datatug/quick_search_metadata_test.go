@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
@@ -101,15 +102,51 @@ func TestQuickSearchHostedPreviewCurrentMetadataAndCheckAdmission(t *testing.T) 
 
 type metadataReadFailDB struct {
 	dal.DB
-	calls, failAt int
+	// failCollection makes that category's source read fail. failAfterCollection
+	// denies the next readonly transaction after that category ran; this keeps
+	// final authority denial tied to the check phase rather than a global call
+	// index that optional pre-reads can shift.
+	failCollection      string
+	failAfterCollection string
+	seenAfter           bool
+	firedCollection     string
+	firedAfter          bool
 }
 
 func (db *metadataReadFailDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
-	db.calls++
-	if db.calls == db.failAt {
+	if db.seenAfter {
 		return qs.ErrDenied
 	}
-	return db.DB.RunReadonlyTransaction(ctx, worker, options...)
+	return db.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return worker(ctx, metadataReadFailTx{ReadTransaction: tx, db: db})
+	}, options...)
+}
+
+type metadataReadFailTx struct {
+	dal.ReadTransaction
+	db *metadataReadFailDB
+}
+
+func (tx metadataReadFailTx) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
+	if collection := metadataQueryCollection(query); collection != "" {
+		if collection == tx.db.failCollection {
+			tx.db.firedCollection = collection
+			return nil, qs.ErrDenied
+		}
+		if collection == tx.db.failAfterCollection {
+			tx.db.seenAfter = true
+			tx.db.firedAfter = true
+		}
+	}
+	return tx.ReadTransaction.ExecuteQueryToRecordsReader(ctx, query)
+}
+
+func metadataQueryCollection(query dal.Query) string {
+	structured, ok := query.(dal.StructuredQuery)
+	if !ok || structured.From() == nil || structured.From().Base() == nil {
+		return ""
+	}
+	return structured.From().Base().Name()
 }
 
 type metadataChangingEnvironments struct {
@@ -147,26 +184,50 @@ func metadataPaidFixture(t *testing.T) (*DetectiveService, string, string) {
 	return s, ref.SpaceID, ref.ProjectID
 }
 func TestQuickSearchHostedPreviewFinalSourceRecheckAndCapacity(t *testing.T) {
-	for _, failAt := range []int{0, 5, 6} {
+	t.Run("revoked final source", func(t *testing.T) {
 		s, space, project := metadataPaidFixture(t)
-		provider := &metadataChangingEnvironments{bindings: []HostedProjectEnvironmentBinding{{SpaceID: space, ProjectID: project, Name: "demo", Sources: []HostedProjectSourceBinding{{Origin: "https://demodb.dev/ovdb", Database: "chinook", Collection: "Customer"}}}}, change: failAt == 0}
-		s.paidEnvironments = provider
-		s.project.db = &metadataReadFailDB{DB: s.project.db, failAt: failAt}
-		out, e := s.ReadQuickSearchMetadata(context.Background(), "reader", space, project, "demo")
-		if failAt != 5 && e == nil {
-			t.Fatal("revoked final source admitted", failAt)
+		s.paidEnvironments = &metadataChangingEnvironments{bindings: []HostedProjectEnvironmentBinding{{SpaceID: space, ProjectID: project, Name: "demo", Sources: []HostedProjectSourceBinding{{Origin: "https://demodb.dev/ovdb", Database: "chinook", Collection: "Customer"}}}}, change: true}
+		if _, e := s.ReadQuickSearchMetadata(context.Background(), "reader", space, project, "demo"); e == nil {
+			t.Fatal("revoked final source admitted")
 		}
-		if failAt == 5 {
-			if e != nil {
-				t.Fatal(e)
-			}
-			for _, c := range out.SourceCoverage {
-				if c.Kind == "check" && c.Status != "unavailable" {
-					t.Fatal(c)
+	})
+	t.Run("unavailable category", func(t *testing.T) {
+		s, space, project := metadataPaidFixture(t)
+		s.paidEnvironments = paidEnvironmentFixture{bindings: []HostedProjectEnvironmentBinding{{SpaceID: space, ProjectID: project, Name: "demo", Sources: []HostedProjectSourceBinding{{Origin: "https://demodb.dev/ovdb", Database: "chinook", Collection: "Customer"}}}}}
+		fault := &metadataReadFailDB{DB: s.project.db, failCollection: models4datatug.DetectiveChecksCollection}
+		s.project.db = fault
+		out, e := s.ReadQuickSearchMetadata(context.Background(), "reader", space, project, "demo")
+		if e != nil {
+			t.Fatal(e)
+		}
+		if fault.firedCollection != models4datatug.DetectiveChecksCollection {
+			t.Fatalf("configured category fault did not fire: %q", fault.firedCollection)
+		}
+		found := false
+		for _, c := range out.SourceCoverage {
+			if c.Kind == "check" {
+				found = true
+				if c.Status != "unavailable" || c.Count != 0 {
+					t.Fatalf("failed category = %+v", c)
 				}
 			}
 		}
-	}
+		if !found {
+			t.Fatal("check coverage missing")
+		}
+	})
+	t.Run("final authority denial", func(t *testing.T) {
+		s, space, project := metadataPaidFixture(t)
+		s.paidEnvironments = paidEnvironmentFixture{bindings: []HostedProjectEnvironmentBinding{{SpaceID: space, ProjectID: project, Name: "demo", Sources: []HostedProjectSourceBinding{{Origin: "https://demodb.dev/ovdb", Database: "chinook", Collection: "Customer"}}}}}
+		fault := &metadataReadFailDB{DB: s.project.db, failAfterCollection: models4datatug.DetectiveChecksCollection}
+		s.project.db = fault
+		if _, e := s.ReadQuickSearchMetadata(context.Background(), "reader", space, project, "demo"); !errors.Is(e, qs.ErrDenied) {
+			t.Fatalf("final authority denial = %v", e)
+		}
+		if !fault.firedAfter {
+			t.Fatal("configured final-authority fault did not fire")
+		}
+	})
 	s, space, project := metadataPaidFixture(t)
 	bindings := []HostedProjectEnvironmentBinding{}
 	for i := 0; i < qs.MaxDocuments+1; i++ {

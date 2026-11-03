@@ -92,23 +92,6 @@ func TestShippingCheckAdmissionAndReplayFailuresDoNotAttach(t *testing.T) {
 	}
 }
 
-type shippingFinalWriteFaultDB struct {
-	dal.DB
-	calls      *int
-	collection string
-}
-
-func (db shippingFinalWriteFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
-	*db.calls++
-	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		fail := ""
-		if *db.calls == 2 {
-			fail = db.collection
-		}
-		return worker(ctx, &shippingFaultTx{ReadwriteTransaction: tx, fail: fail})
-	}, opts...)
-}
-
 func TestShippingCheckFinalizationRefusalsRemainAtomic(t *testing.T) {
 	for _, mode := range []string{"manifest", "capacity", "native-context", "attachment-read", models4datatug.DetectivePinnedQuerySnapshotsCollection, models4datatug.DetectiveIncidentRecordsCollection, "shippingEvidenceCapacity", models4datatug.DetectiveRunsCollection} {
 		t.Run(mode, func(t *testing.T) {
@@ -117,18 +100,14 @@ func TestShippingCheckFinalizationRefusalsRemainAtomic(t *testing.T) {
 			before, err := s.ProjectIncident(ctx, "actor", a.SpaceID, a.ProjectID, "demo", action.Evidence.IncidentRef)
 			assetAssert.NoError(t, err)
 			base := s.project.db
-			calls, reads := 0, -1000
-			if mode == "manifest" || mode == "capacity" || mode == "native-context" || mode == "attachment-read" {
-				wrapped := dal.DB(base)
-				if mode == "attachment-read" {
-					wrapped = shippingReadFaultDB{DB: base, collection: models4datatug.DetectiveIncidentRecordsCollection, nth: 2, seen: &reads}
-				}
-				s.project.db = shippingFaultDB{DB: wrapped, before: func() {
-					calls++
-					if calls != 2 {
-						return
-					}
-					reads = 0
+			reads := -1000
+			acceptRecord, _ := models4datatug.NewDetectiveRunAcceptanceRecord(a.SpaceID, a.ProjectID, "actor", action.OperationID)
+			fault := &shippingFinalizationFaultDB{DB: base, acceptanceKey: acceptRecord.Key()}
+			mutated := false
+			switch mode {
+			case "manifest", "capacity", "native-context":
+				mutated = true
+				fault.before = func() {
 					assetAssert.NoError(t, base.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 						if mode == "capacity" {
 							var counter shippingPinnedCounter
@@ -138,9 +117,6 @@ func TestShippingCheckFinalizationRefusalsRemainAtomic(t *testing.T) {
 							}
 							counter.Count = shippingPinnedMax
 							return tx.Set(ctx, r)
-						}
-						if mode == "attachment-read" {
-							return nil
 						}
 						r, accepted := models4datatug.NewDetectiveRunAcceptanceRecord(a.SpaceID, a.ProjectID, "actor", action.OperationID)
 						if e := tx.Get(ctx, r); e != nil {
@@ -153,14 +129,27 @@ func TestShippingCheckFinalizationRefusalsRemainAtomic(t *testing.T) {
 						}
 						return tx.Set(ctx, r)
 					}))
-				}}
-			} else {
-				s.project.db = shippingFinalWriteFaultDB{DB: base, calls: &calls, collection: mode}
+				}
+			case "attachment-read":
+				fault.readFaultCollection = models4datatug.DetectiveIncidentRecordsCollection
+				fault.readFaultNth = 2
+				fault.reads = &reads
+			default:
+				fault.failCollection = mode
 			}
+			s.project.db = fault
 			result, err := s.Action(ctx, "actor", action)
 			assetAssert.Error(t, err)
 			assetAssert.Nil(t, result.Run)
-			assetAssert.Equal(t, 2, calls)
+			if !fault.finalizationSelected || !fault.finalizationEntered {
+				t.Fatal("did not enter the actual run finalization transaction")
+			}
+			if mode == "attachment-read" && (!fault.injected || reads != 2) {
+				t.Fatalf("did not fail actual attachment-stage read: injected=%t reads=%d", fault.injected, reads)
+			}
+			if !mutated && mode != "attachment-read" && (!fault.injected || fault.injectedCollection != mode || fault.injectedKey == "") {
+				t.Fatalf("injected=%t collection=%q key=%q", fault.injected, fault.injectedCollection, fault.injectedKey)
+			}
 			s.project.db = base
 			after, err := s.ProjectIncident(ctx, "actor", a.SpaceID, a.ProjectID, "demo", action.Evidence.IncidentRef)
 			assetAssert.NoError(t, err)

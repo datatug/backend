@@ -154,6 +154,7 @@ type HostedSavedQueryExecution struct {
 	comparison                                                  *models4datatug.ShippingComparisonAdmission
 	shippingEvidence                                            *models4datatug.ShippingEvidenceRequest
 	shippingManifest                                            *models4datatug.ShippingAppliedManifest
+	dispatch                                                    *spaceSourceDispatch
 	ActorID, SpaceID, ProjectID, QueryID, Revision, Environment string
 	SourcePin                                                   *models4datatug.ShippingSourcePin
 	QueryJSON                                                   []byte

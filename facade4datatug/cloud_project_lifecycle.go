@@ -148,7 +148,7 @@ func validateLifecycleCall(userID, projectID string) error {
 // readMemberProject reads a cloud project and confirms the user is one of its
 // members; a missing project and a foreign one both read as ErrProjectNotFound.
 func readMemberProject(
-	ctx context.Context, tx dal.ReadwriteTransaction, userID, projectID string,
+	ctx context.Context, tx dal.ReadTransaction, userID, projectID string,
 ) (record.Record, *models4datatug.Project, error) {
 	projectRecord, project := models4datatug.NewProjectRecord(projectID)
 	if err := tx.Get(ctx, projectRecord); err != nil {
