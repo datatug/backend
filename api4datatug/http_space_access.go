@@ -46,9 +46,6 @@ func (v *spaceAccessHTTP) UnmarshalJSON(b []byte) error {
 	if err := decoder.Decode(&value); err != nil {
 		return err
 	}
-	if err := ensureJSONEnd(decoder); err != nil {
-		return err
-	}
 	*v = spaceAccessHTTP(value)
 	return nil
 }

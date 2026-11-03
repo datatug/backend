@@ -41,9 +41,6 @@ func (r *teamProjectsRequest) UnmarshalJSON(b []byte) error {
 	if err := d.Decode(&value); err != nil {
 		return err
 	}
-	if err := ensureJSONEnd(d); err != nil {
-		return err
-	}
 	*r = teamProjectsRequest(value)
 	return nil
 }

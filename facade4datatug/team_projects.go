@@ -24,6 +24,11 @@ const MaxProjectTeams = 100
 var ErrTeamDenied = errors.New("team access denied")
 var ErrTeamLimit = errors.New("team project limit reached")
 
+// newTeamProjectRecord is a test-only fault port. Its default is the exact real
+// model constructor; tests replace it only to exercise the defensive
+// constructor-error return, never to fabricate a stored association.
+var newTeamProjectRecord = m.NewTeamProjectRecord
+
 // TeamProjectReader must prove current target readability in the supplied
 // transaction and return current server-owned metadata. It never grants access.
 type TeamProjectReader func(context.Context, dal.ReadTransaction, string, m.TeamProjectRef) (string, error)
@@ -189,7 +194,7 @@ func (s TeamProjectsService) ProjectTeams(ctx context.Context, actor string, ref
 			if admin {
 				result.ManageableTeamIDs = append(result.ManageableTeamIDs, team)
 			}
-			r, a, e := m.NewTeamProjectRecord(team, ref)
+			r, a, e := newTeamProjectRecord(team, ref)
 			if e != nil {
 				return e
 			}
@@ -234,7 +239,7 @@ func (s TeamProjectsService) SetProjectTeam(ctx context.Context, actor, team str
 		if !admin {
 			return ErrTeamDenied
 		}
-		r, a, err := m.NewTeamProjectRecord(team, ref)
+		r, a, err := newTeamProjectRecord(team, ref)
 		if err != nil {
 			return err
 		}

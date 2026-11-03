@@ -40,6 +40,8 @@ type evalGuardFaultDB struct {
 	writeArmed   bool
 	writeCollect string
 	writeID      string
+	queryArmed   bool
+	queryAfter   int
 	updateArm    bool
 	updCollect   string
 	updID        string
@@ -105,9 +107,20 @@ func (db *evalGuardFaultDB) evalGuardUpdateFault(key *record.Key) error {
 	return db.evalGuardFault()
 }
 
+func (db *evalGuardFaultDB) evalGuardQueryFault() error {
+	if !db.queryArmed {
+		return nil
+	}
+	if db.queryAfter > 0 {
+		db.queryAfter--
+		return nil
+	}
+	return db.evalGuardFault()
+}
+
 func (db *evalGuardFaultDB) evalGuardClear() {
-	db.readArmed, db.writeArmed, db.updateArm = false, false, false
-	db.readAfter = 0
+	db.readArmed, db.writeArmed, db.updateArm, db.queryArmed = false, false, false, false
+	db.readAfter, db.queryAfter = 0, 0
 }
 
 func (db *evalGuardFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
@@ -129,6 +142,13 @@ func (tx evalGuardFaultReadTx) Get(ctx context.Context, r record.Record) error {
 	return tx.ReadTransaction.Get(ctx, r)
 }
 
+func (tx evalGuardFaultReadTx) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
+	if err := tx.db.evalGuardQueryFault(); err != nil {
+		return nil, err
+	}
+	return tx.ReadTransaction.ExecuteQueryToRecordsReader(ctx, q)
+}
+
 func (tx evalGuardFaultReadTx) GetMulti(ctx context.Context, records []record.Record) error {
 	for _, r := range records {
 		if err := tx.db.evalGuardReadFault(r.Key()); err != nil {
@@ -143,6 +163,13 @@ func (tx *evalGuardFaultWriteTx) Get(ctx context.Context, r record.Record) error
 		return err
 	}
 	return tx.ReadwriteTransaction.Get(ctx, r)
+}
+
+func (tx *evalGuardFaultWriteTx) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
+	if err := tx.db.evalGuardQueryFault(); err != nil {
+		return nil, err
+	}
+	return tx.ReadwriteTransaction.ExecuteQueryToRecordsReader(ctx, q)
 }
 
 func (tx *evalGuardFaultWriteTx) GetMulti(ctx context.Context, records []record.Record) error {

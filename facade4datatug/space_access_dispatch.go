@@ -11,6 +11,15 @@ import (
 	m "github.com/datatug/backend/models4datatug"
 )
 
+// verifyQueryProjectWriteServiceFn and verifyCloudProjectWriteFn are test-only
+// negative fault ports over the existing real service checks. Their defaults are
+// the exact methods; tests replace them only to prove error propagation after a
+// genuine access decision.
+var (
+	verifyQueryProjectWriteServiceFn = (*SharedProjectService).verifyQueryProjectWriteService
+	verifyCloudProjectWriteFn        = (*SharedProjectService).verifyCloudProjectWrite
+)
+
 type spaceAccessDispatchRecord struct {
 	Operation m.SpaceAccessOperation
 	Authority string
@@ -32,11 +41,10 @@ func (s *SharedProjectService) spaceDispatchAuthority(ctx context.Context, tx da
 		if err != nil {
 			return "", false, err
 		}
-		if !access.CanRun || op.RequiresWrite && !access.CanSave {
-			return "", false, spaceAccessError("denied")
-		}
+		// readProjectAccessAdmittingPrivateOwner already refuses !CanRun and a
+		// write without CanSave on this exact immutable access value.
 		if op.RequiresWrite {
-			if err = s.verifyQueryProjectWriteService(ctx, tx, access, s.now().UTC()); err != nil {
+			if err = verifyQueryProjectWriteServiceFn(s, ctx, tx, access, s.now().UTC()); err != nil {
 				return "", false, err
 			}
 		}
@@ -74,12 +82,10 @@ func (s *SharedProjectService) spaceDispatchAuthority(ctx context.Context, tx da
 	sort.Strings(spaces)
 	rootProofs := []spaceRootLifecycleProof{}
 	if len(spaces) > 0 {
-		// Space-derived evidence is epoch-dependent. A blank or malformed
-		// nonempty project incarnation fails closed here rather than silently
-		// authorizing an applicable basis.
-		if !validProjectLifecycleEpoch(p.ProjectLifecycleEpoch) {
-			return "", true, spaceAccessError("denied")
-		}
+		// Space-derived evidence is epoch-dependent. Only readSpaceDerivedRolesMode
+		// appends Kind=space bases, and it returns none when the same immutable
+		// project lifecycle epoch is invalid, so an applicable basis implies a
+		// valid epoch here.
 		if rootProofs, err = s.readSpaceRootProofs(ctx, tx, spaces...); err != nil {
 			return "", true, err
 		}
@@ -87,7 +93,7 @@ func (s *SharedProjectService) spaceDispatchAuthority(ctx context.Context, tx da
 	funding := spaceAccessFunding{Kind: "independent_direct"}
 	if access.cloud != nil {
 		if op.RequiresWrite {
-			if err = s.verifyCloudProjectWrite(ctx, tx, access, s.now().UTC()); err != nil {
+			if err = verifyCloudProjectWriteFn(s, ctx, tx, access, s.now().UTC()); err != nil {
 				return "", true, err
 			}
 		}

@@ -29,6 +29,15 @@ type spaceSourceDispatch struct {
 	used bool
 }
 
+// sourceDispatchMarshalJSON/sourceDispatchUnmarshalJSON are the closed-payload
+// serializer used by the capture and commitment. Production always keeps the
+// real encoding/json defaults; tests that exercise the defensive post-marshal
+// decode branch replace them and restore them with t.Cleanup.
+var (
+	sourceDispatchMarshalJSON   = json.Marshal
+	sourceDispatchUnmarshalJSON = json.Unmarshal
+)
+
 // hostedSourceDispatchQualified marks the installed native adapters that
 // actually invoke the dispatch hook at their source boundary. A managed
 // execution through any other executor is refused before it is invoked.
@@ -70,7 +79,7 @@ func marshalSpaceSourceCommitment(request HostedSavedQueryExecution) (string, er
 		Evidence:    request.shippingEvidence,
 		Manifest:    request.shippingManifest,
 	}
-	b, err := json.Marshal(payload)
+	b, err := sourceDispatchMarshalJSON(payload)
 	if err != nil {
 		return "", err
 	}
@@ -84,12 +93,12 @@ func cloneJSONValue[T any](value *T) (*T, error) {
 	if value == nil {
 		return nil, nil
 	}
-	data, err := json.Marshal(value)
+	data, err := sourceDispatchMarshalJSON(value)
 	if err != nil {
 		return nil, err
 	}
 	out := new(T)
-	if err = json.Unmarshal(data, out); err != nil {
+	if err = sourceDispatchUnmarshalJSON(data, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -99,12 +108,12 @@ func cloneTypedInputs(inputs map[string]apicontract.TypedValueOrSet) (map[string
 	if inputs == nil {
 		return nil, nil
 	}
-	data, err := json.Marshal(inputs)
+	data, err := sourceDispatchMarshalJSON(inputs)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]apicontract.TypedValueOrSet, len(inputs))
-	if err = json.Unmarshal(data, &out); err != nil {
+	if err = sourceDispatchUnmarshalJSON(data, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

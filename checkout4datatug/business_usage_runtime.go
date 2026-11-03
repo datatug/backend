@@ -73,6 +73,7 @@ func BusinessUsageRuntime(db dal.DB) (*facade4datatug.BusinessUsageRuntime, erro
 		AccessPolicy: facade4datatug.BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: mode},
 		TaxPolicies:  registrations, InvoiceProvider: provider,
 		Pricing: contract4paymentus.DataTugBusinessUsagePricing, Now: time.Now,
+		RootLifecycle: host4datatug.RootSpaceLifecycle(),
 	})
 }
 

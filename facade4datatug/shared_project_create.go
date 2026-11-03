@@ -24,6 +24,15 @@ var (
 	ErrSharedProjectInvalid      = errors.New("invalid shared project create command")
 )
 
+// Project-lifecycle epoch minting is a closed typed library operation. These
+// seam variables keep the real models4datatug defaults in production; a test
+// may replace them to prove the create/lifecycle transaction propagates an
+// initializer failure instead of swallowing it, and must restore them.
+var (
+	initializeProjectLifecycleEpoch = (*models4datatug.SharedLinkedProject).InitializeProjectLifecycleEpoch
+	rotateProjectLifecycleEpoch     = (*models4datatug.SharedLinkedProject).RotateProjectLifecycleEpoch
+)
+
 type SharedProjectCreateCommand struct {
 	ActorID, SpaceID, CommandID, Title string
 	BillingIntent                      SharedProjectBillingIntent
@@ -262,7 +271,7 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 			projectRecord, linked = models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, projectID)
 			project = &linked.Project
 			linked.WithRelatedAndIDs = ownerPlan.graph
-			if err = linked.InitializeProjectLifecycleEpoch(); err != nil {
+			if err = initializeProjectLifecycleEpoch(linked); err != nil {
 				return err
 			}
 		}

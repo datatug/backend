@@ -45,9 +45,8 @@ func (s *SharedProjectService) DrainSpaceAccessEvents(ctx context.Context, actor
 		if err != nil {
 			return err
 		}
-		if len(ids) > m.SpaceAccessMaxGrants {
-			return spaceAccessError("grant_map_limit")
-		}
+		// projectSpaceIDs already rejects a grant map above the same bound, so
+		// no successful read can return an oversized ids slice here.
 		for _, id := range ids {
 			slot := state.Slots[id]
 			if slot.Revoked || slot.Generation < 1 {

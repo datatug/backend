@@ -16,6 +16,11 @@ import (
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
+// applyDirectedRelationshipAndID is a test-only fault port over the canonical
+// linkage mutator. Its default is the exact real model method; tests replace it
+// only to exercise defensive directed-graph error returns, never to authorize.
+var applyDirectedRelationshipAndID = (*contract4linkage.WithRelatedAndIDs).ApplyDirectedRelationshipAndID
+
 func (s *SharedProjectService) readContactAccessSnapshot(ctx context.Context, tx dal.ReadTransaction, actor string, req m.SpaceAccessRequest, ref contract4linkage.RelationshipEntityRef, p *m.SharedLinkedProject) (*spaceAccessSnapshot, error) {
 	target := req.ContactRef
 	contact := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(target.SpaceID), ItemRef: coretypes.ItemRef{ExtID: "contactus", Collection: "contacts", ItemID: target.ContactID}}
@@ -119,10 +124,10 @@ func (s *SharedProjectService) readContactAccessSnapshot(ctx context.Context, tx
 	}
 	// Two directed commands avoid treating overlapping before/after role IDs as
 	// simultaneous add/remove, and avoid person-role opposite-role inference.
-	if _, err = proposed.ApplyDirectedRelationshipAndID(s.now().UTC(), actor, ref.SpaceID, forward); err != nil {
+	if _, err = applyDirectedRelationshipAndID(&proposed, s.now().UTC(), actor, ref.SpaceID, forward); err != nil {
 		return nil, err
 	}
-	if _, err = reverse.ApplyDirectedRelationshipAndID(s.now().UTC(), actor, contact.SpaceID, backward); err != nil {
+	if _, err = applyDirectedRelationshipAndID(&reverse, s.now().UTC(), actor, contact.SpaceID, backward); err != nil {
 		return nil, err
 	}
 	if len(req.Roles) > 0 {
@@ -130,10 +135,10 @@ func (s *SharedProjectService) readContactAccessSnapshot(ctx context.Context, tx
 		backward.Remove = nil
 		forward.Add = &contract4linkage.RolesCommand{RolesOfItem: req.Roles}
 		backward.Add = &contract4linkage.RolesCommand{RolesToItem: req.Roles}
-		if _, err = proposed.ApplyDirectedRelationshipAndID(s.now().UTC(), actor, ref.SpaceID, forward); err != nil {
+		if _, err = applyDirectedRelationshipAndID(&proposed, s.now().UTC(), actor, ref.SpaceID, forward); err != nil {
 			return nil, err
 		}
-		if _, err = reverse.ApplyDirectedRelationshipAndID(s.now().UTC(), actor, contact.SpaceID, backward); err != nil {
+		if _, err = applyDirectedRelationshipAndID(&reverse, s.now().UTC(), actor, contact.SpaceID, backward); err != nil {
 			return nil, err
 		}
 	}

@@ -181,6 +181,11 @@ func newSpaceContactAuthorityPlanner(tx dal.ReadwriteTransaction) *spaceContactA
 
 func contactPlanKey(spaceID, contactID string) string { return spaceID + "/" + contactID }
 
+// prepareContactAuthorityEnrollment is a test-only fault port. Its default is
+// the exact native Contactus prepare; tests replace it only to exercise the
+// defensive prepare-error guard without changing the real default.
+var prepareContactAuthorityEnrollment = dal4contactus.PrepareContactAuthorityEnrollment
+
 func (p *spaceContactAuthorityPlanner) prepare(ctx context.Context, spaceID, contactID, userID string) (dal4contactus.MemberAuthority, error) {
 	key := contactPlanKey(spaceID, contactID)
 	if snapshot, ok := p.snapshots[key]; ok {
@@ -192,7 +197,7 @@ func (p *spaceContactAuthorityPlanner) prepare(ctx context.Context, spaceID, con
 	if p == nil || p.tx == nil || models4datatug.ValidateSharedProjectIdentifier(spaceID) != nil || models4datatug.ValidateSharedProjectIdentifier(contactID) != nil || userID == "" {
 		return dal4contactus.MemberAuthority{}, spaceAccessError("denied")
 	}
-	plan, err := dal4contactus.PrepareContactAuthorityEnrollment(ctx, p.tx, coretypes.SpaceID(spaceID), contactID, userID)
+	plan, err := prepareContactAuthorityEnrollment(ctx, p.tx, coretypes.SpaceID(spaceID), contactID, userID)
 	if err != nil {
 		return dal4contactus.MemberAuthority{}, err
 	}
@@ -235,6 +240,11 @@ type spaceAccessEnrollment struct {
 func newSpaceAccessEnrollment(s *SharedProjectService, tx dal.ReadwriteTransaction) *spaceAccessEnrollment {
 	return &spaceAccessEnrollment{roots: newSpaceRootLifecyclePlanner(s.rootLifecycle, tx), contacts: newSpaceContactAuthorityPlanner(tx)}
 }
+
+// applySpaceAccessEnrollment is a test-only fault port over the real native
+// apply. Its default is the exact method; tests replace it only to exercise
+// the defensive apply-error guard.
+var applySpaceAccessEnrollment = (*spaceAccessEnrollment).apply
 
 func (e *spaceAccessEnrollment) apply(ctx context.Context) error {
 	if e == nil {

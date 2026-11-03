@@ -18,6 +18,20 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
+// newProjectSpaceFacade is a test-only fault port. Its default is the exact
+// pinned Core constructor, so production always builds the real facade; tests
+// replace it only to exercise the defensive constructor-error guard.
+var newProjectSpaceFacade = facade4linkage.NewProjectSpaceFacade
+
+// prepareSpaceAccessEnrollmentFn is a test-only fault port over the real
+// enrollment preparation. Its default is the exact method.
+var prepareSpaceAccessEnrollmentFn = (*SharedProjectService).prepareSpaceAccessEnrollment
+
+// readProjectContactRolesForSnapshot is a test-only fault port over the
+// defensive second parse of the same immutable project graph. Its default is
+// the exact pure parser used by the authority reader.
+var readProjectContactRolesForSnapshot = readProjectContactRoles
+
 type spaceAccessPreviewRecord struct {
 	Actor    string               `firestore:"actor"`
 	Request  m.SpaceAccessRequest `firestore:"request"`
@@ -155,7 +169,7 @@ func (s *SharedProjectService) readSpaceAccessSnapshot(ctx context.Context, tx d
 			return nil, err
 		}
 	}
-	direct, err := readProjectContactRoles(ref.SpaceID, p.WithRelatedAndIDs, s.ownerLinks.catalog)
+	direct, err := readProjectContactRolesForSnapshot(ref.SpaceID, p.WithRelatedAndIDs, s.ownerLinks.catalog)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +391,7 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		// Confirmation rereads the ORIGINAL proof above and compares it before
 		// preparing any randomized metadata. All native enrollment/root/contact
 		// reads finish here, before the first Apply/write.
-		if err = s.prepareSpaceAccessEnrollment(txCtx, tx, snap); err != nil {
+		if err = prepareSpaceAccessEnrollmentFn(s, txCtx, tx, snap); err != nil {
 			return err
 		}
 		// A genuine activation/reduction may initialize the project incarnation
@@ -387,7 +401,7 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 			(len(snap.Roles) > 0 || snap.Request.ContactIntent() || snap.Request.Intent == m.SpaceAccessClearRoles ||
 				snap.Request.Intent == m.SpaceAccessUnlink || snap.Request.Intent == m.SpaceAccessSetRoles && len(snap.Roles) == 0)
 		if needsProjectEpoch {
-			if err = snap.Project.InitializeProjectLifecycleEpoch(); err != nil {
+			if err = initializeProjectLifecycleEpoch(snap.Project); err != nil {
 				return err
 			}
 			snap.ProjectEpochPending = true
@@ -395,7 +409,7 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		if snap.Request.ContactIntent() {
 			// Direct contact commits are write-only. Metadata enrollment writes may
 			// run first; no provider read follows them.
-			if err = snap.Enrollment.apply(txCtx); err != nil {
+			if err = applySpaceAccessEnrollment(snap.Enrollment, txCtx); err != nil {
 				return err
 			}
 			if snap.ProjectEpochPending {
@@ -424,26 +438,19 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		snap.State.Revision++
 		// Preload every new admission before the first write. Receipt history has
 		// no roles and no authority without the current reciprocal native edge.
-		admissions := map[string]*m.SpaceGrantAdmission{}
+		// A NON-reducing Link over an existing target grant still loads the active
+		// admissions while carrying nil roles, so those current rows are copied
+		// and persisted as revoked here: the historical receipt must record what
+		// this command actually closed instead of leaving the old admitted state.
+		admissions, err := buildSpaceAccessAdmissions(snap, project, slot)
+		if err != nil {
+			return err
+		}
 		for key, a := range snap.Admissions {
 			if a.GranteeSpaceID == snap.Request.GranteeSpaceID && len(snap.Roles) == 0 {
-				copy := *a
-				copy.State = "revoked"
-				admissions[key] = &copy
-			}
-		}
-		if len(snap.Roles) > 0 {
-			for _, member := range snap.Cohort {
-				contactSnapshot, ok := snap.Enrollment.contacts.contactSnapshot(member.SpaceID, member.ContactID)
-				if !ok {
-					return spaceAccessError("conflict")
-				}
-				rootSnapshot, ok := snap.Enrollment.roots.snapshot(member.SpaceID)
-				if !ok {
-					return spaceAccessError("conflict")
-				}
-				a := &m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: snap.Request.GranteeSpaceID, GrantGeneration: slot.Generation, RootLifecycleEpoch: rootSnapshot.LifecycleEpoch, ProjectLifecycleEpoch: snap.Project.ProjectLifecycleEpoch, MembershipGeneration: contactSnapshot.MembershipGeneration, BindingGeneration: contactSnapshot.BindingGeneration, ContactSpaceID: member.SpaceID, ContactID: member.ContactID, State: "admitted"}
-				admissions[a.Key()] = a
+				revoked := *a
+				revoked.State = "revoked"
+				admissions[key] = &revoked
 			}
 		}
 		// The Core whole-batch mutation (or the orphan reducer's own fenced
@@ -455,7 +462,7 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 				return err
 			}
 		} else {
-			lf, e := facade4linkage.NewProjectSpaceFacade(nativeProjectSpaceAdapter{spaceFields: map[string]map[string]any{}}, authorizedSpaceMutation{Snapshot: snap, Actor: actor})
+			lf, e := newProjectSpaceFacade(nativeProjectSpaceAdapter{spaceFields: map[string]map[string]any{}}, authorizedSpaceMutation{Snapshot: snap, Actor: actor})
 			if e != nil {
 				return e
 			}
@@ -464,7 +471,7 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 				return err
 			}
 		}
-		if err = snap.Enrollment.apply(txCtx); err != nil {
+		if err = applySpaceAccessEnrollment(snap.Enrollment, txCtx); err != nil {
 			return err
 		}
 		if snap.ProjectEpochPending {
@@ -504,6 +511,30 @@ func (s *SharedProjectService) CommitSpaceAccess(ctx facade.ContextWithUser, act
 		return tx.Set(txCtx, cr)
 	})
 	return result, err
+}
+
+// buildSpaceAccessAdmissions preloads the current cohort into new admission
+// rows before the first write. It requires the matching prepared enrollment
+// snapshot for every cohort member, so an incomplete plan is a conflict that
+// writes nothing.
+func buildSpaceAccessAdmissions(snap *spaceAccessSnapshot, project m.TeamProjectRef, slot spaceGrantSlot) (map[string]*m.SpaceGrantAdmission, error) {
+	admissions := map[string]*m.SpaceGrantAdmission{}
+	if len(snap.Roles) == 0 {
+		return admissions, nil
+	}
+	for _, member := range snap.Cohort {
+		contactSnapshot, ok := snap.Enrollment.contacts.contactSnapshot(member.SpaceID, member.ContactID)
+		if !ok {
+			return nil, spaceAccessError("conflict")
+		}
+		rootSnapshot, ok := snap.Enrollment.roots.snapshot(member.SpaceID)
+		if !ok {
+			return nil, spaceAccessError("conflict")
+		}
+		a := &m.SpaceGrantAdmission{OwningSpaceID: project.SpaceID, ProjectID: project.ProjectID, GranteeSpaceID: snap.Request.GranteeSpaceID, GrantGeneration: slot.Generation, RootLifecycleEpoch: rootSnapshot.LifecycleEpoch, ProjectLifecycleEpoch: snap.Project.ProjectLifecycleEpoch, MembershipGeneration: contactSnapshot.MembershipGeneration, BindingGeneration: contactSnapshot.BindingGeneration, ContactSpaceID: member.SpaceID, ContactID: member.ContactID, State: "admitted"}
+		admissions[a.Key()] = a
+	}
+	return admissions, nil
 }
 
 func (s *SharedProjectService) ReadSpaceAccess(ctx context.Context, actor string, project m.TeamProjectRef) (m.SpaceAccessView, error) {

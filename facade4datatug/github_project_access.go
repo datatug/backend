@@ -104,7 +104,7 @@ func (s *SharedProjectService) ResolveGitHubProjectInTransaction(ctx context.Con
 		SpaceID: coretypes.SpaceID(locator.SpaceID),
 		ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: locator.ProjectID},
 	}
-	admission, err := readCurrentGitHubProjectMember(ctx, tx, *s.ownerLinks, projectRef, project, actorID, configuredBusinessMode(s))
+	admission, err := readCurrentGitHubProjectMember(ctx, tx, *s.ownerLinks, s.rootLifecycle, projectRef, project, actorID, configuredBusinessMode(s))
 	if err != nil {
 		return result, ErrSharedProjectUnauthorized
 	}

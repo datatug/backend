@@ -35,7 +35,7 @@ func (s *SharedProjectService) ReadQuickSearchAccess(ctx context.Context, actor,
 			eligible = e == nil
 			return nil
 		}
-		admission, e := readCurrentProjectMemberForBusinessMode(ctx, tx, *s.ownerLinks, ref, p, actor, configuredBusinessMode(s))
+		admission, e := readCurrentProjectMemberForBusinessMode(ctx, tx, *s.ownerLinks, s.rootLifecycle, ref, p, actor, configuredBusinessMode(s))
 		if e != nil {
 			return qs.ErrDenied
 		}

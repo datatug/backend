@@ -2,12 +2,10 @@ package facade4datatug
 
 import (
 	"context"
-	"github.com/sneat-co/sneat-ext-contracts/contactus/contract4contactus"
-	"slices"
-
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	m "github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contract4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
@@ -68,10 +66,8 @@ func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser,
 		// Read RAW: a record constructor that calls Seal() would overwrite the
 		// persisted AdmissionIdentity/GenerationIndex before they are validated.
 		ar := m.NewSpaceAccessRecordRaw(project.SpaceID, project.ProjectID, "spaceGrantAdmissions", admission.Key(), stored)
-		storedExists := false
 		err = tx.Get(ctx, ar)
 		if err == nil {
-			storedExists = true
 			// Validate the raw persisted identity/index BEFORE deriving a key
 			// from the stored value (Key() seals and would mask corruption).
 			if stored.AdmissionIdentity != stored.Identity() || stored.GenerationIndex != m.SpaceAdmissionGenerationIndex(stored.OwningSpaceID, stored.ProjectID, stored.GranteeSpaceID, stored.GrantGeneration, stored.State) {
@@ -138,7 +134,7 @@ func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser,
 		}
 		projectEpochPending := false
 		if p.ProjectLifecycleEpoch == "" {
-			if err = p.InitializeProjectLifecycleEpoch(); err != nil {
+			if err = initializeProjectLifecycleEpoch(p); err != nil {
 				return err
 			}
 			projectEpochPending = true
@@ -147,17 +143,13 @@ func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser,
 		admission.ProjectLifecycleEpoch = p.ProjectLifecycleEpoch
 		admission.MembershipGeneration = contactSnapshot.MembershipGeneration
 		admission.BindingGeneration = contactSnapshot.BindingGeneration
-		// Metadata repair of the same real member preserves its decision; a
-		// genuine root/project lifecycle change must run fresh current checks.
-		preserveState := storedExists && event == nil && (rootProof.NeedsEnrollment || member.NeedsEnrollment)
+		// A genuine root/project lifecycle change always runs fresh current
+		// checks; the earlier same-tuple/refusal returns already preserve an
+		// existing decision, so no separate "preserve state" branch is reachable.
 		reliableAnchor := !rootProof.NeedsEnrollment && !member.NeedsEnrollment && rootProof.LifecycleEpoch != "" && validProjectLifecycleEpoch(admission.ProjectLifecycleEpoch)
-		if preserveState {
-			admission.State = stored.State
-			admission.RefusalAnchorReliable = stored.RefusalAnchorReliable
-		}
 		union := admissionContactUnion(direct, active, "")
 		union[qualifiedContactKey(space, member.ContactID)] = true
-		if !preserveState && (funding.ContactLimit >= 0 && int64(len(union)) > funding.ContactLimit || len(active) >= maxSpaceGrantAdmissions && active[admission.Key()] == nil) {
+		if funding.ContactLimit >= 0 && int64(len(union)) > funding.ContactLimit || len(active) >= maxSpaceGrantAdmissions && active[admission.Key()] == nil {
 			// A new blocked decision is anchored to this current native tuple.
 			// A legacy blank/malformed proof is explicitly marked unreliable so
 			// a later event cannot be mistaken for a newer genuine join.
@@ -169,7 +161,7 @@ func (s *SharedProjectService) admitSpaceAccessEvent(ctx facade.ContextWithUser,
 		}
 		// Set the FINAL state before sealing the identity/index that are stored.
 		admission.Seal()
-		if err = enrollment.apply(ctx); err != nil {
+		if err = applySpaceAccessEnrollment(enrollment, ctx); err != nil {
 			return err
 		}
 		if projectEpochPending {
@@ -205,12 +197,9 @@ func (s *SharedProjectService) FinalSpaceAccessFence(ctx context.Context, actor 
 		if err := tx.Get(ctx, r); err != nil {
 			return err
 		}
-		access, roles, err := s.nativeSpaceProjectAccess(ctx, tx, actor, ref, p, write)
+		access, _, err := s.nativeSpaceProjectAccess(ctx, tx, actor, ref, p, write)
 		if err != nil {
 			return err
-		}
-		if write && !slices.Contains(roles, "owner") && !slices.Contains(roles, "contributor") {
-			return spaceAccessError("denied")
 		}
 		if write {
 			return s.verifyQueryProjectWriteService(ctx, tx, access, s.now().UTC())

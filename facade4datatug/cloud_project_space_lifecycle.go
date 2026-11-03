@@ -411,7 +411,7 @@ func (s *SharedProjectService) SetCloudProjectArchived(ctx context.Context, acto
 		transition := command.Archived && project.Archived == nil || !command.Archived && project.Archived != nil
 		updates := []update.Update{update.ByFieldName("archived", stamp)}
 		if transition {
-			if err := project.RotateProjectLifecycleEpoch(); err != nil {
+			if err := rotateProjectLifecycleEpoch(project); err != nil {
 				return err
 			}
 			updates = append(updates, update.ByFieldName("projectLifecycleEpoch", project.ProjectLifecycleEpoch))
@@ -623,7 +623,7 @@ func readCloudProjectSpaceEdgeRemovals(ctx context.Context, tx dal.ReadwriteTran
 		}
 		next := cloneProjectLinkage(before.Linkage)
 		removeRef := cloudProjectRemovalItemRef(coretypes.SpaceID(id), projectRef)
-		if _, err = next.ApplyDirectedRelationshipAndID(at, actorID, coretypes.SpaceID(id), contract4linkage.RelationshipItemRolesCommand{ItemRef: removeRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}}); err != nil {
+		if _, err = applyDirectedRelationshipAndID(&next, at, actorID, coretypes.SpaceID(id), contract4linkage.RelationshipItemRolesCommand{ItemRef: removeRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}}); err != nil {
 			return nil, err
 		}
 		out = append(out, cloudSpaceEdgeRemoval{adapter: adapter, before: before, graph: next})
@@ -653,7 +653,7 @@ func readCloudProjectEdgeRemovals(ctx context.Context, tx dal.ReadwriteTransacti
 		}
 		next := cloneProjectLinkage(*graph)
 		removeRef := cloudProjectRemovalItemRef(contactRef.SpaceID, projectRef)
-		if _, err = next.ApplyDirectedRelationshipAndID(at, actorID, contactRef.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: removeRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}}); err != nil {
+		if _, err = applyDirectedRelationshipAndID(&next, at, actorID, contactRef.SpaceID, contract4linkage.RelationshipItemRolesCommand{ItemRef: removeRef, Remove: &contract4linkage.RolesCommand{RolesToItem: rolesOf(item, false), RolesOfItem: rolesOf(item, true)}}); err != nil {
 			return nil, err
 		}
 		out = append(out, cloudContactEdgeRemoval{key: contactRecord.Key(), graph: next})

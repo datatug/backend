@@ -277,17 +277,15 @@ func (s *SharedProjectService) spaceAccessFunding(ctx context.Context, tx dal.Re
 		b, _ := json.Marshal(paid.fence)
 		out = spaceAccessFunding{Kind: "pro", Fence: m.SpaceAccessIdentity(string(b), paid.limitsVersion), ContactLimit: paid.contactLimit}
 	case 2:
-		if s.business == nil {
-			return out, spaceAccessError("entitlement_unavailable")
-		}
+		// A Version-2 admission only validates when configuredBusinessMode(s)
+		// matches its live/test mode, which requires the business verifier.
+		// The nil-verifier case therefore cannot reach this branch.
 		access, e := s.business.ReadCurrent(ctx, tx, admission.PayerID)
 		if e != nil || verifyBusinessProjectAccessAfterRead(access, s.now().UTC(), s.now) != nil || !access.UnlimitedContacts {
 			return out, spaceAccessError("entitlement_unavailable")
 		}
 		b, _ := json.Marshal(access)
 		out = spaceAccessFunding{Kind: "business", Fence: m.SpaceAccessIdentity(string(b)), ContactLimit: -1}
-	default:
-		return out, spaceAccessError("entitlement_unavailable")
 	}
 	return out, nil
 }

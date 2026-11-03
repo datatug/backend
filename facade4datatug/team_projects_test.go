@@ -190,3 +190,28 @@ func TestTeamProjectsDoNotReportOutagesAsEmptyTeams(t *testing.T) {
 		t.Fatalf("reader outage masked: %v", err)
 	}
 }
+
+func TestTeamProjectsContactRoleMembershipGuard(t *testing.T) {
+	s, ref := teamFixture(t)
+	ctx := context.Background()
+	if err := s.SetProjectTeam(ctx, "actor", "team_a", ref, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		contact := dal4contactus.NewContactEntry("team_a", "contact")
+		if err := tx.Get(ctx, contact.Record); err != nil {
+			return err
+		}
+		contact.Data.Roles = []string{"viewer"}
+		return tx.Set(ctx, contact.Record)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TeamProjects(ctx, "actor", "team_a"); !errors.Is(err, ErrTeamDenied) {
+		t.Fatalf("contact without member role = %v, want ErrTeamDenied", err)
+	}
+	r, _, _ := m.NewTeamProjectRecord("team_a", ref)
+	if err := s.DB.Get(ctx, r); err != nil {
+		t.Fatalf("denied read removed the association: %v", err)
+	}
+}
