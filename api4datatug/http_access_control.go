@@ -33,7 +33,13 @@ type AccessControlRouteService interface {
 	ResolveAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessConnectionScope) (dataaccess.Resolution, error)
 }
 
+type AccessDecisionActivationService interface {
+	ReadAccessDecisionActivation(context.Context, facade4datatug.AccessActor, string) (facade4datatug.AccessDecisionActivationView, error)
+	SetAccessDecisionActivation(context.Context, facade4datatug.AccessActor, facade4datatug.AccessDecisionActivationCommand) (facade4datatug.AccessDecisionActivationView, error)
+}
+
 type AccessControlRouteOptions struct {
+	Activation   AccessDecisionActivationService
 	Service      AccessControlRouteService
 	Verifier     AccessActorVerifier
 	RecordReader AccessRecordReaderPort
@@ -68,6 +74,8 @@ type AccessTableReaderPort interface {
 
 func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), options AccessControlRouteOptions) {
 	for _, operation := range []struct{ method, path, action string }{
+		{http.MethodGet, "/v0/datatug/access/decision/activation", "decision-activation-read"},
+		{http.MethodPost, "/v0/datatug/access/decision/activation", "decision-activation-set"},
 		{http.MethodGet, "/v0/datatug/access/protection", "read-protection"},
 		{http.MethodPost, "/v0/datatug/access/protection", "protection"},
 		{http.MethodGet, "/v0/datatug/access/requests", "list"},
@@ -111,6 +119,8 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 		}
 		unavailable := accessRouteAbsent(options.Verifier)
 		switch action {
+		case "decision-activation-read", "decision-activation-set":
+			unavailable = unavailable || accessRouteAbsent(options.Activation)
 		case "table-read":
 			unavailable = unavailable || accessRouteAbsent(options.TableReader)
 		case "agent-table-read":
@@ -136,7 +146,7 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 			return
 		}
 		decision := action == "protection" || action == "approve" || action == "refuse" ||
-			action == "decision-read-protection" || action == "decision-list" || action == "decision-revoke"
+			action == "decision-read-protection" || action == "decision-list" || action == "decision-revoke" || action == "decision-activation-read" || action == "decision-activation-set"
 		actor, err := options.Verifier.VerifyAccessActor(r.Context(), strings.TrimSpace(bearer), decision)
 		if err != nil {
 			accessControlError(w, err)
@@ -224,6 +234,8 @@ func executeAccessControl(options AccessControlRouteOptions, r *http.Request, ac
 		return executeAccessAgent(options, r, actor, strings.TrimPrefix(action, "agent-"))
 	}
 	switch action {
+	case "decision-activation-read", "decision-activation-set":
+		return executeAccessDecisionActivation(options.Activation, r, actor, action == "decision-activation-read")
 	case "read":
 		return executeAccessRecordRead(r, actor, options.RecordReader)
 	case "read-protection", "list", "decision-read-protection", "decision-list":

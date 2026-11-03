@@ -37,7 +37,8 @@ func (s *AccessControlService) setAccessProtection(ctx context.Context, actor Ac
 	}
 	err = s.options.Project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		at := s.options.Project.now().UTC()
-		if !s.validProof(actor, at) {
+		enabled, gateErr := s.spaceDecisionsEnabled(ctx, tx, command.SpaceID)
+		if gateErr != nil || !enabled || !s.validProof(actor, at) {
 			return ErrAccessControlDenied
 		}
 		roles, owner, e := s.projectRoles(ctx, tx, actor, command.AccessProjectScope)
@@ -92,7 +93,7 @@ func (s *AccessControlService) setAccessProtection(ctx context.Context, actor Ac
 		if e = s.event(ctx, tx, command.SpaceID, eventID, command.ProjectID, connection.ID, "", "access.protection.changed", actor, stored.Protection.Revision, at); e != nil {
 			return e
 		}
-		result = s.protectionView(actor, command.AccessConnectionScope, connection, stored, roles, owner, at)
+		result = s.protectionView(actor, command.AccessConnectionScope, connection, stored, roles, owner, at, true)
 		return s.currentActor(actor, true)
 	})
 	if err == nil {
@@ -177,6 +178,10 @@ func (s *AccessControlService) RequestAccess(ctx context.Context, actor AccessAc
 		if !request.ExpiresAt.After(at) {
 			return ErrAccessControlInvalid
 		}
+		enabled, gateErr := s.spaceDecisionsEnabled(ctx, tx, command.SpaceID)
+		if gateErr != nil {
+			return gateErr
+		}
 		r, stored := models4datatug.NewAccessGrantRecord(command.SpaceID, id)
 		*stored = models4datatug.AccessGrant{ProjectID: command.ProjectID, CatalogConnectionID: scope.ConnectionID,
 			SubjectRealm: actor.Subject.Realm, SubjectID: actor.Subject.ID, Fingerprint: connection.Fingerprint, CreatedAt: at,
@@ -189,7 +194,7 @@ func (s *AccessControlService) RequestAccess(ctx context.Context, actor AccessAc
 		if e = s.event(ctx, tx, command.SpaceID, eventID, command.ProjectID, connection.ID, id, "access.requested", actor, 1, at); e != nil {
 			return e
 		}
-		result = s.grantView(actor, *stored, policy, roles, at)
+		result = s.grantView(actor, *stored, policy, roles, at, enabled)
 		return s.currentActor(actor, false)
 	})
 	if err == nil {
@@ -261,7 +266,7 @@ func (s *AccessControlService) DecideAccess(ctx context.Context, actor AccessAct
 		if e = s.event(ctx, tx, command.SpaceID, eventID, command.ProjectID, connection.ID, command.GrantID, "access."+string(stored.Grant.State), actor, stored.Grant.Revision, at); e != nil {
 			return e
 		}
-		result = s.grantView(actor, *stored, policy, roles, at)
+		result = s.grantView(actor, *stored, policy, roles, at, needsProof)
 		return s.currentActor(actor, needsProof)
 	})
 	if err == nil {
@@ -281,7 +286,8 @@ func (s *AccessControlService) applyDecision(ctx context.Context, tx dal.ReadTra
 			state = dataaccess.Withdrawn
 		}
 	} else {
-		if !s.options.DecisionsEnabled || !s.validProof(actor, at) || s.delegationSeconds(policy, roles, self && state != dataaccess.Revoked) == 0 {
+		enabled, gateErr := s.spaceDecisionsEnabled(ctx, tx, command.SpaceID)
+		if gateErr != nil || !enabled || !s.validProof(actor, at) || s.delegationSeconds(policy, roles, self && state != dataaccess.Revoked) == 0 {
 			return ErrAccessControlDenied
 		}
 		if _, _, err := s.projectRoles(ctx, tx, AccessActor{Subject: g.Subject}, command.AccessProjectScope); err != nil {
