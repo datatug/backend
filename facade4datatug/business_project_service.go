@@ -8,13 +8,15 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 )
 
 // ProBusinessSharedProjectOptions configures both plans on one route service.
 // Billing intent selects only which authority to prove; it never grants one.
 type ProBusinessSharedProjectOptions struct {
-	Pro      PaidSharedProjectOptions
-	Business BusinessSharedProjectOptions
+	Pro           PaidSharedProjectOptions
+	Business      BusinessSharedProjectOptions
+	RootLifecycle contract4spaceus.RootSpaceLifecycleAuthority
 }
 
 func sharedProBusinessOwnerLinks(options ProBusinessSharedProjectOptions) (*PaidProjectOwnerLinksOptions, error) {
@@ -56,6 +58,7 @@ func newProBusinessSharedProjectService(db dal.DB, ids IDGenerator, authority Sh
 		db: db, ids: ids, authority: authority, now: now, paid: &pro,
 		business: business, businessEvidence: options.Business.EvidenceEnsurer, ownerLinks: ownerLinks, activation: activation,
 		recordQueryEditCandidates: options.Pro.EnableQueryEditCandidates,
+		rootLifecycle:             options.RootLifecycle,
 	}, nil
 }
 
@@ -90,6 +93,7 @@ type BusinessSharedProjectOptions struct {
 	AccessPolicy    BusinessProjectAccessPolicy
 	ServiceReader   contract4paymentus.CurrentSpaceServiceReader
 	ContactLinks    *PaidProjectOwnerLinksOptions
+	RootLifecycle   contract4spaceus.RootSpaceLifecycleAuthority
 }
 
 // NewBusinessSharedProjectService enables only the DataTug Business shared
@@ -119,6 +123,7 @@ func NewBusinessSharedProjectService(
 	s.business = access
 	s.businessEvidence = options.EvidenceEnsurer
 	s.ownerLinks = ownerLinks
+	s.rootLifecycle = options.RootLifecycle
 	return s, nil
 }
 
@@ -151,6 +156,7 @@ func NewActivatingBusinessSharedProjectService(
 	}
 	return &SharedProjectService{
 		db: db, ids: ids, now: now, business: access, businessEvidence: options.EvidenceEnsurer, ownerLinks: ownerLinks,
-		activation: activationSnapshot,
+		activation:    activationSnapshot,
+		rootLifecycle: options.RootLifecycle,
 	}, nil
 }

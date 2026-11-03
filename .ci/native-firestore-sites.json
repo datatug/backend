@@ -354,6 +354,26 @@
           "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/shipping_sql_firestore_integration_test.go#L18"
         },
         {
+          "file": "facade4datatug/space_access_envelope_firestore_integration_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "86d1c63cfffe78ae4d5e924be3177d667f52d89aebf53d34b04f7a472f57b8a0",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Native test-only loopback emulator SDK imports; source classification, not execution qualification.",
+          "review": "sha256:4e704cc083f943211e77a4d46379b5ccfb8ea5e826e212f2c46279c4e1b03e9c",
+          "test": "https://github.com/datatug/backend/blob/9956fadc94d2/facade4datatug/space_access_envelope_firestore_integration_test.go#L16"
+        },
+        {
+          "file": "facade4datatug/space_access_envelope_firestore_integration_test.go",
+          "import": "github.com/dal-go/dalgo2firestore",
+          "sha256": "86d1c63cfffe78ae4d5e924be3177d667f52d89aebf53d34b04f7a472f57b8a0",
+          "class": "test-only",
+          "owner": "datatug/backend",
+          "rationale": "Native test-only loopback emulator SDK imports; source classification, not execution qualification.",
+          "review": "sha256:4e704cc083f943211e77a4d46379b5ccfb8ea5e826e212f2c46279c4e1b03e9c",
+          "test": "https://github.com/datatug/backend/blob/9956fadc94d2/facade4datatug/space_access_envelope_firestore_integration_test.go#L16"
+        },
+        {
           "file": "facade4datatug/watch_queue_firestore_integration_test.go",
           "import": "cloud.google.com/go/firestore",
           "sha256": "3cbdb17f14e94c6fddfec9231b719801e9f59e511ba2fa12efc8f083e7233236",

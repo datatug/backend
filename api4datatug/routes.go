@@ -93,6 +93,14 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, ids facade4d
 	handle(http.MethodGet, "/v0/datatug/shipping/execution", httpGetShippingRetained(options.Shipping, false))
 	handle(http.MethodGet, "/v0/datatug/shipping/revision", httpGetShippingRevision(options.Shipping))
 	registerBaseRoutes(handle, ids, options.Plan, options.GitHubProjects, options.CloudProjectLifecycle, favoriteAdmissionForOptions(options))
+	for _, operation := range []string{"team_projects", "project_teams", "set_project_team"} {
+		handle(http.MethodPost, "/v0/datatug/teams/"+operation, httpTeamProjects(options, operation))
+	}
+	handle(http.MethodPost, "/v0/datatug/projects/space_access_preview", httpSpaceAccess(options, "preview"))
+	handle(http.MethodPost, "/v0/datatug/projects/space_access_commit", httpSpaceAccess(options, "commit"))
+	handle(http.MethodPost, "/v0/datatug/projects/space_access", httpSpaceAccess(options, "read"))
+	handle(http.MethodGet, "/v0/datatug/projects/space_access", httpSpaceAccess(options, "read"))
+	handle(http.MethodPost, "/v0/datatug/projects/space_access_admit", httpSpaceAccess(options, "admit"))
 	handle(http.MethodGet, "/v0/datatug/projects/create_project/status", httpGetGitHubProjectCreateStatus(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/github/projects/pending-setups", httpGetPendingGitHubProjectSetups(options.GitHubProjects))
 	handle(http.MethodGet, "/v0/datatug/projects/query_activity_context", httpGetQueryActivityContext(options.QueryActivity))

@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 )
 
 var ErrBusinessUsageRuntimeUnavailable = errors.New("business usage runtime is unavailable")
@@ -38,6 +39,10 @@ type BusinessUsageRuntimeOptions struct {
 	InvoiceProvider contract4paymentus.UsageInvoiceProvider
 	Pricing         func() contract4paymentus.UsagePricingConfig
 	Now             func() time.Time
+	// RootLifecycle is the host's typed native root Space lifecycle authority.
+	// Managed Space-derived activity roles are proved through it; leaving it
+	// nil keeps those managed reads fail-closed.
+	RootLifecycle contract4spaceus.RootSpaceLifecycleAuthority
 	// testClock can only be set by the scoped TEST harness constructor below;
 	// the public runtime factory never exposes a clocked global worker.
 	testClock *contract4paymentus.ServiceTestClockCapability
@@ -115,6 +120,7 @@ func newBusinessUsageRuntime(options BusinessUsageRuntimeOptions) (*BusinessUsag
 	}
 	bindingReader, _ := NewNativeBusinessActivityBindingReader(BusinessActivityBindingReaderOptions{
 		Access: access, InitialStarts: options.InitialStarts, Periods: periodReader, Contacts: options.Contacts, Actors: options.Actors,
+		RootLifecycle: options.RootLifecycle,
 	})
 	corrections, _ := contract4paymentus.NewDalgoUsageCorrectionInbox(options.DB, NewQueryActivityUsageAuthority())
 	activity, _ := NewQueryActivityService(options.Mode, options.DB, bindingReader, ledger, corrections, options.Now)

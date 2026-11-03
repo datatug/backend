@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
@@ -67,7 +68,7 @@ func (s *SharedProjectService) ReadGitHubProjectAIEligibility(ctx context.Contex
 			return ErrSharedProjectUnauthorized
 		}
 		ref := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(locator.SpaceID), ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: locator.ProjectID}}
-		admission, err := readCurrentGitHubProjectMember(txCtx, tx, *s.ownerLinks, ref, project, actorID, configuredBusinessMode(s))
+		admission, err := readCurrentGitHubProjectMember(txCtx, tx, *s.ownerLinks, s.rootLifecycle, ref, project, actorID, configuredBusinessMode(s))
 		if err != nil {
 			return err
 		}
@@ -112,7 +113,7 @@ func (s *SharedProjectService) readProjectAIEligibility(ctx context.Context, act
 			return ErrSharedProjectUnauthorized
 		}
 		ref := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(spaceID), ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: projectID}}
-		admission, err := readCurrentProjectMember(txCtx, tx, *s.ownerLinks, ref, project, actorID)
+		admission, err := readCurrentProjectMember(txCtx, tx, *s.ownerLinks, s.rootLifecycle, ref, project, actorID)
 		if err != nil {
 			return err
 		}
@@ -146,15 +147,31 @@ func (s *SharedProjectService) projectAIEligibilityForAdmission(ctx context.Cont
 	return ProjectAIEligibility{AIAllowed: true}, nil
 }
 
-func readCurrentProjectMember(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID string) (*models4datatug.ProjectAdmission, error) {
-	return readCurrentProjectMemberForBusinessMode(ctx, tx, links, ref, project, actorID, "live")
+func readCurrentProjectMember(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, rootLifecycle contract4spaceus.RootSpaceLifecycleAuthority, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID string) (*models4datatug.ProjectAdmission, error) {
+	return readCurrentProjectMemberForBusinessMode(ctx, tx, links, rootLifecycle, ref, project, actorID, "live")
 }
 
-func readCurrentGitHubProjectMember(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID, businessMode string) (*models4datatug.ProjectAdmission, error) {
-	return readCurrentProjectMemberForBusinessMode(ctx, tx, links, ref, project, actorID, businessMode)
+func readCurrentGitHubProjectMember(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, rootLifecycle contract4spaceus.RootSpaceLifecycleAuthority, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID, businessMode string) (*models4datatug.ProjectAdmission, error) {
+	return readCurrentProjectMemberForBusinessMode(ctx, tx, links, rootLifecycle, ref, project, actorID, businessMode)
 }
 
-func readCurrentProjectMemberForBusinessMode(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID, businessMode string) (*models4datatug.ProjectAdmission, error) {
+func readCurrentProjectMemberForBusinessMode(ctx context.Context, tx dal.ReadTransaction, links sharedProjectOwnerLinks, rootLifecycle contract4spaceus.RootSpaceLifecycleAuthority, ref contract4linkage.RelationshipEntityRef, project *models4datatug.SharedLinkedProject, actorID, businessMode string) (*models4datatug.ProjectAdmission, error) {
+	if managedSpaceProject(project) && !project.IsCloudProject() {
+		admission, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, ref, project, businessMode)
+		if err != nil {
+			return nil, err
+		}
+		// The managed cutover proves Space-derived roles in the owning
+		// service's transaction. Reuse the exact typed root lifecycle authority
+		// supplied by that service; a missing authority stays fail-closed rather
+		// than treating membership as permission.
+		service := &SharedProjectService{ownerLinks: &links, rootLifecycle: rootLifecycle}
+		roles, _, _, err := service.spaceAccessRoles(ctx, tx, actorID, ref, project)
+		if err != nil || len(roles) == 0 {
+			return nil, ErrSharedProjectUnauthorized
+		}
+		return admission, nil
+	}
 	// A cloud project's members are admitted only by the cloud gates
 	// (readCloudProjectParties), which also require Space membership.
 	if actorID == "" || project == nil || project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 || project.IsCloudProject() || sharedProjectPortAbsent(links.contacts) {

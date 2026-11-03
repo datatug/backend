@@ -13,6 +13,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
@@ -21,6 +22,15 @@ var (
 	ErrSharedProjectUnauthorized = errors.New("shared project creation is unauthorized")
 	ErrSharedProjectConflict     = errors.New("shared project create command conflicts")
 	ErrSharedProjectInvalid      = errors.New("invalid shared project create command")
+)
+
+// Project-lifecycle epoch minting is a closed typed library operation. These
+// seam variables keep the real models4datatug defaults in production; a test
+// may replace them to prove the create/lifecycle transaction propagates an
+// initializer failure instead of swallowing it, and must restore them.
+var (
+	initializeProjectLifecycleEpoch = (*models4datatug.SharedLinkedProject).InitializeProjectLifecycleEpoch
+	rotateProjectLifecycleEpoch     = (*models4datatug.SharedLinkedProject).RotateProjectLifecycleEpoch
 )
 
 type SharedProjectCreateCommand struct {
@@ -84,6 +94,7 @@ type SharedProjectService struct {
 	cloudSpaces               CloudProjectSpacePort
 	sharing                   *cloudProjectSharing
 	lifecycle                 *cloudProjectLifecycle
+	rootLifecycle             contract4spaceus.RootSpaceLifecycleAuthority
 }
 
 func sharedProjectPortAbsent(v any) bool {
@@ -260,6 +271,9 @@ func (s *SharedProjectService) Create(ctx context.Context, command SharedProject
 			projectRecord, linked = models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, projectID)
 			project = &linked.Project
 			linked.WithRelatedAndIDs = ownerPlan.graph
+			if err = initializeProjectLifecycleEpoch(linked); err != nil {
+				return err
+			}
 		}
 		project.Title = command.Title
 		project.Access = models4datatug.AccessProtected

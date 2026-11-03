@@ -124,6 +124,9 @@ func (s *AccessControlService) projectRoles(ctx context.Context, tx dal.ReadTran
 	if err != nil || access == nil {
 		return nil, false, ErrAccessControlDenied
 	}
+	if managedSpaceProject(project) {
+		return roles, access.CanManageAssignments, nil
+	}
 	owners := 0
 	for _, values := range assigned {
 		if slices.Contains(values, s.options.Project.ownerLinks.catalog.owner) {

@@ -162,6 +162,66 @@ func TestCloudProjectSpacesRefusals(t *testing.T) {
 			t.Fatalf("no contact record = %v", err)
 		}
 	})
+	t.Run("existing Space read failure is returned", func(t *testing.T) {
+		failure := errors.New("existing Space read failed")
+		spaceID := coretypes.SpaceID(port.CloudProjectSpaceID(projectActorTestID, request.CommandID))
+		called := false
+		original := createSpaceTxWorker
+		t.Cleanup(func() { createSpaceTxWorker = original })
+		createSpaceTxWorker = func(context.Context, dal.ReadwriteTransaction, time.Time, dto4spaceus.CreateSpaceRequest, *facade4spaceus.CreateSpaceParams) error {
+			called = true
+			return nil
+		}
+		recording := &keyRecordingDB{DB: db}
+		err := recording.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			_, prepareErr := port.PrepareCloudProjectSpace(txCtx, &failSpaceReadTx{ReadwriteTransaction: tx, spaceID: spaceID, err: failure}, request)
+			return prepareErr
+		})
+		if !errors.Is(err, failure) {
+			t.Fatalf("existing Space read failure = %v, want the original error", err)
+		}
+		if called {
+			t.Fatal("worker ran after the existing Space read failed")
+		}
+		if len(recording.keys) != 0 {
+			t.Fatalf("existing Space read failure wrote records: %v", recording.keys)
+		}
+		space := dbo4spaceus.NewSpaceEntry(spaceID)
+		if err := db.Get(ctx, space.Record); !record.IsNotFound(err) {
+			t.Fatalf("existing Space read failure left a Space: %v", err)
+		}
+	})
+	t.Run("worker reports no created Space", func(t *testing.T) {
+		called := false
+		original := createSpaceTxWorker
+		t.Cleanup(func() { createSpaceTxWorker = original })
+		createSpaceTxWorker = func(_ context.Context, _ dal.ReadwriteTransaction, _ time.Time, _ dto4spaceus.CreateSpaceRequest, p *facade4spaceus.CreateSpaceParams) error {
+			called = true
+			p.Created = false
+			return nil
+		}
+		command := request
+		command.CommandID = "worker-no-space"
+		spaceID := coretypes.SpaceID(port.CloudProjectSpaceID(projectActorTestID, command.CommandID))
+		recording := &keyRecordingDB{DB: db}
+		err := recording.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			_, prepareErr := port.PrepareCloudProjectSpace(txCtx, tx, command)
+			return prepareErr
+		})
+		if !errors.Is(err, facade4datatug.ErrSharedProjectConflict) {
+			t.Fatalf("worker without a created Space = %v", err)
+		}
+		if !called {
+			t.Fatal("fake worker did not run")
+		}
+		if len(recording.keys) != 0 {
+			t.Fatalf("Created=false wrote downstream records: %v", recording.keys)
+		}
+		space := dbo4spaceus.NewSpaceEntry(spaceID)
+		if err := db.Get(ctx, space.Record); !record.IsNotFound(err) {
+			t.Fatalf("Created=false left a Space: %v", err)
+		}
+	})
 	created, err := prepare(ctx, request)
 	if err != nil {
 		t.Fatalf("first prepare: %v", err)
@@ -169,6 +229,21 @@ func TestCloudProjectSpacesRefusals(t *testing.T) {
 	if _, err := prepare(ctx, request); !errors.Is(err, facade4datatug.ErrSharedProjectConflict) {
 		t.Fatalf("existing Space = %v", err)
 	}
+	t.Run("existing Space preflight precedes worker", func(t *testing.T) {
+		original := createSpaceTxWorker
+		t.Cleanup(func() { createSpaceTxWorker = original })
+		called := false
+		createSpaceTxWorker = func(context.Context, dal.ReadwriteTransaction, time.Time, dto4spaceus.CreateSpaceRequest, *facade4spaceus.CreateSpaceParams) error {
+			called = true
+			return errors.New("worker must not run for an existing Space")
+		}
+		if _, err := prepare(ctx, request); !errors.Is(err, facade4datatug.ErrSharedProjectConflict) {
+			t.Fatalf("existing Space preflight = %v", err)
+		}
+		if called {
+			t.Fatal("existing Space reached the worker")
+		}
+	})
 	// A broken owner graph is refused before anything is written.
 	broken := request
 	broken.CommandID = "broken"
@@ -249,6 +324,21 @@ type getFailingTx struct {
 }
 
 func (t *getFailingTx) Get(context.Context, record.Record) error { return t.err }
+
+// failSpaceReadTx fails only the read of one existing Space, leaving the user
+// read and every other record to the real transaction.
+type failSpaceReadTx struct {
+	dal.ReadwriteTransaction
+	spaceID coretypes.SpaceID
+	err     error
+}
+
+func (t *failSpaceReadTx) Get(ctx context.Context, r record.Record) error {
+	if r.Key().Collection() == "spaces" && r.Key().ID == string(t.spaceID) {
+		return t.err
+	}
+	return t.ReadwriteTransaction.Get(ctx, r)
+}
 
 // keyRecordingDB records the key of every write its transactions make.
 type keyRecordingDB struct {

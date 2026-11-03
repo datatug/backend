@@ -19,6 +19,14 @@ type environmentFault struct {
 	at, n int
 	hit   bool
 	write string
+	// The summary read first drains optional Space-authority events in its own
+	// readonly transaction, before the mandatory summary transaction. Those two
+	// phases are modelled explicitly so the 1..28 fault matrix keeps targeting
+	// every required summary read instead of being consumed by optional
+	// delivery. The failure mode still proves optional delivery is best-effort.
+	failFirstReadTransaction bool
+	skipFirstReadTransaction bool
+	readTransactions         int
 }
 
 func (f *environmentFault) check() error {
@@ -28,6 +36,25 @@ func (f *environmentFault) check() error {
 		return errEnvironmentStorageOutage
 	}
 	return nil
+}
+
+// enterReadTransaction reports whether the transaction should be fault-wrapped.
+// The first readonly transaction is the optional delivery phase for summary
+// reads; it is either passed through unwrapped (so the matrix arms only the
+// mandatory phase) or made to fail (to prove delivery is best-effort).
+func (f *environmentFault) enterReadTransaction() (wrap bool, err error) {
+	f.readTransactions++
+	if f.readTransactions != 1 {
+		return true, nil
+	}
+	if f.failFirstReadTransaction {
+		f.hit = true
+		return false, errEnvironmentStorageOutage
+	}
+	if f.skipFirstReadTransaction {
+		return false, nil
+	}
+	return true, nil
 }
 
 type environmentFaultRead struct {
@@ -86,8 +113,33 @@ func (tx environmentFaultWrite) Update(ctx context.Context, k *record.Key, u []u
 	}
 	return tx.ReadwriteTransaction.Update(ctx, k, u, o...)
 }
+
+type environmentFaultDB struct {
+	dal.DB
+	f *environmentFault
+}
+
+func (db environmentFaultDB) RunReadonlyTransaction(ctx context.Context, worker dal.ROTxWorker, options ...dal.TransactionOption) error {
+	wrap, err := db.f.enterReadTransaction()
+	if err != nil {
+		return err
+	}
+	if !wrap {
+		return db.DB.RunReadonlyTransaction(ctx, worker, options...)
+	}
+	return db.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return worker(ctx, environmentFaultRead{tx, db.f})
+	}, options...)
+}
+
+func (db environmentFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, environmentFaultWrite{tx, db.f})
+	}, options...)
+}
+
 func environmentWrapDB(db dal.DB, f *environmentFault) dal.DB {
-	return incidentFaultDB{DB: db, wrapRO: func(tx dal.ReadTransaction) dal.ReadTransaction { return environmentFaultRead{tx, f} }, wrapRW: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction { return environmentFaultWrite{tx, f} }}
+	return environmentFaultDB{DB: db, f: f}
 }
 func TestEnvironmentHostedStorageFailuresRollBack(t *testing.T) {
 	for _, operation := range []string{"read", "summary", "create", "order", "status"} {
@@ -101,15 +153,16 @@ func TestEnvironmentHostedStorageFailuresRollBack(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				fault := &environmentFault{at: failAt}
+				fault := &environmentFault{at: failAt, skipFirstReadTransaction: operation == "summary"}
 				s.db = environmentWrapDB(db, fault)
 				var err error
 				var read *dto.EnvironmentState
+				var summary []byte
 				switch operation {
 				case "read":
 					read, err = s.ReadEnvironmentState(ctx, "actor", state.Scope)
 				case "summary":
-					_, err = s.ReadSharedProjectSummary(ctx, "actor", *state.Scope.SpaceID, state.Scope.ProjectID)
+					summary, err = s.ReadSharedProjectSummary(ctx, "actor", *state.Scope.SpaceID, state.Scope.ProjectID)
 				case "create":
 					_, err = s.CreateEnvironment(ctx, "actor", dto.CreateEnvironmentRequest{EnvironmentMutation: mutation, Name: "QA"})
 				case "order":
@@ -124,6 +177,9 @@ func TestEnvironmentHostedStorageFailuresRollBack(t *testing.T) {
 				}
 				if fault.hit && err == nil && operation != "read" {
 					t.Fatalf("outage hidden %v", err)
+				}
+				if fault.hit && err != nil && operation == "summary" && len(summary) != 0 {
+					t.Fatalf("required summary outage returned a partial payload: %s", summary)
 				}
 				if fault.hit && (operation == "create" || operation == "order") {
 					s.db = db
@@ -146,6 +202,27 @@ func TestEnvironmentHostedStorageFailuresRollBack(t *testing.T) {
 			}
 		})
 	}
+	// Summary reads first drain optional Space-authority events. The 1..28
+	// matrix above arms only the mandatory summary transaction; these cases
+	// prove that a failure in the separate optional delivery phase neither
+	// hides a required read nor bypasses the final authorization.
+	t.Run("summary/optional-delivery-transient", func(t *testing.T) {
+		db, s, state := hostedEnvironmentFixture(t)
+		f := &environmentFault{failFirstReadTransaction: true}
+		s.db = environmentWrapDB(db, f)
+		summary, err := s.ReadSharedProjectSummary(context.Background(), "actor", *state.Scope.SpaceID, state.Scope.ProjectID)
+		if !f.hit || err != nil || len(summary) == 0 {
+			t.Fatalf("optional delivery failure blocked the required summary: %s, %v", summary, err)
+		}
+	})
+	t.Run("summary/optional-delivery-then-final-authorization-denied", func(t *testing.T) {
+		db, s, state := hostedEnvironmentFixture(t)
+		f := &environmentFault{failFirstReadTransaction: true}
+		s.db = environmentWrapDB(db, f)
+		if _, err := s.ReadSharedProjectSummary(context.Background(), "outsider", *state.Scope.SpaceID, state.Scope.ProjectID); !f.hit || !errors.Is(err, ErrSharedProjectUnauthorized) {
+			t.Fatalf("ignored delivery failure bypassed final authorization: %v", err)
+		}
+	})
 }
 func TestGitHubEnvironmentTransactionStorageFailures(t *testing.T) {
 	for _, operation := range []string{"mutate", "status", "reconcile"} {

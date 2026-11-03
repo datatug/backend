@@ -14,6 +14,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
@@ -32,6 +33,7 @@ type BusinessActivityBindingReaderOptions struct {
 	Periods       contract4paymentus.UsagePeriodReader
 	Contacts      CurrentProjectContactPort
 	Actors        BusinessActivityActorVerifier
+	RootLifecycle contract4spaceus.RootSpaceLifecycleAuthority
 }
 
 // NativeBusinessActivityBindingReader composes DataTug project authorization
@@ -43,6 +45,7 @@ type NativeBusinessActivityBindingReader struct {
 	periods       contract4paymentus.UsagePeriodReader
 	contacts      CurrentProjectContactPort
 	actors        BusinessActivityActorVerifier
+	rootLifecycle contract4spaceus.RootSpaceLifecycleAuthority
 }
 
 func NewNativeBusinessActivityBindingReader(options BusinessActivityBindingReaderOptions) (*NativeBusinessActivityBindingReader, error) {
@@ -52,6 +55,7 @@ func NewNativeBusinessActivityBindingReader(options BusinessActivityBindingReade
 	}
 	return &NativeBusinessActivityBindingReader{
 		access: options.Access, initialStarts: options.InitialStarts, periods: options.Periods, contacts: options.Contacts, actors: options.Actors,
+		rootLifecycle: options.RootLifecycle,
 	}, nil
 }
 
@@ -164,6 +168,16 @@ func (r *NativeBusinessActivityBindingReader) readCurrentProjectQueryUse(
 		id := string(role.ID)
 		approved.roles[id] = struct{}{}
 		canRunQueries[id] = role.CanRunQueries
+	}
+	if managedSpaceProject(project) {
+		service := &SharedProjectService{ownerLinks: &sharedProjectOwnerLinks{contacts: r.contacts, catalog: approved}, rootLifecycle: r.rootLifecycle}
+		roles, bases, _, err := service.spaceAccessRoles(ctx, tx, actorID, projectRef, project)
+		if err != nil || len(roles) == 0 {
+			return "", ErrQueryActivityUnauthorized
+		}
+		encoded, _ := json.Marshal([]any{"native-space-query-use/1", actorID, projectRef, queryUseRoles(roles, canRunQueries), bases, project.LinkageRevision, admission.RequestDigest, admission.CommandID})
+		digest := sha256.Sum256(encoded)
+		return hex.EncodeToString(digest[:]), nil
 	}
 	rolesByContact, err := readProjectContactRoles(projectRef.SpaceID, project.WithRelatedAndIDs, approved)
 	if err != nil {

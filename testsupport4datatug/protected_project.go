@@ -152,6 +152,7 @@ func spaceMemberRecords(now time.Time) []record.Record {
 	owner.Data.SetSpaceBrief(space.ID, &dbo4userus.UserSpaceBrief{SpaceBrief: space.Data.SpaceBrief, UserContactID: OwnerContactID, Roles: []string{const4contactus.SpaceMemberRoleOwner}})
 
 	spaceContacts := dal4contactus.NewContactusSpaceEntry(coretypes.SpaceID(SpaceID))
+	spaceContacts.Data.UserIDs = []string{OwnerUID, MemberUID, TargetUID}
 	records := []record.Record{space.Record, owner.Record, spaceContacts.Record}
 	for _, member := range []struct{ contactID, userID, first string }{
 		{OwnerContactID, OwnerUID, "Owner"}, {MemberContactID, MemberUID, "Member"}, {TargetContactID, TargetUID, "Target"},
@@ -233,7 +234,7 @@ func NewProtectedProjectWithDatabase(t testing.TB, db dal.DB) *ProtectedProject 
 		ContactLinks: links,
 	}
 	service, err := facade4datatug.NewActivatingProBusinessSharedProjectService(db, fixedIDs{}, time.Now,
-		facade4datatug.ProBusinessSharedProjectOptions{Pro: pro, Business: business},
+		facade4datatug.ProBusinessSharedProjectOptions{Pro: pro, Business: business, RootLifecycle: host4datatug.RootSpaceLifecycle()},
 		facade4datatug.SharedProjectActivationOptions{
 			Activator:      facade4spaceus.NewCapabilityAuthority(),
 			RequiredRoles:  []string{const4contactus.SpaceMemberRoleOwner},

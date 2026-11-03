@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -122,6 +123,21 @@ func (e *HostedOVDBExecutor) ExecuteSavedQuery(ctx context.Context, request Host
 		copyClient.Timeout = 10 * time.Second
 		copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = &copyClient
+	}
+	if request.dispatch != nil {
+		sources := make([]string, 0, len(seen))
+		for source := range seen {
+			sources = append(sources, source)
+		}
+		sort.Strings(sources)
+		fingerprint := spaceAccessNativeSourceFingerprint("ovdb", e.Origin, strings.Join(sources, ","))
+		wire := make([]byte, 0, len(endpoint)+1+len(body))
+		wire = append(wire, endpoint...)
+		wire = append(wire, 0)
+		wire = append(wire, body...)
+		if err = request.dispatch.fence(ctx, request, fingerprint, wire); err != nil {
+			return zero, err
+		}
 	}
 	httpResponse, err := client.Do(httpRequest)
 	if err != nil {
