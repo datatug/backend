@@ -18,8 +18,9 @@ import (
 // AccessControlService is an additive, dormant read-grant control plane.
 // Its independent decision gate is off unless explicitly configured by a host.
 type AccessControlService struct {
-	options       AccessControlOptions
-	exactBindings map[AccessConnectionScope]AccessExactReadBinding
+	options           AccessControlOptions
+	exactBindings     map[AccessConnectionScope]AccessExactReadBinding
+	decisionOperators map[string][]dataaccess.Subject
 }
 
 func NewAccessControlService(options AccessControlOptions) (*AccessControlService, error) {
@@ -36,8 +37,13 @@ func NewAccessControlService(options AccessControlOptions) (*AccessControlServic
 	if err != nil {
 		return nil, err
 	}
+	operators, err := snapshotDecisionOperators(options.DecisionOperators, options.Realm)
+	if err != nil {
+		return nil, err
+	}
+	options.DecisionOperators = nil
 	options.ExactReadBindings = nil
-	return &AccessControlService{options: options, exactBindings: bindings}, nil
+	return &AccessControlService{options: options, exactBindings: bindings, decisionOperators: operators}, nil
 }
 
 func accessText(value string, limit int) bool {
@@ -206,15 +212,15 @@ func (s *AccessControlService) delegationSeconds(policy *models4datatug.AccessPr
 	return min(seconds, policy.Protection.MaxDuration[string(dataaccess.DataRead)], s.options.MaxReadSeconds)
 }
 
-func (s *AccessControlService) protectionView(actor AccessActor, scope AccessConnectionScope, connection dataaccess.ConnectionRef, policy *models4datatug.AccessProtection, roles []string, owner bool, at time.Time) AccessProtectionView {
+func (s *AccessControlService) protectionView(actor AccessActor, scope AccessConnectionScope, connection dataaccess.ConnectionRef, policy *models4datatug.AccessProtection, roles []string, owner bool, at time.Time, enabled bool) AccessProtectionView {
 	maximum := s.options.MaxReadSeconds
 	view := AccessProtectionView{Connection: connection, CatalogConnectionID: scope.ConnectionID, CanRequest: policy != nil,
-		CanConfigure: owner && s.options.DecisionsEnabled && s.validProof(actor, at), AllowedPermissions: []dataaccess.Permission{dataaccess.DataRead},
+		CanConfigure: owner && enabled && s.validProof(actor, at), AllowedPermissions: []dataaccess.Permission{dataaccess.DataRead},
 		Delegations: []models4datatug.AccessDelegation{}, ServerTime: at}
 	if policy != nil {
 		view.Protection, view.Delegations, view.AllowSelfApproval = policy.Protection.CoreProtection(), cloneAccessDelegations(policy.Delegations), policy.AllowSelfApproval
 		maximum = min(maximum, policy.Protection.MaxDuration[string(dataaccess.DataRead)])
-		view.CanApprove = s.options.DecisionsEnabled && s.validProof(actor, at) && s.delegationSeconds(policy, roles, false) > 0
+		view.CanApprove = enabled && s.validProof(actor, at) && s.delegationSeconds(policy, roles, false) > 0
 	} else {
 		view.Protection = dataaccess.ConnectionProtection{ID: connection.ID, Fingerprint: connection.Fingerprint, ReadOnly: true,
 			ReadPosture: dataaccess.ReadAll, AgentRead: dataaccess.AgentInherit, MaxDuration: map[dataaccess.Permission]int{dataaccess.DataRead: maximum}}
@@ -236,7 +242,7 @@ func (s *AccessControlService) protectionView(actor AccessActor, scope AccessCon
 	return view
 }
 
-func (s *AccessControlService) grantView(actor AccessActor, value models4datatug.AccessGrant, policy *models4datatug.AccessProtection, roles []string, at time.Time) AccessGrantView {
+func (s *AccessControlService) grantView(actor AccessActor, value models4datatug.AccessGrant, policy *models4datatug.AccessProtection, roles []string, at time.Time, enabled bool) AccessGrantView {
 	grant := value.Grant
 	grant.ExpiresAt = s.grantExpiry(value, policy)
 	state := grant.State
@@ -245,8 +251,8 @@ func (s *AccessControlService) grantView(actor AccessActor, value models4datatug
 	}
 	canDecide := s.delegationSeconds(policy, roles, actor.Subject == grant.Subject) > 0
 	return AccessGrantView{Grant: grant, EffectiveState: state,
-		CanApprove:      state == dataaccess.Requested && canDecide && s.options.DecisionsEnabled && s.validProof(actor, at),
-		CanRevoke:       (state == dataaccess.Requested || state == dataaccess.Approved) && (actor.Subject == grant.Subject || s.options.DecisionsEnabled && s.validProof(actor, at) && s.delegationSeconds(policy, roles, false) > 0),
+		CanApprove:      state == dataaccess.Requested && canDecide && enabled && s.validProof(actor, at),
+		CanRevoke:       (state == dataaccess.Requested || state == dataaccess.Approved) && (actor.Subject == grant.Subject || enabled && s.validProof(actor, at) && s.delegationSeconds(policy, roles, false) > 0),
 		CanRequestAgain: actor.Subject == grant.Subject && (state == dataaccess.Refused || state == dataaccess.Revoked || state == dataaccess.Withdrawn || state == dataaccess.Expired)}
 }
 

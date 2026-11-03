@@ -8,6 +8,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/dataaccess"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 )
 
 var (
@@ -80,6 +81,10 @@ type AccessExactReadBinding struct {
 }
 
 type AccessControlOptions struct {
+	// SpaceDecisions is trusted caller-transaction storage, never eligibility.
+	SpaceDecisions contract4spaceus.DataAccessDecisionStore
+	// DecisionOperators is private exact Space/realm/User/UID composition.
+	DecisionOperators     map[string][]dataaccess.Subject
 	ExactReadBindings     []AccessExactReadBinding
 	Project               *SharedProjectService
 	IDs                   IDGenerator

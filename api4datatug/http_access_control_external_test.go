@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/api4datatug"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/testsupport4datatug"
 	"github.com/datatug/datatug-core/pkg/dataaccess"
 	"github.com/julienschmidt/httprouter"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,7 +76,12 @@ func TestAccessControlHTTPDomainJourney(t *testing.T) {
 	fixture := testsupport4datatug.NewProtectedProject(t)
 	fixture.LinkMemberAsViewer(t)
 	fixture.SetControlledConnection(t, "controlled", dataaccess.Fingerprint{Engine: "sqlite", Database: "controlled-data", EngineIdentity: "controlled-unit-database"})
-	service, err := facade4datatug.NewAccessControlService(facade4datatug.AccessControlOptions{Project: fixture.Service, IDs: &accessHTTPIDs{}, Connections: accessHTTPConnections{}, Realm: "controlled-unit", MaxReadSeconds: 60, DecisionsEnabled: true, OwnerBootstrapEnabled: true})
+	if err := fixture.DB.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, dbo4spaceus.NewSpaceEntry(testsupport4datatug.SpaceID).Key, []update.Update{update.ByFieldName("dataAccessDecisions", contract4spaceus.DataAccessDecisionState{Enabled: true, Revision: 1}), update.ByFieldName("lifecycleEpoch", "11111111111111111111111111111111")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service, err := facade4datatug.NewAccessControlService(facade4datatug.AccessControlOptions{SpaceDecisions: facade4spaceus.NewDataAccessDecisionStore(), Project: fixture.Service, IDs: &accessHTTPIDs{}, Connections: accessHTTPConnections{}, Realm: "controlled-unit", MaxReadSeconds: 60, DecisionsEnabled: true, OwnerBootstrapEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
