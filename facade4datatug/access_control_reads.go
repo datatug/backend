@@ -55,7 +55,11 @@ func (s *AccessControlService) ReadAccessProtection(ctx context.Context, actor A
 		if err = s.currentActor(actor, false); err != nil {
 			return err
 		}
-		result = s.protectionView(actor, scope, connection, policy, roles, owner, s.options.Project.now().UTC())
+		enabled, gateErr := s.spaceDecisionsEnabled(ctx, tx, scope.SpaceID)
+		if gateErr != nil {
+			return gateErr
+		}
+		result = s.protectionView(actor, scope, connection, policy, roles, owner, s.options.Project.now().UTC(), enabled)
 		result.ObjectScopes = objectScopes
 		return nil
 	})
@@ -143,7 +147,11 @@ func (s *AccessControlService) ListAccessRequests(ctx context.Context, actor Acc
 		if err != nil {
 			return err
 		}
-		canReview := s.options.DecisionsEnabled && s.validProof(actor, s.options.Project.now().UTC()) && s.delegationSeconds(policy, roles, false) > 0
+		enabled, gateErr := s.spaceDecisionsEnabled(ctx, tx, scope.SpaceID)
+		if gateErr != nil {
+			return gateErr
+		}
+		canReview := enabled && s.validProof(actor, s.options.Project.now().UTC()) && s.delegationSeconds(policy, roles, false) > 0
 		privilegedRead = canReview
 		queryContext := ctx
 		if canReview {
@@ -163,7 +171,7 @@ func (s *AccessControlService) ListAccessRequests(ctx context.Context, actor Acc
 			if !accessSameFingerprint(value.Fingerprint, connection.Fingerprint) {
 				return ErrAccessControlDenied
 			}
-			result.Grants = append(result.Grants, s.grantView(actor, value, policy, roles, result.ServerTime))
+			result.Grants = append(result.Grants, s.grantView(actor, value, policy, roles, result.ServerTime, enabled))
 		}
 		return s.currentActor(actor, canReview)
 	})

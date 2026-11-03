@@ -3,6 +3,11 @@ package api4datatug_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -57,7 +62,12 @@ func TestAccessDecisionAliasesKeepDomainAuthority(t *testing.T) {
 	f := testsupport4datatug.NewProtectedProject(t)
 	f.LinkMemberAsViewer(t)
 	f.SetControlledConnection(t, "controlled", dataaccess.Fingerprint{Engine: "sqlite", Database: "controlled", EngineIdentity: "fixture"})
-	service, err := facade4datatug.NewAccessControlService(facade4datatug.AccessControlOptions{Project: f.Service, IDs: &accessHTTPIDs{}, Connections: accessHTTPConnections{}, Realm: "controlled-unit", MaxReadSeconds: 60, DecisionsEnabled: true, OwnerBootstrapEnabled: true})
+	if err := f.DB.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, dbo4spaceus.NewSpaceEntry(testsupport4datatug.SpaceID).Key, []update.Update{update.ByFieldName("dataAccessDecisions", contract4spaceus.DataAccessDecisionState{Enabled: true, Revision: 1}), update.ByFieldName("lifecycleEpoch", "11111111111111111111111111111111")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service, err := facade4datatug.NewAccessControlService(facade4datatug.AccessControlOptions{SpaceDecisions: facade4spaceus.NewDataAccessDecisionStore(), Project: f.Service, IDs: &accessHTTPIDs{}, Connections: accessHTTPConnections{}, Realm: "controlled-unit", MaxReadSeconds: 60, DecisionsEnabled: true, OwnerBootstrapEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}

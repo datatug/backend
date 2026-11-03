@@ -9,6 +9,10 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/dataaccess"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
 type accessUnitConnections struct {
@@ -51,7 +55,15 @@ func newAccessUnitFixtureWithProject(t *testing.T, db dal.DB, project *SharedPro
 	project.now = func() time.Time { return f.at }
 	f.owner = AccessActor{CredentialFamily: AccessCredentialFirebase, Subject: dataaccess.Subject{Realm: "fixture-realm", Kind: dataaccess.User, ID: "actor"}, ValidUntil: f.at.Add(time.Hour), Decision: &AccessDecisionProof{AuthTime: f.at, ValidUntil: f.at.Add(5 * time.Minute), BindingID: "predelegation-pin", BindingRevision: 1}}
 	f.sam = AccessActor{CredentialFamily: AccessCredentialProductDelegation, ClientID: "datatug-cli", Subject: dataaccess.Subject{Realm: "fixture-realm", Kind: dataaccess.User, ID: "sam"}, ValidUntil: f.at.Add(time.Hour)}
-	f.service, err = NewAccessControlService(AccessControlOptions{Project: project, Connections: f.connections, Realm: "fixture-realm", MaxReadSeconds: 60, DecisionsEnabled: true, OwnerBootstrapEnabled: true})
+	// Existing journeys explicitly start with an enabled, existing native root.
+	space := dbo4spaceus.NewSpaceEntryWithDbo(coretypes.SpaceID(created.SpaceID), guardRemainingSpace(created.SpaceID))
+	space.Data.LifecycleEpoch = "11111111111111111111111111111111"
+	space.Data.DataAccessDecisions = &contract4spaceus.DataAccessDecisionState{Enabled: true, Revision: 1}
+	if e := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Insert(ctx, space.Record) }); e != nil {
+		t.Fatal(e)
+	}
+	project.rootLifecycle = facade4spaceus.NewRootSpaceLifecycleAuthority()
+	f.service, err = NewAccessControlService(AccessControlOptions{SpaceDecisions: facade4spaceus.NewDataAccessDecisionStore(), DecisionOperators: map[string][]dataaccess.Subject{created.SpaceID: {f.owner.Subject}}, Project: project, Connections: f.connections, Realm: "fixture-realm", MaxReadSeconds: 60, DecisionsEnabled: true, OwnerBootstrapEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +112,7 @@ func TestAccessControlConnectionReadJourneyUsesRealDomainStore(t *testing.T) {
 		t.Fatal("requester capabilities widened")
 	}
 	refused := f.decide(t, f.owner, requested, dataaccess.Refused)
-	if refused.Grant.State != dataaccess.Refused || !f.service.grantView(f.sam, models4datatug.AccessGrant{Grant: refused.Grant}, &models4datatug.AccessProtection{}, nil, f.at).CanRequestAgain {
+	if refused.Grant.State != dataaccess.Refused || !f.service.grantView(f.sam, models4datatug.AccessGrant{Grant: refused.Grant}, &models4datatug.AccessProtection{}, nil, f.at, true).CanRequestAgain {
 		t.Fatal("refusal not terminal")
 	}
 	again := f.request(t, refused.Grant.ID)
