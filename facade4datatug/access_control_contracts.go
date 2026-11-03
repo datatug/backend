@@ -67,7 +67,20 @@ type AccessObjectCatalogPort interface {
 	ResolveAccessObjectCatalog(context.Context, AccessConnectionScope, dataaccess.ConnectionRef) (AccessObjectCatalog, error)
 }
 
+// AccessExactReadBinding enables one dormant exact profile only after the host
+// independently qualifies its complete native inventory and closed mandatory
+// policy source. It is not evidence that older deployed writers are fenced.
+// No client command can install or change this capability.
+type AccessExactReadBinding struct {
+	Scope           AccessConnectionScope
+	Connection      dataaccess.ConnectionRef
+	NativeNamespace string
+	Objects         []dataaccess.ObjectRef
+	WriterRevision  int64
+}
+
 type AccessControlOptions struct {
+	ExactReadBindings     []AccessExactReadBinding
 	Project               *SharedProjectService
 	IDs                   IDGenerator
 	Connections           AccessConnectionBindingPort

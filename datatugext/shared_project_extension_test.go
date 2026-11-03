@@ -15,9 +15,9 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 	config := ExtensionWithOptions(fakeIDs{}, api4datatug.RouteOptions{})
 	// 113 shared-project routes (including favorites and lifecycle), 6 Postmortem routes (4 GET + 2 POST) and 35
 	// per environment-mode routes, plus the first-cloud-project routes, 5 space-access routes
-	// (preview, commit, POST/GET read and admit), 13 dormant access routes and 2 ordinary
+	// (preview, commit, POST/GET read and admit), 16 dormant access routes (including 3 native-proof decision aliases) and 2 ordinary
 	// metadata discovery GET projections.
-	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 5 + 13 + 2 + 3 + 4})
+	extension.AssertExtension(t, config, extension.Expected{ExtID: const4datatug.ExtensionID, HandlersCount: 113 + 6 + 35*3 + cloudProjectRoutes + 5 + 16 + 2 + 3 + 4})
 
 	routes := make(map[string]http.HandlerFunc)
 	config.Register(extension.NewModuleRegistrationArgs(func(method, path string, handler http.HandlerFunc) {
@@ -86,6 +86,8 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		{method: http.MethodGet, path: "/v0/datatug/session-context/detective/operations/:clientOpId"},
 		{method: http.MethodPost, path: "/v0/datatug/session-context/detective/reconcile"},
 		{method: http.MethodGet, path: "/v0/datatug/access/protection"},
+		{method: http.MethodGet, path: "/v0/datatug/access/decision/protection"},
+		{method: http.MethodGet, path: "/v0/datatug/access/decision/requests"},
 		{method: http.MethodGet, path: "/v0/datatug/access/requests"},
 		{method: http.MethodPost, path: "/v0/datatug/access/protection"},
 		{method: http.MethodPost, path: "/v0/datatug/access/requests"},
@@ -98,6 +100,7 @@ func TestSharedProjectExtensionOptionsAreAdditive(t *testing.T) {
 		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/approve"},
 		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/refuse"},
 		{method: http.MethodPost, path: "/v0/datatug/access/grants/:id/revoke"},
+		{method: http.MethodPost, path: "/v0/datatug/access/decision/grants/:id/revoke"},
 	} {
 		key := route.method + " " + route.path
 		handler := routes[key]

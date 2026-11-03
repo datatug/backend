@@ -71,6 +71,8 @@ func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), 
 		{http.MethodGet, "/v0/datatug/access/protection", "read-protection"},
 		{http.MethodPost, "/v0/datatug/access/protection", "protection"},
 		{http.MethodGet, "/v0/datatug/access/requests", "list"},
+		{http.MethodGet, "/v0/datatug/access/decision/protection", "decision-read-protection"},
+		{http.MethodGet, "/v0/datatug/access/decision/requests", "decision-list"},
 		{http.MethodPost, "/v0/datatug/access/requests", "request"},
 		{http.MethodPost, "/v0/datatug/access/resolve", "resolve"},
 		{http.MethodPost, "/v0/datatug/access/read", "read"},
@@ -81,6 +83,7 @@ func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), 
 		{http.MethodPost, "/v0/datatug/access/grants/:id/approve", "approve"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/refuse", "refuse"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/revoke", "revoke"},
+		{http.MethodPost, "/v0/datatug/access/decision/grants/:id/revoke", "decision-revoke"},
 	} {
 		handle(operation.method, operation.path, accessControlHandler(options, operation.action))
 	}
@@ -102,7 +105,7 @@ func accessRouteAbsent(value any) bool {
 func accessControlHandler(options AccessControlRouteOptions, action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if (strings.HasPrefix(action, "agent-") || action == "table-read") && r.URL.RawPath != "" {
+		if (strings.HasPrefix(action, "agent-") || strings.HasPrefix(action, "decision-") || action == "table-read") && r.URL.RawPath != "" {
 			accessControlError(w, facade4datatug.ErrAccessControlInvalid)
 			return
 		}
@@ -132,7 +135,8 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 			sharedProjectError(w, http.StatusUnauthorized, "UNAUTHENTICATED")
 			return
 		}
-		decision := action == "protection" || action == "approve" || action == "refuse"
+		decision := action == "protection" || action == "approve" || action == "refuse" ||
+			action == "decision-read-protection" || action == "decision-list" || action == "decision-revoke"
 		actor, err := options.Verifier.VerifyAccessActor(r.Context(), strings.TrimSpace(bearer), decision)
 		if err != nil {
 			accessControlError(w, err)
@@ -222,12 +226,12 @@ func executeAccessControl(options AccessControlRouteOptions, r *http.Request, ac
 	switch action {
 	case "read":
 		return executeAccessRecordRead(r, actor, options.RecordReader)
-	case "read-protection", "list":
+	case "read-protection", "list", "decision-read-protection", "decision-list":
 		scope, err := accessControlQuery(r)
 		if err != nil {
 			return nil, err
 		}
-		if action == "read-protection" {
+		if action == "read-protection" || action == "decision-read-protection" {
 			return service.ReadAccessProtection(ctx, actor, scope)
 		}
 		return service.ListAccessRequests(ctx, actor, scope)
@@ -265,7 +269,16 @@ func executeAccessControl(options AccessControlRouteOptions, r *http.Request, ac
 		if err := accessControlBody(r, &command); err != nil {
 			return nil, err
 		}
-		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v0/datatug/access/grants/"), "/"+action)
+		// Only the explicitly registered native revoke action may use its alias
+		// prefix. A path/body cannot select a different credential family/action.
+		prefix := "/v0/datatug/access/grants/"
+		if action == "decision-revoke" {
+			prefix, action = "/v0/datatug/access/decision/grants/", "revoke"
+			if !strings.HasPrefix(r.URL.Path, prefix) || !strings.HasSuffix(r.URL.Path, "/revoke") {
+				return nil, facade4datatug.ErrAccessControlInvalid
+			}
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), "/"+action)
 		if r.URL.RawPath != "" || models4datatug.ValidateSharedProjectIdentifier(id) != nil || (action != "approve" && action != "refuse" && action != "revoke") {
 			return nil, facade4datatug.ErrAccessControlInvalid
 		}

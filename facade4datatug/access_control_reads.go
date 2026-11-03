@@ -31,16 +31,24 @@ func (s *AccessControlService) ReadAccessProtection(ctx context.Context, actor A
 		r, _ := models4datatug.NewAccessProtectionRecord(scope.SpaceID, connection.ID)
 		readErr := tx.Get(ctx, r)
 		var policy *models4datatug.AccessProtection
+		var snapshot *dataaccess.ExactReadSnapshot
 		if !accessMissing(readErr, r) {
 			if readErr != nil {
 				return readErr
 			}
-			policy, err = s.protection(ctx, tx, scope, connection)
+			policy, snapshot, err = s.protectionWithExactSnapshot(ctx, tx, scope, connection)
 			if err != nil {
 				return err
 			}
 		}
-		objectScopes, err := s.accessObjectScopes(ctx, scope, connection)
+		var objectScopes []dataaccess.GrantScope
+		if snapshot != nil {
+			for _, object := range snapshot.RequestableObjects() {
+				objectScopes = append(objectScopes, dataaccess.GrantScope{Connection: connection.ID, Objects: []dataaccess.ObjectRef{object}, Requires: []string{dataaccess.ObjectsExact}})
+			}
+		} else {
+			objectScopes, err = s.accessObjectScopes(ctx, scope, connection)
+		}
 		if err != nil {
 			return err
 		}
@@ -171,10 +179,21 @@ func (s *AccessControlService) ListAccessRequests(ctx context.Context, actor Acc
 // ResolveAccess remains available when new decisions are disabled. It reads
 // current role, connection, policy and own grants in one fresh transaction.
 func (s *AccessControlService) ResolveAccess(ctx context.Context, actor AccessActor, scope AccessConnectionScope) (dataaccess.Resolution, error) {
+	resolution, _, _, err := s.ResolveAccessWithExactSnapshot(ctx, actor, scope)
+	return resolution, err
+}
+
+// ResolveAccessWithExactSnapshot pairs fresh public authority with its sealed,
+// private same-transaction exact configuration. Hosts bind this snapshot to the
+// SAME independently verified source for native execution. Nil means legacy,
+// never a fallback for an invalid exact record. It is not an HTTP DTO.
+func (s *AccessControlService) ResolveAccessWithExactSnapshot(ctx context.Context, actor AccessActor, scope AccessConnectionScope) (dataaccess.Resolution, *dataaccess.ExactReadSnapshot, int64, error) {
 	actor = snapshotAccessActor(actor)
 	var result dataaccess.Resolution
+	var snapshot *dataaccess.ExactReadSnapshot
+	var exactGeneration int64
 	if err := s.admit(ctx, actor, scope.AccessProjectScope, false); err != nil {
-		return result, err
+		return result, nil, 0, err
 	}
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
@@ -186,9 +205,13 @@ func (s *AccessControlService) ResolveAccess(ctx context.Context, actor AccessAc
 		if err != nil {
 			return err
 		}
-		policy, err := s.protection(ctx, tx, scope, connection)
+		policy, compiled, err := s.protectionWithExactSnapshot(ctx, tx, scope, connection)
 		if err != nil {
 			return err
+		}
+		snapshot = compiled
+		if snapshot != nil {
+			exactGeneration = policy.ExactRead.Generation
 		}
 		values, err := s.listAccessGrants(ctx, tx, actor, scope, true)
 		if err != nil {
@@ -214,10 +237,23 @@ func (s *AccessControlService) ResolveAccess(ctx context.Context, actor AccessAc
 		if policy.Protection.ReadPosture == dataaccess.ReadNone && !latestExpiry.IsZero() {
 			result.ValidUntil = minAccessTime(result.ValidUntil, latestExpiry)
 		}
+		if snapshot != nil {
+			result, err = dataaccess.ProjectExactRead(ctx, result, snapshot)
+			if err != nil {
+				return ErrAccessControlDenied
+			}
+		}
 		return s.currentActor(actor, false)
 	})
 	if err == nil {
 		err = s.currentActor(actor, false)
 	}
-	return result, err
+	if err != nil {
+		return dataaccess.Resolution{}, nil, 0, err
+	}
+	var generation int64
+	if snapshot != nil {
+		generation = exactGeneration
+	}
+	return result, snapshot, generation, nil
 }
