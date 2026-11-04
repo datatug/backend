@@ -30,6 +30,9 @@ type AccessActor struct {
 	// caller-selected field here: the service binds it only to an active agent
 	// this verified person registered in the scope's project.
 	AgentID string
+	// AgentSessionCredential is the agent session credential presented on an
+	// agent route (D29); the service checks it, never a harness session ID.
+	AgentSessionCredential string
 }
 
 // AgentSubject is the agent this verified person runs on an agent route: a

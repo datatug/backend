@@ -43,11 +43,18 @@ type AccessAgentRouteService interface {
 	RequestAgentAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRequestCommand) (facade4datatug.AccessGrantView, error)
 	ListAgentRequests(context.Context, facade4datatug.AccessActor, facade4datatug.AccessConnectionScope) (facade4datatug.AccessGrantList, error)
 	ForwardAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessForwardCommand) (facade4datatug.AccessGrantView, error)
+	StartAgentSession(context.Context, facade4datatug.AccessActor, facade4datatug.AgentSessionStartCommand) (facade4datatug.AgentSessionView, error)
+	RefreshAgentSession(context.Context, facade4datatug.AccessActor, facade4datatug.AgentSessionCommand) (facade4datatug.AgentSessionCredentialView, error)
+	EndAgentSession(context.Context, facade4datatug.AccessActor, facade4datatug.AgentSessionCommand) (facade4datatug.AgentSessionEndView, error)
 }
 
 // agentHeader selects a registered agent on agent routes; absent means the
 // agent acts for the verified person.
 const agentHeader = "X-DataTug-Agent"
+
+// agentSessionHeader carries the agent session credential (Perimeter D29) on
+// agent routes; the server authorizes against it, never a harness session ID.
+const agentSessionHeader = "X-DataTug-Agent-Session"
 
 type AccessDecisionActivationService interface {
 	ReadAccessDecisionActivation(context.Context, facade4datatug.AccessActor, string) (facade4datatug.AccessDecisionActivationView, error)
@@ -115,6 +122,9 @@ func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), 
 		{http.MethodPost, "/v0/datatug/access/agents/:id/disable", "agents-disable"},
 		{http.MethodGet, "/v0/datatug/access/agent-requests", "agents-inbox"},
 		{http.MethodPost, "/v0/datatug/access/agent/requests", "agent-request"},
+		{http.MethodPost, "/v0/datatug/access/agent/sessions", "agent-session-start"},
+		{http.MethodPost, "/v0/datatug/access/agent/sessions/:id/refresh", "agent-session-refresh"},
+		{http.MethodPost, "/v0/datatug/access/agent/sessions/:id/end", "agent-session-end"},
 	} {
 		handle(operation.method, operation.path, accessControlHandler(options, operation.action))
 	}
@@ -152,7 +162,8 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 			unavailable = unavailable || accessRouteAbsent(options.AgentRecordReader)
 		case "agent-resolve":
 			unavailable = unavailable || accessRouteAbsent(options.AgentBaselineResolver)
-		case "agent-request", "forward", "agents-list", "agents-register", "agents-disable", "agents-inbox":
+		case "agent-request", "forward", "agents-list", "agents-register", "agents-disable", "agents-inbox",
+			"agent-session-start", "agent-session-refresh", "agent-session-end":
 			unavailable = unavailable || accessRouteAbsent(options.AgentService)
 		default:
 			unavailable = unavailable || accessRouteAbsent(options.Service) || action == "read" && accessRouteAbsent(options.RecordReader)
@@ -178,6 +189,10 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 			return
 		}
 		if actor.AgentID, err = accessAgentSelector(r, action); err != nil {
+			accessControlError(w, err)
+			return
+		}
+		if actor.AgentSessionCredential, err = accessAgentSessionCredential(r, action); err != nil {
 			accessControlError(w, err)
 			return
 		}
@@ -354,6 +369,28 @@ func executeAccessAgent(options AccessControlRouteOptions, r *http.Request, acto
 			return nil, err
 		}
 		return options.AgentService.RequestAgentAccess(r.Context(), actor, command)
+	case "session-start":
+		var command facade4datatug.AgentSessionStartCommand
+		if err := accessControlBody(r, &command); err != nil {
+			return nil, err
+		}
+		return options.AgentService.StartAgentSession(r.Context(), actor, command)
+	case "session-refresh", "session-end":
+		suffix := strings.TrimPrefix(action, "session-")
+		var command facade4datatug.AgentSessionCommand
+		var body any = &command.AccessProjectScope
+		if suffix == "end" {
+			body = &command
+		}
+		id, err := accessPathID(r, "/v0/datatug/access/agent/sessions/", "/"+suffix, body)
+		if err != nil {
+			return nil, err
+		}
+		command.SessionID = id
+		if suffix == "refresh" {
+			return options.AgentService.RefreshAgentSession(r.Context(), actor, command)
+		}
+		return options.AgentService.EndAgentSession(r.Context(), actor, command)
 	default:
 		return nil, facade4datatug.ErrAccessControlDenied
 	}
@@ -388,6 +425,15 @@ func decodeAccessRequestCommand(r *http.Request) (facade4datatug.AccessRequestCo
 	if err := accessControlBody(r, &wire); err != nil {
 		return facade4datatug.AccessRequestCommand{}, err
 	}
+	// Once and Always are named lifetimes the request flow does not offer; say
+	// so rather than calling them malformed (D29 SQ-6, D30).
+	var probe struct {
+		Lifetime *string `json:"lifetime"`
+	}
+	if json.Unmarshal(wire.Request, &probe) == nil && probe.Lifetime != nil &&
+		*probe.Lifetime != string(dataaccess.LifetimeDeadline) && *probe.Lifetime != string(dataaccess.LifetimeSession) {
+		return facade4datatug.AccessRequestCommand{}, facade4datatug.LifetimeNotOffered
+	}
 	request, err := dataaccess.DecodeAccessRequest(wire.Request)
 	if err != nil {
 		var denial *dataaccess.Denial
@@ -407,6 +453,19 @@ func accessAgentSelector(r *http.Request, action string) (string, error) {
 		return "", nil
 	}
 	if !strings.HasPrefix(action, "agent-") || len(values) != 1 || models4datatug.ValidateSharedProjectIdentifier(values[0]) != nil {
+		return "", facade4datatug.ErrAccessControlInvalid
+	}
+	return values[0], nil
+}
+
+// accessAgentSessionCredential reads the optional session credential; like the
+// agent selector, only agent routes accept it.
+func accessAgentSessionCredential(r *http.Request, action string) (string, error) {
+	values := r.Header.Values(agentSessionHeader)
+	if len(values) == 0 {
+		return "", nil
+	}
+	if !strings.HasPrefix(action, "agent-") || len(values) != 1 || values[0] == "" || len(values[0]) > 512 {
 		return "", facade4datatug.ErrAccessControlInvalid
 	}
 	return values[0], nil

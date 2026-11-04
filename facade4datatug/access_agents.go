@@ -531,7 +531,11 @@ func (s *AccessControlService) ResolveAgentAccessWithExactSnapshot(ctx context.C
 	}
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
-	result, snapshot, generation, waking, err := s.resolveAgentOnce(ctx, actor, scope)
+	session, err := s.liveAgentSession(ctx, actor, scope.AccessProjectScope)
+	if err != nil {
+		return dataaccess.Resolution{}, nil, 0, err
+	}
+	result, snapshot, generation, waking, err := s.resolveAgentOnce(ctx, actor, scope, session)
 	if len(waking) == 0 || err != nil {
 		return result, snapshot, generation, err
 	}
@@ -542,11 +546,11 @@ func (s *AccessControlService) ResolveAgentAccessWithExactSnapshot(ctx context.C
 	}
 	// Resolve again so this answer already carries the woken grants' new
 	// revision; repeating it is harmless, as each grant wakes once.
-	result, snapshot, generation, _, err = s.resolveAgentOnce(ctx, actor, scope)
+	result, snapshot, generation, _, err = s.resolveAgentOnce(ctx, actor, scope, session)
 	return result, snapshot, generation, err
 }
 
-func (s *AccessControlService) resolveAgentOnce(ctx context.Context, actor AccessActor, scope AccessConnectionScope) (dataaccess.Resolution, *dataaccess.ExactReadSnapshot, int64, []dataaccess.Grant, error) {
+func (s *AccessControlService) resolveAgentOnce(ctx context.Context, actor AccessActor, scope AccessConnectionScope, session *dataaccess.AgentSession) (dataaccess.Resolution, *dataaccess.ExactReadSnapshot, int64, []dataaccess.Grant, error) {
 	var result dataaccess.Resolution
 	var snapshot *dataaccess.ExactReadSnapshot
 	var generation int64
@@ -559,6 +563,9 @@ func (s *AccessControlService) resolveAgentOnce(ctx context.Context, actor Acces
 		}
 		agent, err := s.bindAgent(ctx, tx, actor, scope.AccessProjectScope)
 		if err != nil {
+			return err
+		}
+		if err = sessionStillActive(ctx, tx, scope.SpaceID, session); err != nil {
 			return err
 		}
 		owner := actor.Subject
@@ -579,6 +586,10 @@ func (s *AccessControlService) resolveAgentOnce(ctx context.Context, actor Acces
 			if grant.State != dataaccess.Approved || !grant.ExpiresAt.After(user.raw.ServerTime) {
 				continue
 			}
+			// A "This session" approval travels only with its own live session.
+			if grant.Lifetime == dataaccess.LifetimeSession && (session == nil || grant.AgentSessionID != session.ID) {
+				continue
+			}
 			// Like a self-approved grant, an own-agent approval confers nothing
 			// while the production floor would refuse it now (D28, FQ-3).
 			if grant.Decision != nil && grant.Decision.ForOwnAgent && s.ownAgentSelfApprovalOff(user.policy) {
@@ -597,6 +608,7 @@ func (s *AccessControlService) resolveAgentOnce(ctx context.Context, actor Acces
 		if err != nil {
 			return ErrAccessControlDenied
 		}
+		result.AgentSession = session
 		snapshot, generation = user.snapshot, user.generation
 		return s.currentActor(actor, false)
 	})

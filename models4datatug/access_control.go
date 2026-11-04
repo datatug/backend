@@ -84,6 +84,9 @@ type AccessGrant struct {
 	// agent asks first (Perimeter REQ:agent-asks-its-user); empty otherwise.
 	AgentUserRealm string `json:"agentUserRealm,omitempty" firestore:"agentUserRealm,omitempty"`
 	AgentUserID    string `json:"agentUserId,omitempty" firestore:"agentUserId,omitempty"`
+	// AgentSessionID indexes a grant filed in an agent session (D29), so ending
+	// the session finds its "This session" approvals and pending requests.
+	AgentSessionID string `json:"agentSessionId,omitempty" firestore:"agentSessionId,omitempty"`
 	// GrantJSON preserves the shared strict wire contract. Firestore decodes
 	// an empty [] into a nil slice, which would erase requires:[] presence.
 	GrantJSON string           `json:"grantJson" firestore:"grantJson"`
@@ -126,6 +129,12 @@ type AccessEvent struct {
 	ForOwnAgent bool                `json:"forOwnAgent,omitempty" firestore:"forOwnAgent,omitempty"`
 	ByAgentUser bool                `json:"byAgentUser,omitempty" firestore:"byAgentUser,omitempty"`
 	Dormant     bool                `json:"dormant,omitempty" firestore:"dormant,omitempty"`
+	// Lifetime and AgentSessionID record an approval's lifetime and the agent
+	// session it was filed or used in (D29); empty when not applicable.
+	Lifetime       string `json:"lifetime,omitempty" firestore:"lifetime,omitempty"`
+	AgentSessionID string `json:"agentSessionId,omitempty" firestore:"agentSessionId,omitempty"`
+	// Reason is the end reason of agent.session.ended / agent.session.expired.
+	Reason string `json:"reason,omitempty" firestore:"reason,omitempty"`
 	// IdempotencyKey is set on events that must be written exactly once.
 	IdempotencyKey string `json:"idempotencyKey,omitempty" firestore:"idempotencyKey,omitempty"`
 }
@@ -185,4 +194,42 @@ func NewAccessAgentRecord(spaceID, agentID string) (record.Record, *AccessAgent)
 
 func AccessAgentsCollection(spaceID string) dal.CollectionRef {
 	return dal.NewCollectionRef("accessAgents", "", sharedProjectExtensionKey(spaceID))
+}
+
+// Agent session states (Perimeter REQ:agent-sessions). A session that left
+// AccessAgentSessionActive never returns to it.
+const (
+	AccessAgentSessionActive  = "active"
+	AccessAgentSessionEnded   = "ended"
+	AccessAgentSessionExpired = "expired"
+)
+
+// AccessAgentSession is a server-minted agent session (D29). The harness
+// session ID and the credential are kept only as SHA-256 digests: the harness
+// ID is a lookup key, never authority, and the credential is never stored.
+type AccessAgentSession struct {
+	ProjectID           string     `json:"projectId" firestore:"projectId"`
+	AgentID             string     `json:"agentId" firestore:"agentId"`
+	UserRealm           string     `json:"userRealm" firestore:"userRealm"`
+	UserID              string     `json:"userId" firestore:"userId"`
+	Harness             string     `json:"harness" firestore:"harness"`
+	HarnessDigest       string     `json:"harnessDigest" firestore:"harnessDigest"`
+	CredentialDigest    string     `json:"credentialDigest" firestore:"credentialDigest"`
+	CredentialExpiresAt time.Time  `json:"credentialExpiresAt" firestore:"credentialExpiresAt"`
+	StartedAt           time.Time  `json:"startedAt" firestore:"startedAt"`
+	LastUsedAt          time.Time  `json:"lastUsedAt" firestore:"lastUsedAt"`
+	MaxEndsAt           time.Time  `json:"maxEndsAt" firestore:"maxEndsAt"`
+	EndedAt             *time.Time `json:"endedAt,omitempty" firestore:"endedAt,omitempty"`
+	EndReason           string     `json:"endReason,omitempty" firestore:"endReason,omitempty"`
+	State               string     `json:"state" firestore:"state"`
+	Revision            int64      `json:"revision" firestore:"revision"`
+}
+
+func NewAccessAgentSessionRecord(spaceID, sessionID string) (record.Record, *AccessAgentSession) {
+	value := new(AccessAgentSession)
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "accessAgentSessions", sessionID), value), value
+}
+
+func AccessAgentSessionsCollection(spaceID string) dal.CollectionRef {
+	return dal.NewCollectionRef("accessAgentSessions", "", sharedProjectExtensionKey(spaceID))
 }

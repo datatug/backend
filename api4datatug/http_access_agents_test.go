@@ -3,6 +3,7 @@ package api4datatug
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/datatug/backend/facade4datatug"
@@ -46,6 +47,67 @@ func (r *agentServiceRecorder) ListAgentRequests(_ context.Context, a facade4dat
 func (r *agentServiceRecorder) ForwardAccess(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessForwardCommand) (facade4datatug.AccessGrantView, error) {
 	r.record("forward", a, c)
 	return facade4datatug.AccessGrantView{}, r.err
+}
+
+func (r *agentServiceRecorder) StartAgentSession(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AgentSessionStartCommand) (facade4datatug.AgentSessionView, error) {
+	r.record("session-start", a, c)
+	return facade4datatug.AgentSessionView{}, r.err
+}
+func (r *agentServiceRecorder) RefreshAgentSession(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AgentSessionCommand) (facade4datatug.AgentSessionCredentialView, error) {
+	r.record("session-refresh", a, c)
+	return facade4datatug.AgentSessionCredentialView{}, r.err
+}
+func (r *agentServiceRecorder) EndAgentSession(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AgentSessionCommand) (facade4datatug.AgentSessionEndView, error) {
+	r.record("session-end", a, c)
+	return facade4datatug.AgentSessionEndView{}, r.err
+}
+
+// Perimeter D29: agent session routes carry the session credential header to
+// the service; no other route accepts it.
+func TestAgentSessionRoutes(t *testing.T) {
+	recorder := &agentServiceRecorder{}
+	o := accessRouteTestOptions(new(accessRouteRecorder))
+	o.AgentService = recorder
+	credential := func(r *http.Request) {
+		r.Header.Set(agentHeader, "ag-1")
+		r.Header.Set(agentSessionHeader, "as-1.secret")
+	}
+	require.Equal(t, http.StatusOK, agentRouteCall(t, o, http.MethodPost, "agent-session-start", "/v0/datatug/access/agent/sessions",
+		`{"spaceID":"s","projectId":"p","harness":"claude-code","harnessSessionId":"h-1"}`, func(r *http.Request) { r.Header.Set(agentHeader, "ag-1") }))
+	require.Equal(t, "session-start", recorder.method)
+	require.Equal(t, "h-1", recorder.command.(facade4datatug.AgentSessionStartCommand).HarnessSessionID)
+	require.Equal(t, http.StatusOK, agentRouteCall(t, o, http.MethodPost, "agent-session-refresh", "/v0/datatug/access/agent/sessions/as-1/refresh", `{"spaceID":"s","projectId":"p"}`, credential))
+	require.Equal(t, "session-refresh", recorder.method)
+	require.Equal(t, "as-1", recorder.command.(facade4datatug.AgentSessionCommand).SessionID)
+	require.Equal(t, "as-1.secret", recorder.actor.AgentSessionCredential)
+	require.Equal(t, http.StatusOK, agentRouteCall(t, o, http.MethodPost, "agent-session-end", "/v0/datatug/access/agent/sessions/as-1/end", `{"spaceID":"s","projectId":"p","reason":"harness-ended"}`, credential))
+	require.Equal(t, "harness-ended", recorder.command.(facade4datatug.AgentSessionCommand).Reason)
+	// The credential travels on agent data and request routes too.
+	require.Equal(t, http.StatusOK, agentRouteCall(t, o, http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", agentRequestBody, credential))
+	require.Equal(t, "as-1.secret", recorder.actor.AgentSessionCredential)
+
+	recorder.method = ""
+	for name, c := range map[string]struct {
+		action, path, body string
+		change             func(*http.Request)
+	}{
+		"credential on a person's route": {"agents-register", "/v0/datatug/access/agents", `{"spaceID":"s","projectId":"p","name":"x"}`, func(r *http.Request) { r.Header.Set(agentSessionHeader, "as-1.x") }},
+		"two credentials":                {"agent-request", "/v0/datatug/access/agent/requests", agentRequestBody, func(r *http.Request) { r.Header.Add(agentSessionHeader, "a"); r.Header.Add(agentSessionHeader, "b") }},
+		"empty credential":               {"agent-request", "/v0/datatug/access/agent/requests", agentRequestBody, func(r *http.Request) { r.Header["X-Datatug-Agent-Session"] = []string{""} }},
+		"refresh with a body field":      {"agent-session-refresh", "/v0/datatug/access/agent/sessions/as-1/refresh", `{"spaceID":"s","projectId":"p","reason":"user"}`, nil},
+		"end on another suffix":          {"agent-session-end", "/v0/datatug/access/agent/sessions/as-1/refresh", `{"spaceID":"s","projectId":"p"}`, nil},
+		"start with unknown field":       {"agent-session-start", "/v0/datatug/access/agent/sessions", `{"spaceID":"s","projectId":"p","x":1}`, nil},
+		"once is not offered":            {"agent-request", "/v0/datatug/access/agent/requests", strings.Replace(agentRequestBody, `"reason"`, `"lifetime":"once","reason"`, 1), nil},
+		"always is not offered":          {"agent-request", "/v0/datatug/access/agent/requests", strings.Replace(agentRequestBody, `"reason"`, `"lifetime":"always","reason"`, 1), nil},
+	} {
+		require.Equal(t, http.StatusBadRequest, agentRouteCall(t, o, http.MethodPost, c.action, c.path, c.body, c.change), name)
+		require.Empty(t, recorder.method, name)
+	}
+	w := accessTestHTTP(t, o, "agent-request", "/v0/datatug/access/agent/requests", strings.Replace(agentRequestBody, `"reason"`, `"lifetime":"always","reason"`, 1), func(r *http.Request) { r.Method = http.MethodPost })
+	require.Contains(t, w.Body.String(), "LIFETIME_NOT_OFFERED")
+	// A deadline or session lifetime passes through to the service.
+	require.Equal(t, http.StatusOK, agentRouteCall(t, o, http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", strings.Replace(agentRequestBody, `"reason"`, `"lifetime":"session","reason"`, 1), nil))
+	require.Equal(t, dataaccess.LifetimeSession, recorder.command.(facade4datatug.AccessRequestCommand).Request.Lifetime)
 }
 
 const agentRequestBody = `{"spaceID":"s","projectId":"p","request":{"permissions":["data.read"],"scope":{"connection":"c","requires":[]},"reason":"Agent investigates","expiresAt":"2030-01-01T00:00:00Z"}}`

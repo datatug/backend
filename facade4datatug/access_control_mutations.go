@@ -125,6 +125,10 @@ func (s *AccessControlService) requestAccess(ctx context.Context, actor AccessAc
 	request.Permissions = slices.Clone(request.Permissions)
 	request.Scope.Requires = slices.Clone(request.Scope.Requires)
 	request.Scope.Objects = slices.Clone(request.Scope.Objects)
+	session, err := s.requestLifetime(ctx, actor, command.AccessProjectScope, &request, forAgent)
+	if err != nil {
+		return result, err
+	}
 	if err := request.ValidateMVP(); err != nil {
 		var denial *dataaccess.Denial
 		if errors.As(err, &denial) {
@@ -151,6 +155,9 @@ func (s *AccessControlService) requestAccess(ctx context.Context, actor AccessAc
 		at := s.options.Project.now().UTC()
 		roles, _, e := s.projectRoles(ctx, tx, actor, command.AccessProjectScope)
 		if e != nil {
+			return e
+		}
+		if e = sessionStillActive(ctx, tx, command.SpaceID, session); e != nil {
 			return e
 		}
 		rp, initial := models4datatug.NewAccessProtectionRecord(command.SpaceID, request.Scope.Connection)
@@ -208,11 +215,14 @@ func (s *AccessControlService) requestAccess(ctx context.Context, actor AccessAc
 			SubjectRealm: subject.Realm, SubjectID: grantStorageSubjectID(subject), Fingerprint: connection.Fingerprint, CreatedAt: at,
 			Grant: dataaccess.Grant{ID: id, Subject: subject, RequestedBy: subject, Permissions: request.Permissions,
 				Scope: request.Scope, Reason: request.Reason, CaseRef: request.CaseRef, ExpiresAt: request.ExpiresAt.UTC(),
-				State: dataaccess.Requested, PriorGrant: request.PriorGrant, Revision: 1, AgentUser: agentUser}}
+				State: dataaccess.Requested, PriorGrant: request.PriorGrant, Revision: 1, AgentUser: agentUser, Lifetime: request.Lifetime}}
 		var options []func(*models4datatug.AccessEvent)
 		if agentUser != nil {
 			stored.AgentUserRealm, stored.AgentUserID = agentUser.Realm, agentUser.ID
-			options = append(options, withAgent(subject, *agentUser), func(e *models4datatug.AccessEvent) { e.Actor = subject })
+			if session != nil {
+				stored.Grant.AgentSessionID, stored.AgentSessionID = session.ID, session.ID
+			}
+			options = append(options, withAgent(subject, *agentUser), func(e *models4datatug.AccessEvent) { e.Actor = subject }, withLifetime(stored.Grant))
 		}
 		if e = persistAccessGrant(ctx, tx, r, stored, true); e != nil {
 			return e
@@ -278,6 +288,10 @@ func (s *AccessControlService) DecideAccess(ctx context.Context, actor AccessAct
 			if e = exactRequestEligible(snapshot, stored.Grant.Scope, stored.Grant.Permissions); e != nil {
 				return e
 			}
+			// A "This session" request is decided only while its session lives.
+			if e = sessionGrantDecidable(ctx, tx, command.SpaceID, stored.Grant, at); e != nil {
+				return e
+			}
 		}
 		own := stored.Grant.AgentUser != nil && *stored.Grant.AgentUser == actor.Subject
 		if own {
@@ -301,7 +315,7 @@ func (s *AccessControlService) DecideAccess(ctx context.Context, actor AccessAct
 		}
 		var options []func(*models4datatug.AccessEvent)
 		if stored.Grant.AgentUser != nil {
-			options = append(options, ownAgentDecisionEvent(stored.Grant))
+			options = append(options, ownAgentDecisionEvent(stored.Grant), withLifetime(stored.Grant))
 		}
 		if e = s.event(ctx, tx, command.SpaceID, eventID, command.ProjectID, connection.ID, command.GrantID, "access."+string(stored.Grant.State), actor, stored.Grant.Revision, at, options...); e != nil {
 			return e
