@@ -212,6 +212,19 @@ func (s *AccessControlService) delegationSeconds(policy *models4datatug.AccessPr
 	return min(seconds, policy.Protection.MaxDuration[string(dataaccess.DataRead)], s.options.MaxReadSeconds)
 }
 
+// selfApprovalHonoured re-checks the self-approval switches on every read
+// (founder decision 2026-11-04, Perimeter option A). A grant its own
+// beneficiary decided confers nothing unless both the host option and the
+// connection's stored policy allow self-approval now, so switching either off
+// makes such grants inert at once and switching both back on restores them.
+// Either self marker counts, so a disagreeing record fails closed.
+func (s *AccessControlService) selfApprovalHonoured(grant dataaccess.Grant, policy *models4datatug.AccessProtection) bool {
+	if grant.Decision == nil || !grant.Decision.Self && grant.Decision.By != grant.Subject {
+		return true
+	}
+	return s.options.AllowSelfApproval && policy.AllowSelfApproval
+}
+
 func (s *AccessControlService) protectionView(actor AccessActor, scope AccessConnectionScope, connection dataaccess.ConnectionRef, policy *models4datatug.AccessProtection, roles []string, owner bool, at time.Time, enabled bool) AccessProtectionView {
 	maximum := s.options.MaxReadSeconds
 	view := AccessProtectionView{Connection: connection, CatalogConnectionID: scope.ConnectionID, CanRequest: policy != nil,
