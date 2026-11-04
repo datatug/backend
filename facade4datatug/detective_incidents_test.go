@@ -238,7 +238,7 @@ func (*hostedIncidentFixture) Watch(context.Context, incidents.WatchQuery) (inci
 }
 
 func TestHostedIncidentFirstCreateReadAndStartCase(t *testing.T) {
-	_, project := sharedProjectQueryServiceFixture(t)
+	db, project := sharedProjectQueryServiceFixture(t)
 	service, err := NewDetectiveService(project, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -313,6 +313,12 @@ func TestHostedIncidentFirstCreateReadAndStartCase(t *testing.T) {
 	}
 	if _, err := service.ProjectIncident(ctx, "actor", ref.SpaceID, "other", "demo", created.Incident.Ref.String()); !errors.Is(err, ErrDetectiveUnauthorized) {
 		t.Fatalf("foreign project detail: %v", err)
+	}
+	// A Space member learns nothing more than a denial here: a missing project
+	// reaches authorizeIncidentRead as not-found, not as a project denial.
+	seedSpaceDirectoryMember(t, db, ref.SpaceID, "spacemember")
+	if _, err := service.ProjectIncidents(ctx, "spacemember", ref.SpaceID, "other", "demo"); !errors.Is(err, ErrDetectiveUnauthorized) {
+		t.Fatalf("member missing project list: %v", err)
 	}
 	var absent *DetectiveService
 	if _, err := absent.ProjectIncidents(ctx, "actor", ref.SpaceID, ref.ProjectID, "demo"); !errors.Is(err, ErrDetectiveUnavailable) {
