@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 )
@@ -39,14 +40,14 @@ func TestHostedLifecycleNativeCodecRealFirestoreQueryAndReceipt(t *testing.T) {
 	query.CreatedAt = sharedTestTime.Format(time.RFC3339Nano)
 	query.ConnectionID = ""
 	query.Federation = &datatug.QueryFederation{OVDBBaseURL: "https://source.example/ovdb", Tables: []datatug.QueryFederationTable{{Database: "external", Name: "Customer", Fields: []string{"customer_id"}}}}
-	stored := m.SharedProjectQuery{Version: 1, SpaceID: "space", ProjectID: "project", FolderPath: query.FolderPath, QueryID: query.ID, Query: query, Revision: m.SharedProjectQueryRevision(query), UpdatedAt: sharedTestTime}
+	stored := m.SharedProjectQuery{Version: 1, SpaceID: "space", ProjectID: "project", FolderPath: query.FolderPath, QueryID: query.ID, Query: query, Revision: m.SharedProjectQueryRevision(query), UpdatedAt: dal.NormalizeTime(sharedTestTime)}
 	var raw map[string]any
 	roundTripQueryActivityFirestoreValue(t, client, "codec/query", stored, &raw)
 	var got m.SharedProjectQuery
 	if err := decodeHostedLifecycleNative(raw, &got); err != nil || !reflect.DeepEqual(got, stored) {
 		t.Fatalf("native query semantics changed: %+v %v", got, err)
 	}
-	receipt := m.SharedProjectQuerySaveReceipt{Version: 1, ActorID: "actor", SpaceID: "space", ProjectID: "project", OperationID: "operation", Kind: "query_save", RequestDigest: watchHash("digest"), CreatedAtUTC: sharedTestTime}
+	receipt := m.SharedProjectQuerySaveReceipt{Version: 1, ActorID: "actor", SpaceID: "space", ProjectID: "project", OperationID: "operation", Kind: "query_save", RequestDigest: watchHash("digest"), CreatedAtUTC: dal.NormalizeTime(sharedTestTime)}
 	receipt.Result.Query, receipt.Result.Revision = query, stored.Revision
 	raw = nil
 	roundTripQueryActivityFirestoreValue(t, client, "codec/receipt", receipt, &raw)

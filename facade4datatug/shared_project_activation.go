@@ -237,7 +237,7 @@ func (s *SharedProjectService) prepareCreateAuthority(
 		if !ok || sharedProjectPortAbsent(userCtx) || sharedProjectPortAbsent(userCtx.User()) || userCtx.User().GetUserID() != binding.ActorID {
 			return empty, time.Time{}, nil, ErrSharedProjectUnauthorized
 		}
-		observedAt := s.now().UTC()
+		observedAt := dal.NormalizeTime(s.now().UTC())
 		if observedAt.IsZero() {
 			return empty, time.Time{}, nil, ErrSharedProjectUnauthorized
 		}
@@ -253,8 +253,8 @@ func (s *SharedProjectService) prepareCreateAuthority(
 	if prepared.Binding != binding || prepared.IssuedAt.IsZero() || sharedProjectPortAbsent(prepared.Validator) {
 		return empty, time.Time{}, nil, ErrSharedProjectUnauthorized
 	}
-	observedAt := s.now().UTC()
-	if observedAt.IsZero() || observedAt.Before(prepared.IssuedAt) {
+	observedAt := dal.NormalizeTime(s.now().UTC())
+	if observedAt.IsZero() || observedAt.Before(dal.NormalizeTime(prepared.IssuedAt)) {
 		return empty, time.Time{}, nil, ErrSharedProjectUnauthorized
 	}
 	return prepared, observedAt, nil, nil

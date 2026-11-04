@@ -5,6 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
@@ -13,11 +19,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
-	"reflect"
-	"sync"
-	"sync/atomic"
-	"testing"
-	"time"
 )
 
 type projectRoleFixtureAuthority struct {
@@ -485,7 +486,7 @@ func TestPaidProjectLinkageDeletedContactCountsUntilExplicitCleanup(t *testing.T
 	}
 	// The paid service is untouched by removing the last contact role.
 	plan := new(models4datatug.PlanRecord)
-	if err := f.db.Get(context.Background(), record.NewRecordWithData(models4datatug.NewCurrentPlanKey("personal-1"), plan)); err != nil || plan.Status != "active" || plan.PaidUntil == nil || !plan.PaidUntil.Equal(sharedTestTime.Add(24*time.Hour)) {
+	if err := f.db.Get(context.Background(), record.NewRecordWithData(models4datatug.NewCurrentPlanKey("personal-1"), plan)); err != nil || plan.Status != "active" || plan.PaidUntil == nil || !plan.PaidUntil.Equal(dal.NormalizeTime(sharedTestTime.Add(24*time.Hour))) {
 		t.Fatalf("cleanup changed subscription %+v %v", plan, err)
 	}
 }

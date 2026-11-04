@@ -63,7 +63,7 @@ func TestRetainedWorkInventoryRejectsCorruptMetadataAndOrphanActivity(t *testing
 			err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 				if mode == "orphan activity" {
 					u := &workUnit{tx: tx, space: f.space, project: f.project, at: sharedTestTime}
-					if err := u.putActivity(ctx, m.WorkActivity{ID: "orphan-event", ItemID: "absent-item", Version: 1, ActorID: "actor", Action: "created", At: sharedTestTime}); err != nil {
+					if err := u.putActivity(ctx, m.WorkActivity{ID: "orphan-event", ItemID: "absent-item", Version: 1, ActorID: "actor", Action: "created", At: dal.NormalizeTime(sharedTestTime)}); err != nil {
 						return err
 					}
 					return u.flush(ctx)

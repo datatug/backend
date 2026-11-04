@@ -62,8 +62,8 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			return zero, ErrDetectiveUnauthorized
 		}
 	}
-	observedAt := s.now().UTC()
-	if observedAt.IsZero() || s.demoActivation == nil && observedAt.Before(prepared.IssuedAt) {
+	observedAt := dal.NormalizeTime(s.now().UTC())
+	if observedAt.IsZero() || s.demoActivation == nil && observedAt.Before(dal.NormalizeTime(prepared.IssuedAt)) {
 		return zero, ErrDetectiveUnavailable
 	}
 	result := models4datatug.SharedProjectRef{StoreID: models4datatug.FirestoreStoreID, SpaceID: space, ProjectID: projectID}

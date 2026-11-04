@@ -212,7 +212,7 @@ func (s *DetectiveService) persistSessionProduced(ctx context.Context, actor str
 			}
 			nodes = append(nodes, pending{r, d, snapshot})
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveInvalid
 		}

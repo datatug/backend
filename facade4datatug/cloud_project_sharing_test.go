@@ -548,7 +548,7 @@ func TestCloudProjectStaleOwnReservationIsDecidedAgain(t *testing.T) {
 		g.now = g.now.Add(time.Hour)
 	}
 	project := g.project(cloudSpace, cloudProject)
-	renewed := g.now.Add(-time.Hour)
+	renewed := dal.NormalizeTime(g.now.Add(-time.Hour))
 	if r := project.QuotaReservations[invite.InviteID]; r == nil || !r.ReservedAt.Equal(renewed) || project.QuotaSlot == nil || !project.QuotaSlot.ReservedAt.Equal(renewed) || g.quota(cloudOwner).Allocated != 1 {
 		t.Fatalf("renewal = %+v slot=%+v allocated=%d", r, project.QuotaSlot, g.quota(cloudOwner).Allocated)
 	}

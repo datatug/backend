@@ -108,7 +108,7 @@ func TestRetainedWorkInventoryRejectsTypedReferenceAndVersionCorruption(t *testi
 					}
 					collection, id, version, value = workWatchEvidenceCollection, v.ID, 1, v
 				case "activity identity", "activity future version":
-					v := m.WorkActivity{ID: "boundary-activity", ItemID: a.ID, Version: a.Version + 1, ActorID: "actor", Action: "updated", At: sharedTestTime}
+					v := m.WorkActivity{ID: "boundary-activity", ItemID: a.ID, Version: a.Version + 1, ActorID: "actor", Action: "updated", At: dal.NormalizeTime(sharedTestTime)}
 					if mode == "activity identity" {
 						v.At = sharedTestTime.AddDate(0, 0, 1)
 					}

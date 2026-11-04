@@ -202,7 +202,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			}
 			return nil
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveUnavailable
 		}
@@ -597,7 +597,7 @@ func (c *hostedQueryRunnerContext) runner(runCtx context.Context, queryID, envir
 	for name, input := range params {
 		persistedInputs[name] = detective.InputValue{Scalar: input.Scalar, Set: input.Set}
 	}
-	at := c.s.now().UTC()
+	at := dal.NormalizeTime(c.s.now().UTC())
 	if at.IsZero() {
 		return apicontract.Result{}, &detective.QueryFailure{Code: "receipt_unavailable"}
 	}
@@ -756,7 +756,7 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		if !r.Exists() || doc.Revision != 1 {
 			return ErrDetectiveConflict
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveInvalid
 		}

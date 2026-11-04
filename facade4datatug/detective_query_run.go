@@ -5,9 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/dal-go/record"
 	"reflect"
 	"time"
+
+	"github.com/dal-go/record"
 
 	"github.com/dal-go/dalgo/dal"
 
@@ -148,7 +149,7 @@ func (s *DetectiveService) RunSavedQuery(ctx context.Context, actor string, requ
 			response.Result = result
 			return nil
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveUnavailable
 		}
@@ -353,7 +354,7 @@ func (s *DetectiveService) finalizeSavedQuery(ctx context.Context, actor string,
 		if snapshotRecord.Exists() {
 			return ErrDetectiveConflict
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveInvalid
 		}

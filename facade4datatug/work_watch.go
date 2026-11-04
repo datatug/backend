@@ -311,7 +311,7 @@ func (s *WorkService) WatchAction(ctx context.Context, actor string, r m.WorkWat
 				correlated = true
 			}
 		}
-		at := s.project.now().UTC()
+		at := dal.NormalizeTime(s.project.now().UTC())
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: at}
 		u.persistReferences, e = prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: m.FirestoreStoreID, SpaceID: r.SpaceID, Project: r.ProjectID}, at)
 		if e != nil {

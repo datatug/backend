@@ -336,7 +336,7 @@ func TestWatchServiceReadOuterFailureCancelAndPostCallbackExpiryReturnZero(t *te
 }
 func TestWatchServiceReadOriginalEnrollmentCeilingAndHeartbeat(t *testing.T) {
 	f := newWatchServiceFixture(t)
-	f.grant.Enrollment.ExpiresAt = f.at.Add(6 * time.Second)
+	f.grant.Enrollment.ExpiresAt = dal.NormalizeTime(f.at.Add(6 * time.Second))
 	f.setGrant(t, f.grant.Enrollment)
 	store, runner, claim := f.claim(t, f.grant.Token)
 	b := f.bootstrap(t, claim)

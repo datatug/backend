@@ -19,7 +19,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
-var sharedTestTime = time.Date(2026, 10, 6, 13, 0, 0, 0, time.UTC)
+var sharedTestTime = time.Date(2026, 10, 6, 13, 0, 0, 123456789, time.UTC)
 
 func sharedCommand() SharedProjectCreateCommand {
 	return SharedProjectCreateCommand{ActorID: "actor", SpaceID: "space", CommandID: "command", Title: "Shared"}
@@ -181,7 +181,7 @@ func TestSharedProjectCreatePreparedBindingAndClock(t *testing.T) {
 		return PreparedSharedProjectCreate{Binding: b, IssuedAt: sharedTestTime, Validator: a}, nil
 	}
 	a.check = func(_ context.Context, _ dal.ReadwriteTransaction, _ SharedProjectCreateBinding, at time.Time) error {
-		if at != sharedTestTime.Add(time.Second) {
+		if !at.Equal(dal.NormalizeTime(sharedTestTime.Add(time.Second))) {
 			return errors.New("wrong validation time")
 		}
 		return nil
