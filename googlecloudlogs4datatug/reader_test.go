@@ -1,12 +1,10 @@
 package googlecloudlogs4datatug
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,7 +14,6 @@ import (
 
 	"cloud.google.com/go/auth"
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo2logs/cloudlogging"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/api4datatug"
 	personal "github.com/datatug/backend/personalcloudlogs4datatug"
@@ -52,15 +49,34 @@ func readerInputs() (personal.Grant, personal.Connection, personal.Query) {
 	now := time.Now().UTC()
 	return g, c, personal.Query{From: now.Add(-time.Hour), To: now, Limit: 10}
 }
+
+// Engine-specific adapter errors stand in for a host log engine's own sentinels.
+var (
+	errAdapterInvalidView = errors.New("adapter: invalid view")
+	errAdapterLimit       = errors.New("adapter: limit exceeded")
+)
+
+// classifyAdapter is the test host's Classify: it maps only its own sentinels.
+func classifyAdapter(err error) error {
+	switch {
+	case errors.Is(err, errAdapterInvalidView):
+		return personal.ErrInvalid
+	case errors.Is(err, errAdapterLimit):
+		return personal.ErrThrottled
+	}
+	return err
+}
+
 func readerDouble(db dal.DB) *Reader {
 	return &Reader{
 		open: func(context.Context, personal.Grant) (string, error) { return "refresh-test", nil },
 		refresh: func(context.Context, string) (string, time.Time, error) {
 			return "access-test", time.Now().Add(time.Hour), nil
 		},
-		openDB: func(context.Context, cloudlogging.Config, cloudlogging.LogView, auth.TokenProvider) (dal.DB, error) {
+		openDB: func(context.Context, LogViewConfig, LogView, auth.TokenProvider) (dal.DB, error) {
 			return db, nil
 		},
+		classify: classifyAdapter,
 	}
 }
 func rowRecords(data ...map[string]any) dal.RecordsReader {
@@ -95,15 +111,15 @@ func TestReaderFixedResourceAndStructuredQuery(t *testing.T) {
 		return rowRecords(map[string]any{"message": "live", "source_ref": "gcl:source"}), nil
 	}}
 	r := readerDouble(db)
-	r.openDB = func(ctx context.Context, cfg cloudlogging.Config, view cloudlogging.LogView, p auth.TokenProvider) (dal.DB, error) {
+	r.openDB = func(ctx context.Context, cfg LogViewConfig, view LogView, p auth.TokenProvider) (dal.DB, error) {
 		deadline, ok := ctx.Deadline()
 		if !ok || time.Until(deadline) > 30*time.Second {
 			t.Fatal("unbounded query")
 		}
-		if cfg.ProjectID != c.Project || cfg.Collection != "entries" || cfg.MaxResults != 200 || cfg.MaxWindow != 24*time.Hour || cfg.MaxQueryDuration != 30*time.Second || cfg.MaxPages != 10 || cfg.MaxEntryBytes != 256<<10 || cfg.MaxScanBytes != 2<<20 || cfg.MaxResultBytes != 2<<20 {
+		if cfg.ID != "personal-cloud-logs" || cfg.ProjectID != c.Project || cfg.Collection != "entries" || cfg.MaxResults != 200 || cfg.MaxWindow != 24*time.Hour || cfg.MaxQueryDuration != 30*time.Second || cfg.MaxPages != 10 || cfg.MaxEntryBytes != 256<<10 || cfg.MaxScanBytes != 2<<20 || cfg.MaxResultBytes != 2<<20 {
 			t.Fatalf("unsafe config: %+v", cfg)
 		}
-		if view != (cloudlogging.LogView{ProjectID: c.Project, Location: "global", Bucket: "_Default", View: "_AllLogs"}) {
+		if view != (LogView{ProjectID: c.Project, Location: "global", Bucket: "_Default", View: "_AllLogs"}) {
 			t.Fatalf("wrong view: %+v", view)
 		}
 		provider = p
@@ -159,13 +175,20 @@ func TestReaderRejectsBeforeDecrypt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, pair := range []struct {
+	adapter := LogViewAdapter{Open: readerDouble(nil).openDB, Classify: classifyAdapter}
+	for _, tc := range []struct {
 		v *Vault
 		o *OAuth
-	}{{nil, &OAuth{}}, {&Vault{}, nil}} {
-		if _, err := NewReader(pair.v, pair.o); !errors.Is(err, personal.ErrInvalid) {
+		a LogViewAdapter
+	}{{nil, &OAuth{}, adapter}, {&Vault{}, nil, adapter}, {&Vault{}, &OAuth{}, LogViewAdapter{Classify: classifyAdapter}}, {&Vault{}, &OAuth{}, LogViewAdapter{Open: adapter.Open}}} {
+		if _, err := NewReader(tc.v, tc.o, tc.a); !errors.Is(err, personal.ErrInvalid) {
 			t.Fatal(err)
 		}
+	}
+	unclassified := readerDouble(nil)
+	unclassified.classify = nil
+	if _, err := unclassified.Query(context.Background(), g, c, q); !errors.Is(err, personal.ErrInvalid) {
+		t.Fatal("reader without an error classifier ran", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -191,14 +214,22 @@ func TestReaderStagesFailClosed(t *testing.T) {
 			r.open = func(context.Context, personal.Grant) (string, error) { return "", nil }
 		}, personal.ErrExpired},
 		{"open", func(r *Reader, _ context.CancelFunc) {
-			r.openDB = func(context.Context, cloudlogging.Config, cloudlogging.LogView, auth.TokenProvider) (dal.DB, error) {
+			r.openDB = func(context.Context, LogViewConfig, LogView, auth.TokenProvider) (dal.DB, error) {
 				return nil, &googleapi.Error{Code: 403, Message: "secret"}
 			}
 		}, personal.ErrDenied},
+		{"open invalid view", func(r *Reader, _ context.CancelFunc) {
+			r.openDB = func(context.Context, LogViewConfig, LogView, auth.TokenProvider) (dal.DB, error) {
+				return nil, fmt.Errorf("resource: %w", errAdapterInvalidView)
+			}
+		}, personal.ErrInvalid},
 		{"execute", func(r *Reader, _ context.CancelFunc) {
 			r.openDB = readerDouble(&readerDB{execute: func(context.Context, dal.Query) (dal.RecordsReader, error) {
-				return nil, &cloudlogging.LimitError{Kind: cloudlogging.LimitPages, Limit: 10}
+				return nil, fmt.Errorf("pages: %w", errAdapterLimit)
 			}}).openDB
+		}, personal.ErrThrottled},
+		{"decrypt classified", func(r *Reader, _ context.CancelFunc) {
+			r.open = func(context.Context, personal.Grant) (string, error) { return "", errAdapterLimit }
 		}, personal.ErrThrottled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -217,6 +248,11 @@ func TestReaderStagesFailClosed(t *testing.T) {
 	if _, err := readerDouble(db).Query(context.Background(), g, c, q); err != personal.ErrThrottled || !rows.closed || !db.closed {
 		t.Fatalf("close/error: %v", err)
 	}
+	limited := &readerRows{next: func() (record.Record, error) { return nil, fmt.Errorf("scan: %w", errAdapterLimit) }}
+	db.execute = func(context.Context, dal.Query) (dal.RecordsReader, error) { return limited, nil }
+	if _, err := readerDouble(db).Query(context.Background(), g, c, q); err != personal.ErrThrottled || !limited.closed {
+		t.Fatalf("row-level adapter limit was not classified: %v", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	db.execute = func(context.Context, dal.Query) (dal.RecordsReader, error) { cancel(); return rowRecords(), nil }
 	if _, err := readerDouble(db).Query(ctx, g, c, q); err != personal.ErrUnavailable {
@@ -229,10 +265,11 @@ func TestReaderErrorSanitization(t *testing.T) {
 		{fmt.Errorf("secret: %w", &googleapi.Error{Code: 401, Message: "secret"}), personal.ErrExpired},
 		{&googleapi.Error{Code: 403, Message: "secret"}, personal.ErrDenied}, {&googleapi.Error{Code: 429, Message: "secret"}, personal.ErrThrottled}, {&googleapi.Error{Code: 500, Message: "secret"}, personal.ErrUnavailable},
 		{status.Error(codes.Unauthenticated, "secret"), personal.ErrExpired}, {status.Error(codes.PermissionDenied, "secret"), personal.ErrDenied}, {status.Error(codes.ResourceExhausted, "secret"), personal.ErrThrottled},
-		{fmt.Errorf("invalid resource: %w", cloudlogging.ErrInvalid), personal.ErrInvalid}, {personal.ErrInvalid, personal.ErrInvalid},
+		{personal.ErrInvalid, personal.ErrInvalid},
 		{personal.ErrExpired, personal.ErrExpired}, {personal.ErrDenied, personal.ErrDenied}, {personal.ErrThrottled, personal.ErrThrottled}, {personal.ErrUnsupported, personal.ErrUnsupported},
 		{fmt.Errorf("secret: %w", dal.ErrNotSupported), personal.ErrUnsupported}, {context.Canceled, personal.ErrUnavailable}, {errors.New("raw provider body"), personal.ErrUnavailable},
-		{&cloudlogging.LimitError{Kind: cloudlogging.LimitScanBytes, Limit: 2 << 20}, personal.ErrThrottled},
+		// An adapter's own sentinel is not known here; only the host's Classify maps it.
+		{errAdapterInvalidView, personal.ErrUnavailable}, {errAdapterLimit, personal.ErrUnavailable},
 	} {
 		if got := readerError(tc.in); got != tc.want {
 			t.Errorf("got %v want %v", got, tc.want)
@@ -308,7 +345,7 @@ func TestReaderResponseLimitsAndFaultyRows(t *testing.T) {
 		{"escaped large", rowRecords(map[string]any{"raw": strings.Repeat("<", hostedEntryBytes/5)}), personal.ErrThrottled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := readResult(context.Background(), tc.rows, 200)
+			result, err := readResult(context.Background(), tc.rows, 200, readerError)
 			if err != tc.want || len(result.Entries) != 0 {
 				t.Fatalf("%+v %v", result, err)
 			}
@@ -318,28 +355,55 @@ func TestReaderResponseLimitsAndFaultyRows(t *testing.T) {
 	for range 20 {
 		rows = append(rows, map[string]any{"raw": strings.Repeat("x", 250<<10)})
 	}
-	result, err := readResult(context.Background(), rowRecords(rows...), 200)
+	result, err := readResult(context.Background(), rowRecords(rows...), 200, readerError)
 	encoded, _ := json.Marshal(result)
 	if err != nil || !result.Capped || !result.MorePossible || len(result.Entries) == 0 || len(encoded) > 2<<20 {
 		t.Fatalf("bytes=%d result=%d err=%v", len(encoded), len(result.Entries), err)
 	}
-	result, err = readResult(context.Background(), rowRecords(map[string]any{}), 1)
+	result, err = readResult(context.Background(), rowRecords(map[string]any{}), 1, readerError)
 	if err != nil || !result.Capped || !result.MorePossible || len(result.Entries) != 1 {
 		t.Fatal(result, err)
 	}
-	result, err = readResult(context.Background(), rowRecords(), 200)
+	result, err = readResult(context.Background(), rowRecords(), 200, readerError)
 	if err != nil || result.Capped || result.MorePossible || result.Entries == nil {
 		t.Fatal(result, err)
 	}
 }
 
-func TestReaderRealAdapterProbeAndProviderErrors(t *testing.T) {
+// The real Cloud Logging adapter is composed and tested by the host. Here the
+// injected adapter proves the Vault, OAuth refresh and request-scoped token
+// provider reach it, and that NewReader wires both adapter functions.
+func TestReaderInjectedAdapterProbeUsesVaultAndRefreshedToken(t *testing.T) {
 	vault, err := NewVault(testKey, &fakeKMS{version: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	oauth, fixture := newOAuthFixture(t)
-	r, err := NewReader(vault, oauth)
+	opened := 0
+	var limit error
+	adapter := LogViewAdapter{
+		Open: func(ctx context.Context, cfg LogViewConfig, view LogView, p auth.TokenProvider) (dal.DB, error) {
+			opened++
+			token, err := p.Token(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if token.Value != "access-secret" || token.Type != "Bearer" {
+				t.Fatalf("token: %+v", token)
+			}
+			if cfg.MaxResults != personal.MaxEntries || view.Bucket != "_Default" {
+				t.Fatalf("config %+v view %+v", cfg, view)
+			}
+			return &readerDB{execute: func(_ context.Context, query dal.Query) (dal.RecordsReader, error) {
+				if query.(dal.StructuredQuery).Limit() != 1 {
+					t.Fatal("unbounded probe")
+				}
+				return rowRecords(), limit
+			}}, nil
+		},
+		Classify: classifyAdapter,
+	}
+	r, err := NewReader(vault, oauth, adapter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,102 +412,21 @@ func TestReaderRealAdapterProbeAndProviderErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = transport })
-	requests := 0
-	responseStatus := 200
-	body := `{}`
-	handler := roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		requests++
-		if request.URL.Host != "logging.googleapis.com" || request.Method != "POST" || request.Header.Get("Authorization") != "Bearer access-secret" {
-			t.Fatalf("unexpected delegated request: %s %s", request.Method, request.URL.Host)
-		}
-		var requestBody struct {
-			ResourceNames   []string
-			Filter, OrderBy string
-			PageSize        int
-		}
-		if err := json.NewDecoder(request.Body).Decode(&requestBody); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(requestBody.ResourceNames, []string{c.View}) || requestBody.OrderBy != "timestamp desc" || requestBody.PageSize != 1 || !strings.Contains(requestBody.Filter, "timestamp >=") || !strings.Contains(requestBody.Filter, "timestamp <=") {
-			t.Fatalf("unbounded probe: %+v", requestBody)
-		}
-		return response(responseStatus, body), nil
-	})
-	// Google clones *http.Transport. A request-owned in-memory connection exercises
-	// its actual authorization/REST path without opening a port or reaching Google.
-	http.DefaultTransport = &http.Transport{DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		client, server := net.Pipe()
-		_ = client.SetDeadline(time.Now().Add(5 * time.Second))
-		_ = server.SetDeadline(time.Now().Add(5 * time.Second))
-		go func() {
-			defer func() { _ = server.Close() }()
-			request, err := http.ReadRequest(bufio.NewReader(server))
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			request.URL.Scheme = "https"
-			request.URL.Host = request.Host
-			resp, err := handler.RoundTrip(request)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer func() { _ = resp.Body.Close() }()
-			resp.Close = true
-			if err = resp.Write(server); err != nil {
-				t.Error(err)
-			}
-		}()
-		return client, nil
-	}}
-
-	if err := r.Probe(context.Background(), g, c); err != nil || requests != 1 {
-		t.Fatalf("empty IAM probe: %v requests=%d", err, requests)
+	if err := r.Probe(context.Background(), g, c); err != nil || opened != 1 {
+		t.Fatalf("empty IAM probe: %v opened=%d", err, opened)
 	}
 	if len(fixture.requests) != 1 || fixture.requests[0].Get("refresh_token") != "personal-refresh-token" {
 		t.Fatal("vault token was not refreshed")
 	}
-
-	c.View = "projects/demo-project/locations/global/buckets/payments.prod/views/selected"
-	if err := r.Probe(context.Background(), g, c); err != nil || requests != 2 {
-		t.Fatalf("dotted bucket probe failed: %v requests=%d", err, requests)
+	limit = errAdapterLimit
+	if err := r.Probe(context.Background(), g, c); err != personal.ErrThrottled {
+		t.Fatalf("adapter limit through NewReader's classifier: %v", err)
 	}
-	_, _, query := readerInputs()
-	query.Limit = 1
-	body = `{"entries":[{"timestamp":"` + query.To.Format(time.RFC3339Nano) + `","severity":"ERROR","logName":"projects/demo-project/logs/test","insertId":"synthetic-entry","trace":"trace-1","jsonPayload":{"message":"failed","service":"checkout","order_id":"42"}}]}`
-	result, err := r.Query(context.Background(), g, c, query)
-	if err != nil || len(result.Entries) != 1 || !result.Capped || !result.MorePossible {
-		t.Fatalf("real adapter result: %+v %v", result, err)
-	}
-	entry := result.Entries[0]
-	if entry.Message != "failed" || entry.Service != "checkout" || entry.OrderID != "42" || entry.TraceID != "trace-1" || entry.Fields["order_id"] != "42" || entry.Timestamp == nil || !strings.HasPrefix(entry.SourceRef, "gcl:") || !strings.Contains(fmt.Sprint(entry.Raw), "synthetic-entry") {
-		t.Fatalf("lost ordinary evidence: %+v", entry)
-	}
-	before := requests
 	fixture.status = 400
 	fixture.errorBody = `{"error":"invalid_grant"}`
-	if err := r.Probe(context.Background(), g, c); err != personal.ErrExpired || requests != before {
-		t.Fatalf("revoked grant reached provider: %v", err)
-	}
-	fixture.status = 0
-	for _, tc := range []struct {
-		code int
-		want error
-	}{{401, personal.ErrExpired}, {403, personal.ErrDenied}, {429, personal.ErrThrottled}, {500, personal.ErrUnavailable}} {
-		responseStatus = tc.code
-		body = `{"error":{"code":` + fmt.Sprint(tc.code) + `,"message":"secret-log-data"}}`
-		if err := r.Probe(context.Background(), g, c); err != tc.want {
-			t.Fatalf("code %d got %v", tc.code, err)
-		}
-	}
-	responseStatus = 200
-	body = `{"nextPageToken":"continue"}`
-	requests = 0
-	if err := r.Probe(context.Background(), g, c); err != personal.ErrThrottled || requests != 10 {
-		t.Fatalf("empty page bound: err=%v requests=%d", err, requests)
+	before := opened
+	if err := r.Probe(context.Background(), g, c); err != personal.ErrExpired || opened != before+1 {
+		t.Fatalf("revoked grant: %v", err)
 	}
 }
 
@@ -477,7 +460,9 @@ func TestReaderInvalidViewReturnsHTTP400WithoutPersistingConnection(t *testing.T
 	g, c, _ := readerInputs()
 	registry := &readerRegistry{grant: g}
 	r := readerDouble(nil)
-	r.openDB = cloudlogging.NewPersonalDB
+	r.openDB = func(context.Context, LogViewConfig, LogView, auth.TokenProvider) (dal.DB, error) {
+		return nil, fmt.Errorf("resource: %w", errAdapterInvalidView)
+	}
 	service, err := personal.New(personal.Config{OAuthProject: "isolated", RedirectURI: "https://api.example.test/callback", Registry: registry, OAuth: &OAuth{}, Vault: &Vault{}, Operations: readerLease{}, Reader: r})
 	if err != nil {
 		t.Fatal(err)

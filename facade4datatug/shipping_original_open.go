@@ -8,12 +8,12 @@ import (
 	"github.com/datatug/datatug-core/pkg/apicontract"
 )
 
-func shippingReadOriginalEvidence(ctx context.Context, snapshot shippingPinnedRead, blob []byte, selector apicontract.RowEvidenceSelector) (*ShippingOriginalEvidence, error) {
-	return shippingReadOriginalEvidenceFrom(ctx, shippingFixture, snapshot, blob, selector)
+func shippingReadOriginalEvidence(ctx context.Context, open OriginalLogOpener, snapshot shippingPinnedRead, blob []byte, selector apicontract.RowEvidenceSelector) (*ShippingOriginalEvidence, error) {
+	return shippingReadOriginalEvidenceFrom(ctx, open, shippingFixture, snapshot, blob, selector)
 }
 
 // source is the same immutable server-owned resource dependency used by loadShippingFixture.
-func shippingReadOriginalEvidenceFrom(ctx context.Context, source fs.FS, snapshot shippingPinnedRead, blob []byte, selector apicontract.RowEvidenceSelector) (*ShippingOriginalEvidence, error) {
+func shippingReadOriginalEvidenceFrom(ctx context.Context, open OriginalLogOpener, source fs.FS, snapshot shippingPinnedRead, blob []byte, selector apicontract.RowEvidenceSelector) (*ShippingOriginalEvidence, error) {
 	selected, reason, err := shippingOriginalProfile(snapshot, selector)
 	if err != nil {
 		return nil, err
@@ -30,7 +30,7 @@ func shippingReadOriginalEvidenceFrom(ctx context.Context, source fs.FS, snapsho
 			reason = "not-observed"
 		case errors.Is(err, errOriginalMissing), errors.Is(err, fs.ErrNotExist):
 			reason = "original-missing"
-		case errors.Is(err, context.Canceled):
+		case errors.Is(err, context.Canceled), errors.Is(err, ErrShippingOriginalLogUnconfigured):
 			return nil, err
 		}
 		return shippingOriginalUnavailable(reason), nil
@@ -55,7 +55,7 @@ func shippingReadOriginalEvidenceFrom(ctx context.Context, source fs.FS, snapsho
 	if err != nil {
 		return unavailable(err)
 	}
-	log, err := readShippingOriginalLog(ctx, files, artifact, lookup)
+	log, err := readShippingOriginalLog(ctx, open, files, artifact, lookup)
 	if err != nil {
 		return unavailable(err)
 	}
