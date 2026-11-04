@@ -108,8 +108,8 @@ github.com/dal-go/dalgo2typesense v0.0.0-20261028075318-b1ba445d3434 h1:5DocjqmW
 github.com/dal-go/dalgo2typesense v0.0.0-20261028075318-b1ba445d3434/go.mod h1:wTgdMyhr1bTAELZX+NwOVFsMEy/Yob1G9d5z0GLuivQ=
 github.com/dal-go/record v0.1.5 h1:lkPxiJA7S2oE5tA0WUayezd+lmaiEekrEcGz/HRhzLg=
 github.com/dal-go/record v0.1.5/go.mod h1:PuoOCH74/Vf+pIVWSdrMg7OdUmlSlPgj68yJ+gM42To=
-github.com/datatug/datatug-cli v0.138.3 h1:NVPt5nS2XSwCgccs0oFE/V8s5C6t8wynuBf6wKk3Kz4=
-github.com/datatug/datatug-cli v0.138.3/go.mod h1:/HcNFcW8gezbw0IFJzKBaurONQMk1CsG6TGwW8pG0Yg=
+github.com/datatug/datatug-cli v0.139.0 h1:1sh+/ezGqHMggdKKUavMXL2l9sbaOsLAdMqE7i+61hM=
+github.com/datatug/datatug-cli v0.139.0/go.mod h1:/HcNFcW8gezbw0IFJzKBaurONQMk1CsG6TGwW8pG0Yg=
 github.com/datatug/datatug-core v0.137.0 h1:zrO+MqjWZuOWvN+js8/68xjoULoRwEgzaGMsqDYt8JU=
 github.com/datatug/datatug-core v0.137.0/go.mod h1:TcloJ9Plm+Qsg9sUNl1UWNcaw6tkGGwG/jIQetf3wPI=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
