@@ -75,8 +75,8 @@ func (s *AccessControlService) loadGrant(ctx context.Context, tx dal.ReadTransac
 	}
 	r, value := models4datatug.NewAccessGrantRecord(scope.SpaceID, id)
 	if err := tx.Get(ctx, r); err != nil || value.DecodeGrant() != nil || value.ProjectID != scope.ProjectID || value.Grant.ID != id ||
-		value.SubjectRealm != value.Grant.Subject.Realm || value.SubjectID != value.Grant.Subject.ID ||
-		value.Grant.Subject.Realm != actor.Subject.Realm || value.Grant.Subject.Kind != dataaccess.User || value.Grant.RequestedBy != value.Grant.Subject ||
+		value.SubjectRealm != value.Grant.Subject.Realm || value.SubjectID != grantStorageSubjectID(value.Grant.Subject) ||
+		value.Grant.Subject.Realm != actor.Subject.Realm || value.Grant.RequestedBy != value.Grant.Subject || !storedAgentUserMatches(*value) ||
 		value.Grant.ValidateMVP() != nil || value.CreatedAt.IsZero() || value.CreatedAt.After(s.options.Project.now().UTC()) ||
 		value.Grant.Scope.Connection != models4datatug.AccessProtectionID(scope.ProjectID, value.CatalogConnectionID) ||
 		((value.Grant.State == dataaccess.Approved || value.Grant.State == dataaccess.Refused) && value.Grant.Decision == nil) {
@@ -89,11 +89,33 @@ func (s *AccessControlService) loadGrant(ctx context.Context, tx dal.ReadTransac
 // it never presents a truncated approval list as complete. Pagination is a later
 // additive API surface. This bounded checkpoint permits at most 100 records.
 func (s *AccessControlService) listAccessGrants(ctx context.Context, tx dal.ReadTransaction, actor AccessActor, scope AccessConnectionScope, ownOnly bool) ([]models4datatug.AccessGrant, error) {
+	var selector *grantSelector
+	if ownOnly {
+		subject := actor.Subject
+		selector = &grantSelector{realmField: "subjectRealm", idField: "subjectId", subject: subject, keep: func(g dataaccess.Grant) bool { return g.Subject == subject }}
+	}
+	return s.selectAccessGrants(ctx, tx, actor, scope, selector)
+}
+
+// grantSelector narrows a grant listing by one indexed subject and keeps only
+// the grants keep accepts. A person and the agent acting for them share an ID,
+// so keep compares the full subject (kind included) and the agent's user.
+type grantSelector struct {
+	realmField, idField string
+	subject             dataaccess.Subject
+	keep                func(dataaccess.Grant) bool
+}
+
+func (s *AccessControlService) selectAccessGrants(ctx context.Context, tx dal.ReadTransaction, actor AccessActor, scope AccessConnectionScope, selector *grantSelector) ([]models4datatug.AccessGrant, error) {
 	collection := models4datatug.AccessGrantsCollection(scope.SpaceID)
 	query := dal.From(collection).NewQuery().WhereField("projectId", dal.Equal, scope.ProjectID).
 		WhereField("catalogConnectionId", dal.Equal, scope.ConnectionID)
-	if ownOnly {
-		query.WhereField("subjectRealm", dal.Equal, actor.Subject.Realm).WhereField("subjectId", dal.Equal, actor.Subject.ID)
+	if selector != nil {
+		id := selector.subject.ID
+		if selector.idField == "subjectId" {
+			id = grantStorageSubjectID(selector.subject)
+		}
+		query.WhereField(selector.realmField, dal.Equal, selector.subject.Realm).WhereField(selector.idField, dal.Equal, id)
 	}
 	reader, err := tx.ExecuteQueryToRecordsReader(ctx, query.OrderBy(dal.Ascending(dal.DocumentID())).Limit(101).SelectIntoRecord(func() record.Record {
 		return record.NewRecordWithIncompleteKey("accessGrants", reflect.String, new(models4datatug.AccessGrant))
@@ -116,8 +138,11 @@ func (s *AccessControlService) listAccessGrants(ctx context.Context, tx dal.Read
 			return nil, ErrAccessControlDenied
 		}
 		value, err := s.loadGrant(ctx, tx, actor, scope.AccessProjectScope, id)
-		if err != nil || value.CatalogConnectionID != scope.ConnectionID || ownOnly && value.Grant.Subject != actor.Subject {
+		if err != nil || value.CatalogConnectionID != scope.ConnectionID {
 			return nil, keepTxAbort(ErrAccessControlDenied, err)
+		}
+		if selector != nil && !selector.keep(value.Grant) {
+			continue
 		}
 		result = append(result, *value)
 	}
@@ -171,6 +196,9 @@ func (s *AccessControlService) ListAccessRequests(ctx context.Context, actor Acc
 			if !accessSameFingerprint(value.Fingerprint, connection.Fingerprint) {
 				return ErrAccessControlDenied
 			}
+			if !agentGrantVisibleToReviewer(actor, value.Grant) {
+				continue
+			}
 			result.Grants = append(result.Grants, s.grantView(actor, value, policy, roles, result.ServerTime, enabled))
 		}
 		return s.currentActor(actor, canReview)
@@ -206,51 +234,11 @@ func (s *AccessControlService) ResolveAccessWithExactSnapshot(ctx context.Contex
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
 	err := s.options.Project.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		if _, _, err := s.projectRoles(ctx, tx, actor, scope.AccessProjectScope); err != nil {
-			return err
-		}
-		connection, err := s.connection(ctx, tx, scope)
+		user, err := s.resolveUserInTx(ctx, tx, actor, scope)
 		if err != nil {
 			return err
 		}
-		policy, compiled, err := s.protectionWithExactSnapshot(ctx, tx, scope, connection)
-		if err != nil {
-			return err
-		}
-		snapshot = compiled
-		if snapshot != nil {
-			exactGeneration = policy.ExactRead.Generation
-		}
-		values, err := s.listAccessGrants(ctx, tx, actor, scope, true)
-		if err != nil {
-			return err
-		}
-		at := s.options.Project.now().UTC()
-		result = dataaccess.Resolution{Subject: actor.Subject, Connection: connection, Protection: policy.Protection.CoreProtection(),
-			Grants: []dataaccess.Grant{}, ServerTime: at, ValidUntil: minAccessTime(at.Add(time.Minute), actor.ValidUntil)}
-		var latestExpiry time.Time
-		for _, value := range values {
-			grant := value.Grant
-			if !accessSameFingerprint(value.Fingerprint, connection.Fingerprint) {
-				return ErrAccessControlDenied
-			}
-			grant.ExpiresAt = s.grantExpiry(value, policy)
-			if grant.State == dataaccess.Approved && grant.ExpiresAt.After(at) && s.selfApprovalHonoured(grant, policy) {
-				result.Grants = append(result.Grants, grant)
-				if grant.ExpiresAt.After(latestExpiry) {
-					latestExpiry = grant.ExpiresAt
-				}
-			}
-		}
-		if policy.Protection.ReadPosture == dataaccess.ReadNone && !latestExpiry.IsZero() {
-			result.ValidUntil = minAccessTime(result.ValidUntil, latestExpiry)
-		}
-		if snapshot != nil {
-			result, err = dataaccess.ProjectExactRead(ctx, result, snapshot)
-			if err != nil {
-				return ErrAccessControlDenied
-			}
-		}
+		result, snapshot, exactGeneration = user.projected, user.snapshot, user.generation
 		return s.currentActor(actor, false)
 	})
 	if err == nil {
@@ -264,4 +252,78 @@ func (s *AccessControlService) ResolveAccessWithExactSnapshot(ctx context.Contex
 		generation = exactGeneration
 	}
 	return result, snapshot, generation, nil
+}
+
+// userResolution is a person's fresh authority on one connection, read in one
+// transaction: raw is what Core's projection starts from, projected is what
+// Core executes (identical unless the connection is exact).
+type userResolution struct {
+	raw, projected dataaccess.Resolution
+	snapshot       *dataaccess.ExactReadSnapshot
+	generation     int64
+	policy         *models4datatug.AccessProtection
+	connection     dataaccess.ConnectionRef
+	roles          []string
+}
+
+// resolveUserInTx reads current role, connection, policy and own grants.
+func (s *AccessControlService) resolveUserInTx(ctx context.Context, tx dal.ReadTransaction, actor AccessActor, scope AccessConnectionScope) (*userResolution, error) {
+	roles, _, err := s.projectRoles(ctx, tx, actor, scope.AccessProjectScope)
+	if err != nil {
+		return nil, err
+	}
+	connection, err := s.connection(ctx, tx, scope)
+	if err != nil {
+		return nil, err
+	}
+	policy, snapshot, err := s.protectionWithExactSnapshot(ctx, tx, scope, connection)
+	if err != nil {
+		return nil, err
+	}
+	user := &userResolution{snapshot: snapshot, policy: policy, connection: connection, roles: roles}
+	if snapshot != nil {
+		user.generation = policy.ExactRead.Generation
+	}
+	values, err := s.listAccessGrants(ctx, tx, actor, scope, true)
+	if err != nil {
+		return nil, err
+	}
+	at := s.options.Project.now().UTC()
+	result := dataaccess.Resolution{Subject: actor.Subject, Connection: connection, Protection: policy.Protection.CoreProtection(),
+		Grants: []dataaccess.Grant{}, ServerTime: at, ValidUntil: minAccessTime(at.Add(time.Minute), actor.ValidUntil)}
+	var latestExpiry time.Time
+	for _, value := range values {
+		grant := value.Grant
+		if !accessSameFingerprint(value.Fingerprint, connection.Fingerprint) {
+			return nil, ErrAccessControlDenied
+		}
+		grant.ExpiresAt = s.grantExpiry(value, policy)
+		if grant.State == dataaccess.Approved && grant.ExpiresAt.After(at) && s.selfApprovalHonoured(grant, policy) {
+			result.Grants = append(result.Grants, grant)
+			if grant.ExpiresAt.After(latestExpiry) {
+				latestExpiry = grant.ExpiresAt
+			}
+		}
+	}
+	if policy.Protection.ReadPosture == dataaccess.ReadNone && !latestExpiry.IsZero() {
+		result.ValidUntil = minAccessTime(result.ValidUntil, latestExpiry)
+	}
+	user.raw, user.projected = result, result
+	if snapshot != nil {
+		user.projected, err = dataaccess.ProjectExactRead(ctx, result, snapshot)
+		if err != nil {
+			return nil, ErrAccessControlDenied
+		}
+	}
+	return user, nil
+}
+
+// grantStorageSubjectID keys an agent's grants apart from its person's: the
+// agent acting for a person shares that person's ID, so its stored subject is
+// "agent:<id>". A person's own grant listing then never reads agent grants.
+func grantStorageSubjectID(subject dataaccess.Subject) string {
+	if subject.Kind == dataaccess.Agent {
+		return "agent:" + subject.ID
+	}
+	return subject.ID
 }

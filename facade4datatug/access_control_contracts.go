@@ -26,6 +26,21 @@ type AccessActor struct {
 	ClientID         string
 	ValidUntil       time.Time
 	Decision         *AccessDecisionProof
+	// AgentID selects a registered agent on an agent route. It is the one
+	// caller-selected field here: the service binds it only to an active agent
+	// this verified person registered in the scope's project.
+	AgentID string
+}
+
+// AgentSubject is the agent this verified person runs on an agent route: a
+// registered agent on its own account (AgentID), or the agent acting for the
+// person (same ID, kind agent). The service still binds AgentID before use.
+func (a AccessActor) AgentSubject() dataaccess.Subject {
+	id := a.AgentID
+	if id == "" {
+		id = a.Subject.ID
+	}
+	return dataaccess.Subject{Realm: a.Subject.Realm, Kind: dataaccess.Agent, ID: id}
 }
 
 type AccessCredentialFamily string
@@ -171,6 +186,11 @@ type AccessGrantView struct {
 	CanApprove      bool                  `json:"canApprove"`
 	CanRevoke       bool                  `json:"canRevoke"`
 	CanRequestAgain bool                  `json:"canRequestAgain"`
+	// Agent requests (Perimeter REQ:agent-asks-its-user).
+	ForOwnAgent          bool `json:"forOwnAgent,omitempty"`
+	CanRefuse            bool `json:"canRefuse,omitempty"`
+	CanForward           bool `json:"canForward,omitempty"`
+	AgentUserLacksAccess bool `json:"agentUserLacksAccess,omitempty"`
 }
 
 type AccessGrantList struct {

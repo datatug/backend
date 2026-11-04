@@ -263,17 +263,23 @@ func (s *AccessControlService) grantView(actor AccessActor, value models4datatug
 		state = dataaccess.Expired
 	}
 	canDecide := s.delegationSeconds(policy, roles, actor.Subject == grant.Subject) > 0
+	if grant.AgentUser != nil {
+		return s.agentGrantView(actor, grant, state, policy, roles, at, enabled)
+	}
 	return AccessGrantView{Grant: grant, EffectiveState: state,
 		CanApprove:      state == dataaccess.Requested && canDecide && enabled && s.validProof(actor, at),
 		CanRevoke:       (state == dataaccess.Requested || state == dataaccess.Approved) && (actor.Subject == grant.Subject || enabled && s.validProof(actor, at) && s.delegationSeconds(policy, roles, false) > 0),
 		CanRequestAgain: actor.Subject == grant.Subject && (state == dataaccess.Refused || state == dataaccess.Revoked || state == dataaccess.Withdrawn || state == dataaccess.Expired)}
 }
 
-func (s *AccessControlService) event(ctx context.Context, tx dal.ReadwriteTransaction, space, eventID, project, connection, grant, action string, actor AccessActor, revision int64, at time.Time) error {
+func (s *AccessControlService) event(ctx context.Context, tx dal.ReadwriteTransaction, space, eventID, project, connection, grant, action string, actor AccessActor, revision int64, at time.Time, options ...func(*models4datatug.AccessEvent)) error {
 	r, value := models4datatug.NewAccessEventRecord(space, eventID)
 	*value = models4datatug.AccessEvent{ProjectID: project, ConnectionID: connection, GrantID: grant, Action: action, Actor: actor.Subject, At: at, Revision: revision, CredentialFamily: string(actor.CredentialFamily), ClientID: actor.ClientID}
 	if actor.Decision != nil {
 		value.DecisionBinding, value.DecisionRevision = actor.Decision.BindingID, actor.Decision.BindingRevision
+	}
+	for _, option := range options {
+		option(value)
 	}
 	return tx.Insert(ctx, r)
 }

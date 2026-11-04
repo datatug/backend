@@ -156,7 +156,7 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 	// share-and-join routes are create_invite, join_eligibility, join_project
 	// and project_access. Access control adds eighteen dormant protocol routes,
 	// and ordinary metadata discovery adds two guarded GET projections.
-	if len(routes) != 119+35*3+cloudProjectRouteCount+4+18+2+3+5 {
+	if len(routes) != 119+35*3+cloudProjectRouteCount+4+18+2+3+5+6 {
 		t.Fatalf("routes %+v", routes)
 	}
 	for _, route := range []struct{ method, path string }{
@@ -178,6 +178,12 @@ func TestSharedProjectRouteOptionsAreAdditiveAndDisabled(t *testing.T) {
 		{http.MethodGet, "/v0/datatug/access/decision/protection"},
 		{http.MethodGet, "/v0/datatug/access/decision/requests"},
 		{http.MethodPost, "/v0/datatug/access/decision/grants/:id/revoke"},
+		{http.MethodPost, "/v0/datatug/access/grants/:id/forward"},
+		{http.MethodGet, "/v0/datatug/access/agents"},
+		{http.MethodPost, "/v0/datatug/access/agents"},
+		{http.MethodPost, "/v0/datatug/access/agents/:id/disable"},
+		{http.MethodGet, "/v0/datatug/access/agent-requests"},
+		{http.MethodPost, "/v0/datatug/access/agent/requests"},
 	} {
 		h := routes[route.method+" "+route.path]
 		if h == nil {

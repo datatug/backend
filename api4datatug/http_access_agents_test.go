@@ -1,0 +1,136 @@
+package api4datatug
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/datatug/backend/facade4datatug"
+	"github.com/datatug/datatug-core/pkg/dataaccess"
+	"github.com/stretchr/testify/require"
+)
+
+// agentServiceRecorder records which agent-surface method a route reached and
+// with which verified actor and decoded command.
+type agentServiceRecorder struct {
+	method  string
+	actor   facade4datatug.AccessActor
+	command any
+	err     error
+}
+
+func (r *agentServiceRecorder) record(method string, actor facade4datatug.AccessActor, command any) {
+	r.method, r.actor, r.command = method, actor, command
+}
+
+func (r *agentServiceRecorder) RegisterAccessAgent(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessAgentCommand) (facade4datatug.AccessAgentView, error) {
+	r.record("register", a, c)
+	return facade4datatug.AccessAgentView{ID: "agent-1"}, r.err
+}
+func (r *agentServiceRecorder) ListAccessAgents(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessProjectScope) (facade4datatug.AccessAgentList, error) {
+	r.record("list", a, c)
+	return facade4datatug.AccessAgentList{}, r.err
+}
+func (r *agentServiceRecorder) DisableAccessAgent(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessAgentStateCommand) (facade4datatug.AccessAgentView, error) {
+	r.record("disable", a, c)
+	return facade4datatug.AccessAgentView{}, r.err
+}
+func (r *agentServiceRecorder) RequestAgentAccess(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessRequestCommand) (facade4datatug.AccessGrantView, error) {
+	r.record("request", a, c)
+	return facade4datatug.AccessGrantView{}, r.err
+}
+func (r *agentServiceRecorder) ListAgentRequests(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessConnectionScope) (facade4datatug.AccessGrantList, error) {
+	r.record("inbox", a, c)
+	return facade4datatug.AccessGrantList{}, r.err
+}
+func (r *agentServiceRecorder) ForwardAccess(_ context.Context, a facade4datatug.AccessActor, c facade4datatug.AccessForwardCommand) (facade4datatug.AccessGrantView, error) {
+	r.record("forward", a, c)
+	return facade4datatug.AccessGrantView{}, r.err
+}
+
+const agentRequestBody = `{"spaceID":"s","projectId":"p","request":{"permissions":["data.read"],"scope":{"connection":"c","requires":[]},"reason":"Agent investigates","expiresAt":"2030-01-01T00:00:00Z"}}`
+
+func agentRouteCall(t *testing.T, o AccessControlRouteOptions, method, action, path, body string, change func(*http.Request)) int {
+	t.Helper()
+	w := accessTestHTTP(t, o, action, path, body, func(r *http.Request) {
+		r.Method = method
+		if change != nil {
+			change(r)
+		}
+	})
+	return w.Code
+}
+
+func TestAgentRoutesReachTheAgentService(t *testing.T) {
+	recorder := &agentServiceRecorder{}
+	o := accessRouteTestOptions(new(accessRouteRecorder))
+	o.AgentService = recorder
+	withAgent := func(r *http.Request) { r.Header.Set(agentHeader, "agent-1") }
+	cases := []struct {
+		method, action, path, body, want string
+		change                           func(*http.Request)
+	}{
+		{http.MethodPost, "agents-register", "/v0/datatug/access/agents", `{"spaceID":"s","projectId":"p","name":"helper"}`, "register", nil},
+		{http.MethodGet, "agents-list", "/v0/datatug/access/agents?spaceID=s&projectId=p", "", "list", nil},
+		{http.MethodPost, "agents-disable", "/v0/datatug/access/agents/agent-1/disable", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, "disable", nil},
+		{http.MethodGet, "agents-inbox", "/v0/datatug/access/agent-requests?spaceID=s&projectId=p&connectionId=c", "", "inbox", nil},
+		{http.MethodPost, "forward", "/v0/datatug/access/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1,"note":"please"}`, "forward", nil},
+		{http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", agentRequestBody, "request", withAgent},
+		{http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", agentRequestBody, "request", nil},
+	}
+	for _, c := range cases {
+		recorder.method = ""
+		require.Equal(t, http.StatusOK, agentRouteCall(t, o, c.method, c.action, c.path, c.body, c.change), c.action)
+		require.Equal(t, c.want, recorder.method)
+		require.Equal(t, dataaccess.User, recorder.actor.Subject.Kind)
+	}
+	require.Equal(t, "", recorder.actor.AgentID)
+	agentRouteCall(t, o, http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", agentRequestBody, withAgent)
+	require.Equal(t, "agent-1", recorder.actor.AgentID)
+	require.Equal(t, "g1", func() string {
+		agentRouteCall(t, o, http.MethodPost, "forward", "/v0/datatug/access/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil)
+		return recorder.command.(facade4datatug.AccessForwardCommand).GrantID
+	}())
+	recorder.err = facade4datatug.ErrAccessControlDenied
+	require.Equal(t, http.StatusForbidden, agentRouteCall(t, o, http.MethodPost, "agents-register", "/v0/datatug/access/agents", `{"spaceID":"s","projectId":"p","name":"helper"}`, nil))
+}
+
+func TestAgentRoutesRefuseBadInputsBeforeTheService(t *testing.T) {
+	recorder := &agentServiceRecorder{}
+	o := accessRouteTestOptions(new(accessRouteRecorder))
+	o.AgentService = recorder
+	twoAgents := func(r *http.Request) { r.Header.Add(agentHeader, "a"); r.Header.Add(agentHeader, "b") }
+	badAgent := func(r *http.Request) { r.Header.Set(agentHeader, "bad id") }
+	agentOnHuman := func(r *http.Request) { r.Header.Set(agentHeader, "a") }
+	rawPath := func(r *http.Request) { r.URL.RawPath = "/v0/datatug/access/grants/g%2F1/forward" }
+	cases := []struct {
+		method, action, path, body string
+		change                     func(*http.Request)
+	}{
+		{http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", agentRequestBody, twoAgents},
+		{http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", agentRequestBody, badAgent},
+		{http.MethodPost, "agents-register", "/v0/datatug/access/agents", `{"spaceID":"s","projectId":"p","name":"helper"}`, agentOnHuman},
+		{http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", `{"spaceID":"s","projectId":"p","request":{}}`, nil},
+		{http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", `{"spaceID":"s"`, nil},
+		{http.MethodPost, "agents-register", "/v0/datatug/access/agents", `{"unknown":1}`, nil},
+		{http.MethodGet, "agents-list", "/v0/datatug/access/agents?spaceID=s", "", nil},
+		{http.MethodGet, "agents-inbox", "/v0/datatug/access/agent-requests?spaceID=s&projectId=p", "", nil},
+		{http.MethodPost, "agents-disable", "/v0/datatug/access/agents/bad%20id/disable", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil},
+		{http.MethodPost, "agents-disable", "/v0/datatug/access/agents/a1/disable", `{"x":1}`, nil},
+		{http.MethodPost, "forward", "/v0/datatug/access/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, rawPath},
+		{http.MethodPost, "forward", "/v0/datatug/access/grants/g1/other", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil},
+	}
+	for _, c := range cases {
+		recorder.method = ""
+		require.Equal(t, http.StatusBadRequest, agentRouteCall(t, o, c.method, c.action, c.path, c.body, c.change), c.path)
+		require.Empty(t, recorder.method, c.path)
+	}
+	// A request decoded as a Core denial keeps its code.
+	code := agentRouteCall(t, o, http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests",
+		`{"spaceID":"s","projectId":"p","request":{"permissions":["data.write"],"scope":{"connection":"c","requires":[]},"reason":"x","expiresAt":"2030-01-01T00:00:00Z"}}`, nil)
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Empty(t, recorder.method)
+	// Without the optional service, the routes stay dormant.
+	o.AgentService = nil
+	require.Equal(t, http.StatusServiceUnavailable, agentRouteCall(t, o, http.MethodPost, "agents-register", "/v0/datatug/access/agents", `{"spaceID":"s","projectId":"p","name":"helper"}`, nil))
+}

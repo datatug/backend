@@ -272,7 +272,8 @@ func accessRetainedHTTPResult(t *testing.T, ctx context.Context, actor facade4da
 		if denied != nil && *denied {
 			posture = dataaccess.ReadNone
 		}
-		return dataaccess.Resolution{Subject: actor.Subject, Connection: connection, ServerTime: now, ValidUntil: now.Add(time.Minute), Protection: dataaccess.ConnectionProtection{ID: connection.ID, Fingerprint: fp, ReadPosture: posture, AgentRead: dataaccess.AgentInherit, Revision: 1}}, nil
+		resolution := dataaccess.Resolution{Subject: actor.Subject, Connection: connection, ServerTime: now, ValidUntil: now.Add(time.Minute), Protection: dataaccess.ConnectionProtection{ID: connection.ID, Fingerprint: fp, ReadPosture: posture, AgentRead: dataaccess.AgentInherit, Revision: 1}}
+		return withTestAgentUser(resolution), nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -382,4 +383,17 @@ func TestAccessRecordPortErrorPurgesRetainedResult(t *testing.T) {
 	if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "controlled") || retained.WritePayload(context.Background(), &output) == nil || output.Len() != 0 {
 		t.Fatalf("failed port retained/releaseddata: %d %s %s", w.Code, w.Body, &output)
 	}
+}
+
+// withTestAgentUser attaches the agent's user (same ID, kind user) to an agent
+// resolution, as every agent resolution must carry (Perimeter D27).
+func withTestAgentUser(r dataaccess.Resolution) dataaccess.Resolution {
+	if r.Subject.Kind != dataaccess.Agent {
+		return r
+	}
+	user := r
+	user.Subject.Kind = dataaccess.User
+	user.Grants = []dataaccess.Grant{}
+	r.AgentUser = &user
+	return r
 }

@@ -33,6 +33,22 @@ type AccessControlRouteService interface {
 	ResolveAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessConnectionScope) (dataaccess.Resolution, error)
 }
 
+// AccessAgentRouteService is the optional Perimeter agent surface (D23, D25,
+// D27): the agent registry, the agent's self-request, its user's inbox and
+// forwarding. A missing service leaves these routes dormant.
+type AccessAgentRouteService interface {
+	RegisterAccessAgent(context.Context, facade4datatug.AccessActor, facade4datatug.AccessAgentCommand) (facade4datatug.AccessAgentView, error)
+	ListAccessAgents(context.Context, facade4datatug.AccessActor, facade4datatug.AccessProjectScope) (facade4datatug.AccessAgentList, error)
+	DisableAccessAgent(context.Context, facade4datatug.AccessActor, facade4datatug.AccessAgentStateCommand) (facade4datatug.AccessAgentView, error)
+	RequestAgentAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessRequestCommand) (facade4datatug.AccessGrantView, error)
+	ListAgentRequests(context.Context, facade4datatug.AccessActor, facade4datatug.AccessConnectionScope) (facade4datatug.AccessGrantList, error)
+	ForwardAccess(context.Context, facade4datatug.AccessActor, facade4datatug.AccessForwardCommand) (facade4datatug.AccessGrantView, error)
+}
+
+// agentHeader selects a registered agent on agent routes; absent means the
+// agent acts for the verified person.
+const agentHeader = "X-DataTug-Agent"
+
 type AccessDecisionActivationService interface {
 	ReadAccessDecisionActivation(context.Context, facade4datatug.AccessActor, string) (facade4datatug.AccessDecisionActivationView, error)
 	SetAccessDecisionActivation(context.Context, facade4datatug.AccessActor, facade4datatug.AccessDecisionActivationCommand) (facade4datatug.AccessDecisionActivationView, error)
@@ -51,6 +67,7 @@ type AccessControlRouteOptions struct {
 	AgentBaselineResolver AccessAgentBaselineResolverPort
 	AgentRecordReader     AccessRecordReaderPort
 	AgentTableReader      AccessTableReaderPort
+	AgentService          AccessAgentRouteService
 }
 
 // AccessAgentBaselineResolverPort returns only fresh, reduced Agent authority.
@@ -92,6 +109,12 @@ func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), 
 		{http.MethodPost, "/v0/datatug/access/grants/:id/refuse", "refuse"},
 		{http.MethodPost, "/v0/datatug/access/grants/:id/revoke", "revoke"},
 		{http.MethodPost, "/v0/datatug/access/decision/grants/:id/revoke", "decision-revoke"},
+		{http.MethodPost, "/v0/datatug/access/grants/:id/forward", "forward"},
+		{http.MethodGet, "/v0/datatug/access/agents", "agents-list"},
+		{http.MethodPost, "/v0/datatug/access/agents", "agents-register"},
+		{http.MethodPost, "/v0/datatug/access/agents/:id/disable", "agents-disable"},
+		{http.MethodGet, "/v0/datatug/access/agent-requests", "agents-inbox"},
+		{http.MethodPost, "/v0/datatug/access/agent/requests", "agent-request"},
 	} {
 		handle(operation.method, operation.path, accessControlHandler(options, operation.action))
 	}
@@ -129,6 +152,8 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 			unavailable = unavailable || accessRouteAbsent(options.AgentRecordReader)
 		case "agent-resolve":
 			unavailable = unavailable || accessRouteAbsent(options.AgentBaselineResolver)
+		case "agent-request", "forward", "agents-list", "agents-register", "agents-disable", "agents-inbox":
+			unavailable = unavailable || accessRouteAbsent(options.AgentService)
 		default:
 			unavailable = unavailable || accessRouteAbsent(options.Service) || action == "read" && accessRouteAbsent(options.RecordReader)
 		}
@@ -149,6 +174,10 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 			action == "decision-read-protection" || action == "decision-list" || action == "decision-revoke" || action == "decision-activation-read" || action == "decision-activation-set"
 		actor, err := options.Verifier.VerifyAccessActor(r.Context(), strings.TrimSpace(bearer), decision)
 		if err != nil {
+			accessControlError(w, err)
+			return
+		}
+		if actor.AgentID, err = accessAgentSelector(r, action); err != nil {
 			accessControlError(w, err)
 			return
 		}
@@ -233,6 +262,9 @@ func executeAccessControl(options AccessControlRouteOptions, r *http.Request, ac
 	if strings.HasPrefix(action, "agent-") {
 		return executeAccessAgent(options, r, actor, strings.TrimPrefix(action, "agent-"))
 	}
+	if strings.HasPrefix(action, "agents-") || action == "forward" {
+		return executeAccessAgentUser(options.AgentService, r, actor, action)
+	}
 	switch action {
 	case "decision-activation-read", "decision-activation-set":
 		return executeAccessDecisionActivation(options.Activation, r, actor, action == "decision-activation-read")
@@ -254,22 +286,11 @@ func executeAccessControl(options AccessControlRouteOptions, r *http.Request, ac
 		}
 		return service.SetAccessProtection(ctx, actor, command)
 	case "request":
-		var wire struct {
-			facade4datatug.AccessProjectScope
-			Request json.RawMessage `json:"request"`
-		}
-		if err := accessControlBody(r, &wire); err != nil {
+		command, err := decodeAccessRequestCommand(r)
+		if err != nil {
 			return nil, err
 		}
-		request, err := dataaccess.DecodeAccessRequest(wire.Request)
-		if err != nil {
-			var denial *dataaccess.Denial
-			if errors.As(err, &denial) {
-				return nil, err
-			}
-			return nil, facade4datatug.ErrAccessControlInvalid
-		}
-		return service.RequestAccess(ctx, actor, facade4datatug.AccessRequestCommand{AccessProjectScope: wire.AccessProjectScope, Request: request})
+		return service.RequestAccess(ctx, actor, command)
 	case "resolve":
 		var scope facade4datatug.AccessConnectionScope
 		if err := accessControlBody(r, &scope); err != nil {
@@ -327,6 +348,12 @@ func executeAccessAgent(options AccessControlRouteOptions, r *http.Request, acto
 			return nil, err
 		}
 		return options.AgentBaselineResolver.ResolveAccess(r.Context(), actor, scope)
+	case "request":
+		command, err := decodeAccessRequestCommand(r)
+		if err != nil {
+			return nil, err
+		}
+		return options.AgentService.RequestAgentAccess(r.Context(), actor, command)
 	default:
 		return nil, facade4datatug.ErrAccessControlDenied
 	}
@@ -351,4 +378,91 @@ func executeAccessRecordRead(r *http.Request, actor facade4datatug.AccessActor, 
 	digest := sha256.Sum256(canonical)
 	request := dataaccess.ResultRequest{Nonce: nonces[0], RequestSHA256: hex.EncodeToString(digest[:])}
 	return port.ReadAccessRecord(r.Context(), actor, command, request)
+}
+
+func decodeAccessRequestCommand(r *http.Request) (facade4datatug.AccessRequestCommand, error) {
+	var wire struct {
+		facade4datatug.AccessProjectScope
+		Request json.RawMessage `json:"request"`
+	}
+	if err := accessControlBody(r, &wire); err != nil {
+		return facade4datatug.AccessRequestCommand{}, err
+	}
+	request, err := dataaccess.DecodeAccessRequest(wire.Request)
+	if err != nil {
+		var denial *dataaccess.Denial
+		if errors.As(err, &denial) {
+			return facade4datatug.AccessRequestCommand{}, err
+		}
+		return facade4datatug.AccessRequestCommand{}, facade4datatug.ErrAccessControlInvalid
+	}
+	return facade4datatug.AccessRequestCommand{AccessProjectScope: wire.AccessProjectScope, Request: request}, nil
+}
+
+// accessAgentSelector reads the optional agent selector. Only agent routes
+// accept it; anywhere else its presence is refused rather than ignored.
+func accessAgentSelector(r *http.Request, action string) (string, error) {
+	values := r.Header.Values(agentHeader)
+	if len(values) == 0 {
+		return "", nil
+	}
+	if !strings.HasPrefix(action, "agent-") || len(values) != 1 || models4datatug.ValidateSharedProjectIdentifier(values[0]) != nil {
+		return "", facade4datatug.ErrAccessControlInvalid
+	}
+	return values[0], nil
+}
+
+// executeAccessAgentUser serves the person's side of agent access: their
+// agent registry, their agents' requests, and forwarding one to approvers.
+func executeAccessAgentUser(service AccessAgentRouteService, r *http.Request, actor facade4datatug.AccessActor, action string) (any, error) {
+	ctx := r.Context()
+	switch action {
+	case "agents-list":
+		q, err := strictActivityQuery(r, "spaceID", "projectId")
+		if err != nil || len(q) != 2 || !singleQueryValue(q, "spaceID") || !singleQueryValue(q, "projectId") {
+			return nil, facade4datatug.ErrAccessControlInvalid
+		}
+		return service.ListAccessAgents(ctx, actor, facade4datatug.AccessProjectScope{SpaceID: q.Get("spaceID"), ProjectID: q.Get("projectId")})
+	case "agents-inbox":
+		scope, err := accessControlQuery(r)
+		if err != nil {
+			return nil, err
+		}
+		return service.ListAgentRequests(ctx, actor, scope)
+	case "agents-register":
+		var command facade4datatug.AccessAgentCommand
+		if err := accessControlBody(r, &command); err != nil {
+			return nil, err
+		}
+		return service.RegisterAccessAgent(ctx, actor, command)
+	case "agents-disable":
+		var command facade4datatug.AccessAgentStateCommand
+		id, err := accessPathID(r, "/v0/datatug/access/agents/", "/disable", &command)
+		if err != nil {
+			return nil, err
+		}
+		command.AgentID = id
+		return service.DisableAccessAgent(ctx, actor, command)
+	default:
+		var command facade4datatug.AccessForwardCommand
+		id, err := accessPathID(r, "/v0/datatug/access/grants/", "/forward", &command)
+		if err != nil {
+			return nil, err
+		}
+		command.GrantID = id
+		return service.ForwardAccess(ctx, actor, command)
+	}
+}
+
+// accessPathID decodes the body and extracts the one safe ID segment.
+func accessPathID(r *http.Request, prefix, suffix string, body any) (string, error) {
+	if err := accessControlBody(r, body); err != nil {
+		return "", err
+	}
+	id, cut := strings.CutPrefix(r.URL.Path, prefix)
+	id, trimmed := strings.CutSuffix(id, suffix)
+	if !cut || !trimmed || r.URL.RawPath != "" || models4datatug.ValidateSharedProjectIdentifier(id) != nil {
+		return "", facade4datatug.ErrAccessControlInvalid
+	}
+	return id, nil
 }
