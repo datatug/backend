@@ -152,6 +152,10 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 		if e != nil || len(raw) > maxHostedQueryBytes {
 			return empty, watch.ErrCapacity
 		}
+		// The owner's current run admission (CanRun, environment) is
+		// detectiveExecutionAccess above and gates both branches. A protected
+		// query skips only legacy source selection: admitExecutionSource admits
+		// federated/native legacy sources and refuses structured TugQL.
 		var pin *models4datatug.ShippingSourcePin
 		if !protected {
 			pin, e = s.detective.admitExecutionSource(ctx, tx, d.Namespace, d.Project, d.Environment, raw, access, nil)

@@ -650,3 +650,62 @@ func TestWatchServiceReadUnavailableSelectedDescriptorCannotEnrollOrDowngrade(t 
 	_, err = f.s.Sources(context.Background(), "actor", f.scope)
 	require.Error(t, err)
 }
+
+// The protected branch skips only legacy source selection; the owner's current
+// run admission (detectiveExecutionAccess) still gates every bundle.
+func TestWatchServiceReadOwnerRunRightsGateProtectedBundle(t *testing.T) {
+	f := newWatchServiceFixture(t)
+	ctx := context.Background()
+	_, _, claim := f.claim(t, f.grant.Token)
+	bootstrap := f.bootstrap(t, claim)
+	request := f.request(t, claim, *bootstrap.Bundle, f.queryID, map[string]apicontract.TypedValueOrSet{})
+	f.resolve(t, claim, *bootstrap.Bundle, f.queryID, map[string]apicontract.TypedValueOrSet{}, true)
+	watchAuthoritySetActorRole(t, f.watchAuthorityFixture, "")
+	require.NoError(t, f.s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		bundle, e := f.s.bundleInTx(ctx, tx, claim.Definition)
+		require.ErrorIs(t, e, watch.ErrForbidden)
+		require.Equal(t, WatchExecutionBundle{}, bundle)
+		return nil
+	}))
+	catalog := watchdaemon.ServiceReadRequest{Contract: watchdaemon.ServiceReadContract, Phase: watchdaemon.ServiceReadCatalog}
+	for _, serviceRead := range []*watchdaemon.ServiceReadRequest{&catalog, &request} {
+		out, err := f.s.RunnerBundleEnvelope(ctx, f.scope, f.grant.Token, WatchBundleRequest{ClaimID: claim.RunID, Fence: claim.Fence, ServiceRead: serviceRead})
+		require.Error(t, err)
+		require.Equal(t, WatchRunnerBundleEnvelope{}, out)
+	}
+}
+
+// RunnerBundle dereferences Bundle whenever no ServiceRead was requested: a
+// successful legacy-shaped envelope must always carry it.
+func TestWatchServiceReadEnvelopeWithoutServiceReadAlwaysCarriesBundle(t *testing.T) {
+	legacy := newWatchStageAFixture(t)
+	legacy.s.serviceReads = nil
+	sources, err := legacy.s.Sources(context.Background(), "actor", legacy.scope)
+	require.NoError(t, err)
+	for _, source := range sources {
+		if source.Kind == "demo" {
+			legacy.sourceIDs = []string{source.ID}
+		}
+	}
+	lg := legacy.enroll(t)
+	_, _, lc := legacy.claim(t, lg.Token)
+	protected := newWatchServiceFixture(t)
+	_, _, pc := protected.claim(t, protected.grant.Token)
+	for _, tc := range []struct {
+		s     *CloudWatchService
+		scope WatchCloudScope
+		token string
+		claim *watch.Claim
+		ok    bool
+	}{{legacy.s, legacy.scope, lg.Token, lc, true}, {protected.s, protected.scope, protected.grant.Token, pc, false}} {
+		out, err := tc.s.RunnerBundleEnvelope(context.Background(), tc.scope, tc.token, WatchBundleRequest{ClaimID: tc.claim.RunID, Fence: tc.claim.Fence})
+		if tc.ok {
+			require.NoError(t, err)
+			require.NotNil(t, out.Bundle)
+			require.Nil(t, out.ServiceRead)
+		} else {
+			require.Error(t, err)
+			require.Equal(t, WatchRunnerBundleEnvelope{}, out)
+		}
+	}
+}

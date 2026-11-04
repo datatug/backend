@@ -383,6 +383,8 @@ func (s *CloudWatchService) RunnerBundle(ctx context.Context, scope WatchCloudSc
 	if err != nil {
 		return WatchExecutionBundle{}, err
 	}
+	// Without a ServiceRead request a successful envelope always carries Bundle
+	// (TestWatchServiceReadEnvelopeWithoutServiceReadAlwaysCarriesBundle).
 	return *envelope.Bundle, nil
 }
 

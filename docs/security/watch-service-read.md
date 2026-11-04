@@ -30,6 +30,15 @@ and paired protection. Missing mappings never downgrade a selected protected
 view to raw identity. Unselected connections and mappings cannot change a proven
 legacy runner's identity. Closed demo/OVDB descriptors remain non-catalog forms.
 Existing enrollment/source history stays in its existing private manifests.
+An enrollment created before manifests existed (2026-10-24..29) has none; it
+is classified from its own source hashes and may only run as legacy. A hash of
+any current project connection, or a native source that is currently protected
+or mapped, refuses it, so such a runner must re-enroll to use a protected
+source. With no control plane it keeps working unchanged.
+
+The owner's current run admission (`detectiveExecutionAccess`: run rights and
+environment) gates every bundle, protected or legacy. A protected query skips
+only legacy source selection; it never skips the owner's run rights.
 
 For a protected or mixed view, the Store identity remains the opaque SHA256 of
 `["datatug-watch-store-runner/1",[space,project,environment],rawEnrollmentID,
