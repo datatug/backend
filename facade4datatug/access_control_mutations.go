@@ -181,6 +181,9 @@ func (s *AccessControlService) requestAccess(ctx context.Context, actor AccessAc
 			}
 			user := actor.Subject
 			agentUser = &user
+			if e = s.agentPendingWithinLimit(ctx, tx, actor, scope, policy, at); e != nil {
+				return e
+			}
 		}
 		if request.PriorGrant != "" {
 			prior, e := s.loadGrant(ctx, tx, actor, command.AccessProjectScope, request.PriorGrant)
@@ -202,7 +205,7 @@ func (s *AccessControlService) requestAccess(ctx context.Context, actor AccessAc
 		}
 		r, stored := models4datatug.NewAccessGrantRecord(command.SpaceID, id)
 		*stored = models4datatug.AccessGrant{ProjectID: command.ProjectID, CatalogConnectionID: scope.ConnectionID,
-			SubjectRealm: subject.Realm, SubjectID: subject.ID, Fingerprint: connection.Fingerprint, CreatedAt: at,
+			SubjectRealm: subject.Realm, SubjectID: grantStorageSubjectID(subject), Fingerprint: connection.Fingerprint, CreatedAt: at,
 			Grant: dataaccess.Grant{ID: id, Subject: subject, RequestedBy: subject, Permissions: request.Permissions,
 				Scope: request.Scope, Reason: request.Reason, CaseRef: request.CaseRef, ExpiresAt: request.ExpiresAt.UTC(),
 				State: dataaccess.Requested, PriorGrant: request.PriorGrant, Revision: 1, AgentUser: agentUser}}
@@ -279,7 +282,7 @@ func (s *AccessControlService) DecideAccess(ctx context.Context, actor AccessAct
 		own := stored.Grant.AgentUser != nil && *stored.Grant.AgentUser == actor.Subject
 		if own {
 			e = s.applyOwnAgentDecision(ctx, tx, actor, command, stored, state, at)
-		} else if stored.Grant.AgentUser != nil && stored.Grant.Forwarded == nil && state != dataaccess.Revoked {
+		} else if stored.Grant.AgentUser != nil && stored.Grant.Forwarded == nil && (state != dataaccess.Revoked || stored.Grant.State != dataaccess.Approved) {
 			// Approvers decide nothing of an agent's request until its user
 			// forwards it; revoking an approved one is always open to them.
 			e = ErrAccessControlDenied

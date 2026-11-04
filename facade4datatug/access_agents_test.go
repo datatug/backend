@@ -40,7 +40,7 @@ func (f *accessUnitFixture) agentRequest(t *testing.T, actor AccessActor) Access
 
 func (f *accessUnitFixture) register(t *testing.T, actor AccessActor, name string) AccessActor {
 	t.Helper()
-	view, err := f.service.RegisterAccessAgent(context.Background(), actor, AccessAgentCommand{AccessProjectScope: f.scope.AccessProjectScope, Name: name})
+	view, err := f.service.RegisterAccessAgent(context.Background(), f.web(actor), AccessAgentCommand{AccessProjectScope: f.scope.AccessProjectScope, Name: name})
 	require.NoError(t, err)
 	require.Equal(t, dataaccess.Agent, view.Subject.Kind)
 	require.Equal(t, models4datatug.AccessAgentActive, view.State)
@@ -143,11 +143,11 @@ func TestAgentOwnAccountAsksItsUserAndIsCappedByThem(t *testing.T) {
 	_, err = f.service.DecideAccess(ctx, sam, f.decideCommand(requested), dataaccess.Approved)
 	require.ErrorIs(t, err, ErrAccessControlDenied)
 
-	forwarded, err := f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: g.ID, ExpectedRevision: g.Revision, Note: "please review"})
+	forwarded, err := f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: g.ID, ExpectedRevision: g.Revision, Note: "please review"})
 	require.NoError(t, err)
 	require.Equal(t, f.sam.Subject, forwarded.Grant.Forwarded.By)
 	require.Len(t, f.events(t, "access.forwarded"), 1)
-	_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: g.ID, ExpectedRevision: forwarded.Grant.Revision})
+	_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: g.ID, ExpectedRevision: forwarded.Grant.Revision})
 	require.ErrorIs(t, err, ErrAccessControlConflict)
 
 	listed, err = f.service.ListAccessRequests(ctx, f.owner, f.scope)
@@ -295,7 +295,7 @@ func TestOwnAgentApprovalRefusedOnProductionWithSelfApprovalOff(t *testing.T) {
 	var denial *dataaccess.Denial
 	require.ErrorAs(t, err, &denial)
 	require.Equal(t, "OWN_AGENT_SELF_APPROVAL_OFF", denial.Code)
-	forwarded, err := f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: requested.Grant.Revision})
+	forwarded, err := f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: requested.Grant.Revision})
 	require.NoError(t, err)
 	f.decide(t, f.owner, forwarded, dataaccess.Approved)
 	require.Equal(t, "allowed", f.agentRead(t, agent))
@@ -315,7 +315,7 @@ func TestAgentActingForPersonIsSeparateFromThem(t *testing.T) {
 	resolution, err := f.service.ResolveAccess(ctx, f.sam, f.scope)
 	require.NoError(t, err)
 	require.Empty(t, resolution.Grants)
-	forwarded, err := f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
+	forwarded, err := f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
 	require.NoError(t, err)
 	f.decide(t, f.owner, forwarded, dataaccess.Approved)
 	require.Equal(t, "AGENT_USER_LACKS_ACCESS", f.agentRead(t, f.sam))
@@ -329,7 +329,7 @@ func TestAgentRegistryAndBindingRefusals(t *testing.T) {
 	ctx := context.Background()
 	f.protect(t, 0)
 	scope := f.scope.AccessProjectScope
-	_, err := f.service.RegisterAccessAgent(ctx, f.sam, AccessAgentCommand{AccessProjectScope: scope, Name: " bad"})
+	_, err := f.service.RegisterAccessAgent(ctx, f.web(f.sam), AccessAgentCommand{AccessProjectScope: scope, Name: " bad"})
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
 	withID := f.sam
 	withID.AgentID = "x"
@@ -366,12 +366,12 @@ func TestAgentRegistryAndBindingRefusals(t *testing.T) {
 	forward := AccessForwardCommand{AccessProjectScope: scope, GrantID: requested.Grant.ID, ExpectedRevision: 1}
 	_, err = f.service.ForwardAccess(ctx, f.owner, forward)
 	require.ErrorIs(t, err, ErrAccessControlDenied)
-	_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: scope, GrantID: requested.Grant.ID})
+	_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: scope, GrantID: requested.Grant.ID})
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
-	_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: scope, GrantID: requested.Grant.ID, ExpectedRevision: 1, Note: " x"})
+	_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: scope, GrantID: requested.Grant.ID, ExpectedRevision: 1, Note: " x"})
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
 	human := f.request(t, "")
-	_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: scope, GrantID: human.Grant.ID, ExpectedRevision: 1})
+	_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: scope, GrantID: human.Grant.ID, ExpectedRevision: 1})
 	require.ErrorIs(t, err, ErrAccessControlDenied)
 	// An agent cannot be bound in another project.
 	other := f.sam
@@ -417,7 +417,7 @@ func TestAgentOperationsFailClosedOnStorageFaults(t *testing.T) {
 				var err error
 				switch operation {
 				case "register":
-					_, err = f.service.RegisterAccessAgent(ctx, f.sam, AccessAgentCommand{AccessProjectScope: f.scope.AccessProjectScope, Name: "second"})
+					_, err = f.service.RegisterAccessAgent(ctx, f.web(f.sam), AccessAgentCommand{AccessProjectScope: f.scope.AccessProjectScope, Name: "second"})
 				case "list-agents":
 					_, err = f.service.ListAccessAgents(ctx, f.sam, f.scope.AccessProjectScope)
 				case "disable":
@@ -427,7 +427,7 @@ func TestAgentOperationsFailClosedOnStorageFaults(t *testing.T) {
 				case "inbox":
 					_, err = f.service.ListAgentRequests(ctx, sam, f.scope)
 				case "forward":
-					_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
+					_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
 				case "own-approve":
 					_, err = f.service.DecideAccess(ctx, sam, f.decideCommand(requested), dataaccess.Approved)
 				case "own-refuse":
@@ -459,7 +459,7 @@ func TestAgentOperationsRefuseIDFaultsAndBadScopes(t *testing.T) {
 		f := newAccessUnitFixture(t)
 		f.protect(t, 0)
 		f.service.options.IDs = &accessFaultIDs{at: at}
-		_, err := f.service.RegisterAccessAgent(ctx, f.sam, AccessAgentCommand{AccessProjectScope: f.scope.AccessProjectScope, Name: "x"})
+		_, err := f.service.RegisterAccessAgent(ctx, f.web(f.sam), AccessAgentCommand{AccessProjectScope: f.scope.AccessProjectScope, Name: "x"})
 		require.ErrorIs(t, err, ErrAccessControlUnavailable)
 	}
 	f := newAccessUnitFixture(t)
@@ -470,16 +470,18 @@ func TestAgentOperationsRefuseIDFaultsAndBadScopes(t *testing.T) {
 	_, err := f.service.DisableAccessAgent(ctx, f.sam, AccessAgentStateCommand{AccessProjectScope: f.scope.AccessProjectScope, AgentID: agent.AgentID, ExpectedRevision: 1})
 	require.ErrorIs(t, err, ErrAccessControlUnavailable)
 	f.service.options.IDs = &accessFaultIDs{at: 1}
-	_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
+	_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
 	require.ErrorIs(t, err, ErrAccessControlUnavailable)
-	// A generated ID equal to the registrant's own is refused.
-	f.service.options.IDs = fakeIDGenerator{next: f.sam.Subject.ID}
+	// Review M1: a product (CLI or agent) credential never registers or forwards.
+	f.service.options.IDs = fakeIDGenerator{next: "agent-id"}
 	_, err = f.service.RegisterAccessAgent(ctx, f.sam, AccessAgentCommand{AccessProjectScope: f.scope.AccessProjectScope, Name: "x"})
-	require.ErrorIs(t, err, ErrAccessControlConflict)
+	require.ErrorIs(t, err, ErrAccessControlDenied)
+	_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
+	require.ErrorIs(t, err, ErrAccessControlDenied)
 
 	bad := AccessProjectScope{SpaceID: "../x", ProjectID: "p"}
 	badConnection := AccessConnectionScope{AccessProjectScope: bad, ConnectionID: "c"}
-	_, err = f.service.RegisterAccessAgent(ctx, f.sam, AccessAgentCommand{AccessProjectScope: bad, Name: "x"})
+	_, err = f.service.RegisterAccessAgent(ctx, f.web(f.sam), AccessAgentCommand{AccessProjectScope: bad, Name: "x"})
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
 	_, err = f.service.ListAccessAgents(ctx, f.sam, bad)
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
@@ -487,7 +489,7 @@ func TestAgentOperationsRefuseIDFaultsAndBadScopes(t *testing.T) {
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
 	_, err = f.service.ListAgentRequests(ctx, f.sam, badConnection)
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
-	_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: bad, GrantID: "g", ExpectedRevision: 1})
+	_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: bad, GrantID: "g", ExpectedRevision: 1})
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
 	_, _, _, err = f.service.ResolveAgentAccessWithExactSnapshot(ctx, agent, badConnection)
 	require.ErrorIs(t, err, ErrAccessControlInvalid)
@@ -556,8 +558,13 @@ func TestAgentWakeFaultsInEveryTransactionFailClosed(t *testing.T) {
 	agent, seen := dormantOwnerAgent(t, f)
 	stale := seen
 	stale.Revision = 99
-	require.ErrorIs(t, f.service.markAgentGrantEffective(context.Background(), f.owner, f.scope, stale), ErrAccessControlConflict)
+	require.NoError(t, f.service.markAgentGrantEffective(context.Background(), f.owner, f.scope, stale))
+	require.Empty(t, f.events(t, "access.agent_grant.effective"), "a grant that moved on does not wake")
+	notDormant := seen
+	notDormant.Decision = nil
+	require.NoError(t, f.service.markAgentGrantEffective(context.Background(), f.owner, f.scope, notDormant))
 	require.Equal(t, "allowed", f.agentRead(t, agent))
+	require.Len(t, f.events(t, "access.agent_grant.effective"), 1)
 }
 
 func TestAgentEdgeBranches(t *testing.T) {
@@ -584,7 +591,7 @@ func TestAgentEdgeBranches(t *testing.T) {
 		f.at = f.at.Add(31 * time.Second)
 		_, err = f.service.DecideAccess(ctx, f.web(f.sam), f.decideCommand(late), dataaccess.Approved)
 		require.ErrorIs(t, err, ErrAccessControlConflict)
-		_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: late.Grant.ID, ExpectedRevision: 1})
+		_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: late.Grant.ID, ExpectedRevision: 1})
 		require.ErrorIs(t, err, ErrAccessControlConflict)
 	})
 	t.Run("source offline and fingerprint drift", func(t *testing.T) {
@@ -592,12 +599,12 @@ func TestAgentEdgeBranches(t *testing.T) {
 		f.protect(t, 0)
 		agent := f.register(t, f.sam, "helper")
 		requested := f.agentRequest(t, agent)
-		forwarded, err := f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
+		forwarded, err := f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
 		require.NoError(t, err)
 		f.decide(t, f.owner, forwarded, dataaccess.Approved)
 		second := f.agentRequest(t, agent)
 		f.connections.err = errors.New("source offline")
-		_, err = f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: second.Grant.ID, ExpectedRevision: 1})
+		_, err = f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: second.Grant.ID, ExpectedRevision: 1})
 		require.ErrorIs(t, err, ErrAccessControlDenied)
 		f.connections.err = nil
 		for _, id := range []string{requested.Grant.ID, second.Grant.ID} {
@@ -633,7 +640,7 @@ func TestAgentEdgeBranches(t *testing.T) {
 		request := dataaccess.AccessRequest{Permissions: []dataaccess.Permission{dataaccess.DataRead}, Scope: scope, Reason: "Agent needs B", ExpiresAt: f.at.Add(30 * time.Second)}
 		requested, err := f.service.RequestAgentAccess(ctx, agent, AccessRequestCommand{AccessProjectScope: f.scope.AccessProjectScope, Request: request})
 		require.NoError(t, err)
-		forwarded, err := f.service.ForwardAccess(ctx, f.sam, AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
+		forwarded, err := f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
 		require.NoError(t, err)
 		f.decide(t, f.owner, forwarded, dataaccess.Approved)
 		resolution, snapshot, _, err := f.service.ResolveAgentAccessWithExactSnapshot(ctx, agent, f.scope)
@@ -707,4 +714,71 @@ func TestAgentUserGrantsCarryNoHumanContext(t *testing.T) {
 	out[0].Scope.Objects[0].Name = "changed"
 	require.Equal(t, "t", in[0].Scope.Objects[0].Name)
 	require.Equal(t, "private reason", in[0].Reason)
+}
+
+// Review M2: like a self-approved grant, an own-agent approval goes inert the
+// moment the production floor would refuse it, and works again when lifted.
+func TestOwnAgentApprovalInertUnderProductionFloor(t *testing.T) {
+	f := newAccessUnitFixture(t)
+	ctx := context.Background()
+	f.protect(t, 0)
+	f.decide(t, f.owner, f.request(t, ""), dataaccess.Approved)
+	agent := f.register(t, f.sam, "helper")
+	requested := f.agentRequest(t, agent)
+	_, err := f.service.DecideAccess(ctx, f.web(f.sam), f.decideCommand(requested), dataaccess.Approved)
+	require.NoError(t, err)
+	require.Equal(t, "allowed", f.agentRead(t, agent))
+	f.changePolicy(t, func(p *models4datatug.AccessProtection) { p.Protection.Environment = "production" })
+	require.Equal(t, "READ_DENIED", f.agentRead(t, agent))
+	f.changePolicy(t, func(p *models4datatug.AccessProtection) { p.Protection.Environment = "" })
+	require.Equal(t, "allowed", f.agentRead(t, agent))
+}
+
+// Review M3 and L2: agents cannot crowd the bounded listings, agent grants are
+// stored apart from their person's, and approvers cannot end an unforwarded
+// request they may not see.
+func TestAgentRequestsAreBoundedAndKeyedApart(t *testing.T) {
+	f := newAccessUnitFixture(t)
+	ctx := context.Background()
+	f.protect(t, 0)
+	agent := f.register(t, f.sam, "helper")
+	var first AccessGrantView
+	for i := 0; i < accessAgentPendingLimit; i++ {
+		view := f.agentRequest(t, agent)
+		if i == 0 {
+			first = view
+		}
+	}
+	_, err := f.service.RequestAgentAccess(ctx, agent, AccessRequestCommand{AccessProjectScope: f.scope.AccessProjectScope, Request: f.requestCommand().Request})
+	require.ErrorIs(t, err, ErrAccessControlConflict)
+	r, stored := models4datatug.NewAccessGrantRecord(f.scope.SpaceID, first.Grant.ID)
+	require.NoError(t, f.db.Get(ctx, r))
+	require.Equal(t, "agent:"+agent.AgentID, stored.SubjectID)
+	require.Equal(t, f.sam.Subject.ID, stored.AgentUserID)
+	_, err = f.service.DecideAccess(ctx, f.owner, f.decideCommand(first), dataaccess.Revoked)
+	require.ErrorIs(t, err, ErrAccessControlDenied)
+	listed, err := f.service.ListAccessRequests(ctx, f.owner, f.scope)
+	require.NoError(t, err)
+	require.Empty(t, listed.Grants)
+	// Expired requests no longer count against the limit.
+	f.at = f.at.Add(31 * time.Second)
+	_, err = f.service.RequestAgentAccess(ctx, agent, AccessRequestCommand{AccessProjectScope: f.scope.AccessProjectScope, Request: dataaccess.AccessRequest{Permissions: []dataaccess.Permission{dataaccess.DataRead}, Scope: f.connectionScope(), Reason: "Again", ExpiresAt: f.at.Add(30 * time.Second)}})
+	require.NoError(t, err)
+}
+
+// The approver of a forwarded and approved agent grant may revoke it; the
+// agent's user sees revoke on their agent's open grants.
+func TestAgentGrantViewsMatchTheServer(t *testing.T) {
+	f := newAccessUnitFixture(t)
+	ctx := context.Background()
+	f.protect(t, 0)
+	agent := f.register(t, f.sam, "helper")
+	requested := f.agentRequest(t, agent)
+	forwarded, err := f.service.ForwardAccess(ctx, f.web(f.sam), AccessForwardCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: requested.Grant.ID, ExpectedRevision: 1})
+	require.NoError(t, err)
+	approved := f.decide(t, f.owner, forwarded, dataaccess.Approved)
+	require.True(t, approved.CanRevoke)
+	revoked := f.decide(t, f.owner, approved, dataaccess.Revoked)
+	require.Equal(t, dataaccess.Revoked, revoked.Grant.State)
+	require.False(t, revoked.CanRevoke)
 }

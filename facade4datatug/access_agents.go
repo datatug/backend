@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -26,6 +27,10 @@ import (
 var OwnAgentSelfApprovalOff = &dataaccess.Denial{Capability: dataaccess.DataRead, Code: "OWN_AGENT_SELF_APPROVAL_OFF"}
 
 const accessAgentLimit = 100
+
+// accessAgentPendingLimit bounds a person's agents' open requests on one
+// connection, so agents cannot crowd the bounded approval listings.
+const accessAgentPendingLimit = 20
 
 type AccessAgentCommand struct {
 	AccessProjectScope
@@ -79,12 +84,19 @@ func (s *AccessControlService) RegisterAccessAgent(ctx context.Context, actor Ac
 	if actor.AgentID != "" || !accessText(command.Name, 64) {
 		return result, ErrAccessControlInvalid
 	}
+	// Product-delegation credentials (CLI and agents) only read and file
+	// self-requests (API contract §1): an agent never registers agents.
+	if actor.CredentialFamily != AccessCredentialFirebase {
+		return result, ErrAccessControlDenied
+	}
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
-	id, err := s.newID(ctx)
+	generated, err := s.newID(ctx)
 	if err != nil {
 		return result, err
 	}
+	// The prefix keeps registered agents apart from agents acting for a person.
+	id := "ag-" + generated
 	eventID, err := s.newID(ctx)
 	if err != nil {
 		return result, err
@@ -92,9 +104,6 @@ func (s *AccessControlService) RegisterAccessAgent(ctx context.Context, actor Ac
 	err = s.options.Project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		if _, _, e := s.projectRoles(ctx, tx, actor, command.AccessProjectScope); e != nil {
 			return e
-		}
-		if id == actor.Subject.ID {
-			return ErrAccessControlConflict
 		}
 		at := s.options.Project.now().UTC()
 		r, value := models4datatug.NewAccessAgentRecord(command.SpaceID, id)
@@ -224,7 +233,7 @@ func (s *AccessControlService) loadAgent(ctx context.Context, tx dal.ReadTransac
 	}
 	r, value := models4datatug.NewAccessAgentRecord(scope.SpaceID, id)
 	if err := tx.Get(ctx, r); err != nil || value.ProjectID != scope.ProjectID || value.RegisteredBy != actor.Subject ||
-		value.RegisteredByRealm != actor.Subject.Realm || value.RegisteredByID != actor.Subject.ID || id == actor.Subject.ID ||
+		value.RegisteredByRealm != actor.Subject.Realm || value.RegisteredByID != actor.Subject.ID || !strings.HasPrefix(id, "ag-") ||
 		(value.State != models4datatug.AccessAgentActive && value.State != models4datatug.AccessAgentDisabled) || value.Revision < 1 {
 		return nil, keepTxAbort(ErrAccessControlDenied, err)
 	}
@@ -284,10 +293,10 @@ func (s *AccessControlService) agentGrantView(actor AccessActor, grant dataacces
 		view.CanRefuse = state == dataaccess.Requested && proof
 		return view
 	}
-	authority := proof && grant.Forwarded != nil && s.delegationSeconds(policy, roles, false) > 0
-	view.CanApprove = state == dataaccess.Requested && authority
+	delegated := proof && s.delegationSeconds(policy, roles, false) > 0
+	view.CanApprove = state == dataaccess.Requested && delegated && grant.Forwarded != nil
 	view.CanRefuse = view.CanApprove
-	view.CanRevoke = open && authority
+	view.CanRevoke = delegated && (state == dataaccess.Approved || open && grant.Forwarded != nil)
 	return view
 }
 
@@ -384,6 +393,11 @@ func (s *AccessControlService) ForwardAccess(ctx context.Context, actor AccessAc
 	if command.ExpectedRevision < 1 || (command.Note != "" && !accessText(command.Note, 256)) {
 		return result, ErrAccessControlInvalid
 	}
+	// Only the person, signed in on the web, forwards: an agent holding its
+	// user's CLI token must not pass its own request to approvers (D25).
+	if actor.CredentialFamily != AccessCredentialFirebase {
+		return result, ErrAccessControlDenied
+	}
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
 	eventID, err := s.newID(ctx)
@@ -391,6 +405,9 @@ func (s *AccessControlService) ForwardAccess(ctx context.Context, actor AccessAc
 		return result, err
 	}
 	err = s.options.Project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if _, _, e := s.projectRoles(ctx, tx, actor, command.AccessProjectScope); e != nil {
+			return e
+		}
 		stored, e := s.loadGrant(ctx, tx, actor, command.AccessProjectScope, command.GrantID)
 		if e != nil {
 			return e
@@ -562,6 +579,11 @@ func (s *AccessControlService) resolveAgentOnce(ctx context.Context, actor Acces
 			if grant.State != dataaccess.Approved || !grant.ExpiresAt.After(user.raw.ServerTime) {
 				continue
 			}
+			// Like a self-approved grant, an own-agent approval confers nothing
+			// while the production floor would refuse it now (D28, FQ-3).
+			if grant.Decision != nil && grant.Decision.ForOwnAgent && s.ownAgentSelfApprovalOff(user.policy) {
+				continue
+			}
 			grants = append(grants, grant)
 			if grant.Decision != nil && grant.Decision.Dormant && grant.EffectiveAt == nil {
 				if covered, _ := dataaccess.Covers(user.projected, grant.Scope); covered {
@@ -601,7 +623,9 @@ func (s *AccessControlService) markAgentGrantEffective(ctx context.Context, acto
 			return nil
 		}
 		if g.Revision != seen.Revision || g.State != dataaccess.Approved || g.Decision == nil || !g.Decision.Dormant {
-			return ErrAccessControlConflict
+			// It moved on (revoked, decided again): nothing wakes; the next
+			// resolution reads it as it is now.
+			return nil
 		}
 		at := s.options.Project.now().UTC()
 		g.EffectiveAt = &at
@@ -632,4 +656,25 @@ func AgentUserGrants(in []dataaccess.Grant) []dataaccess.Grant {
 		out[i] = g
 	}
 	return out
+}
+
+func (s *AccessControlService) agentPendingWithinLimit(ctx context.Context, tx dal.ReadTransaction, actor AccessActor, scope AccessConnectionScope, policy *models4datatug.AccessProtection, at time.Time) error {
+	user := actor.Subject
+	values, err := s.selectAccessGrants(ctx, tx, actor, scope, &grantSelector{realmField: "agentUserRealm", idField: "agentUserId", subject: user,
+		keep: func(g dataaccess.Grant) bool {
+			return g.AgentUser != nil && *g.AgentUser == user && g.State == dataaccess.Requested
+		}})
+	if err != nil {
+		return err
+	}
+	pending := 0
+	for _, value := range values {
+		if at.Before(s.grantExpiry(value, policy)) {
+			pending++
+		}
+	}
+	if pending >= accessAgentPendingLimit {
+		return ErrAccessControlConflict
+	}
+	return nil
 }

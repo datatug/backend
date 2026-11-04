@@ -75,7 +75,7 @@ func (s *AccessControlService) loadGrant(ctx context.Context, tx dal.ReadTransac
 	}
 	r, value := models4datatug.NewAccessGrantRecord(scope.SpaceID, id)
 	if err := tx.Get(ctx, r); err != nil || value.DecodeGrant() != nil || value.ProjectID != scope.ProjectID || value.Grant.ID != id ||
-		value.SubjectRealm != value.Grant.Subject.Realm || value.SubjectID != value.Grant.Subject.ID ||
+		value.SubjectRealm != value.Grant.Subject.Realm || value.SubjectID != grantStorageSubjectID(value.Grant.Subject) ||
 		value.Grant.Subject.Realm != actor.Subject.Realm || value.Grant.RequestedBy != value.Grant.Subject || !storedAgentUserMatches(*value) ||
 		value.Grant.ValidateMVP() != nil || value.CreatedAt.IsZero() || value.CreatedAt.After(s.options.Project.now().UTC()) ||
 		value.Grant.Scope.Connection != models4datatug.AccessProtectionID(scope.ProjectID, value.CatalogConnectionID) ||
@@ -111,7 +111,11 @@ func (s *AccessControlService) selectAccessGrants(ctx context.Context, tx dal.Re
 	query := dal.From(collection).NewQuery().WhereField("projectId", dal.Equal, scope.ProjectID).
 		WhereField("catalogConnectionId", dal.Equal, scope.ConnectionID)
 	if selector != nil {
-		query.WhereField(selector.realmField, dal.Equal, selector.subject.Realm).WhereField(selector.idField, dal.Equal, selector.subject.ID)
+		id := selector.subject.ID
+		if selector.idField == "subjectId" {
+			id = grantStorageSubjectID(selector.subject)
+		}
+		query.WhereField(selector.realmField, dal.Equal, selector.subject.Realm).WhereField(selector.idField, dal.Equal, id)
 	}
 	reader, err := tx.ExecuteQueryToRecordsReader(ctx, query.OrderBy(dal.Ascending(dal.DocumentID())).Limit(101).SelectIntoRecord(func() record.Record {
 		return record.NewRecordWithIncompleteKey("accessGrants", reflect.String, new(models4datatug.AccessGrant))
@@ -312,4 +316,14 @@ func (s *AccessControlService) resolveUserInTx(ctx context.Context, tx dal.ReadT
 		}
 	}
 	return user, nil
+}
+
+// grantStorageSubjectID keys an agent's grants apart from its person's: the
+// agent acting for a person shares that person's ID, so its stored subject is
+// "agent:<id>". A person's own grant listing then never reads agent grants.
+func grantStorageSubjectID(subject dataaccess.Subject) string {
+	if subject.Kind == dataaccess.Agent {
+		return "agent:" + subject.ID
+	}
+	return subject.ID
 }
