@@ -46,6 +46,11 @@ type CloudWatchOptions struct {
 	Email               watchdaemon.EmailSender
 	SMS                 watchdaemon.SMSSender
 	Enqueue             func(context.Context, string, time.Duration) error
+	// ServiceReadAccess and ServiceReadMappings are trusted, dormant host
+	// composition. Stage A fences transport identity and refuses protected
+	// bundles; it installs no Service resolution or native execution.
+	ServiceReadAccess   *AccessControlService
+	ServiceReadMappings []WatchServiceReadMapping
 }
 type CloudWatchService struct {
 	db                  dal.DB
@@ -61,6 +66,7 @@ type CloudWatchService struct {
 	enqueue             func(context.Context, string, time.Duration) error
 	bundleCodec         *watchBundleCodec
 	writeAdmission      *watchProjectWriteAdmission
+	serviceReads        *watchServiceReadConfiguration
 }
 
 func NewCloudWatchService(o CloudWatchOptions) (*CloudWatchService, error) {
@@ -77,7 +83,11 @@ func NewCloudWatchService(o CloudWatchOptions) (*CloudWatchService, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &CloudWatchService{db: watchAdmissionDB{o.DB}, detective: o.Detective, identity: o.Identity, now: o.Now, limits: limits, origins: append([]string(nil), o.AllowedOrigins...), projectUIBase: o.ProjectUIBase, coordinatorEndpoint: o.CoordinatorEndpoint, email: o.Email, sms: o.SMS, enqueue: o.Enqueue, writeAdmission: new(watchProjectWriteAdmission)}, nil
+	serviceReads, err := snapshotWatchServiceReadConfiguration(o)
+	if err != nil {
+		return nil, err
+	}
+	return &CloudWatchService{db: watchAdmissionDB{o.DB}, detective: o.Detective, identity: o.Identity, now: o.Now, limits: limits, origins: append([]string(nil), o.AllowedOrigins...), projectUIBase: o.ProjectUIBase, coordinatorEndpoint: o.CoordinatorEndpoint, email: o.Email, sms: o.SMS, enqueue: o.Enqueue, writeAdmission: new(watchProjectWriteAdmission), serviceReads: serviceReads}, nil
 }
 
 func watchStorageRoot(scope WatchCloudScope) *record.Key {
@@ -124,7 +134,11 @@ func (s *CloudWatchService) store(scope WatchCloudScope, authorize func(context.
 }
 
 func (s *CloudWatchService) storeBeforeDefinition(scope WatchCloudScope, authorize func(context.Context, dal.ReadTransaction) error, beforeDefinition func(context.Context, dal.ReadTransaction) error) (*watch.Store, error) {
-	if s == nil || scope.Validate() != nil || authorize == nil {
+	return s.storeWithRunnerAdmission(scope, authorize, beforeDefinition, s.admittedRunner)
+}
+
+func (s *CloudWatchService) storeWithRunnerAdmission(scope WatchCloudScope, authorize func(context.Context, dal.ReadTransaction) error, beforeDefinition func(context.Context, dal.ReadTransaction) error, admitRunner func(context.Context, dal.ReadTransaction, watch.Definition, watch.RunnerIdentity) (bool, error)) (*watch.Store, error) {
+	if s == nil || scope.Validate() != nil || authorize == nil || admitRunner == nil {
 		return nil, watch.ErrInvalid
 	}
 	project, _ := models4datatug.NewSharedProjectRecord(scope.SpaceID, scope.ProjectID)
@@ -148,7 +162,7 @@ func (s *CloudWatchService) storeBeforeDefinition(scope WatchCloudScope, authori
 				}
 			}
 			return source, nil
-		}, AdmitRunner: s.admittedRunner, DefinitionChanged: func(ctx context.Context, tx dal.ReadwriteTransaction, d watch.Definition) error {
+		}, AdmitRunner: admitRunner, DefinitionChanged: func(ctx context.Context, tx dal.ReadwriteTransaction, d watch.Definition) error {
 			return writeWatchChange(ctx, tx, WatchCloudScope{SpaceID: d.Namespace, ProjectID: d.Project, Environment: d.Environment}, "watch", d.ID, strconv.FormatInt(d.Version, 10), s.now().UTC())
 		}, WorkReady: func(ctx context.Context, tx dal.ReadwriteTransaction, event watch.WorkEvent) error {
 			return writeWatchChange(ctx, tx, WatchCloudScope{SpaceID: event.Namespace, ProjectID: event.Project, Environment: event.Environment}, event.Kind, event.ID, "1", s.now().UTC())

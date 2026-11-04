@@ -144,6 +144,9 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 		if q.Validate() != nil || q.SpaceID != d.Namespace || q.ProjectID != d.Project || q.QueryID != queryID || q.FolderPath != folder {
 			return empty, watch.ErrInvalid
 		}
+		if e = s.refuseProtectedWatchQuery(ctx, tx, WatchCloudScope{d.Namespace, d.Project, d.Environment}, q.Query.ConnectionID); e != nil {
+			return empty, e
+		}
 		raw, e := codec.marshal(q.Query)
 		if e != nil || len(raw) > maxHostedQueryBytes {
 			return empty, watch.ErrCapacity

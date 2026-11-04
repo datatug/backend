@@ -328,33 +328,41 @@ func (s *CloudWatchService) runnerInTx(ctx context.Context, tx dal.ReadTransacti
 }
 func (s *CloudWatchService) ForRunner(ctx context.Context, token string, scope WatchCloudScope) (*watchdaemon.Server, watch.RunnerIdentity, error) {
 	var zero watch.RunnerIdentity
-	if s == nil || scope.Validate() != nil {
+	if s == nil || sharedProjectPortAbsent(ctx) || scope.Validate() != nil {
 		return nil, zero, watch.ErrInvalid
 	}
 	var grant WatchRunnerEnrollment
+	var protected bool
 	err := s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		grant, protected = WatchRunnerEnrollment{}, false
 		var err error
 		grant, err = s.runnerInTx(ctx, tx, scope, token)
+		if err == nil {
+			protected, err = s.watchRunnerProtected(ctx, tx, scope, grant)
+		}
 		return err
 	})
 	if err != nil {
 		return nil, zero, err
 	}
-	store, err := s.store(scope, func(ctx context.Context, tx dal.ReadTransaction) error {
-		current, err := s.runnerInTx(ctx, tx, scope, token)
-		if err != nil {
-			return err
-		}
-		if current.Revision != grant.Revision {
-			return watch.ErrForbidden
-		}
-		return nil
-	})
+	grant.Capabilities = append([]string(nil), grant.Capabilities...)
+	id := grant.ID
+	admitRunner := s.admittedRunner
+	if protected {
+		id = watchStoreRunnerID(scope, grant)
+		admitRunner = s.watchProtectedRunnerAdmission(scope, token, grant, id)
+	}
+	store, err := s.storeWithRunnerAdmission(scope, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return s.watchRunnerAdmission(ctx, tx, scope, token, grant, protected)
+	}, nil, admitRunner)
 	if err != nil {
 		return nil, zero, err
 	}
-	credential := watchdaemon.Credential{Kind: "runner", ID: grant.ID, Namespace: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment, Capabilities: grant.Capabilities, TelegramBotID: grant.TelegramBotID}
-	runner := watch.RunnerIdentity{ID: grant.ID, Scope: scope.Scope(), Capabilities: append([]string(nil), grant.Capabilities...), TelegramBotID: grant.TelegramBotID}
+	if ctx.Err() != nil || !s.now().Before(grant.ExpiresAt) {
+		return nil, zero, watch.ErrForbidden
+	}
+	credential := watchdaemon.Credential{Kind: "runner", ID: id, Namespace: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment, Capabilities: grant.Capabilities, TelegramBotID: grant.TelegramBotID}
+	runner := watch.RunnerIdentity{ID: id, Scope: scope.Scope(), Capabilities: append([]string(nil), grant.Capabilities...), TelegramBotID: grant.TelegramBotID}
 	return s.server(store, scope, credential), runner, nil
 }
 
