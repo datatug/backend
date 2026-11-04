@@ -24,6 +24,11 @@ var (
 	ErrSharedProjectQueryInvalid     = errors.New("invalid shared project query")
 	ErrSharedProjectQueryConflict    = errors.New("shared project query conflict")
 	ErrSharedProjectQueryUnavailable = errors.New("shared project query unavailable")
+	// ErrSharedProjectNotFound reports a missing Space-owned project to a
+	// caller proven to be a member of that Space. A caller who is not gets
+	// ErrSharedProjectUnauthorized instead, the same denial an existing
+	// project gives, so absence is never disclosed outside the Space.
+	ErrSharedProjectNotFound = errors.New("shared project not found")
 )
 
 const maxSharedProjectQueryList = 200
@@ -451,6 +456,9 @@ func (s *SharedProjectService) readSharedProjectQueryAccessWith(ctx context.Cont
 		var projectRecord record.Record
 		projectRecord, project = models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
 		if err := tx.Get(ctx, projectRecord); err != nil {
+			if record.IsNotFound(err) {
+				return zero, missingSharedProjectError(ctx, tx, actorID, spaceID, err)
+			}
 			return zero, err
 		}
 	}
@@ -476,6 +484,24 @@ func (s *SharedProjectService) readSharedProjectQueryAccessWith(ctx context.Cont
 		return zero, ErrSharedProjectUnauthorized
 	}
 	return *access, nil
+}
+
+// missingSharedProjectError classifies a project read that found nothing. A
+// member of the Space learns the project is gone; anyone else gets the same
+// denial an existing project gives them. Both keep the original not-found
+// error in the chain for callers that test record.IsNotFound (a caller that
+// replaces ErrSharedProjectUnauthorized with its own denial drops it). A
+// storage failure while proving membership is returned as is: it does not
+// depend on whether the project exists, and stays retryable.
+func missingSharedProjectError(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID string, notFound error) error {
+	if _, err := nativeDirectoryMember(ctx, tx, spaceID, actorID); err != nil {
+		var denied *SpaceAccessError
+		if errors.As(err, &denied) || record.IsNotFound(err) {
+			return errors.Join(ErrSharedProjectUnauthorized, notFound)
+		}
+		return err
+	}
+	return errors.Join(ErrSharedProjectNotFound, notFound)
 }
 
 // resolveActorProjectAccess finds the actor's single current project contact

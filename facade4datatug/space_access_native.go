@@ -17,6 +17,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	core "github.com/sneat-co/sneat-go-core"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
@@ -144,7 +145,9 @@ func nativeSpaceMember(ctx context.Context, tx dal.ReadTransaction, spaceID, use
 // reciprocal "member" role, so direct project roles keep their own authority.
 func nativeDirectoryMember(ctx context.Context, tx dal.ReadTransaction, spaceID, userID string) (spaceAccessMember, error) {
 	var out spaceAccessMember
-	if m.ValidateSharedProjectIdentifier(spaceID) != nil || userID == "" {
+	// The Space and contact key constructors panic on IDs they reject, and
+	// this proof also classifies caller-supplied IDs of missing projects.
+	if m.ValidateSharedProjectIdentifier(spaceID) != nil || coretypes.ValidateSpaceID(coretypes.SpaceID(spaceID)) != nil || userID == "" {
 		return out, spaceAccessError("denied")
 	}
 	user := dbo4userus.NewUserEntry(userID)
@@ -153,7 +156,7 @@ func nativeDirectoryMember(ctx context.Context, tx dal.ReadTransaction, spaceID,
 		return out, err
 	}
 	brief := user.Data.Spaces[spaceID]
-	if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || space.Data.Status != dbmodels.StatusActive || !slices.Contains(space.Data.UserIDs, userID) || !slices.Contains(user.Data.SpaceIDs, spaceID) || brief == nil || m.ValidateSharedProjectIdentifier(brief.UserContactID) != nil {
+	if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || space.Data.Status != dbmodels.StatusActive || !slices.Contains(space.Data.UserIDs, userID) || !slices.Contains(user.Data.SpaceIDs, spaceID) || brief == nil || m.ValidateSharedProjectIdentifier(brief.UserContactID) != nil || !core.IsAlphanumericOrUnderscore(brief.UserContactID) {
 		return out, spaceAccessError("denied")
 	}
 	contact := dal4contactus.NewContactEntry(space.ID, brief.UserContactID)

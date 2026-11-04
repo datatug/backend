@@ -27,6 +27,8 @@ type EnvironmentRouteOptions struct{ Service EnvironmentRouteService }
 func environmentError(w http.ResponseWriter, err error) {
 	status, code := http.StatusServiceUnavailable, "TEMPORARILY_UNAVAILABLE"
 	switch {
+	case errors.Is(err, facade4datatug.ErrSharedProjectNotFound):
+		status, code = 404, "PROJECT_NOT_FOUND"
 	case errors.Is(err, facade4datatug.ErrEnvironmentInvalid):
 		status, code = 400, "INVALID_REQUEST"
 	case errors.Is(err, facade4datatug.ErrEnvironmentDuplicate):

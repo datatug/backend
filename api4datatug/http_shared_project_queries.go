@@ -419,6 +419,8 @@ func writeSharedProjectQueryError(w http.ResponseWriter, err error) {
 	}
 	status, code := http.StatusServiceUnavailable, "shared_query_unavailable"
 	switch {
+	case errors.Is(err, facade4datatug.ErrSharedProjectNotFound):
+		status, code = http.StatusNotFound, "project_not_found"
 	case errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized), errors.Is(err, facade4datatug.ErrBusinessServiceEnded):
 		status, code = http.StatusForbidden, "project_denied"
 	case errors.Is(err, facade4datatug.ErrSharedProjectQueryInvalid), errors.Is(err, dto.ErrUnsupportedCapability):

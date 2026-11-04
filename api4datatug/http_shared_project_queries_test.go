@@ -292,6 +292,7 @@ func TestWriteSharedProjectQueryError(t *testing.T) {
 		code int
 		body string
 	}{
+		{facade4datatug.ErrSharedProjectNotFound, http.StatusNotFound, "project_not_found"},
 		{facade4datatug.ErrSharedProjectUnauthorized, http.StatusForbidden, "project_denied"},
 		{facade4datatug.ErrBusinessServiceEnded, http.StatusForbidden, "project_denied"},
 		{facade4datatug.ErrSharedProjectQueryInvalid, http.StatusBadRequest, "invalid_query"},
