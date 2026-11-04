@@ -478,3 +478,23 @@ func TestWatchServiceAdmissionProtectedBundleCannotDispatch(t *testing.T) {
 	}))
 	require.Zero(t, calls, "protected source reached legacy source selection")
 }
+
+func TestWatchServiceAdmissionPreservesDefinitionGateRollback(t *testing.T) {
+	f := newWatchStageAFixture(t)
+	ctx := context.Background()
+	called := false
+	store, err := f.s.storeBeforeDefinition(f.scope, func(ctx context.Context, tx dal.ReadTransaction) error {
+		_, _, e := f.s.currentUser(ctx, tx, "actor", f.scope, true)
+		return e
+	}, func(context.Context, dal.ReadTransaction) error {
+		called = true
+		return errWatchAuthority
+	})
+	require.NoError(t, err)
+	actor := watch.Actor{ID: "actor", Scope: f.scope.Scope()}
+	_, err = store.PutDefinition(ctx, actor, f.definition, "save", 0)
+	require.ErrorIs(t, err, errWatchAuthority)
+	require.True(t, called)
+	_, err = store.GetDefinition(ctx, actor, f.definition.ID)
+	require.ErrorIs(t, err, watch.ErrNotFound)
+}
