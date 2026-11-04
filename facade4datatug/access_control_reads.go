@@ -235,7 +235,7 @@ func (s *AccessControlService) ResolveAccessWithExactSnapshot(ctx context.Contex
 				return ErrAccessControlDenied
 			}
 			grant.ExpiresAt = s.grantExpiry(value, policy)
-			if grant.State == dataaccess.Approved && grant.ExpiresAt.After(at) {
+			if grant.State == dataaccess.Approved && grant.ExpiresAt.After(at) && s.selfApprovalHonoured(grant, policy) {
 				result.Grants = append(result.Grants, grant)
 				if grant.ExpiresAt.After(latestExpiry) {
 					latestExpiry = grant.ExpiresAt
