@@ -72,7 +72,7 @@ func (s *DetectiveService) Action(ctx context.Context, actor string, request Hos
 				return err
 			}
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveUnavailable
 		}

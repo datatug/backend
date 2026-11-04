@@ -3,12 +3,13 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"time"
+
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/strongo/aichat/ai"
-	"strings"
-	"time"
 )
 
 func (s *PostmortemService) Generate(ctx context.Context, actor string, r m.PostmortemAction, provider ai.LLMProvider) (m.PostmortemCandidate, error) {
@@ -164,7 +165,7 @@ func (s *PostmortemService) Generate(ctx context.Context, actor string, r m.Post
 		if len(candidateJSON) > 64<<10 {
 			return ErrDetectiveCapacity
 		}
-		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 			return referenceErr
 		}

@@ -3,6 +3,7 @@ package facade4datatug
 import (
 	"context"
 	"errors"
+
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 )
@@ -77,7 +78,7 @@ func (s *PostmortemService) reconcilePromotion(ctx context.Context, actor string
 		if intent.RequestDigest != workHash(original) {
 			return ErrDetectiveConflict
 		}
-		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 			return referenceErr
 		}
@@ -120,7 +121,7 @@ func (s *PostmortemService) reconcilePromotion(ctx context.Context, actor string
 		if err != ErrWorkNotFound {
 			return err
 		}
-		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 			return referenceErr
 		}

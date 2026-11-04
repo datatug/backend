@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 )
@@ -249,11 +250,10 @@ func QueryActivityBindingDigest(actorID, spaceID, projectID string, period contr
 	return hex.EncodeToString(sum[:])
 }
 
-// CanonicalQueryActivityTime truncates to Firestore's durable microsecond
-// timestamp precision. Callers must check raw server time against raw paid
+// CanonicalQueryActivityTime normalises to the precision DALgo storage keeps. Callers must check raw server time against raw paid
 // boundaries before using this value for any persisted time or digest.
 func CanonicalQueryActivityTime(value time.Time) time.Time {
-	return value.UTC().Truncate(time.Microsecond)
+	return dal.NormalizeTime(value.UTC())
 }
 
 func periodKeyValues(period contract4paymentus.UsagePeriodRef) []string {

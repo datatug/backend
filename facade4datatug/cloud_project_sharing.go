@@ -196,7 +196,7 @@ func (s *SharedProjectService) readCloudProjectParties(ctx context.Context, tx d
 	}
 	spaceUsers, err := readCloudSpaceUsers(ctx, tx, string(ref.SpaceID))
 	if err != nil {
-		return nil, nil, ErrSharedProjectQueryUnavailable
+		return nil, nil, keepTxAbort(ErrSharedProjectQueryUnavailable, err)
 	}
 	byUser = make(map[string]*cloudProjectParty)
 	strayOwners := 0
@@ -206,14 +206,14 @@ func (s *SharedProjectService) readCloudProjectParties(ctx context.Context, tx d
 		}
 		state, err := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contactRef)
 		if err != nil {
-			return nil, nil, ErrSharedProjectQueryUnavailable
+			return nil, nil, keepTxAbort(ErrSharedProjectQueryUnavailable, err)
 		}
 		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID == "" {
 			continue
 		}
 		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
 		if err := tx.Get(ctx, contactRecord); err != nil || contactGraph.Validate() != nil {
-			return nil, nil, ErrSharedProjectQueryUnavailable
+			return nil, nil, keepTxAbort(ErrSharedProjectQueryUnavailable, err)
 		}
 		edge, err := graphItem(*contactGraph, contactRef.SpaceID, ref)
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), roles) {

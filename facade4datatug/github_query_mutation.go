@@ -69,7 +69,9 @@ func (s *SharedProjectService) saveGitHubQuery(ctx context.Context, actorID stri
 	digest, _ := request.PayloadDigest()
 	// The creation instant belongs to the durable operation, so regenerating
 	// a preview after a lost response produces the identical metadata/revision.
-	creationTime := s.now().UTC()
+	// Normalised to DALgo's storage precision, so a retry that reads the instant
+	// back from the operation record rebuilds the same revision.
+	creationTime := dal.NormalizeTime(s.now().UTC())
 	priorRecord, prior := models4datatug.NewGitHubQueryOperationRecord(actorID, request.OperationID)
 	if err := s.db.Get(ctx, priorRecord); err != nil && !record.IsNotFound(err) {
 		return nil, err
@@ -140,7 +142,7 @@ func (s *SharedProjectService) saveGitHubQuery(ctx context.Context, actorID stri
 			if op.Version == 2 && op.BodyChanged {
 				candidateRecord, candidate := models4datatug.NewQueryEditCandidateRecord(op.SpaceID, actorID, request.OperationID)
 				if err := tx.Get(txCtx, candidateRecord); err != nil || !queryEditCandidateMatchesOperation(*candidate, *op) {
-					return ErrGitHubQueryConflict
+					return keepTxAbort(ErrGitHubQueryConflict, err)
 				}
 			}
 			committedHead = op.CommittedHead
@@ -209,7 +211,7 @@ func (s *SharedProjectService) saveGitHubQuery(ctx context.Context, actorID stri
 	if err := s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		opRecord, op := models4datatug.NewGitHubQueryOperationRecord(actorID, request.OperationID)
 		if err := tx.Get(txCtx, opRecord); err != nil || op.Validate() != nil || op.RequestDigest != digest || op.RepositoryID != repositoryID || op.QueryPath != queryPath {
-			return ErrGitHubQueryConflict
+			return keepTxAbort(ErrGitHubQueryConflict, err)
 		}
 		if op.CommittedHead != "" && op.CommittedHead != committedHead {
 			return ErrGitHubQueryConflict

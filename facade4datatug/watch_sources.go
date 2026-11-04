@@ -102,6 +102,17 @@ func (s *CloudWatchService) sourcesInTx(ctx context.Context, tx dal.ReadTransact
 			sources = append(sources, items...)
 		}
 	}
+	// A host mapping offers routing metadata only. Selection is separately
+	// checked against the current native connection and private protection.
+	if s.serviceReads != nil {
+		for id := range s.serviceReads.mappings[scope] {
+			source, err := watchConnectionSource(id)
+			if err != nil {
+				return nil, err
+			}
+			sources = append(sources, source)
+		}
+	}
 	unique := map[string]WatchSource{}
 	for _, source := range sources {
 		unique[source.ID] = source
@@ -217,6 +228,11 @@ func (s *CloudWatchService) authorizedEnrollmentSourceDescriptors(ctx context.Co
 		value, exists := available[id]
 		if !exists {
 			return nil, watch.ErrForbidden
+		}
+		if value.Kind == "connection" {
+			if _, _, _, err := s.watchServiceConnection(ctx, tx, scope, value.SourceID); err != nil {
+				return nil, err
+			}
 		}
 		selected = append(selected, value)
 	}

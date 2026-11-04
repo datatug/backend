@@ -252,7 +252,7 @@ func (s *SharedProjectService) markGitHubCreateNeedsReview(ctx context.Context, 
 	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord(operation.ActorID, operation.OperationID)
 		if err := tx.Get(txCtx, opRecord); err != nil || (op.Status != models4datatug.GitHubProjectPendingMerge && op.Status != models4datatug.GitHubProjectNeedsReview) || op.SetupPR != operation.SetupPR {
-			return ErrGitHubProjectConflict
+			return keepTxAbort(ErrGitHubProjectConflict, err)
 		}
 		if op.Status == models4datatug.GitHubProjectNeedsReview {
 			return nil
@@ -265,23 +265,23 @@ func (s *SharedProjectService) markGitHubCreateClosed(ctx context.Context, opera
 	return s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		opRecord, op := models4datatug.NewGitHubProjectCreateOperationRecord(operation.ActorID, operation.OperationID)
 		if err := tx.Get(txCtx, opRecord); err != nil || (op.Status != models4datatug.GitHubProjectPendingMerge && op.Status != models4datatug.GitHubProjectNeedsReview) || op.SetupPR != operation.SetupPR {
-			return ErrGitHubProjectConflict
+			return keepTxAbort(ErrGitHubProjectConflict, err)
 		}
 		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(op.SpaceID, op.ProjectID)
 		if err := tx.Get(txCtx, projectRecord); err != nil || project.Status != models4datatug.GitHubProjectPendingMerge {
-			return ErrGitHubProjectConflict
+			return keepTxAbort(ErrGitHubProjectConflict, err)
 		}
 		locatorRecord, locator := models4datatug.NewGitHubProjectLocatorRecord(op.Binding.RepositoryID, op.Binding.Folder)
 		if err := tx.Get(txCtx, locatorRecord); err != nil || locator.Status != models4datatug.GitHubProjectPendingMerge {
-			return ErrGitHubProjectConflict
+			return keepTxAbort(ErrGitHubProjectConflict, err)
 		}
 		admissionRecord, admission := models4datatug.NewProjectAdmissionRecord(op.SpaceID, op.ProjectID)
 		if err := tx.Get(txCtx, admissionRecord); err != nil || admission.Validate() != nil || admission.ActorID != op.ActorID || admission.CommandID != op.OperationID || admission.RequestDigest != op.RequestDigest {
-			return ErrGitHubProjectConflict
+			return keepTxAbort(ErrGitHubProjectConflict, err)
 		}
 		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(admission.OwnerContact.Contact)
 		if err := tx.Get(txCtx, contactRecord); err != nil || contactGraph.Validate() != nil {
-			return ErrGitHubProjectConflict
+			return keepTxAbort(ErrGitHubProjectConflict, err)
 		}
 		nextContact := cloneProjectLinkage(*contactGraph)
 		projectRef := contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: op.ProjectID}
@@ -291,7 +291,7 @@ func (s *SharedProjectService) markGitHubCreateClosed(ctx context.Context, opera
 		if admission.Version == 1 {
 			quotaRecord, quota := models4datatug.NewProtectedProjectQuotaRecord(admission.Mode, admission.Product, admission.PayerID)
 			if err := tx.Get(txCtx, quotaRecord); err != nil || quota.Validate() != nil || quota.Allocated <= 0 || quota.Revision == math.MaxInt64 {
-				return ErrProtectedProjectQuota
+				return keepTxAbort(ErrProtectedProjectQuota, err)
 			}
 			if err := tx.Update(txCtx, quotaRecord.Key(), []update.Update{update.ByFieldPath([]string{"Allocated"}, quota.Allocated-1), update.ByFieldPath([]string{"Revision"}, quota.Revision+1)}); err != nil {
 				return err

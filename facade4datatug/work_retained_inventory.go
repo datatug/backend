@@ -156,7 +156,7 @@ func projectRetainedWorkDocuments(ctx context.Context, scope datatug.ProjectLife
 			out.WatchEvidence[v.ID] = v
 		case m.WorkActivityCollection:
 			var v m.WorkActivity
-			if d.Revision != 1 || strictAssetDecode(d.Payload, &v) != nil || v.ItemID != row.parentItem || !detectiveID(v.ID) || v.Version < 1 || d.ID != fmt.Sprintf("%020d", int64(math.MaxInt64)-v.Version) || v.At.IsZero() || !v.At.Equal(d.UpdatedAt) {
+			if d.Revision != 1 || strictAssetDecode(d.Payload, &v) != nil || v.ItemID != row.parentItem || !detectiveID(v.ID) || v.Version < 1 || d.ID != fmt.Sprintf("%020d", int64(math.MaxInt64)-v.Version) || v.At.IsZero() || !sameStoredInstant(v.At, d.UpdatedAt) {
 				return unknown()
 			}
 			out.Activity[v.ItemID] = append(out.Activity[v.ItemID], v)

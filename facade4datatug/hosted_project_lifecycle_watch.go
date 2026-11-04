@@ -45,7 +45,7 @@ func hostedQueryWatchChangeUsage(row hostedLifecycleRow, origins map[string]host
 		return datatug.ProjectObjectUsage{}, false
 	}
 	origin, ok := origins[value.ID]
-	if !ok || value.ResourceID != origin.resource || value.Revision != origin.revision || !sameInstant(value.CreatedAt, origin.at) {
+	if !ok || value.ResourceID != origin.resource || value.Revision != origin.revision || !sameStoredInstant(value.CreatedAt, origin.at) {
 		return datatug.ProjectObjectUsage{}, false
 	}
 	// Source-change work only revalidates the existing coordinator catalogue.

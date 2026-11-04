@@ -273,7 +273,7 @@ func (s *DetectiveService) ShippingAction(ctx context.Context, actor string, r m
 	if err != nil {
 		return out, err
 	}
-	at := s.now().UTC()
+	at := dal.NormalizeTime(s.now().UTC())
 	if at.IsZero() {
 		return out, ErrDetectiveUnavailable
 	}

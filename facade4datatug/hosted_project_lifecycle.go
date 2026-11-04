@@ -2,11 +2,12 @@ package facade4datatug
 
 import (
 	"context"
+	"time"
+
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
-	"time"
 )
 
 // The host constructs every owning route service from Project BEFORE accepting
@@ -99,9 +100,9 @@ func (s *SharedProjectService) prepareHostedLifecycleBirth(ctx context.Context, 
 	if s.hostedLifecycle == nil {
 		return nil, nil
 	}
-	// Firestore timestamps retain microseconds; the private JSON payload must
-	// bind the same canonical creation instant as the native project timestamp.
-	at = at.Truncate(time.Microsecond)
+	// The private JSON payload must bind the same canonical creation instant
+	// as the stored project timestamp.
+	at = dal.NormalizeTime(at)
 	scope := datatug.ProjectLifecycleScope{ActorID: "hosted-project-birth", Storage: m.FirestoreStoreID, SpaceID: space, Project: project}
 	state, err := readProjectLifecycleState(ctx, tx, scope, nil)
 	if err != nil {

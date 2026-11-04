@@ -142,7 +142,7 @@ func (s *DetectiveService) InstallShippingComponent(ctx context.Context, actor s
 			}
 			return ErrDetectiveConflict
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveUnavailable
 		}

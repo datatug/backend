@@ -275,6 +275,22 @@ func TestCloudWatchHTTPEnrollmentAndDelegatedProtocol(t *testing.T) {
 	if bundled.Code != 200 || !strings.Contains(bundled.Body.String(), `"checkId":"http-check"`) || strings.Contains(bundled.Body.String(), next.Token) {
 		t.Fatalf("immutable scoped bundle: %d %s", bundled.Code, bundled.Body.String())
 	}
+
+	catalogBody, err := json.Marshal(map[string]any{"claimId": lease.Claim.ClaimID, "fence": lease.Claim.Fence, "serviceRead": map[string]any{"contract": "watch-service-read/1", "phase": "catalog"}})
+	if err != nil {
+		t.Fatal("catalog request encoding")
+	}
+	catalog := watchHTTPRequest(service, "POST", base+"runner/bundle", string(catalogBody), "Bearer "+next.Token)
+	if catalog.Code != http.StatusOK || strings.Contains(catalog.Body.String(), `"resolution"`) || strings.Contains(catalog.Body.String(), next.Token) {
+		t.Fatalf("legacy catalog envelope status: %d", catalog.Code)
+	}
+	badBody, err := json.Marshal(map[string]any{"claimId": lease.Claim.ClaimID, "fence": lease.Claim.Fence, "serviceRead": map[string]any{"contract": "watch-service-read/1", "phase": "catalog", "subject": "forged"}})
+	if err != nil {
+		t.Fatal("invalid catalog request encoding")
+	}
+	if rejected := watchHTTPRequest(service, "POST", base+"runner/bundle", string(badBody), "Bearer "+next.Token); rejected.Code != http.StatusBadRequest {
+		t.Fatalf("closed service request status: %d", rejected.Code)
+	}
 	mutation, _ = json.Marshal(facade4datatug.WatchEnrollmentMutation{ID: next.Enrollment.ID, ExpectedRevision: next.Enrollment.Revision})
 	revoked := watchHTTPRequest(service, "POST", base+"enrollments/revoke", string(mutation), "")
 	if revoked.Code != 200 || !strings.Contains(revoked.Body.String(), `"revoked":true`) {

@@ -270,7 +270,7 @@ func (s *DetectiveService) authorizeIncidentRefs(ctx context.Context, tx dal.Rea
 				}
 				saved, _ := json.Marshal(q.Query)
 				if _, err := s.admitExecutionSource(ctx, tx, space, project, environment, saved, access, nil); err != nil {
-					return ErrDetectiveUnauthorized
+					return keepTxAbort(ErrDetectiveUnauthorized, err)
 				}
 			}
 		case incidents.RefExecution:

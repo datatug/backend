@@ -284,7 +284,7 @@ func validKnowledgeTarget(target *HostedKnowledgeTarget) bool {
 func (s *DetectiveService) validateKnowledgeEvidence(ctx context.Context, tx dal.ReadTransaction, space, project string, p HostedKnowledgeProposal) error {
 	var c detective.Case
 	if err := readDetectiveTyped(ctx, tx, space, project, models4datatug.DetectiveCasesCollection, p.CaseID, &c); err != nil {
-		return ErrDetectiveInvalid
+		return keepTxAbort(ErrDetectiveInvalid, err)
 	}
 	for _, ref := range p.EvidenceRefs {
 		found := false
@@ -304,11 +304,11 @@ func (s *DetectiveService) validateKnowledgeEvidence(ctx context.Context, tx dal
 			}
 			run, err := readDetectiveRun(ctx, tx, space, project, runID)
 			if err != nil || run.ID != runID || run.CaseID != p.CaseID || run.ExecutionStatus != "completed" {
-				return ErrDetectiveInvalid
+				return keepTxAbort(ErrDetectiveInvalid, err)
 			}
 			linked, err := hasDetectiveCaseRunLink(ctx, tx, space, project, p.CaseID, runID)
 			if err != nil || !linked {
-				return ErrDetectiveInvalid
+				return keepTxAbort(ErrDetectiveInvalid, err)
 			}
 		}
 	}

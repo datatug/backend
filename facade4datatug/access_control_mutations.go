@@ -39,7 +39,7 @@ func (s *AccessControlService) setAccessProtection(ctx context.Context, actor Ac
 		at := s.options.Project.now().UTC()
 		enabled, gateErr := s.spaceDecisionsEnabled(ctx, tx, command.SpaceID)
 		if gateErr != nil || !enabled || !s.validProof(actor, at) {
-			return ErrAccessControlDenied
+			return keepTxAbort(ErrAccessControlDenied, gateErr)
 		}
 		roles, owner, e := s.projectRoles(ctx, tx, actor, command.AccessProjectScope)
 		if e != nil || !owner {
@@ -288,7 +288,7 @@ func (s *AccessControlService) applyDecision(ctx context.Context, tx dal.ReadTra
 	} else {
 		enabled, gateErr := s.spaceDecisionsEnabled(ctx, tx, command.SpaceID)
 		if gateErr != nil || !enabled || !s.validProof(actor, at) || s.delegationSeconds(policy, roles, self && state != dataaccess.Revoked) == 0 {
-			return ErrAccessControlDenied
+			return keepTxAbort(ErrAccessControlDenied, gateErr)
 		}
 		if _, _, err := s.projectRoles(ctx, tx, AccessActor{Subject: g.Subject}, command.AccessProjectScope); err != nil {
 			return err

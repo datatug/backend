@@ -23,7 +23,7 @@ func (p *hostedProjectLifecycleInventory) ReadProjectLifecycleInventory(ctx cont
 	if err = tx.Get(ctx, parent); err != nil {
 		return ProjectLifecycleInventoryView{}, err
 	}
-	complete := state.coverage != nil && state.coverage.Verified && state.coverage.Registry == p.registry && state.coverage.Mount == p.mounted.ID() && project.Created != nil && sameInstant(state.coverage.CreatedAt, project.Created.At)
+	complete := state.coverage != nil && state.coverage.Verified && state.coverage.Registry == p.registry && state.coverage.Mount == p.mounted.ID() && project.Created != nil && sameStoredInstant(state.coverage.CreatedAt, project.Created.At)
 	complete = complete && project.CloneSource == nil && len(project.CloneFiles) == 0 && p.sourcesBound() && project.Coordination == nil && len(project.CoordinationByEnvironment) == 0 && project.GitHub == nil && len(project.UserIDs) == 0 && (project.Storage == "" || project.Storage == m.FirestoreStoreID)
 	budget := &projectUsageReadBudget{Documents: 10000, Bytes: 16 << 20}
 	work, err := readRetainedWorkInventory(ctx, tx, scope, budget)

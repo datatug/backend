@@ -44,7 +44,7 @@ func TestIncidentMessageActualQueryAndExecutionAdmission(t *testing.T) {
 
 	encoded, _ := json.Marshal(result)
 	digest := sha256.Sum256(encoded)
-	snap := models4datatug.DetectiveQuerySnapshot{Version: 1, ActorID: "actor", SpaceID: r.SpaceID, ProjectID: r.Project, QueryID: "orders", Environment: "demo", Revision: models4datatug.SharedProjectQueryRevision(query), Fingerprint: hex.EncodeToString(digest[:]), Result: encoded, CreatedAt: s.now().UTC(), ExpiresAt: s.now().UTC().Add(time.Minute)}
+	snap := models4datatug.DetectiveQuerySnapshot{Version: 1, ActorID: "actor", SpaceID: r.SpaceID, ProjectID: r.Project, QueryID: "orders", Environment: "demo", Revision: models4datatug.SharedProjectQueryRevision(query), Fingerprint: hex.EncodeToString(digest[:]), Result: encoded, CreatedAt: dal.NormalizeTime(s.now().UTC()), ExpiresAt: dal.NormalizeTime(s.now().UTC().Add(time.Minute))}
 	err = s.project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		sr, doc := models4datatug.NewDetectiveDocumentRecord(r.SpaceID, r.Project, models4datatug.DetectiveQuerySnapshotsCollection, execution.ExecutionID)
 		return writeDetectiveDocumentWithExpiry(ctx, tx, sr, doc, r.SpaceID, r.Project, models4datatug.DetectiveQuerySnapshotsCollection, execution.ExecutionID, 1, snap, snap.CreatedAt, snap.ExpiresAt)

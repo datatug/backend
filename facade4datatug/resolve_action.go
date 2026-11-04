@@ -262,7 +262,7 @@ func (s *DetectiveService) resolveIncident(ctx context.Context, actor string, re
 		if !reflect.DeepEqual(captured, final) || current.ResolutionCriterion == nil || !reflect.DeepEqual(*current.ResolutionCriterion, final.State.Criterion) {
 			return ErrDetectiveConflict
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		operation, stage, e := s.prepareFreshResolveOperation(ctx, tx, store, scope, ref, request, digest, final.State, proof, at)
 		if e != nil {
 			return e

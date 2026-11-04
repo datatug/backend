@@ -55,7 +55,7 @@ func (p hostedAIPorts) Dispatch(ctx context.Context, command detectiveai.Command
 		if current.CatalogRevision != proposal.Basis.CatalogRevision {
 			return detectiveai.ErrStale
 		}
-		at := p.s.now().UTC()
+		at := dal.NormalizeTime(p.s.now().UTC())
 		persistReferences, err := prepareUnprojectedProjectWrite(txCtx, tx, datatug.ProjectLifecycleScope{ActorID: p.scope.Actor, Storage: models4datatug.FirestoreStoreID, SpaceID: p.space, Project: p.scope.Project}, at)
 		if err != nil {
 			return err
@@ -94,7 +94,7 @@ func (p hostedAIPorts) applyConfirmedInTx(ctx context.Context, tx dal.ReadwriteT
 		if request.IfMatch < 0 {
 			return "", audit, detectiveai.ErrStale
 		}
-		response, event, err := p.s.applyActionInTransaction(ctx, tx, p.scope.Actor, request, p.s.now().UTC())
+		response, event, err := p.s.applyActionInTransaction(ctx, tx, p.scope.Actor, request, dal.NormalizeTime(p.s.now().UTC()))
 		if err != nil || response.Check == nil {
 			return "", audit, detectorError(err)
 		}
@@ -110,7 +110,7 @@ func (p hostedAIPorts) applyConfirmedInTx(ctx context.Context, tx dal.ReadwriteT
 		if request.IfMatch < 0 {
 			return "", audit, detectiveai.ErrStale
 		}
-		response, event, err := p.s.applyActionInTransaction(ctx, tx, p.scope.Actor, request, p.s.now().UTC())
+		response, event, err := p.s.applyActionInTransaction(ctx, tx, p.scope.Actor, request, dal.NormalizeTime(p.s.now().UTC()))
 		if err != nil || response.Validator == nil {
 			return "", audit, detectorError(err)
 		}
@@ -126,7 +126,7 @@ func (p hostedAIPorts) applyConfirmedInTx(ctx context.Context, tx dal.ReadwriteT
 		if request.IfMatch < 0 {
 			return "", audit, detectiveai.ErrStale
 		}
-		response, event, err := p.s.applyActionInTransaction(ctx, tx, p.scope.Actor, request, p.s.now().UTC())
+		response, event, err := p.s.applyActionInTransaction(ctx, tx, p.scope.Actor, request, dal.NormalizeTime(p.s.now().UTC()))
 		if err != nil || response.Scenario == nil {
 			return "", audit, detectorError(err)
 		}
@@ -166,7 +166,7 @@ func (p hostedAIPorts) applyConfirmedInTx(ctx context.Context, tx dal.ReadwriteT
 			candidate.ClosureReason = edit.ClosureReason
 		}
 		request.Type, request.Case, request.IfMatch = "update-case", &candidate, edit.ExpectedVersion
-		response, event, err := p.s.applyActionInTransaction(ctx, tx, p.scope.Actor, request, p.s.now().UTC())
+		response, event, err := p.s.applyActionInTransaction(ctx, tx, p.scope.Actor, request, dal.NormalizeTime(p.s.now().UTC()))
 		if err != nil || response.Case == nil {
 			return "", audit, detectorError(err)
 		}

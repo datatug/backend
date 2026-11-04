@@ -43,7 +43,7 @@ func (s *operationalProjectVisibilityInventory) prepareProjectVisibilityRestore(
 	if !found || !target.Archived {
 		return out, datatug.ErrProjectLifecycleConflict
 	}
-	at := s.options.Project.now().UTC()
+	at := dal.NormalizeTime(s.options.Project.now().UTC())
 	switch ref.Kind {
 	case "work":
 		service := s.options.Work

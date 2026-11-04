@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
@@ -404,7 +405,7 @@ func TestShippingComparisonHistoricalOpenFencesWithoutMutableQueryDependency(t *
 						if err := tx.Get(ctx, key); err != nil {
 							return err
 						}
-						receipt.CreatedAt = receipt.CreatedAt.Add(1)
+						receipt.CreatedAt = receipt.CreatedAt.Add(time.Microsecond)
 						return tx.Set(ctx, key)
 					}))
 				}

@@ -110,12 +110,12 @@ func httpCloudWatch(options CloudWatchRouteOptions) http.HandlerFunc {
 					watchError(w, err)
 					return
 				}
-				bundle, err := options.Service.RunnerBundle(r.Context(), scope, token, input)
+				bundle, err := options.Service.RunnerBundleEnvelope(r.Context(), scope, token, input)
 				if err != nil {
 					watchError(w, err)
 					return
 				}
-				watchResponse(w, http.StatusOK, map[string]any{"bundle": bundle})
+				watchResponse(w, http.StatusOK, bundle)
 				return
 			}
 			server, _, err := options.Service.ForRunner(r.Context(), token, scope)

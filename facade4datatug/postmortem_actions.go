@@ -3,9 +3,10 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"slices"
+
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
-	"slices"
 )
 
 func (s *PostmortemService) Action(ctx context.Context, actor string, r m.PostmortemAction) (m.PostmortemDetail, error) {
@@ -79,7 +80,7 @@ func (s *PostmortemService) Action(ctx context.Context, actor string, r m.Postmo
 		if e != nil {
 			return e
 		}
-		at := s.Work.project.now().UTC()
+		at := dal.NormalizeTime(s.Work.project.now().UTC())
 		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: at}
 		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 			return referenceErr
