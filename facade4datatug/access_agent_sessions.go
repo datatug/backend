@@ -98,8 +98,14 @@ func parseAgentSessionCredential(credential string) (string, bool) {
 	return id, ok && strings.HasPrefix(id, "as-") && models4datatug.ValidateSharedProjectIdentifier(id) == nil && len(secret) >= 32 && len(credential) <= 512
 }
 
+// agentSessionIdleEnd is never early: touches are recorded at most once a
+// minute, so idleness is counted from the stored touch plus that minute.
+func agentSessionIdleEnd(value *models4datatug.AccessAgentSession) time.Time {
+	return value.LastUsedAt.Add(agentSessionIdle + agentSessionTouch)
+}
+
 func agentSessionEndsAt(value *models4datatug.AccessAgentSession) time.Time {
-	ends := value.LastUsedAt.Add(agentSessionIdle)
+	ends := agentSessionIdleEnd(value)
 	if value.MaxEndsAt.Before(ends) {
 		return value.MaxEndsAt
 	}
@@ -127,8 +133,12 @@ type sessionClose struct {
 }
 
 func (s *AccessControlService) readSessionClose(ctx context.Context, tx dal.ReadTransaction, space, id string, r record.Record, value *models4datatug.AccessAgentSession) (*sessionClose, error) {
+	// Enforcement does not depend on this cut: an ended session's grants are
+	// dropped at resolution and refused at decision. So a close processes at
+	// most agentSessionScan grants and never fails on volume (the user's kill
+	// switch must always work); any rest stay inert.
 	query := dal.From(models4datatug.AccessGrantsCollection(space)).NewQuery().WhereField("agentSessionId", dal.Equal, id).
-		OrderBy(dal.Ascending(dal.DocumentID())).Limit(agentSessionScan + 1)
+		OrderBy(dal.Ascending(dal.DocumentID())).Limit(agentSessionScan)
 	reader, err := tx.ExecuteQueryToRecordsReader(ctx, query.SelectIntoRecord(func() record.Record {
 		return record.NewRecordWithIncompleteKey("accessGrants", reflect.String, new(models4datatug.AccessGrant))
 	}))
@@ -139,9 +149,6 @@ func (s *AccessControlService) readSessionClose(ctx context.Context, tx dal.Read
 	rows, err := dal.ReadAllToRecords(ctx, reader)
 	if err != nil {
 		return nil, err
-	}
-	if len(rows) > agentSessionScan {
-		return nil, ErrAccessControlUnavailable
 	}
 	closing := &sessionClose{id: id, record: r, value: value}
 	for _, row := range rows {
@@ -197,7 +204,13 @@ func (s *AccessControlService) close(ctx context.Context, tx dal.ReadwriteTransa
 		action = "agent.session.expired"
 	}
 	return s.event(ctx, tx, space, derivedEventID("se-", action, c.id), c.value.ProjectID, "", "", action, actor, c.value.Revision, at,
-		withAgent(agent, user), func(e *models4datatug.AccessEvent) { e.AgentSessionID, e.Reason = c.id, reason })
+		withAgent(agent, user), func(e *models4datatug.AccessEvent) {
+			e.AgentSessionID, e.Reason = c.id, reason
+			if state == models4datatug.AccessAgentSessionExpired {
+				// Expiry is the session timing out, whoever's call noticed it.
+				e.Actor = agent
+			}
+		})
 }
 
 // withLifetime records a grant's lifetime and session on its event.
@@ -212,7 +225,7 @@ func sessionTimedOut(value *models4datatug.AccessAgentSession, at time.Time) (bo
 	if !at.Before(value.MaxEndsAt) {
 		return true, "max-duration"
 	}
-	if !at.Before(value.LastUsedAt.Add(agentSessionIdle)) {
+	if !at.Before(agentSessionIdleEnd(value)) {
 		return true, "idle"
 	}
 	return false, ""
@@ -238,7 +251,9 @@ func (s *AccessControlService) StartAgentSession(ctx context.Context, actor Acce
 	if err != nil {
 		return AgentSessionView{}, err
 	}
-	harness := agentSessionDigest("harness", command.HarnessSessionID)
+	// Agents are registered per project, so a harness session is looked up per
+	// project: one conversation may run agents in two projects of one space.
+	harness := agentSessionDigest("harness", command.ProjectID+"\x00"+command.HarnessSessionID)
 	secret := agentSessionSecret()
 	var result AgentSessionView
 	err = s.options.Project.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -250,7 +265,7 @@ func (s *AccessControlService) StartAgentSession(ctx context.Context, actor Acce
 		}
 		at := s.options.Project.now().UTC()
 		query := dal.From(models4datatug.AccessAgentSessionsCollection(command.SpaceID)).NewQuery().WhereField("harnessDigest", dal.Equal, harness).
-			WhereField("state", dal.Equal, models4datatug.AccessAgentSessionActive).OrderBy(dal.Ascending(dal.DocumentID())).Limit(agentSessionScan + 1)
+			WhereField("state", dal.Equal, models4datatug.AccessAgentSessionActive).OrderBy(dal.Ascending(dal.DocumentID())).Limit(agentSessionScan)
 		reader, e := tx.ExecuteQueryToRecordsReader(ctx, query.SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithIncompleteKey("accessAgentSessions", reflect.String, new(models4datatug.AccessAgentSession))
 		}))
@@ -261,9 +276,6 @@ func (s *AccessControlService) StartAgentSession(ctx context.Context, actor Acce
 		_ = reader.Close()
 		if e != nil {
 			return e
-		}
-		if len(rows) > agentSessionScan {
-			return ErrAccessControlUnavailable
 		}
 		var live *sessionClose
 		var closing []*sessionClose
@@ -295,6 +307,9 @@ func (s *AccessControlService) StartAgentSession(ctx context.Context, actor Acce
 		}
 		if live != nil {
 			credential := live.id + "." + secret
+			// In-flight calls of the same harness keep their credential until
+			// it expires: a resumed or compacted conversation never cuts them.
+			live.value.PreviousCredentialDigest, live.value.PreviousCredentialExpiresAt = live.value.CredentialDigest, live.value.CredentialExpiresAt
 			live.value.CredentialDigest, live.value.CredentialExpiresAt = agentSessionDigest("credential", credential), at.Add(agentSessionCredentialTTL)
 			live.value.LastUsedAt, live.value.Revision = at, live.value.Revision+1
 			if e = tx.Set(ctx, live.record); e != nil {
@@ -333,8 +348,8 @@ type sessionUse int
 
 const (
 	sessionUseCall    sessionUse = iota // a data or request call: the credential must be current
-	sessionUseRefresh                   // refresh: an expired credential of a live session is accepted
-	sessionUseEnd                       // end by the agent
+	sessionUseRefresh                   // refresh: the current credential, even expired, while the session lives
+	sessionUseEnd                       // end by the agent: likewise
 )
 
 // useAgentSession checks a presented credential, applies lazy idle/absolute
@@ -358,8 +373,10 @@ func (s *AccessControlService) useAgentSession(ctx context.Context, actor Access
 			return e
 		}
 		at := s.options.Project.now().UTC()
-		if subtle.ConstantTimeCompare([]byte(value.CredentialDigest), []byte(agentSessionDigest("credential", actor.AgentSessionCredential))) != 1 ||
-			!agentSessionOwned(actor, scope, value) {
+		presented := []byte(agentSessionDigest("credential", actor.AgentSessionCredential))
+		current := subtle.ConstantTimeCompare([]byte(value.CredentialDigest), presented) == 1
+		previous := value.PreviousCredentialDigest != "" && subtle.ConstantTimeCompare([]byte(value.PreviousCredentialDigest), presented) == 1 && at.Before(value.PreviousCredentialExpiresAt)
+		if (!current && !previous) || !agentSessionOwned(actor, scope, value) {
 			refusal = AgentSessionInvalid
 			return nil
 		}
@@ -375,7 +392,9 @@ func (s *AccessControlService) useAgentSession(ctx context.Context, actor Access
 			refusal = AgentSessionEnded
 			return s.close(ctx, tx, scope.SpaceID, actor, c, models4datatug.AccessAgentSessionExpired, why, at)
 		}
-		if use != sessionUseRefresh && !at.Before(value.CredentialExpiresAt) {
+		// Refresh and end accept the current credential after it expired, while
+		// the session lives: ending only narrows access.
+		if use == sessionUseCall && current && !at.Before(value.CredentialExpiresAt) {
 			refusal = AgentSessionInvalid
 			return nil
 		}
@@ -440,13 +459,17 @@ func (s *AccessControlService) RefreshAgentSession(ctx context.Context, actor Ac
 	}
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
-	secret := agentSessionSecret()
 	var result AgentSessionCredentialView
 	_, _, err := s.useAgentSession(ctx, actor, command.AccessProjectScope, sessionUseRefresh, func(ctx context.Context, tx dal.ReadwriteTransaction, c *sessionClose, at time.Time) error {
-		credential := c.id + "." + secret
-		c.value.CredentialDigest, c.value.CredentialExpiresAt = agentSessionDigest("credential", credential), at.Add(agentSessionCredentialTTL)
+		// Refresh extends the presented credential rather than rotating it, so
+		// concurrent calls of one harness never invalidate each other. Only
+		// the current credential is extended; a previous one just runs out.
+		if subtle.ConstantTimeCompare([]byte(c.value.CredentialDigest), []byte(agentSessionDigest("credential", actor.AgentSessionCredential))) != 1 {
+			return AgentSessionInvalid
+		}
+		c.value.CredentialExpiresAt = at.Add(agentSessionCredentialTTL)
 		c.value.LastUsedAt, c.value.Revision = at, c.value.Revision+1
-		result = AgentSessionCredentialView{Credential: credential, CredentialExpiresAt: c.value.CredentialExpiresAt}
+		result = AgentSessionCredentialView{Credential: actor.AgentSessionCredential, CredentialExpiresAt: c.value.CredentialExpiresAt}
 		return tx.Set(ctx, c.record)
 	})
 	if err == nil {

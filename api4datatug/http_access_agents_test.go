@@ -105,6 +105,8 @@ func TestAgentSessionRoutes(t *testing.T) {
 	}
 	w := accessTestHTTP(t, o, "agent-request", "/v0/datatug/access/agent/requests", strings.Replace(agentRequestBody, `"reason"`, `"lifetime":"always","reason"`, 1), func(r *http.Request) { r.Method = http.MethodPost })
 	require.Contains(t, w.Body.String(), "LIFETIME_NOT_OFFERED")
+	// An empty lifetime means the default; it is not a refusal.
+	require.Equal(t, http.StatusOK, agentRouteCall(t, o, http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", strings.Replace(agentRequestBody, `"reason"`, `"lifetime":"","reason"`, 1), nil))
 	// A deadline or session lifetime passes through to the service.
 	require.Equal(t, http.StatusOK, agentRouteCall(t, o, http.MethodPost, "agent-request", "/v0/datatug/access/agent/requests", strings.Replace(agentRequestBody, `"reason"`, `"lifetime":"session","reason"`, 1), nil))
 	require.Equal(t, dataaccess.LifetimeSession, recorder.command.(facade4datatug.AccessRequestCommand).Request.Lifetime)

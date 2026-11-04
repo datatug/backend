@@ -79,11 +79,15 @@ func TestSessionApprovalEndsWithItsSessionAndIsNeverRevived(t *testing.T) {
 	// Without its session the agent has only its standing access (SQ-5).
 	require.Equal(t, "READ_DENIED", f.agentRead(t, agent))
 
-	// The same harness session gets the same session; the old credential is replaced.
+	// The same harness session gets the same session and a new credential; the
+	// previous one keeps working until it expires but is never extended.
 	again, restarted := f.startSession(t, agent, "harness-1")
 	require.Equal(t, started.AgentSessionID, restarted.AgentSessionID)
+	require.NotEqual(t, s1.AgentSessionCredential, again.AgentSessionCredential)
 	require.Len(t, f.events(t, "agent.session.started"), 1)
-	require.ErrorIs(t, f.resolveAgentErr(s1), AgentSessionInvalid)
+	require.NoError(t, f.resolveAgentErr(s1), "an in-flight call is not cut by a restart")
+	_, err = f.service.RefreshAgentSession(ctx, s1, AgentSessionCommand{AccessProjectScope: f.scope.AccessProjectScope, SessionID: started.AgentSessionID})
+	require.ErrorIs(t, err, AgentSessionInvalid)
 	require.Equal(t, "allowed", f.agentRead(t, again))
 
 	// Another agent account, an invented credential, or a malformed one: refused.
@@ -150,20 +154,21 @@ func TestSessionIdleAndAbsoluteExpiry(t *testing.T) {
 	refreshed, err := f.service.RefreshAgentSession(ctx, s1, AgentSessionCommand{AccessProjectScope: f.scope.AccessProjectScope, SessionID: started.AgentSessionID})
 	require.NoError(t, err)
 	require.Equal(t, f.at.Add(15*time.Minute), refreshed.CredentialExpiresAt)
-	require.ErrorIs(t, f.resolveAgentErr(s1), AgentSessionInvalid, "the refreshed credential replaces the old one")
-	s1.AgentSessionCredential = refreshed.Credential
+	require.Equal(t, s1.AgentSessionCredential, refreshed.Credential, "refresh extends; concurrent calls never cut each other")
+	require.NoError(t, f.resolveAgentErr(s1))
 
 	f.at = f.at.Add(29 * time.Minute)
-	_, err = f.service.DecideAccess(ctx, f.owner, AccessDecisionCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: forwarded.Grant.ID, ExpectedRevision: forwarded.Grant.Revision}, dataaccess.Approved)
-	require.Error(t, err, "29 minutes idle: the session lives, but the request's own deadline passed")
+	_, err = f.service.DecideAccess(ctx, f.web(f.owner), AccessDecisionCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: forwarded.Grant.ID, ExpectedRevision: forwarded.Grant.Revision}, dataaccess.Approved)
+	require.ErrorIs(t, err, ErrAccessControlConflict, "29 minutes idle: the session lives, but the request's own deadline passed")
 	f.at = f.at.Add(2 * time.Minute)
-	_, err = f.service.DecideAccess(ctx, f.owner, AccessDecisionCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: forwarded.Grant.ID, ExpectedRevision: forwarded.Grant.Revision}, dataaccess.Approved)
-	require.Error(t, err)
+	_, err = f.service.DecideAccess(ctx, f.web(f.owner), AccessDecisionCommand{AccessProjectScope: f.scope.AccessProjectScope, GrantID: forwarded.Grant.ID, ExpectedRevision: forwarded.Grant.Revision}, dataaccess.Approved)
+	require.ErrorIs(t, err, ApprovalEnded)
 	require.ErrorIs(t, f.resolveAgentErr(s1), AgentSessionEnded)
 	require.ErrorIs(t, f.resolveAgentErr(s1), AgentSessionEnded)
 	expired := f.events(t, "agent.session.expired")
 	require.Len(t, expired, 1, "written once")
 	require.Equal(t, "idle", expired[0].Reason)
+	require.Equal(t, dataaccess.Agent, expired[0].Actor.Kind, "expiry is the session's own doing")
 	require.Len(t, f.events(t, "access.withdrawn"), 1)
 
 	// Absolute maximum while in constant use.
@@ -327,6 +332,20 @@ func TestAgentSessionRefusals(t *testing.T) {
 	require.Len(t, f.events(t, "agent.session.expired"), 2)
 }
 
+// AC:session-idle-expiry: until the 30 minutes pass the session stays usable.
+func TestSessionUsableAt29MinutesIdle(t *testing.T) {
+	f := newAccessUnitFixture(t)
+	f.samCanRead(t)
+	agent := f.register(t, f.sam, "a1")
+	s1, started := f.startSession(t, agent, "h-29")
+	f.at = f.at.Add(29*time.Minute + 59*time.Second)
+	view, err := f.service.RefreshAgentSession(context.Background(), s1, AgentSessionCommand{AccessProjectScope: f.scope.AccessProjectScope, SessionID: started.AgentSessionID})
+	require.NoError(t, err, "idle is never counted early")
+	require.Equal(t, s1.AgentSessionCredential, view.Credential)
+	require.NoError(t, f.resolveAgentErr(s1))
+	require.Empty(t, f.events(t, "agent.session.expired"))
+}
+
 func TestAgentSessionHelpers(t *testing.T) {
 	_, ok := parseAgentSessionCredential("as-1." + strings.Repeat("s", 600))
 	require.False(t, ok)
@@ -340,7 +359,7 @@ func TestAgentSessionHelpers(t *testing.T) {
 	value := &models4datatug.AccessAgentSession{LastUsedAt: at, MaxEndsAt: at.Add(10 * time.Minute)}
 	require.Equal(t, at.Add(10*time.Minute), agentSessionEndsAt(value))
 	value.MaxEndsAt = at.Add(time.Hour)
-	require.Equal(t, at.Add(30*time.Minute), agentSessionEndsAt(value))
+	require.Equal(t, at.Add(31*time.Minute), agentSessionEndsAt(value), "idle end includes the touch interval")
 	require.NoError(t, sessionStillActive(context.Background(), nil, "s", nil), "no session: nothing to check")
 }
 
@@ -469,14 +488,21 @@ func TestAgentSessionEdgeFailures(t *testing.T) {
 	require.Error(t, err)
 	f.service.options.Project.db = db
 
-	// Beyond the scan bound the call fails closed.
-	f.sessionApproval(t, s1)
-	agentSessionScan = 0
-	_, err = f.service.StartAgentSession(ctx, agent, AgentSessionStartCommand{AccessProjectScope: f.scope.AccessProjectScope, Harness: "claude-code", HarnessSessionID: "h-1"})
-	require.ErrorIs(t, err, ErrAccessControlUnavailable)
+	// A session holding more grants than one close cuts still ends: the kill
+	// switch never fails on volume, and the rest stay inert.
+	approval := f.sessionApproval(t, s1)
+	f.agentRequest(t, s1)
+	f.agentRequest(t, s1)
+	agentSessionScan = 1
+	defer func() { agentSessionScan = 100 }()
+	f.at = f.at.Add(16 * time.Minute)
 	_, err = f.endSession(s1, started.AgentSessionID)
-	require.ErrorIs(t, err, ErrAccessControlUnavailable)
+	require.NoError(t, err, "an expired credential of a live session still ends it")
 	agentSessionScan = 100
+	require.Len(t, f.events(t, "agent.session.ended"), 1)
+	require.ErrorIs(t, f.resolveAgentErr(s1), AgentSessionEnded)
+	_ = approval
+	s1, started = f.startSession(t, agent, "h-1")
 
 	// A use after a minute touches lastUsedAt; a missing session ends approvals.
 	f.at = f.at.Add(2 * time.Minute)

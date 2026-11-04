@@ -430,7 +430,7 @@ func decodeAccessRequestCommand(r *http.Request) (facade4datatug.AccessRequestCo
 	var probe struct {
 		Lifetime *string `json:"lifetime"`
 	}
-	if json.Unmarshal(wire.Request, &probe) == nil && probe.Lifetime != nil &&
+	if json.Unmarshal(wire.Request, &probe) == nil && probe.Lifetime != nil && *probe.Lifetime != "" &&
 		*probe.Lifetime != string(dataaccess.LifetimeDeadline) && *probe.Lifetime != string(dataaccess.LifetimeSession) {
 		return facade4datatug.AccessRequestCommand{}, facade4datatug.LifetimeNotOffered
 	}

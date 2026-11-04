@@ -208,21 +208,24 @@ const (
 // session ID and the credential are kept only as SHA-256 digests: the harness
 // ID is a lookup key, never authority, and the credential is never stored.
 type AccessAgentSession struct {
-	ProjectID           string     `json:"projectId" firestore:"projectId"`
-	AgentID             string     `json:"agentId" firestore:"agentId"`
-	UserRealm           string     `json:"userRealm" firestore:"userRealm"`
-	UserID              string     `json:"userId" firestore:"userId"`
-	Harness             string     `json:"harness" firestore:"harness"`
-	HarnessDigest       string     `json:"harnessDigest" firestore:"harnessDigest"`
-	CredentialDigest    string     `json:"credentialDigest" firestore:"credentialDigest"`
-	CredentialExpiresAt time.Time  `json:"credentialExpiresAt" firestore:"credentialExpiresAt"`
-	StartedAt           time.Time  `json:"startedAt" firestore:"startedAt"`
-	LastUsedAt          time.Time  `json:"lastUsedAt" firestore:"lastUsedAt"`
-	MaxEndsAt           time.Time  `json:"maxEndsAt" firestore:"maxEndsAt"`
-	EndedAt             *time.Time `json:"endedAt,omitempty" firestore:"endedAt,omitempty"`
-	EndReason           string     `json:"endReason,omitempty" firestore:"endReason,omitempty"`
-	State               string     `json:"state" firestore:"state"`
-	Revision            int64      `json:"revision" firestore:"revision"`
+	ProjectID           string    `json:"projectId" firestore:"projectId"`
+	AgentID             string    `json:"agentId" firestore:"agentId"`
+	UserRealm           string    `json:"userRealm" firestore:"userRealm"`
+	UserID              string    `json:"userId" firestore:"userId"`
+	Harness             string    `json:"harness" firestore:"harness"`
+	HarnessDigest       string    `json:"harnessDigest" firestore:"harnessDigest"`
+	CredentialDigest    string    `json:"credentialDigest" firestore:"credentialDigest"`
+	CredentialExpiresAt time.Time `json:"credentialExpiresAt" firestore:"credentialExpiresAt"`
+	// The credential replaced by a restart stays valid until its own expiry.
+	PreviousCredentialDigest    string     `json:"previousCredentialDigest,omitempty" firestore:"previousCredentialDigest,omitempty"`
+	PreviousCredentialExpiresAt time.Time  `json:"previousCredentialExpiresAt,omitempty" firestore:"previousCredentialExpiresAt,omitempty"`
+	StartedAt                   time.Time  `json:"startedAt" firestore:"startedAt"`
+	LastUsedAt                  time.Time  `json:"lastUsedAt" firestore:"lastUsedAt"`
+	MaxEndsAt                   time.Time  `json:"maxEndsAt" firestore:"maxEndsAt"`
+	EndedAt                     *time.Time `json:"endedAt,omitempty" firestore:"endedAt,omitempty"`
+	EndReason                   string     `json:"endReason,omitempty" firestore:"endReason,omitempty"`
+	State                       string     `json:"state" firestore:"state"`
+	Revision                    int64      `json:"revision" firestore:"revision"`
 }
 
 func NewAccessAgentSessionRecord(spaceID, sessionID string) (record.Record, *AccessAgentSession) {
