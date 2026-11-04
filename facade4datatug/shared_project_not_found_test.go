@@ -135,3 +135,19 @@ func TestNativeDirectoryMemberDeniesKeysTheConstructorsReject(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSharedProjectMissingProjectKeepsMembershipStorageFailureRetryable(t *testing.T) {
+	db, _ := sharedProjectQueryServiceFixture(t)
+	seedSpaceDirectoryMember(t, db, "space", "spacemember")
+	contacts := dal4contactus.NewContactEntry("space", "membercontact").Record.Key().Collection()
+	failing := guardRemainingReadErrorDB{DB: db, collections: map[string]bool{contacts: true}}
+	if err := failing.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+		err := missingSharedProjectError(ctx, tx, "spacemember", "space", record.ErrRecordNotFound)
+		if err == nil || errors.Is(err, ErrSharedProjectUnauthorized) || errors.Is(err, ErrSharedProjectNotFound) {
+			t.Fatalf("membership storage failure error = %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

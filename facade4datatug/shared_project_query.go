@@ -489,10 +489,17 @@ func (s *SharedProjectService) readSharedProjectQueryAccessWith(ctx context.Cont
 // missingSharedProjectError classifies a project read that found nothing. A
 // member of the Space learns the project is gone; anyone else gets the same
 // denial an existing project gives them. Both keep the original not-found
-// error in the chain, so callers that test record.IsNotFound are unchanged.
+// error in the chain for callers that test record.IsNotFound (a caller that
+// replaces ErrSharedProjectUnauthorized with its own denial drops it). A
+// storage failure while proving membership is returned as is: it does not
+// depend on whether the project exists, and stays retryable.
 func missingSharedProjectError(ctx context.Context, tx dal.ReadTransaction, actorID, spaceID string, notFound error) error {
 	if _, err := nativeDirectoryMember(ctx, tx, spaceID, actorID); err != nil {
-		return errors.Join(ErrSharedProjectUnauthorized, notFound)
+		var denied *SpaceAccessError
+		if errors.As(err, &denied) || record.IsNotFound(err) {
+			return errors.Join(ErrSharedProjectUnauthorized, notFound)
+		}
+		return err
 	}
 	return errors.Join(ErrSharedProjectNotFound, notFound)
 }
