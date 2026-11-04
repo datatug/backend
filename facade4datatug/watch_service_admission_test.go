@@ -699,3 +699,51 @@ func TestWatchServiceAdmissionPreManifestProtectedSourcesRefused(t *testing.T) {
 		return nil
 	}))
 }
+
+// Firestore keeps timestamps at microsecond precision while the manifest
+// payload's JSON keeps Go's nanoseconds. Linux clocks (CI, Cloud Run) produce
+// nanoseconds; macOS clocks do not, which hid this from local journeys.
+func (f *watchStageAFixture) storeAtFirestorePrecision(t *testing.T, grant WatchRunnerEnrollment) {
+	t.Helper()
+	grant.CreatedAt = grant.CreatedAt.Truncate(time.Microsecond)
+	grant.UpdatedAt = grant.UpdatedAt.Truncate(time.Microsecond)
+	grant.ExpiresAt = grant.ExpiresAt.Truncate(time.Microsecond)
+	f.setGrant(t, grant)
+	require.NoError(t, f.s.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		r, doc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, watchEnrollmentSourceManifests, grant.ID)
+		if err := tx.Get(ctx, r); err != nil {
+			return err
+		}
+		doc.UpdatedAt = doc.UpdatedAt.Truncate(time.Microsecond)
+		return tx.Set(ctx, r)
+	}))
+}
+
+func TestWatchServiceAdmissionDormantManifestAtFirestorePrecision(t *testing.T) {
+	f := newWatchStageAFixture(t)
+	f.options.ServiceReadAccess, f.options.ServiceReadMappings = nil, nil
+	var err error
+	f.s, err = NewCloudWatchService(f.options)
+	require.NoError(t, err)
+	f.at = time.Date(2026, 11, 4, 10, 22, 38, 779613668, time.UTC)
+	ctx := context.Background()
+	g := f.enroll(t)
+	require.NotZero(t, g.Enrollment.CreatedAt.Nanosecond()%1000, "the fixture clock must carry sub-microsecond digits")
+	f.storeAtFirestorePrecision(t, g.Enrollment)
+	store, id, claim := f.claim(t, g.Token)
+	require.Equal(t, g.Enrollment.ID, id.ID, "a dormant legacy runner keeps its raw identity")
+	require.NoError(t, store.Heartbeat(ctx, id, claim.RunID, claim.Fence))
+	bundle, err := f.s.RunnerBundle(ctx, f.scope, g.Token, WatchBundleRequest{ClaimID: claim.RunID, Fence: claim.Fence})
+	require.NoError(t, err)
+	require.Equal(t, claim.Definition.SourceRevision, bundle.SourceRevision)
+	require.NoError(t, f.s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		retained, e := readRetainedWatchEnrollments(ctx, tx, f.scope, &projectUsageReadBudget{Documents: 100, Bytes: 1 << 20}, f.at)
+		require.NoError(t, e)
+		require.Contains(t, retained, g.Enrollment.ID)
+		return nil
+	}))
+	// A protected source still refuses this legacy incarnation.
+	f.protection(t)
+	_, _, err = f.s.ForRunner(ctx, g.Token, f.scope)
+	require.ErrorIs(t, err, watch.ErrForbidden)
+}

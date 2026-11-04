@@ -79,7 +79,7 @@ func (m watchEnrollmentSourceManifest) validate(id string) error {
 }
 
 func (m watchEnrollmentSourceManifest) matches(grant WatchRunnerEnrollment) bool {
-	return m.validate(grant.ID) == nil && m.Scope == grant.Scope && m.Scope.Environment == grant.Environment && m.OwnerID == grant.OwnerID && m.RequestHash == grant.RequestHash && m.CreatedAt.Equal(grant.CreatedAt) && reflect.DeepEqual(m.SourceIDs, grant.SourceIDs)
+	return m.validate(grant.ID) == nil && m.Scope == grant.Scope && m.Scope.Environment == grant.Environment && m.OwnerID == grant.OwnerID && m.RequestHash == grant.RequestHash && sameInstant(m.CreatedAt, grant.CreatedAt) && reflect.DeepEqual(m.SourceIDs, grant.SourceIDs)
 }
 
 func prepareWatchEnrollmentSources(ctx context.Context, tx dal.ReadwriteTransaction, scope WatchCloudScope, grant WatchRunnerEnrollment, sources []WatchSource, at time.Time) (func() error, error) {
@@ -117,7 +117,7 @@ func readRetainedWatchEnrollmentSourceManifests(ctx context.Context, tx dal.Read
 	out := map[string]watchEnrollmentSourceManifest{}
 	for _, document := range documents {
 		var value watchEnrollmentSourceManifest
-		if document.stored.Revision != 1 || apicontract.DecodeStrict(document.stored.Payload, &value) != nil || value.Scope.Namespace != scope.SpaceID || value.Scope.Project != scope.ProjectID || value.validate(document.stored.ID) != nil || !document.stored.UpdatedAt.Equal(value.CreatedAt) {
+		if document.stored.Revision != 1 || apicontract.DecodeStrict(document.stored.Payload, &value) != nil || value.Scope.Namespace != scope.SpaceID || value.Scope.Project != scope.ProjectID || value.validate(document.stored.ID) != nil || !sameInstant(document.stored.UpdatedAt, value.CreatedAt) {
 			return nil, fmt.Errorf("%w: enrollment descriptor payload", datatug.ErrProjectUsageIncomplete)
 		}
 		if _, exists := out[value.EnrollmentID]; exists {
