@@ -144,21 +144,28 @@ func (s *CloudWatchService) bundleInTx(ctx context.Context, tx dal.ReadTransacti
 		if q.Validate() != nil || q.SpaceID != d.Namespace || q.ProjectID != d.Project || q.QueryID != queryID || q.FolderPath != folder {
 			return empty, watch.ErrInvalid
 		}
-		if e = s.refuseProtectedWatchQuery(ctx, tx, WatchCloudScope{d.Namespace, d.Project, d.Environment}, q.Query.ConnectionID); e != nil {
+		serviceSource, protected, e := s.watchServiceQuerySource(ctx, tx, WatchCloudScope{d.Namespace, d.Project, d.Environment}, q.Query)
+		if e != nil {
 			return empty, e
 		}
 		raw, e := codec.marshal(q.Query)
 		if e != nil || len(raw) > maxHostedQueryBytes {
 			return empty, watch.ErrCapacity
 		}
-		pin, e := s.detective.admitExecutionSource(ctx, tx, d.Namespace, d.Project, d.Environment, raw, access, nil)
-		if e != nil {
-			return empty, e
+		var pin *models4datatug.ShippingSourcePin
+		if !protected {
+			pin, e = s.detective.admitExecutionSource(ctx, tx, d.Namespace, d.Project, d.Environment, raw, access, nil)
+			if e != nil {
+				return empty, e
+			}
 		}
 		bundle.Queries[id] = WatchBundleQuery{Revision: q.Revision, JSON: raw, SourcePin: pin, SourceIdentity: watchShippingIdentity(pin)}
-		sources, e := codec.sources(access, d.Environment, q.Query, pin)
-		if e != nil {
-			return empty, e
+		sources := []WatchSource{serviceSource}
+		if !protected {
+			sources, e = codec.sources(access, d.Environment, q.Query, pin)
+			if e != nil {
+				return empty, e
+			}
 		}
 		for _, source := range sources {
 			exists := false

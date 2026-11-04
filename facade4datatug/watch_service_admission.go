@@ -11,9 +11,9 @@ import (
 	"github.com/datatug/datatug-core/pkg/apicontract"
 )
 
-// WatchServiceReadMapping is trusted host routing, never data authority. Stage A
-// refuses this source before producing a runnable bundle. Service-read wire and
-// exact standing projection are not installed by this configuration.
+// WatchServiceReadMapping is trusted host routing, never data authority. The
+// existing exact policy and current source remain authoritative; enrollment or
+// a mapping alone creates no Service standing permission.
 type WatchServiceReadMapping struct {
 	Scope               WatchCloudScope
 	CatalogConnectionID string
@@ -90,14 +90,14 @@ func (s *CloudWatchService) refuseProtectedWatchQuery(ctx context.Context, tx da
 		return err
 	}
 	if present || s.watchMappedConnection(scope, id) {
-		return watch.ErrForbidden // No Service resolution/execution is mounted yet.
+		return watch.ErrForbidden // A legacy source must not open a protected connection.
 	}
 	return nil
 }
 
 // Classify the whole SELECTED enrollment view before selecting its Store identity.
-// Existing immutable manifests are required; unsupported connection descriptors
-// remain unavailable in Stage A, never a reason to select the raw-ID path.
+// Existing immutable manifests are required. Missing or unsupported retained
+// descriptors never justify selecting the raw-ID path.
 func (s *CloudWatchService) watchRunnerProtected(ctx context.Context, tx dal.ReadTransaction, scope WatchCloudScope, grant WatchRunnerEnrollment) (bool, error) {
 	tx = watchBoundReads(ctx, tx, watchSourceReads, true)
 	r, doc, err := readDetectiveDocument(ctx, tx, scope.SpaceID, scope.ProjectID, watchEnrollmentSourceManifests, grant.ID)
@@ -115,6 +115,13 @@ func (s *CloudWatchService) watchRunnerProtected(ctx context.Context, tx dal.Rea
 		// same catalog ID. Demo/OVDB are closed non-catalog source descriptors;
 		// every actual accepted query still passes refuseProtectedWatchQuery
 		// before any legacy selection. Do not infer an alias from a host map.
+		if source.Kind == "connection" {
+			if _, _, _, e := s.watchServiceConnection(ctx, tx, scope, source.SourceID); e != nil {
+				return false, e
+			}
+			protected = true
+			continue
+		}
 		if source.Kind != "native" {
 			continue
 		}

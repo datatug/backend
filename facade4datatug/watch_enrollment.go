@@ -367,32 +367,23 @@ func (s *CloudWatchService) ForRunner(ctx context.Context, token string, scope W
 }
 
 type WatchBundleRequest struct {
-	ClaimID string `json:"claimId"`
-	Fence   int64  `json:"fence"`
+	ClaimID     string                          `json:"claimId"`
+	Fence       int64                           `json:"fence"`
+	ServiceRead *watchdaemon.ServiceReadRequest `json:"serviceRead,omitempty"`
 }
 
+// RunnerBundle preserves the legacy API. Protected sources require the closed
+// additive envelope through RunnerBundleEnvelope; an old worker never receives
+// a protected query as an executable legacy bundle.
 func (s *CloudWatchService) RunnerBundle(ctx context.Context, scope WatchCloudScope, token string, request WatchBundleRequest) (WatchExecutionBundle, error) {
-	var bundle WatchExecutionBundle
-	if !detectiveID(request.ClaimID) || request.Fence < 1 {
-		return bundle, watch.ErrInvalid
+	if request.ServiceRead != nil {
+		return WatchExecutionBundle{}, watch.ErrInvalid
 	}
-	server, runner, err := s.ForRunner(ctx, token, scope)
-	if err != nil {
-		return bundle, err
-	}
-	// ForRunner constructs the concrete Store through s.store; no caller can
-	// inject a different server/store into this method.
-	store := server.Store.(*watch.Store)
-	err = store.WithClaim(ctx, runner, request.ClaimID, request.Fence, func(ctx context.Context, tx dal.ReadTransaction, claim watch.Claim) error {
-		var err error
-		bundle, err = s.watchBundleForClaim(ctx, tx, claim)
-		return err
-	})
+	envelope, err := s.RunnerBundleEnvelope(ctx, scope, token, request)
 	if err != nil {
 		return WatchExecutionBundle{}, err
 	}
-
-	return bundle, err
+	return *envelope.Bundle, nil
 }
 
 func (s *CloudWatchService) watchBundleForClaim(ctx context.Context, tx dal.ReadTransaction, claim watch.Claim) (WatchExecutionBundle, error) {

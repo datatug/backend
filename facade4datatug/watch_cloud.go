@@ -47,8 +47,8 @@ type CloudWatchOptions struct {
 	SMS                 watchdaemon.SMSSender
 	Enqueue             func(context.Context, string, time.Duration) error
 	// ServiceReadAccess and ServiceReadMappings are trusted, dormant host
-	// composition. Stage A fences transport identity and refuses protected
-	// bundles; it installs no Service resolution or native execution.
+	// composition. Only the closed Service envelope may resolve protected
+	// sources; native worker execution is a separate integration.
 	ServiceReadAccess   *AccessControlService
 	ServiceReadMappings []WatchServiceReadMapping
 }

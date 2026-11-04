@@ -51,6 +51,12 @@ func (m watchEnrollmentSourceManifest) validate(id string) error {
 				return datatug.ErrProjectUsageIncomplete
 			}
 			expected = watchNativeSource(source.SourceID)
+		case "connection":
+			var err error
+			expected, err = watchConnectionSource(source.SourceID)
+			if err != nil {
+				return datatug.ErrProjectUsageIncomplete
+			}
 		case "demo":
 			if source.SourceID != template4datatug.DemoProjectCommit {
 				return datatug.ErrProjectUsageIncomplete
