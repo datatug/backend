@@ -10,7 +10,7 @@ require (
 	github.com/bots-go-framework/bots-api-telegram v0.15.26
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
-	github.com/dal-go/dalgo v0.99.0
+	github.com/dal-go/dalgo v0.101.0
 	github.com/dal-go/dalgo2firestore v0.10.45
 	github.com/dal-go/dalgo2logs v0.0.0-20261027220144-a3da94610739
 	github.com/dal-go/record v0.1.5

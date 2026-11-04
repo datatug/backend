@@ -111,7 +111,7 @@ func (s *CloudWatchService) watchRunnerProtected(ctx context.Context, tx dal.Rea
 		if manifest.Sources, err = watchPreManifestSources(ctx, tx, scope, grant); err != nil {
 			return false, err
 		}
-	} else if doc.Revision != 1 || apicontract.DecodeStrict(doc.Payload, &manifest) != nil || !manifest.matches(grant) || !sameInstant(doc.UpdatedAt, manifest.CreatedAt) {
+	} else if doc.Revision != 1 || apicontract.DecodeStrict(doc.Payload, &manifest) != nil || !manifest.matches(grant) || !sameStoredInstant(doc.UpdatedAt, manifest.CreatedAt) {
 		return false, watch.ErrForbidden
 	}
 	protected := false

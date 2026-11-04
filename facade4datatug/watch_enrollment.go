@@ -168,7 +168,7 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 		if err != nil {
 			return err
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC()) // Kept in the manifest payload and the stored grant.
 		stored = WatchRunnerEnrollment{ID: id, Scope: scope.Scope(), Environment: scope.Environment, OwnerID: user, Capabilities: append([]string{}, request.Capabilities...), SourceIDs: append([]string{}, request.SourceIDs...), TelegramBotID: request.TelegramBotID, TokenHash: hash, RequestHash: digest, Revision: 1, CreatedAt: at, UpdatedAt: at, ExpiresAt: at.Add(30 * 24 * time.Hour)}
 		persistSources, err := prepareWatchEnrollmentSources(ctx, tx, scope, stored, descriptors, at)
 		if err != nil {
@@ -264,12 +264,12 @@ func (s *CloudWatchService) ChangeEnrollment(ctx context.Context, user string, s
 			return err
 		}
 		stored.Revision++
-		stored.UpdatedAt = s.now().UTC()
+		stored.UpdatedAt = dal.NormalizeTime(s.now().UTC())
 		stored.Revoked = revoke
 		stored.TokenHash = ""
 		if !revoke {
 			stored.TokenHash = hash
-			stored.ExpiresAt = s.now().UTC().Add(30 * 24 * time.Hour)
+			stored.ExpiresAt = dal.NormalizeTime(s.now().UTC().Add(30 * 24 * time.Hour))
 		}
 		if err := tx.Set(ctx, capacity); err != nil {
 			return err

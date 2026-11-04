@@ -172,7 +172,7 @@ func TestWatchServiceAdmissionRotationCannotRenewHeldFence(t *testing.T) {
 	require.Equal(t, WatchExecutionBundle{}, bundle)
 	// Even an expiry edit with an unchanged revision changes the incarnation.
 	id1 := watchStoreRunnerID(f.scope, rotated.Enrollment)
-	rotated.Enrollment.ExpiresAt = rotated.Enrollment.ExpiresAt.Add(time.Nanosecond)
+	rotated.Enrollment.ExpiresAt = rotated.Enrollment.ExpiresAt.Add(dal.TimePrecision)
 	id2 := watchStoreRunnerID(f.scope, rotated.Enrollment)
 	require.NotEqual(t, id1, id2)
 	f.setGrant(t, rotated.Enrollment)
@@ -700,26 +700,32 @@ func TestWatchServiceAdmissionPreManifestProtectedSourcesRefused(t *testing.T) {
 	}))
 }
 
-// Firestore keeps timestamps at microsecond precision while the manifest
-// payload's JSON keeps Go's nanoseconds. Linux clocks (CI, Cloud Run) produce
-// nanoseconds; macOS clocks do not, which hid this from local journeys.
-func (f *watchStageAFixture) storeAtFirestorePrecision(t *testing.T, grant WatchRunnerEnrollment) {
+// Storage keeps times at dal.TimePrecision while a JSON payload keeps every
+// nanosecond. Linux clocks produce sub-precision digits; macOS clocks do not,
+// which hid the mismatch from local journeys. Manifests written before
+// enrollment normalised its clock still carry those digits in the payload.
+func (f *watchStageAFixture) storeLegacyManifestInstant(t *testing.T, id string, at time.Time) {
 	t.Helper()
-	grant.CreatedAt = grant.CreatedAt.Truncate(time.Microsecond)
-	grant.UpdatedAt = grant.UpdatedAt.Truncate(time.Microsecond)
-	grant.ExpiresAt = grant.ExpiresAt.Truncate(time.Microsecond)
-	f.setGrant(t, grant)
 	require.NoError(t, f.s.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		r, doc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, watchEnrollmentSourceManifests, grant.ID)
+		r, doc := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, watchEnrollmentSourceManifests, id)
 		if err := tx.Get(ctx, r); err != nil {
 			return err
 		}
-		doc.UpdatedAt = doc.UpdatedAt.Truncate(time.Microsecond)
+		var manifest watchEnrollmentSourceManifest
+		if err := json.Unmarshal(doc.Payload, &manifest); err != nil {
+			return err
+		}
+		manifest.CreatedAt = at
+		payload, err := json.Marshal(manifest)
+		if err != nil {
+			return err
+		}
+		doc.Payload = payload
 		return tx.Set(ctx, r)
 	}))
 }
 
-func TestWatchServiceAdmissionDormantManifestAtFirestorePrecision(t *testing.T) {
+func TestWatchServiceAdmissionDormantManifestAtStoragePrecision(t *testing.T) {
 	f := newWatchStageAFixture(t)
 	f.options.ServiceReadAccess, f.options.ServiceReadMappings = nil, nil
 	var err error
@@ -728,8 +734,8 @@ func TestWatchServiceAdmissionDormantManifestAtFirestorePrecision(t *testing.T) 
 	f.at = time.Date(2026, 11, 4, 10, 22, 38, 779613668, time.UTC)
 	ctx := context.Background()
 	g := f.enroll(t)
-	require.NotZero(t, g.Enrollment.CreatedAt.Nanosecond()%1000, "the fixture clock must carry sub-microsecond digits")
-	f.storeAtFirestorePrecision(t, g.Enrollment)
+	require.Equal(t, dal.NormalizeTime(f.at), g.Enrollment.CreatedAt, "enrollment keeps only the instant storage round-trips")
+	f.storeLegacyManifestInstant(t, g.Enrollment.ID, f.at)
 	store, id, claim := f.claim(t, g.Token)
 	require.Equal(t, g.Enrollment.ID, id.ID, "a dormant legacy runner keeps its raw identity")
 	require.NoError(t, store.Heartbeat(ctx, id, claim.RunID, claim.Fence))
