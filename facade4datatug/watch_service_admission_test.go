@@ -242,7 +242,8 @@ func TestWatchServiceAdmissionProtectionAbsenceIsExplicit(t *testing.T) {
 	p, err = watchProtectionPresent(ctx, bad, f.scope, "catalog")
 	require.Error(t, err)
 	require.False(t, p)
-	require.Error(t, f.s.refuseProtectedWatchQuery(nil, bad, f.scope, ""))
+	var missingContext context.Context
+	require.Error(t, f.s.refuseProtectedWatchQuery(missingContext, bad, f.scope, ""))
 	require.Error(t, f.s.refuseProtectedWatchQuery(ctx, bad, f.scope, "catalog"))
 }
 
