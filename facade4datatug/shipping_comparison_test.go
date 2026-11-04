@@ -79,6 +79,7 @@ func TestShippingComparisonActualPairAliasRetryColdAndOriginal(t *testing.T) {
 	other, err := NewDetectiveService(s.project, nil)
 	assetAssert.NoError(t, err)
 	assetAssert.NoError(t, other.ConfigureShippingSQL())
+	assetAssert.NoError(t, other.ConfigureShippingOriginalLogs(testOriginalLogOpener))
 	assetAssert.NoError(t, other.ConfigureIncidents(s.incidentStore, s.incidentStoreID))
 	opts := s.shippingSessions.options
 	opts.Detective = other

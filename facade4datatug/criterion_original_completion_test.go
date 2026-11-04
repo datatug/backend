@@ -68,9 +68,9 @@ func TestCriterionOriginalCompletionAvailableAndUnavailableStillFence(t *testing
 				// Read actual immutable evidence. The unavailable case uses the real
 				// reader's missing-file policy; it grants no original records or bytes.
 				if status == "available" {
-					prepared.OriginalEvidence, e = shippingReadOriginalEvidence(ctx, before.Snapshot, blob, request.Selector)
+					prepared.OriginalEvidence, e = shippingReadOriginalEvidence(ctx, testOriginalLogOpener, before.Snapshot, blob, request.Selector)
 				} else {
-					prepared.OriginalEvidence, e = shippingReadOriginalEvidenceFrom(ctx, fstest.MapFS{}, before.Snapshot, blob, request.Selector)
+					prepared.OriginalEvidence, e = shippingReadOriginalEvidenceFrom(ctx, testOriginalLogOpener, fstest.MapFS{}, before.Snapshot, blob, request.Selector)
 				}
 				assetAssert.NoError(t, e)
 				if prepared.OriginalEvidence == nil || prepared.OriginalEvidence.Status != status {

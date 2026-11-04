@@ -10,6 +10,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/host4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/datatug/backend/testsupport4datatug"
 	"github.com/datatug/datatug-core/pkg/apicontract"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	detectivecore "github.com/datatug/datatug-core/pkg/detective"
@@ -88,6 +89,9 @@ func shippingNativeOwners(t *testing.T, db dal.DB) (*facade4datatug.SharedProjec
 		t.Fatal(err)
 	}
 	if err = detective.ConfigureShippingSQL(); err != nil {
+		t.Fatal(err)
+	}
+	if err = detective.ConfigureShippingOriginalLogs(testsupport4datatug.OriginalLogOpener); err != nil {
 		t.Fatal(err)
 	}
 	checker, err := host4datatug.NewActiveAccountChecker(db, func(context.Context, string) (*sneatauth.AuthUserInfo, error) {

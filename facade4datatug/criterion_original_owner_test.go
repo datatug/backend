@@ -106,7 +106,7 @@ func TestCriterionOriginalOwnerRetainedCoordinatesAndInvalidIdentity(t *testing.
 func TestCriterionOriginalOwnerCompletedEvidenceSealing(t *testing.T) {
 	ctx := context.Background()
 	_, _, request, fence, blob := shippingOriginalFixture(t)
-	actual, e := shippingReadOriginalEvidence(ctx, fence.Snapshot, blob, request.Selector)
+	actual, e := shippingReadOriginalEvidence(ctx, testOriginalLogOpener, fence.Snapshot, blob, request.Selector)
 	assetAssert.NoError(t, e)
 	if actual == nil || actual.Status != "available" {
 		t.Fatal("actual completed evidence unavailable")

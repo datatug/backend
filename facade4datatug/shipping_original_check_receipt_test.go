@@ -162,6 +162,7 @@ func TestShippingOriginalCheckReceiptColdHistoricalAndExactRetry(t *testing.T) {
 	assetAssert.NoError(t, err)
 	cold.now = s.now
 	assetAssert.NoError(t, cold.ConfigureShippingSQL())
+	assetAssert.NoError(t, cold.ConfigureShippingOriginalLogs(testOriginalLogOpener))
 	assetAssert.NoError(t, cold.ConfigureIncidents(s.incidentStore, s.incidentStoreID))
 	options := s.shippingSessions.options
 	options.Detective = cold

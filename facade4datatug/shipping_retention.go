@@ -277,7 +277,7 @@ func (s *DetectiveService) OpenShippingEvidence(ctx context.Context, actor strin
 	slot, _, _ := result.ResolveRowEvidence(selector)
 	out = ShippingEvidenceOpenResponse{Comparison: snapshot.Comparison, Inputs: snapshot.Inputs, Manifest: snapshot.Pinned.Manifest, SavedQuery: append(json.RawMessage(nil), snapshot.Pinned.SavedQuery...), Result: result, SourcePin: snapshot.Pinned.SourcePin, AppliedManifestRef: snapshot.Pinned.Manifest.Ref, QueryRevision: snapshot.Revision, Evidence: &slot, ActorID: snapshot.ActorID}
 	originalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	out.OriginalEvidence, err = shippingReadOriginalEvidence(originalCtx, before.Snapshot, blob, selector)
+	out.OriginalEvidence, err = shippingReadOriginalEvidence(originalCtx, s.originalLogs, before.Snapshot, blob, selector)
 	cancel()
 	return s.completeShippingOriginalOpen(ctx, actor, request, before, out, err)
 }

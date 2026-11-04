@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"strings"
 	"testing"
 
-	"github.com/dal-go/dalgo2logs"
 	"github.com/dal-go/record"
 )
 
@@ -29,17 +27,17 @@ func TestCriterionOriginalLogOwnerActualAdapterFieldsAndNegativeRepresentations(
 	assetAssert.NoError(t, e)
 	files, e := fs.Sub(shippingFixture, shippingFixturePath[:len(shippingFixturePath)-1])
 	assetAssert.NoError(t, e)
-	expected, e := readShippingOriginalLog(ctx, files, artifact, lookup)
+	expected, e := readShippingOriginalLog(ctx, testOriginalLogOpener, files, artifact, lookup)
 	assetAssert.NoError(t, e)
-	// Read the real normally published DALGO adapter. No alternate DB, scanner or
-	// fake successful record is substituted at this representation boundary.
-	db, e := dalgo2logs.NewDBFromImmutableFS(dalgo2logs.Config{ID: shippingOriginalReaderID, Sources: []dalgo2logs.Source{{Collection: shippingOriginalCollection, Path: artifact.ID, Format: dalgo2logs.JSONL, TimestampField: "occurred_at"}}, MaxFileBytes: 8 << 20, MaxLineBytes: 16 << 10, MaxEntries: 20000, MaxResults: 1}, files)
+	// The host owns the real adapter and proves its field representations; here
+	// the backend's test adapter supplies the documented OriginalLogOpener fields.
+	db, e := testOriginalLogOpener(files, shippingOriginalLogSource(artifact.ID))
 	assetAssert.NoError(t, e)
 	ref := fmt.Sprintf("%s:%s:%s:%d:%d", shippingOriginalReaderID, shippingOriginalCollection, artifact.SHA256, lookup.start, lookup.end)
 	data := map[string]any{}
 	r := record.NewRecordWithData(record.NewKeyWithID(shippingOriginalCollection, shippingHash([]byte(ref))), data)
 	e = db.Get(ctx, r)
-	e = errors.Join(e, db.(io.Closer).Close(), ctx.Err())
+	e = errors.Join(e, db.Close(), ctx.Err())
 	assetAssert.NoError(t, e)
 	actual, e := shippingOriginalLogFromFields(data, artifact, lookup, ref)
 	assetAssert.NoError(t, e)

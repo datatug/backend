@@ -24,7 +24,7 @@ func TestShippingOriginalPublishedReaderExactFramingAndParseState(t *testing.T) 
 			files := fstest.MapFS{path: &fstest.MapFile{Data: []byte(tc.raw)}}
 			artifact := models4datatug.ShippingArtifact{ID: path, SHA256: shippingHash([]byte(tc.raw)), Bytes: int64(len(tc.raw))}
 			lookup := shippingOriginalLookup{start: 0, end: int64(len(tc.raw)), event: "e", attempt: "a", kind: "k", order: "11045"}
-			out, err := readShippingOriginalLog(context.Background(), files, artifact, lookup)
+			out, err := readShippingOriginalLog(context.Background(), testOriginalLogOpener, files, artifact, lookup)
 			if tc.invalid {
 				if err == nil || out != nil {
 					t.Fatal("invalid raw admitted")
@@ -37,13 +37,13 @@ func TestShippingOriginalPublishedReaderExactFramingAndParseState(t *testing.T) 
 			assetAssert.NoError(t, err)
 			assetAssert.Equal(t, tc.raw, string(bytes))
 			for _, bad := range []shippingOriginalLookup{{start: 1, end: lookup.end, event: "e", attempt: "a", kind: "k", order: "11045"}, {start: 0, end: lookup.end - 1, event: "e", attempt: "a", kind: "k", order: "11045"}} {
-				out, err := readShippingOriginalLog(context.Background(), files, artifact, bad)
+				out, err := readShippingOriginalLog(context.Background(), testOriginalLogOpener, files, artifact, bad)
 				if err == nil || out != nil {
 					t.Fatal("non-entry span admitted")
 				}
 			}
 			artifact.Bytes++
-			out, err = readShippingOriginalLog(context.Background(), files, artifact, lookup)
+			out, err = readShippingOriginalLog(context.Background(), testOriginalLogOpener, files, artifact, lookup)
 			if err == nil || out != nil {
 				t.Fatal("false artifact length admitted")
 			}

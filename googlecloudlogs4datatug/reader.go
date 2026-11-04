@@ -8,7 +8,6 @@ import (
 
 	"cloud.google.com/go/auth"
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo2logs/cloudlogging"
 	personal "github.com/datatug/backend/personalcloudlogs4datatug"
 )
 
@@ -18,19 +17,55 @@ const hostedEntryBytes = 256 << 10
 // a generation lease before calling it and reauthorize before publishing results.
 // It retains neither credentials nor results across requests.
 type Reader struct {
-	open    func(context.Context, personal.Grant) (string, error)
-	refresh func(context.Context, string) (string, time.Time, error)
-	openDB  func(context.Context, cloudlogging.Config, cloudlogging.LogView, auth.TokenProvider) (dal.DB, error)
+	open     func(context.Context, personal.Grant) (string, error)
+	refresh  func(context.Context, string) (string, time.Time, error)
+	openDB   func(context.Context, LogViewConfig, LogView, auth.TokenProvider) (dal.DB, error)
+	classify func(error) error
 }
 
 var _ personal.Reader = (*Reader)(nil)
 
-func NewReader(vault *Vault, oauth *OAuth) (*Reader, error) {
-	if vault == nil || oauth == nil {
+// LogView names one fixed project-local Cloud Logging view.
+type LogView struct {
+	ProjectID, Location, Bucket, View string
+}
+
+// LogViewConfig is trusted server configuration for one request-scoped,
+// read-only log-view database. The Reader fixes every value; an adapter must
+// enforce every limit exactly and never widen one.
+type LogViewConfig struct {
+	ID, ProjectID, Collection string
+	MaxResults                int
+	MaxWindow                 time.Duration
+	MaxQueryDuration          time.Duration
+	MaxPages                  int // provider API pages
+	MaxEntryBytes             int // complete mapped entry plus response envelope allowance
+	MaxScanBytes              int // all entries examined, including local predicate misses
+	MaxResultBytes            int // entries returned after local predicate checks
+}
+
+// LogViewAdapter is the host-composed log engine. Open builds a request-scoped
+// read-only DALgo database for one view; the token provider's Token(ctx) must be
+// used for every provider request, and a returned io.Closer is closed after the
+// request. Classify translates the adapter's own errors, wherever they surface
+// (open, query or row read), to personal.ErrInvalid for an invalid view and
+// personal.ErrThrottled for an exceeded limit; any other error is returned
+// unchanged and classified by the Reader.
+type LogViewAdapter struct {
+	Open     func(context.Context, LogViewConfig, LogView, auth.TokenProvider) (dal.DB, error)
+	Classify func(error) error
+}
+
+// NewReader fails closed unless every dependency, including both adapter
+// functions, is supplied.
+func NewReader(vault *Vault, oauth *OAuth, adapter LogViewAdapter) (*Reader, error) {
+	if vault == nil || oauth == nil || adapter.Open == nil || adapter.Classify == nil {
 		return nil, personal.ErrInvalid
 	}
-	return &Reader{open: vault.Open, refresh: oauth.Refresh, openDB: cloudlogging.NewPersonalDB}, nil
+	return &Reader{open: vault.Open, refresh: oauth.Refresh, openDB: adapter.Open, classify: adapter.Classify}, nil
 }
+
+func (r *Reader) readerError(err error) error { return readerError(r.classify(err)) }
 
 // Probe executes entries.list even when the view is empty. No schema-only
 // discovery, local metadata or successful token refresh can prove view IAM.
@@ -41,7 +76,7 @@ func (r *Reader) Probe(ctx context.Context, grant personal.Grant, connection per
 }
 
 func (r *Reader) Query(ctx context.Context, grant personal.Grant, connection personal.Connection, query personal.Query) (personal.Result, error) {
-	if r == nil || r.open == nil || r.refresh == nil || r.openDB == nil {
+	if r == nil || r.open == nil || r.refresh == nil || r.openDB == nil || r.classify == nil {
 		return personal.Result{}, personal.ErrInvalid
 	}
 	query, err := personal.ValidateQuery(query)
@@ -71,7 +106,7 @@ func (r *Reader) Query(ctx context.Context, grant personal.Grant, connection per
 	}
 	token, err := r.open(ctx, grant)
 	if err != nil {
-		return personal.Result{}, readerError(err)
+		return personal.Result{}, r.readerError(err)
 	}
 	if ctx.Err() != nil {
 		return personal.Result{}, personal.ErrUnavailable
@@ -80,22 +115,22 @@ func (r *Reader) Query(ctx context.Context, grant personal.Grant, connection per
 		return personal.Result{}, personal.ErrExpired
 	}
 	parts := strings.Split(connection.View, "/") // ValidateView proved the exact eight-part shape.
-	view := cloudlogging.LogView{ProjectID: connection.Project, Location: parts[3], Bucket: parts[5], View: parts[7]}
-	config := cloudlogging.Config{ID: "personal-cloud-logs", ProjectID: connection.Project, Collection: "entries", MaxResults: personal.MaxEntries, MaxWindow: personal.MaxWindow, MaxQueryDuration: personal.QueryTimeout, MaxPages: 10, MaxEntryBytes: hostedEntryBytes, MaxScanBytes: personal.MaxResponseBytes, MaxResultBytes: personal.MaxResponseBytes}
+	view := LogView{ProjectID: connection.Project, Location: parts[3], Bucket: parts[5], View: parts[7]}
+	config := LogViewConfig{ID: "personal-cloud-logs", ProjectID: connection.Project, Collection: "entries", MaxResults: personal.MaxEntries, MaxWindow: personal.MaxWindow, MaxQueryDuration: personal.QueryTimeout, MaxPages: 10, MaxEntryBytes: hostedEntryBytes, MaxScanBytes: personal.MaxResponseBytes, MaxResultBytes: personal.MaxResponseBytes}
 	provider := &requestToken{ctx: ctx, refreshToken: token, refresh: r.refresh}
 	db, err := r.openDB(ctx, config, view, provider)
 	if err != nil {
-		return personal.Result{}, readerError(err)
+		return personal.Result{}, r.readerError(err)
 	}
 	if closer, ok := db.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
 	rows, err := db.ExecuteQueryToRecordsReader(ctx, readerQuery(query))
 	if err != nil {
-		return personal.Result{}, readerError(err)
+		return personal.Result{}, r.readerError(err)
 	}
 	defer func() { _ = rows.Close() }()
-	result, err := readResult(ctx, rows, query.Limit)
+	result, err := readResult(ctx, rows, query.Limit, r.readerError)
 	if ctx.Err() != nil {
 		return personal.Result{}, personal.ErrUnavailable
 	}
