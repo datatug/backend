@@ -53,7 +53,7 @@ func serveAccessTableRead(w http.ResponseWriter, r *http.Request, actor facade4d
 	}
 	subject := actor.Subject
 	if agent {
-		subject.Kind = dataaccess.Agent
+		subject = actor.AgentSubject()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	output := &accessResultWriter{ResponseWriter: w}

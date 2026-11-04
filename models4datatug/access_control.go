@@ -80,6 +80,10 @@ type AccessGrant struct {
 	SubjectRealm        string                 `json:"subjectRealm" firestore:"subjectRealm"`
 	SubjectID           string                 `json:"subjectId" firestore:"subjectId"`
 	Fingerprint         dataaccess.Fingerprint `json:"fingerprint" firestore:"fingerprint"`
+	// AgentUserRealm and AgentUserID index an agent grant by the person the
+	// agent asks first (Perimeter REQ:agent-asks-its-user); empty otherwise.
+	AgentUserRealm string `json:"agentUserRealm,omitempty" firestore:"agentUserRealm,omitempty"`
+	AgentUserID    string `json:"agentUserId,omitempty" firestore:"agentUserId,omitempty"`
 	// GrantJSON preserves the shared strict wire contract. Firestore decodes
 	// an empty [] into a nil slice, which would erase requires:[] presence.
 	GrantJSON string           `json:"grantJson" firestore:"grantJson"`
@@ -115,6 +119,15 @@ type AccessEvent struct {
 	Revision         int64              `json:"revision" firestore:"revision"`
 	DecisionBinding  string             `json:"decisionBinding,omitempty" firestore:"decisionBinding,omitempty"`
 	DecisionRevision int64              `json:"decisionRevision,omitempty" firestore:"decisionRevision,omitempty"`
+	// Agent events (Perimeter REQ:agent-asks-its-user) name the agent and the
+	// person it belongs to; references only, never data or query text.
+	Agent       *dataaccess.Subject `json:"agent,omitempty" firestore:"agent,omitempty"`
+	AgentUser   *dataaccess.Subject `json:"agentUser,omitempty" firestore:"agentUser,omitempty"`
+	ForOwnAgent bool                `json:"forOwnAgent,omitempty" firestore:"forOwnAgent,omitempty"`
+	ByAgentUser bool                `json:"byAgentUser,omitempty" firestore:"byAgentUser,omitempty"`
+	Dormant     bool                `json:"dormant,omitempty" firestore:"dormant,omitempty"`
+	// IdempotencyKey is set on events that must be written exactly once.
+	IdempotencyKey string `json:"idempotencyKey,omitempty" firestore:"idempotencyKey,omitempty"`
 }
 
 // AccessProtectionID is stable and Space-local. Canonical JSON separates the
@@ -142,4 +155,34 @@ func AccessGrantsCollection(spaceID string) dal.CollectionRef {
 func NewAccessEventRecord(spaceID, eventID string) (record.Record, *AccessEvent) {
 	value := new(AccessEvent)
 	return record.NewRecordWithData(record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "accessEvents", eventID), value), value
+}
+
+// AccessAgentActive and AccessAgentDisabled are the states of a registered agent.
+const (
+	AccessAgentActive   = "active"
+	AccessAgentDisabled = "disabled"
+)
+
+// AccessAgent is an AI agent on its own account in one project (Perimeter
+// REQ:agent-access). The person who registered it is its user: the agent asks
+// them first and never exceeds their access. It carries no credential.
+type AccessAgent struct {
+	ProjectID         string             `json:"projectId" firestore:"projectId"`
+	Name              string             `json:"name" firestore:"name"`
+	RegisteredBy      dataaccess.Subject `json:"registeredBy" firestore:"registeredBy"`
+	RegisteredByRealm string             `json:"registeredByRealm" firestore:"registeredByRealm"`
+	RegisteredByID    string             `json:"registeredById" firestore:"registeredById"`
+	State             string             `json:"state" firestore:"state"`
+	CreatedAt         time.Time          `json:"createdAt" firestore:"createdAt"`
+	UpdatedAt         time.Time          `json:"updatedAt" firestore:"updatedAt"`
+	Revision          int64              `json:"revision" firestore:"revision"`
+}
+
+func NewAccessAgentRecord(spaceID, agentID string) (record.Record, *AccessAgent) {
+	value := new(AccessAgent)
+	return record.NewRecordWithData(record.NewKeyWithParentAndID(sharedProjectExtensionKey(spaceID), "accessAgents", agentID), value), value
+}
+
+func AccessAgentsCollection(spaceID string) dal.CollectionRef {
+	return dal.NewCollectionRef("accessAgents", "", sharedProjectExtensionKey(spaceID))
 }

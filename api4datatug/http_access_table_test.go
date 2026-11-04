@@ -44,6 +44,16 @@ func tableHTTPResult(t *testing.T, ctx context.Context, a facade4datatug.AccessA
 		Grants     []dataaccess.Grant
 	}{protection, grants})
 	digest := sha256.Sum256(digestBody)
+	if agent {
+		// Core binds an agent's lease to its user's identity and access.
+		agentUser := subject.Realm + "\x00" + subject.ID + "\x00" + hex.EncodeToString(digest[:])
+		digestBody, _ = json.Marshal(struct {
+			Protection dataaccess.ConnectionProtection
+			Grants     []dataaccess.Grant
+			AgentUser  string `json:"agentUser,omitempty"`
+		}{protection, grants, agentUser})
+		digest = sha256.Sum256(digestBody)
+	}
 	now := time.Now()
 	payload := []byte(`{"columns":["name"],"rows":[["controlled"]],"preview":{"returnedRows":1,"hasMore":false,"complete":true}}`)
 	hash := sha256.Sum256(payload)
@@ -54,7 +64,7 @@ func tableHTTPResult(t *testing.T, ctx context.Context, a facade4datatug.AccessA
 			p.ReadPosture = dataaccess.ReadNone
 		}
 		at := time.Now()
-		return dataaccess.Resolution{Subject: subject, Connection: conn, Protection: p, Grants: grants, ServerTime: at, ValidUntil: at.Add(time.Minute)}, nil
+		return withTestAgentUser(dataaccess.Resolution{Subject: subject, Connection: conn, Protection: p, Grants: grants, ServerTime: at, ValidUntil: at.Add(time.Minute)}), nil
 	})
 	if e != nil {
 		t.Fatal(e)

@@ -56,3 +56,14 @@ func TestAccessControlStoragePreservesStrictGrantAndCopiesCorePolicy(t *testing.
 		t.Fatal("unencodable grant accepted")
 	}
 }
+
+func TestAccessAgentRecordLivesUnderTheDataTugSpaceExtension(t *testing.T) {
+	r, value := NewAccessAgentRecord("space-1", "agent-1")
+	if value == nil || r.Key().String() != "spaces/space-1/ext/datatug/accessAgents/agent-1" {
+		t.Fatalf("agent key %s", r.Key())
+	}
+	collection := AccessAgentsCollection("space-1")
+	if collection.Name() != "accessAgents" || collection.Parent().String() != "spaces/space-1/ext/datatug" {
+		t.Fatalf("agent collection %s/%s", collection.Parent(), collection.Name())
+	}
+}

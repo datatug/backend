@@ -103,10 +103,19 @@ func (s *AccessControlService) setAccessProtection(ctx context.Context, actor Ac
 }
 
 func (s *AccessControlService) RequestAccess(ctx context.Context, actor AccessActor, command AccessRequestCommand) (AccessGrantView, error) {
+	return s.requestAccess(ctx, actor, command, false)
+}
+
+// requestAccess files a self-request: for a person, or for the agent bound
+// to this verified person (subject = requester = agent, agentUser = person).
+func (s *AccessControlService) requestAccess(ctx context.Context, actor AccessActor, command AccessRequestCommand, forAgent bool) (AccessGrantView, error) {
 	actor = snapshotAccessActor(actor)
 	var result AccessGrantView
 	if err := s.admit(ctx, actor, command.AccessProjectScope, false); err != nil {
 		return result, err
+	}
+	if !forAgent && actor.AgentID != "" {
+		return result, ErrAccessControlInvalid
 	}
 	ctx, cancel := s.actorContext(ctx, actor, false)
 	defer cancel()
@@ -164,9 +173,18 @@ func (s *AccessControlService) RequestAccess(ctx context.Context, actor AccessAc
 		if !request.ExpiresAt.After(at) || request.ExpiresAt.After(at.Add(time.Duration(maximum)*time.Second)) {
 			return ErrAccessControlInvalid
 		}
+		subject := actor.Subject
+		var agentUser *dataaccess.Subject
+		if forAgent {
+			if subject, e = s.bindAgent(ctx, tx, actor, command.AccessProjectScope); e != nil {
+				return e
+			}
+			user := actor.Subject
+			agentUser = &user
+		}
 		if request.PriorGrant != "" {
 			prior, e := s.loadGrant(ctx, tx, actor, command.AccessProjectScope, request.PriorGrant)
-			if e != nil || prior.Grant.Subject != actor.Subject || prior.Grant.Scope.Connection != connection.ID || !accessSameFingerprint(prior.Fingerprint, connection.Fingerprint) ||
+			if e != nil || prior.Grant.Subject != subject || !sameAgentUser(prior.Grant.AgentUser, agentUser) || prior.Grant.Scope.Connection != connection.ID || !accessSameFingerprint(prior.Fingerprint, connection.Fingerprint) ||
 				(prior.Grant.State != dataaccess.Refused && prior.Grant.State != dataaccess.Revoked && prior.Grant.State != dataaccess.Withdrawn && at.Before(s.grantExpiry(*prior, policy))) {
 				return ErrAccessControlDenied
 			}
@@ -184,14 +202,19 @@ func (s *AccessControlService) RequestAccess(ctx context.Context, actor AccessAc
 		}
 		r, stored := models4datatug.NewAccessGrantRecord(command.SpaceID, id)
 		*stored = models4datatug.AccessGrant{ProjectID: command.ProjectID, CatalogConnectionID: scope.ConnectionID,
-			SubjectRealm: actor.Subject.Realm, SubjectID: actor.Subject.ID, Fingerprint: connection.Fingerprint, CreatedAt: at,
-			Grant: dataaccess.Grant{ID: id, Subject: actor.Subject, RequestedBy: actor.Subject, Permissions: request.Permissions,
+			SubjectRealm: subject.Realm, SubjectID: subject.ID, Fingerprint: connection.Fingerprint, CreatedAt: at,
+			Grant: dataaccess.Grant{ID: id, Subject: subject, RequestedBy: subject, Permissions: request.Permissions,
 				Scope: request.Scope, Reason: request.Reason, CaseRef: request.CaseRef, ExpiresAt: request.ExpiresAt.UTC(),
-				State: dataaccess.Requested, PriorGrant: request.PriorGrant, Revision: 1}}
+				State: dataaccess.Requested, PriorGrant: request.PriorGrant, Revision: 1, AgentUser: agentUser}}
+		var options []func(*models4datatug.AccessEvent)
+		if agentUser != nil {
+			stored.AgentUserRealm, stored.AgentUserID = agentUser.Realm, agentUser.ID
+			options = append(options, withAgent(subject, *agentUser), func(e *models4datatug.AccessEvent) { e.Actor = subject })
+		}
 		if e = persistAccessGrant(ctx, tx, r, stored, true); e != nil {
 			return e
 		}
-		if e = s.event(ctx, tx, command.SpaceID, eventID, command.ProjectID, connection.ID, id, "access.requested", actor, 1, at); e != nil {
+		if e = s.event(ctx, tx, command.SpaceID, eventID, command.ProjectID, connection.ID, id, "access.requested", actor, 1, at, options...); e != nil {
 			return e
 		}
 		result = s.grantView(actor, *stored, policy, roles, at, enabled)
@@ -253,17 +276,31 @@ func (s *AccessControlService) DecideAccess(ctx context.Context, actor AccessAct
 				return e
 			}
 		}
-		if e = s.applyDecision(ctx, tx, actor, command, stored, policy, roles, state, at); e != nil {
+		own := stored.Grant.AgentUser != nil && *stored.Grant.AgentUser == actor.Subject
+		if own {
+			e = s.applyOwnAgentDecision(ctx, tx, actor, command, stored, state, at)
+		} else if stored.Grant.AgentUser != nil && stored.Grant.Forwarded == nil && state != dataaccess.Revoked {
+			// Approvers decide nothing of an agent's request until its user
+			// forwards it; revoking an approved one is always open to them.
+			e = ErrAccessControlDenied
+		} else {
+			e = s.applyDecision(ctx, tx, actor, command, stored, policy, roles, state, at)
+		}
+		if e != nil {
 			return e
 		}
-		needsProof = state != dataaccess.Revoked || actor.Subject != stored.Grant.Subject
+		needsProof = state != dataaccess.Revoked || actor.Subject != stored.Grant.Subject && !own
 		at = s.options.Project.now().UTC()
 		r, saved := models4datatug.NewAccessGrantRecord(command.SpaceID, command.GrantID)
 		*saved = *stored
 		if e = persistAccessGrant(ctx, tx, r, saved, false); e != nil {
 			return e
 		}
-		if e = s.event(ctx, tx, command.SpaceID, eventID, command.ProjectID, connection.ID, command.GrantID, "access."+string(stored.Grant.State), actor, stored.Grant.Revision, at); e != nil {
+		var options []func(*models4datatug.AccessEvent)
+		if stored.Grant.AgentUser != nil {
+			options = append(options, ownAgentDecisionEvent(stored.Grant))
+		}
+		if e = s.event(ctx, tx, command.SpaceID, eventID, command.ProjectID, connection.ID, command.GrantID, "access."+string(stored.Grant.State), actor, stored.Grant.Revision, at, options...); e != nil {
 			return e
 		}
 		result = s.grantView(actor, *stored, policy, roles, at, needsProof)
@@ -290,7 +327,12 @@ func (s *AccessControlService) applyDecision(ctx context.Context, tx dal.ReadTra
 		if gateErr != nil || !enabled || !s.validProof(actor, at) || s.delegationSeconds(policy, roles, self && state != dataaccess.Revoked) == 0 {
 			return keepTxAbort(ErrAccessControlDenied, gateErr)
 		}
-		if _, _, err := s.projectRoles(ctx, tx, AccessActor{Subject: g.Subject}, command.AccessProjectScope); err != nil {
+		member := g.Subject
+		if g.AgentUser != nil {
+			// An agent is never a project member: its user must still be one.
+			member = *g.AgentUser
+		}
+		if _, _, err := s.projectRoles(ctx, tx, AccessActor{Subject: member}, command.AccessProjectScope); err != nil {
 			return err
 		}
 	}
@@ -338,4 +380,8 @@ func persistAccessGrant(ctx context.Context, tx dal.ReadwriteTransaction, r reco
 		return tx.Insert(ctx, r)
 	}
 	return tx.Set(ctx, r)
+}
+
+func sameAgentUser(a, b *dataaccess.Subject) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
