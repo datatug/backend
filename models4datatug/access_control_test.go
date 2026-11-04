@@ -67,3 +67,14 @@ func TestAccessAgentRecordLivesUnderTheDataTugSpaceExtension(t *testing.T) {
 		t.Fatalf("agent collection %s/%s", collection.Parent(), collection.Name())
 	}
 }
+
+func TestAccessAgentSessionRecordLivesUnderTheDataTugSpaceExtension(t *testing.T) {
+	r, value := NewAccessAgentSessionRecord("space-1", "as-1")
+	if value == nil || r.Key().String() != "spaces/space-1/ext/datatug/accessAgentSessions/as-1" {
+		t.Fatalf("session key %s", r.Key())
+	}
+	collection := AccessAgentSessionsCollection("space-1")
+	if collection.Name() != "accessAgentSessions" || collection.Parent().String() != "spaces/space-1/ext/datatug" {
+		t.Fatalf("session collection %s/%s", collection.Parent(), collection.Name())
+	}
+}
