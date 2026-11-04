@@ -10,15 +10,19 @@ import (
 )
 
 type environmentRouteFake struct {
-	calls int
-	actor string
-	scope dto.EnvironmentScope
+	calls   int
+	actor   string
+	scope   dto.EnvironmentScope
+	readErr error
 }
 
 func (s *environmentRouteFake) ReadEnvironmentState(_ context.Context, actor string, scope dto.EnvironmentScope) (*dto.EnvironmentState, error) {
 	s.calls++
 	s.actor = actor
 	s.scope = scope
+	if s.readErr != nil {
+		return nil, s.readErr
+	}
 	return &dto.EnvironmentState{Contract: "environment-state/1", Scope: scope}, nil
 }
 func (s *environmentRouteFake) CreateEnvironment(_ context.Context, actor string, r dto.CreateEnvironmentRequest) (*dto.EnvironmentOperationResult, error) {
