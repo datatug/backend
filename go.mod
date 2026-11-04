@@ -12,7 +12,6 @@ require (
 	github.com/crediterra/money v0.4.2
 	github.com/dal-go/dalgo v0.101.0
 	github.com/dal-go/dalgo2firestore v0.10.45
-	github.com/dal-go/dalgo2logs v0.0.0-20261027220144-a3da94610739
 	github.com/dal-go/record v0.1.5
 	github.com/datatug/datatug-cli v0.139.0
 	github.com/datatug/datatug-core v0.137.0

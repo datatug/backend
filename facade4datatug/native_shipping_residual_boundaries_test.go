@@ -431,7 +431,7 @@ func TestNativeResidualImmutableResourceFailuresCannotPublishOriginalEvidence(t 
 			case "sub-refused":
 				source = nativeResidualSubFailureFS{FS: files}
 			}
-			out, err := shippingReadOriginalEvidenceFrom(context.Background(), source, fence.Snapshot, blob, request.Selector)
+			out, err := shippingReadOriginalEvidenceFrom(context.Background(), testOriginalLogOpener, source, fence.Snapshot, blob, request.Selector)
 			assetAssert.NoError(t, err)
 			if out == nil || out.Status != "unavailable" || out.Log != nil || len(out.Records) != 0 {
 				t.Fatal("invalid immutable resource exposed partial original evidence", mode)
@@ -460,7 +460,7 @@ func TestNativeResidualOriginalLogBoundsConfiguredLocalPathAndEncodedOutput(t *t
 			}
 			files := fstest.MapFS{path: &fstest.MapFile{Data: raw}}
 			artifact := models4datatug.ShippingArtifact{ID: path, SHA256: shippingHash(raw), Bytes: int64(len(raw))}
-			out, err := readShippingOriginalLog(context.Background(), files, artifact, shippingOriginalLookup{start: 0, end: int64(len(raw)), event: "e", attempt: "a", kind: "k", order: "11045"})
+			out, err := readShippingOriginalLog(context.Background(), testOriginalLogOpener, files, artifact, shippingOriginalLookup{start: 0, end: int64(len(raw)), event: "e", attempt: "a", kind: "k", order: "11045"})
 			if err == nil || out != nil {
 				t.Fatal("invalid configured path or unbounded encoded log exposed content", mode)
 			}

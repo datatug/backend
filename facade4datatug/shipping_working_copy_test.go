@@ -20,6 +20,7 @@ func shippingTestFixture(t *testing.T) (*DetectiveService, models4datatug.Shippi
 	t.Helper()
 	s, i := incidentMessageFixture(t)
 	s.now = func() time.Time { return time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC) }
+	assetAssert.NoError(t, s.ConfigureShippingOriginalLogs(testOriginalLogOpener))
 	return s, models4datatug.ShippingAction{SpaceID: i.SpaceID, ProjectID: i.Project, SourceID: models4datatug.ShippingSourceID, OperationID: "initialize", Action: "initialize"}
 }
 func shippingTestSQL(t *testing.T, b []byte, query string) int64 {

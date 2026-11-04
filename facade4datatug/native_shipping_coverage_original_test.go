@@ -150,7 +150,7 @@ func TestNativeCoverageOriginalReaderMissingAndNonRegularFiles(t *testing.T) {
 				files[artifact.ID].Data = []byte(strings.Repeat("x", (16<<10)+1))
 				artifact.Bytes = int64(len(files[artifact.ID].Data))
 			}
-			out, err := readShippingOriginalLog(ctx, files, artifact, lookup)
+			out, err := readShippingOriginalLog(ctx, testOriginalLogOpener, files, artifact, lookup)
 			if err == nil || out != nil {
 				t.Fatal("invalid original produced payload")
 			}
@@ -225,7 +225,7 @@ func TestNativeCoverageOriginalUnavailableClassificationNeverLeaksRecords(t *tes
 			case "strict-definition":
 				snapshot.Pinned.SavedQuery = []byte(`{"unknown":true}`)
 			}
-			out, e := shippingReadOriginalEvidence(ctx, snapshot, bytes, selector)
+			out, e := shippingReadOriginalEvidence(ctx, testOriginalLogOpener, snapshot, bytes, selector)
 			if mode == "canceled" {
 				assetAssert.ErrorIs(t, e, context.Canceled)
 				if out != nil {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo2logs/cloudlogging"
 	personal "github.com/datatug/backend/personalcloudlogs4datatug"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
@@ -16,9 +15,9 @@ import (
 
 func readerError(err error) error {
 	switch {
-	case errors.Is(err, cloudlogging.ErrInvalid), errors.Is(err, personal.ErrInvalid):
+	case errors.Is(err, personal.ErrInvalid):
 		return personal.ErrInvalid
-	case errors.Is(err, cloudlogging.ErrLimitExceeded), errors.Is(err, personal.ErrThrottled):
+	case errors.Is(err, personal.ErrThrottled):
 		return personal.ErrThrottled
 	case errors.Is(err, dal.ErrNotSupported), errors.Is(err, personal.ErrUnsupported):
 		return personal.ErrUnsupported
@@ -50,7 +49,7 @@ func readerError(err error) error {
 	}
 }
 
-func readResult(ctx context.Context, rows dal.RecordsReader, limit int) (personal.Result, error) {
+func readResult(ctx context.Context, rows dal.RecordsReader, limit int, classify func(error) error) (personal.Result, error) {
 	result := personal.Result{Entries: make([]personal.Entry, 0)}
 	// The fixed Result envelope is under 64 bytes even with both booleans false;
 	// reserve one comma per entry and measure JSON after escaping, not raw strings.
@@ -64,7 +63,7 @@ func readResult(ctx context.Context, rows dal.RecordsReader, limit int) (persona
 			return result, nil
 		}
 		if err != nil {
-			return personal.Result{}, readerError(err)
+			return personal.Result{}, classify(err)
 		}
 		if row == nil {
 			return personal.Result{}, personal.ErrUnavailable

@@ -72,6 +72,7 @@ type DetectiveService struct {
 	shippingSQL             bool
 	shippingSessions        *HostedSessionDetectiveService
 	shippingAccountDB       dal.DB
+	originalLogs            OriginalLogOpener
 }
 
 // The owning host supplies admitted logical environments and physical source
