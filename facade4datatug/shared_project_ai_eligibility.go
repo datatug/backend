@@ -54,7 +54,7 @@ func (s *SharedProjectService) ReadGitHubProjectAIEligibility(ctx context.Contex
 	err := s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		locatorRecord, locator := models4datatug.NewGitHubProjectLocatorRecord(repositoryID, folder)
 		if err := tx.Get(txCtx, locatorRecord); err != nil {
-			return ErrSharedProjectUnauthorized
+			return keepTxAbort(ErrSharedProjectUnauthorized, err)
 		}
 		if locator.Validate() != nil || locator.Status != models4datatug.GitHubProjectReady {
 			return ErrSharedProjectConflict
@@ -135,7 +135,7 @@ func (s *SharedProjectService) projectAIEligibilityForAdmission(ctx context.Cont
 		return ProjectAIEligibility{}, ErrProjectAIEligibilityUnavailable
 	}
 	if err := options.Personal.VerifyPersonalOwner(ctx, tx, admission.ActorID, admission.PayerID); err != nil {
-		return ProjectAIEligibility{}, ErrPlanEffectUnproved
+		return ProjectAIEligibility{}, keepTxAbort(ErrPlanEffectUnproved, err)
 	}
 	entitled, err := readCurrentPaidSponsorAccess(ctx, tx, options, admission.PayerID, at)
 	if err != nil {
@@ -168,7 +168,7 @@ func readCurrentProjectMemberForBusinessMode(ctx context.Context, tx dal.ReadTra
 		service := &SharedProjectService{ownerLinks: &links, rootLifecycle: rootLifecycle}
 		roles, _, _, err := service.spaceAccessRoles(ctx, tx, actorID, ref, project)
 		if err != nil || len(roles) == 0 {
-			return nil, ErrSharedProjectUnauthorized
+			return nil, keepTxAbort(ErrSharedProjectUnauthorized, err)
 		}
 		return admission, nil
 	}
@@ -179,7 +179,7 @@ func readCurrentProjectMemberForBusinessMode(ctx context.Context, tx dal.ReadTra
 	}
 	admission, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, ref, project, businessMode)
 	if err != nil || admission == nil {
-		return nil, ErrProjectAIEligibilityUnavailable
+		return nil, keepTxAbort(ErrProjectAIEligibilityUnavailable, err)
 	}
 	rolesByContact, err := readProjectContactRoles(ref.SpaceID, project.WithRelatedAndIDs, links.catalog)
 	if err != nil {
@@ -191,14 +191,14 @@ func readCurrentProjectMemberForBusinessMode(ctx context.Context, tx dal.ReadTra
 		}
 		state, err := links.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contactRef)
 		if err != nil {
-			return nil, ErrProjectAIEligibilityUnavailable
+			return nil, keepTxAbort(ErrProjectAIEligibilityUnavailable, err)
 		}
 		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actorID {
 			continue
 		}
 		contactRecord, graph := models4datatug.NewProjectContactLinkageRecord(contactRef)
 		if err := tx.Get(ctx, contactRecord); err != nil || graph.Validate() != nil {
-			return nil, ErrProjectAIEligibilityUnavailable
+			return nil, keepTxAbort(ErrProjectAIEligibilityUnavailable, err)
 		}
 		edge, err := graphItem(*graph, contactRef.SpaceID, ref)
 		if err != nil || !slices.Equal(rolesOf(edge, false), roles) {
@@ -215,7 +215,7 @@ func verifyGitHubAdmissionSource(ctx context.Context, tx dal.ReadTransaction, ad
 	}
 	receiptRecord, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(admission.SpaceID, admission.CommandID)
 	if err := tx.Get(ctx, receiptRecord); err != nil || receipt.GitHub == nil || project.GitHub == nil || receipt.GitHub.Binding != *project.GitHub {
-		return ErrProjectAIEligibilityUnavailable
+		return keepTxAbort(ErrProjectAIEligibilityUnavailable, err)
 	}
 	return nil
 }

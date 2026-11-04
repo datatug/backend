@@ -30,7 +30,7 @@ func readCurrentPaidProjectAccess(ctx context.Context, tx dal.ReadTransaction, o
 		return nil, ErrSharedProjectUnavailable
 	}
 	if err := o.Personal.VerifyPersonalOwner(ctx, tx, actor, payer); err != nil {
-		return nil, ErrSharedProjectUnauthorized
+		return nil, keepTxAbort(ErrSharedProjectUnauthorized, err)
 	}
 	f, err := o.Owner.ReadOwner(ctx, tx, o.Mode, o.Product, payer)
 	if err != nil {

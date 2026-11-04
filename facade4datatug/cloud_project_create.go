@@ -149,7 +149,7 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 			}
 			return nil
 		}
-		createdAt := s.now().UTC().Truncate(time.Microsecond)
+		createdAt := dal.NormalizeTime(s.now().UTC())
 		if createdAt.IsZero() {
 			return ErrSharedProjectUnavailable
 		}

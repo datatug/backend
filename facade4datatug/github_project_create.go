@@ -350,15 +350,15 @@ func (s *SharedProjectService) reserveGitHubCreate(ctx context.Context, activati
 			}
 			rr, receipt := models4datatug.NewSharedProjectCreateReceiptRecord(command.SpaceID, command.OperationID)
 			if err := tx.Get(txCtx, rr); err != nil || receipt.Validate() != nil || receipt.Version != 2 || receipt.RequestDigest != binding.RequestDigest || receipt.ProjectID != op.ProjectID || receipt.GitHub == nil || !reflect.DeepEqual(*receipt.GitHub, command.Source) {
-				return ErrGitHubProjectConflict
+				return keepTxAbort(ErrGitHubProjectConflict, err)
 			}
 			pr, project := models4datatug.NewSharedLinkedProjectRecord(command.SpaceID, op.ProjectID)
 			if err := tx.Get(txCtx, pr); err != nil || project.GitHub == nil || *project.GitHub != command.Source.Binding || project.Storage != models4datatug.GithubStoreID || project.Status != op.Status || project.Access != models4datatug.AccessProtected {
-				return ErrGitHubProjectConflict
+				return keepTxAbort(ErrGitHubProjectConflict, err)
 			}
 			lr, locator := models4datatug.NewGitHubProjectLocatorRecord(op.Binding.RepositoryID, op.Binding.Folder)
 			if err := tx.Get(txCtx, lr); err != nil || locator.Validate() != nil || locator.SpaceID != command.SpaceID || locator.ProjectID != op.ProjectID || locator.Status != op.Status {
-				return ErrGitHubProjectConflict
+				return keepTxAbort(ErrGitHubProjectConflict, err)
 			}
 			if err := s.applyExplicitCreateActivation(activationCtx, txCtx, tx, binding, observedAt); err != nil {
 				return err

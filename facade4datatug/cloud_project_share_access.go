@@ -141,7 +141,7 @@ func (s *SharedProjectService) readCloudProjectOwnerView(ctx context.Context, tx
 		}
 		state, err := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, cloudContactRef(spaceID, invite.ContactID))
 		if err != nil {
-			return ErrSharedProjectQueryUnavailable
+			return keepTxAbort(ErrSharedProjectQueryUnavailable, err)
 		}
 		slot := s.cloudSlotState(project.CloudProjectSharing, admitted, inviteID, at)
 		effective := allocated

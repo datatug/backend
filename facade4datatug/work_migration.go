@@ -320,7 +320,7 @@ func (s *WorkService) MigrateLegacy(ctx context.Context, actor, space, project, 
 		if control.Total != len(sources) {
 			return ErrDetectiveConflict
 		}
-		at := s.project.now().UTC()
+		at := dal.NormalizeTime(s.project.now().UTC())
 		u := &workUnit{tx: tx, space: space, project: project, at: at}
 		u.persistReferences, e = prepareUnprojectedProjectWrite(ctx, tx, datatug.ProjectLifecycleScope{ActorID: actor, Storage: m.FirestoreStoreID, SpaceID: space, Project: project}, at)
 		if e != nil {

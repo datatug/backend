@@ -162,7 +162,7 @@ func TestGitHubQuerySaveRefusesUnprovableOutcomeWithoutDuplicateCommit(t *testin
 			if (err == nil) != tc.persisted {
 				t.Fatalf("unclassified edit candidate persisted=%t err=%v", tc.persisted, err)
 			}
-			if tc.persisted && (candidate.Validate() != nil || !candidate.AcceptedAtUTC.Equal(sharedTestTime)) {
+			if tc.persisted && (candidate.Validate() != nil || !candidate.AcceptedAtUTC.Equal(dal.NormalizeTime(sharedTestTime))) {
 				t.Fatalf("invalid server-stamped candidate: %+v", candidate)
 			}
 		})

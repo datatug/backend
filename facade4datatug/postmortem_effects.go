@@ -3,12 +3,13 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
-	"github.com/dal-go/dalgo/dal"
-	m "github.com/datatug/backend/models4datatug"
 	"net/mail"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	m "github.com/datatug/backend/models4datatug"
 )
 
 type postmortemSend struct {
@@ -101,7 +102,7 @@ func (s *PostmortemService) sendEmail(ctx context.Context, actor string, r m.Pos
 			return ErrDetectiveCapacity
 		}
 		budget.Count++
-		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 			return referenceErr
 		}
@@ -137,7 +138,7 @@ func (s *PostmortemService) sendEmail(ctx context.Context, actor string, r m.Pos
 			}
 			intent.State = state
 			intent.ProviderID = strings.Join(providerIDs, ",")
-			u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+			u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 			if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 				return referenceErr
 			}
@@ -235,7 +236,7 @@ func (s *PostmortemService) promoteWithMode(ctx context.Context, actor string, r
 		outcome.TargetVersion = version
 		for _, p := range report.Draft.Recommendations {
 			if p.ID == chosen.ID && p.Revision == chosen.Revision && p.Target != nil && workHash(*p.Target) == workHash(target) && p.TargetVersion == version {
-				u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+				u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 				if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 					return referenceErr
 				}
@@ -273,7 +274,7 @@ func (s *PostmortemService) promoteWithMode(ctx context.Context, actor string, r
 			intent = outcome
 		}
 		if !found {
-			u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+			u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 			if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 				return referenceErr
 			}
@@ -298,7 +299,7 @@ func (s *PostmortemService) promoteWithMode(ctx context.Context, actor string, r
 		report.Revision++
 		report.Digest = postmortemReportDigest(report)
 		report.AuthorID = actor
-		report.At = s.Work.project.now().UTC()
+		report.At = dal.NormalizeTime(s.Work.project.now().UTC())
 		w.Postmortem.Revision = report.Revision
 		w.Version++
 		w.UpdatedAt = report.At

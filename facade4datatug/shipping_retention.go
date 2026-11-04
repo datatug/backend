@@ -146,7 +146,7 @@ func (s *DetectiveService) readShippingPinnedSnapshot(ctx context.Context, tx da
 	if proof.CheckRun == nil {
 		r, accepted := models4datatug.NewDetectiveQueryAcceptanceRecord(space, project, snapshot.ActorID, proof.OperationID)
 		if err := tx.Get(ctx, r); err != nil || accepted.Version != 1 || accepted.ActorID != snapshot.ActorID || accepted.SpaceID != space || accepted.ProjectID != project || accepted.OperationID != proof.OperationID || !accepted.Completed || accepted.ExecutionID != ref.ExecutionID || accepted.QueryID != queryID || accepted.Revision != snapshot.Revision || !reflect.DeepEqual(accepted.SourcePin, &proof.SourcePin) || !reflect.DeepEqual(accepted.Manifest, &proof.Manifest) || !reflect.DeepEqual(accepted.SavedQuery, []byte(proof.SavedQuery)) || !reflect.DeepEqual(accepted.Comparison, snapshot.Comparison) {
-			return shippingPinnedRead{}, true, ErrDetectiveSnapshot
+			return shippingPinnedRead{}, true, keepTxAbort(ErrDetectiveSnapshot, err)
 		}
 		receiptRecord, receipt := models4datatug.NewDetectiveReceiptRecord(space, project, snapshot.ActorID, proof.OperationID)
 		var original HostedQueryRunResponse
@@ -156,7 +156,7 @@ func (s *DetectiveService) readShippingPinnedSnapshot(ctx context.Context, tx da
 	} else {
 		r, accepted := models4datatug.NewDetectiveRunAcceptanceRecord(space, project, snapshot.ActorID, proof.OperationID)
 		if err := tx.Get(ctx, r); err != nil || accepted.Version != 1 || accepted.ActorID != snapshot.ActorID || accepted.SpaceID != space || accepted.ProjectID != project || accepted.OperationID != proof.OperationID || !accepted.Completed || accepted.RunID != proof.CheckRun.RunID || !reflect.DeepEqual(accepted.Manifest, &proof.Manifest) {
-			return shippingPinnedRead{}, true, ErrDetectiveSnapshot
+			return shippingPinnedRead{}, true, keepTxAbort(ErrDetectiveSnapshot, err)
 		}
 		query, found := accepted.AcceptedQueries[queryID]
 		if !found || query.Revision != snapshot.Revision || !reflect.DeepEqual(query.SourcePin, &proof.SourcePin) || !reflect.DeepEqual(query.JSON, []byte(proof.SavedQuery)) {
@@ -175,7 +175,7 @@ func (s *DetectiveService) readShippingPinnedSnapshot(ctx context.Context, tx da
 	if snapshot.Comparison == nil {
 		qr, current := models4datatug.NewSharedProjectQueryRecord(space, project, folderID, leafID)
 		if err = tx.Get(ctx, qr); err != nil || current.Validate() != nil {
-			return shippingPinnedRead{}, true, ErrDetectiveUnauthorized
+			return shippingPinnedRead{}, true, keepTxAbort(ErrDetectiveUnauthorized, err)
 		}
 		currentJSON, _ := json.Marshal(current.Query)
 		if _, err = s.admitExecutionSource(ctx, tx, space, project, environment, currentJSON, access, nil); err != nil {

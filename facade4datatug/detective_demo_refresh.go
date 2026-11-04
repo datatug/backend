@@ -22,10 +22,6 @@ func ownedStaleDemo(projectRecord record.Record, linked *models4datatug.SharedLi
 		admission.TemplateCommit != template4datatug.DemoProjectCommit && linked.Created != nil && linked.Created.At.Equal(admission.CreatedAt)
 }
 
-func sameInstant(a, b time.Time) bool {
-	return a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
-}
-
 // refreshDemoTemplate re-seeds the template-owned content of a demo created from
 // an older template pin and re-pins its admission. Template-owned means: an item
 // created by the seed, recognised by carrying the admission's creation instant,
@@ -47,7 +43,7 @@ func refreshDemoTemplate(ctx context.Context, tx dal.ReadwriteTransaction, admis
 	err := readDemoRecords(ctx, tx, dal.NewCollectionRef(models4datatug.SharedProjectQueriesCollection, "", projectRecord.Key()), models4datatug.SharedProjectQueriesCollection, func() any { return new(models4datatug.SharedProjectQuery) }, func(data any) {
 		stored := data.(*models4datatug.SharedProjectQuery)
 		created, perr := time.Parse(time.RFC3339Nano, stored.Query.CreatedAt)
-		if perr == nil && sameInstant(created, at) && !wantQuery[[2]string{stored.FolderPath, stored.QueryID}] {
+		if perr == nil && sameStoredInstant(created, at) && !wantQuery[[2]string{stored.FolderPath, stored.QueryID}] {
 			r, _ := models4datatug.NewSharedProjectQueryRecord(space, project, stored.FolderPath, stored.QueryID)
 			staleQueries = append(staleQueries, r)
 		}
@@ -68,7 +64,7 @@ func refreshDemoTemplate(ctx context.Context, tx dal.ReadwriteTransaction, admis
 		parent := models4datatug.NewDetectiveDocumentKey(space, project, collection, "anchor").Parent()
 		err := readDemoRecords(ctx, tx, dal.NewCollectionRef(collection, "", parent), collection, func() any { return new(models4datatug.DetectiveDocument) }, func(data any) {
 			doc := data.(*models4datatug.DetectiveDocument)
-			if doc.Revision == 1 && sameInstant(doc.UpdatedAt, at) && !want[doc.ID] {
+			if doc.Revision == 1 && sameStoredInstant(doc.UpdatedAt, at) && !want[doc.ID] {
 				r, _ := models4datatug.NewDetectiveDocumentRecord(space, project, collection, doc.ID)
 				staleDocs = append(staleDocs, r)
 			}

@@ -581,7 +581,7 @@ func (s *WorkService) Action(ctx context.Context, actor string, r m.WorkAction) 
 			out.ExecutionSessionID = receipt.ExecutionSessionID
 			return nil
 		}
-		at := s.project.now().UTC()
+		at := dal.NormalizeTime(s.project.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveUnavailable
 		}

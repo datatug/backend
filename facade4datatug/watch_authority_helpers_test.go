@@ -395,6 +395,9 @@ func watchAuthoritySetActorRole(t *testing.T, f watchAuthorityFixture, role stri
 			}
 			pc := contract4linkage.RelationshipItemRolesCommand{ItemRef: ref.ItemRef, Remove: &contract4linkage.RolesCommand{RolesOfItem: previous}, Add: &contract4linkage.RolesCommand{RolesOfItem: []string{role}}}
 			cc := contract4linkage.RelationshipItemRolesCommand{ItemRef: projectRef.ItemRef, Remove: &contract4linkage.RolesCommand{RolesToItem: previous}, Add: &contract4linkage.RolesCommand{RolesToItem: []string{role}}}
+			if role == "" { // Remove every role: the actor keeps no project rights.
+				pc.Add, cc.Add = nil, nil
+			}
 			if _, e = linked.ApplyDirectedRelationshipAndID(f.s.now(), "current-authority", projectRef.SpaceID, pc); e != nil {
 				return e
 			}

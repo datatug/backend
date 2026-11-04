@@ -195,7 +195,7 @@ func TestHostedExactLivePrivateGenerationAndEffectiveExpiry(t *testing.T) {
 	r, _, generation, err := f.service.ResolveAccessWithExactSnapshot(context.Background(), f.sam, f.scope)
 	require.NoError(t, err)
 	require.Len(t, r.Grants, 1)
-	require.Equal(t, f.at.Add(5*time.Second), r.Grants[0].ExpiresAt)
+	require.Equal(t, dal.NormalizeTime(f.at.Add(5*time.Second)), r.Grants[0].ExpiresAt)
 	require.Equal(t, f.at.Add(time.Minute), r.ValidUntil)
 	originalCoarse := r.Protection.Revision
 	command.ExpectedRevision = originalCoarse

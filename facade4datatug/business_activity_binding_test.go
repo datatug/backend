@@ -170,7 +170,7 @@ func TestBusinessGitHubMetadataSupportsNativeActivityIssueAndReport(t *testing.T
 	*checkpoint = models4datatug.QueryActivityPeriodCheckpoint{
 		Version: 1, Period: period.Ref, Snapshot: period, AnchorUTC: anchor.AnchorUTC,
 		AnchorProofDigest: strings.Repeat("b", 64), State: models4datatug.QueryActivityCheckpointReady,
-		UpdatedAtUTC: sharedTestTime,
+		UpdatedAtUTC: dal.NormalizeTime(sharedTestTime),
 	}
 	if err := checkpoint.Validate(); err != nil {
 		t.Fatal(err)

@@ -156,7 +156,7 @@ func TestCloudProjectArchiveAndRestoreFlagsEveryBrief(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := f.project(cloudSpace, cloudProject)
-	if project.Archived == nil || !project.Archived.At.Equal(f.now) || !f.brief(cloudOwner).Archived || !f.brief(cloudFriend).Archived {
+	if project.Archived == nil || !project.Archived.At.Equal(dal.NormalizeTime(f.now)) || !f.brief(cloudOwner).Archived || !f.brief(cloudFriend).Archived {
 		t.Fatalf("archived = %+v owner=%+v friend=%+v", project.Archived, f.brief(cloudOwner), f.brief(cloudFriend))
 	}
 	// An actual archive transition advances the opaque project incarnation.
@@ -172,7 +172,7 @@ func TestCloudProjectArchiveAndRestoreFlagsEveryBrief(t *testing.T) {
 	}
 	// Archiving again keeps the first stamp; a join is refused meanwhile.
 	f.now = f.now.Add(time.Hour)
-	if err := f.archive(cloudOwner, true); err != nil || !f.project(cloudSpace, cloudProject).Archived.At.Equal(sharedTestTime) {
+	if err := f.archive(cloudOwner, true); err != nil || !f.project(cloudSpace, cloudProject).Archived.At.Equal(dal.NormalizeTime(sharedTestTime)) {
 		t.Fatalf("re-archive = %v", err)
 	}
 	if got := f.project(cloudSpace, cloudProject).ProjectLifecycleEpoch; got != firstEpoch {

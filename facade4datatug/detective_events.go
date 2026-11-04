@@ -43,7 +43,7 @@ func (s *DetectiveService) CaseEvents(ctx context.Context, actor, space, project
 			id := fmt.Sprintf("%s-%012d", caseID, ordinal)
 			r, doc, err := readDetectiveDocument(txCtx, tx, space, project, models4datatug.DetectiveCaseEventsCollection, id)
 			if err != nil || !r.Exists() {
-				return ErrDetectiveUnavailable
+				return keepTxAbort(ErrDetectiveUnavailable, err)
 			}
 			var event detective.CaseEvent
 			if json.Unmarshal(doc.Payload, &event) != nil {

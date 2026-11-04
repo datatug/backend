@@ -90,7 +90,7 @@ type otherGuardManagedGrantFixture struct {
 func otherGuardNewManagedGrantFixture(t *testing.T) *otherGuardManagedGrantFixture {
 	t.Helper()
 	db := sneatcoretesting.NewMemoryDB()
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := dal.NormalizeTime(time.Now().UTC())
 	f := &otherGuardManagedGrantFixture{db: db}
 	f.projectEpoch = otherGuardEpoch("project-epoch")
 	f.rootEpoch = otherGuardEpoch("space", otherGuardGranteeSpace)
@@ -1116,7 +1116,7 @@ func otherGuardReadwrite(t *testing.T, db dal.DB, f func(context.Context, dal.Re
 // qualified (project@owner) or unqualified (project) graph edge.
 func otherGuardAddGrantedProject(t *testing.T, f *otherGuardManagedGrantFixture, ownerSpace, grantee, projectID, title, commandID, linkageKey string, roles []string) {
 	t.Helper()
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := dal.NormalizeTime(time.Now().UTC())
 	roleSet := contract4linkage.RelationshipRoles{}
 	for _, role := range roles {
 		roleSet[role] = &contract4linkage.RelationshipRole{}

@@ -168,7 +168,7 @@ func (s *CloudWatchService) EnrollRunner(ctx context.Context, user string, scope
 		if err != nil {
 			return err
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC()) // Kept in the manifest payload and the stored grant.
 		stored = WatchRunnerEnrollment{ID: id, Scope: scope.Scope(), Environment: scope.Environment, OwnerID: user, Capabilities: append([]string{}, request.Capabilities...), SourceIDs: append([]string{}, request.SourceIDs...), TelegramBotID: request.TelegramBotID, TokenHash: hash, RequestHash: digest, Revision: 1, CreatedAt: at, UpdatedAt: at, ExpiresAt: at.Add(30 * 24 * time.Hour)}
 		persistSources, err := prepareWatchEnrollmentSources(ctx, tx, scope, stored, descriptors, at)
 		if err != nil {
@@ -264,12 +264,12 @@ func (s *CloudWatchService) ChangeEnrollment(ctx context.Context, user string, s
 			return err
 		}
 		stored.Revision++
-		stored.UpdatedAt = s.now().UTC()
+		stored.UpdatedAt = dal.NormalizeTime(s.now().UTC())
 		stored.Revoked = revoke
 		stored.TokenHash = ""
 		if !revoke {
 			stored.TokenHash = hash
-			stored.ExpiresAt = s.now().UTC().Add(30 * 24 * time.Hour)
+			stored.ExpiresAt = dal.NormalizeTime(s.now().UTC().Add(30 * 24 * time.Hour))
 		}
 		if err := tx.Set(ctx, capacity); err != nil {
 			return err
@@ -328,63 +328,64 @@ func (s *CloudWatchService) runnerInTx(ctx context.Context, tx dal.ReadTransacti
 }
 func (s *CloudWatchService) ForRunner(ctx context.Context, token string, scope WatchCloudScope) (*watchdaemon.Server, watch.RunnerIdentity, error) {
 	var zero watch.RunnerIdentity
-	if s == nil || scope.Validate() != nil {
+	if s == nil || sharedProjectPortAbsent(ctx) || scope.Validate() != nil {
 		return nil, zero, watch.ErrInvalid
 	}
 	var grant WatchRunnerEnrollment
+	var protected bool
 	err := s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		grant, protected = WatchRunnerEnrollment{}, false
 		var err error
 		grant, err = s.runnerInTx(ctx, tx, scope, token)
+		if err == nil {
+			protected, err = s.watchRunnerProtected(ctx, tx, scope, grant)
+		}
 		return err
 	})
 	if err != nil {
 		return nil, zero, err
 	}
-	store, err := s.store(scope, func(ctx context.Context, tx dal.ReadTransaction) error {
-		current, err := s.runnerInTx(ctx, tx, scope, token)
-		if err != nil {
-			return err
-		}
-		if current.Revision != grant.Revision {
-			return watch.ErrForbidden
-		}
-		return nil
-	})
+	grant.Capabilities = append([]string(nil), grant.Capabilities...)
+	id := grant.ID
+	admitRunner := s.admittedRunner
+	if protected {
+		id = watchStoreRunnerID(scope, grant)
+		admitRunner = s.watchProtectedRunnerAdmission(scope, token, grant, id)
+	}
+	store, err := s.storeWithRunnerAdmission(scope, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return s.watchRunnerAdmission(ctx, tx, scope, token, grant, protected)
+	}, nil, admitRunner)
 	if err != nil {
 		return nil, zero, err
 	}
-	credential := watchdaemon.Credential{Kind: "runner", ID: grant.ID, Namespace: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment, Capabilities: grant.Capabilities, TelegramBotID: grant.TelegramBotID}
-	runner := watch.RunnerIdentity{ID: grant.ID, Scope: scope.Scope(), Capabilities: append([]string(nil), grant.Capabilities...), TelegramBotID: grant.TelegramBotID}
+	if ctx.Err() != nil || !s.now().Before(grant.ExpiresAt) {
+		return nil, zero, watch.ErrForbidden
+	}
+	credential := watchdaemon.Credential{Kind: "runner", ID: id, Namespace: scope.SpaceID, Project: scope.ProjectID, Environment: scope.Environment, Capabilities: grant.Capabilities, TelegramBotID: grant.TelegramBotID}
+	runner := watch.RunnerIdentity{ID: id, Scope: scope.Scope(), Capabilities: append([]string(nil), grant.Capabilities...), TelegramBotID: grant.TelegramBotID}
 	return s.server(store, scope, credential), runner, nil
 }
 
 type WatchBundleRequest struct {
-	ClaimID string `json:"claimId"`
-	Fence   int64  `json:"fence"`
+	ClaimID     string                          `json:"claimId"`
+	Fence       int64                           `json:"fence"`
+	ServiceRead *watchdaemon.ServiceReadRequest `json:"serviceRead,omitempty"`
 }
 
+// RunnerBundle preserves the legacy API. Protected sources require the closed
+// additive envelope through RunnerBundleEnvelope; an old worker never receives
+// a protected query as an executable legacy bundle.
 func (s *CloudWatchService) RunnerBundle(ctx context.Context, scope WatchCloudScope, token string, request WatchBundleRequest) (WatchExecutionBundle, error) {
-	var bundle WatchExecutionBundle
-	if !detectiveID(request.ClaimID) || request.Fence < 1 {
-		return bundle, watch.ErrInvalid
+	if request.ServiceRead != nil {
+		return WatchExecutionBundle{}, watch.ErrInvalid
 	}
-	server, runner, err := s.ForRunner(ctx, token, scope)
-	if err != nil {
-		return bundle, err
-	}
-	// ForRunner constructs the concrete Store through s.store; no caller can
-	// inject a different server/store into this method.
-	store := server.Store.(*watch.Store)
-	err = store.WithClaim(ctx, runner, request.ClaimID, request.Fence, func(ctx context.Context, tx dal.ReadTransaction, claim watch.Claim) error {
-		var err error
-		bundle, err = s.watchBundleForClaim(ctx, tx, claim)
-		return err
-	})
+	envelope, err := s.RunnerBundleEnvelope(ctx, scope, token, request)
 	if err != nil {
 		return WatchExecutionBundle{}, err
 	}
-
-	return bundle, err
+	// Without a ServiceRead request a successful envelope always carries Bundle
+	// (TestWatchServiceReadEnvelopeWithoutServiceReadAlwaysCarriesBundle).
+	return *envelope.Bundle, nil
 }
 
 func (s *CloudWatchService) watchBundleForClaim(ctx context.Context, tx dal.ReadTransaction, claim watch.Claim) (WatchExecutionBundle, error) {

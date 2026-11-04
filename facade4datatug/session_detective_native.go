@@ -197,7 +197,7 @@ func (s *DetectiveService) persistSessionProduced(ctx context.Context, actor str
 		}
 		produced, doc, err := readDetectiveDocument(ctx, tx, request.SpaceID, request.Project, models4datatug.DetectiveProducedRunsCollection, run.ID)
 		if err != nil || produced.Exists() {
-			return ErrDetectiveConflict
+			return keepTxAbort(ErrDetectiveConflict, err)
 		}
 		type pending struct {
 			r record.Record
@@ -208,11 +208,11 @@ func (s *DetectiveService) persistSessionProduced(ctx context.Context, actor str
 		for _, snapshot := range snapshots {
 			r, d, err := readDetectiveDocument(ctx, tx, request.SpaceID, request.Project, models4datatug.DetectiveQuerySnapshotsCollection, snapshot.id)
 			if err != nil || r.Exists() {
-				return ErrDetectiveConflict
+				return keepTxAbort(ErrDetectiveConflict, err)
 			}
 			nodes = append(nodes, pending{r, d, snapshot})
 		}
-		at := s.now().UTC()
+		at := dal.NormalizeTime(s.now().UTC())
 		if at.IsZero() {
 			return ErrDetectiveInvalid
 		}

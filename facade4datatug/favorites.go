@@ -106,7 +106,7 @@ func (f Facade) SetFavorite(ctx context.Context, actor string, project m.Favorit
 				}
 				return ErrFavoriteTargetUnavailable
 			}
-			item.CreatedAt = time.Now().UTC()
+			item.CreatedAt = dal.NormalizeTime(time.Now().UTC())
 			data.Items[key] = item
 		} else {
 			// The exact existing owner-only document proves the removed reference.

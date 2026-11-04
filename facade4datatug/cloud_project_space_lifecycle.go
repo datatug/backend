@@ -242,14 +242,14 @@ func (s *SharedProjectService) readCloudProjectDirectParties(ctx context.Context
 		}
 		state, err := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contactRef)
 		if err != nil {
-			return nil, ErrSharedProjectQueryUnavailable
+			return nil, keepTxAbort(ErrSharedProjectQueryUnavailable, err)
 		}
 		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID == "" {
 			continue
 		}
 		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
 		if err := tx.Get(ctx, contactRecord); err != nil || contactGraph.Validate() != nil {
-			return nil, ErrSharedProjectQueryUnavailable
+			return nil, keepTxAbort(ErrSharedProjectQueryUnavailable, err)
 		}
 		edge, err := graphItem(*contactGraph, contactRef.SpaceID, ref)
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), roles) {

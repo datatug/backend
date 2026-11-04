@@ -288,7 +288,7 @@ func (s *SharedProjectService) ReadGitHubVisibilityAccess(ctx context.Context, t
 	ref := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(space), ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: project}}
 	admission, err := readCurrentGitHubProjectMember(ctx, tx, *s.ownerLinks, s.rootLifecycle, ref, p, actor, configuredBusinessMode(s))
 	if err != nil {
-		return false, ErrSharedProjectUnauthorized
+		return false, keepTxAbort(ErrSharedProjectUnauthorized, err)
 	}
 	if err = verifyGitHubAdmissionSource(ctx, tx, admission, p); err != nil {
 		return false, err

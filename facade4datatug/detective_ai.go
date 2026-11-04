@@ -497,7 +497,7 @@ func (s *DetectiveService) AIGenerate(ctx context.Context, actor string, request
 		for _, proposal := range staged.proposals {
 			pr, doc, err := readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, models4datatug.DetectiveAIProposalsCollection, proposal.ID)
 			if err != nil || pr.Exists() {
-				return ErrDetectiveConflict
+				return keepTxAbort(ErrDetectiveConflict, err)
 			}
 			pending = append(pending, pendingProposal{proposal: proposal, record: pr, doc: doc})
 		}

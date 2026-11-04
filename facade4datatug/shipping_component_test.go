@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 )
 
 func componentRequest(a models4datatug.ShippingAction) models4datatug.ShippingComponentInstallRequest {
@@ -69,10 +70,18 @@ func TestShippingComponentActualCanonicalInstallReopenRetryAndBaselineBeforeCase
 	assetAssert.Equal(t, false, absent.Exists)
 	assetAssert.Equal(t, shippingComponentDescriptor(), absent.Available)
 	s.project.db = componentFaultDB{DB: s.project.db}
+	// A clock with sub-microsecond digits, which Firestore drops on write.
+	clock := s.now().UTC().Add(789 * time.Nanosecond)
+	s.now = func() time.Time { return clock }
 	first, err := s.InstallShippingComponent(ctx, "actor", request)
 	assetAssert.NoError(t, err)
 	if len(first.QueryIDs) != 9 || len(first.CheckIDs) != 1 || len(first.EntityIDs) != 2 || len(first.BoardIDs) != 1 || first.ActorID != "actor" || first.OperationID != request.OperationID {
 		t.Fatal("incomplete install receipt")
+	}
+	// The returned and stored install time is the normalised clock, so a
+	// receipt reopened from Firestore still equals what the install returned.
+	if !first.InstalledAt.Equal(dal.NormalizeTime(clock)) || first.InstalledAt.Equal(clock) {
+		t.Fatalf("installedAt = %v, want the normalised clock %v", first.InstalledAt, dal.NormalizeTime(clock))
 	}
 	current, err := s.ReadShippingComponent(ctx, "actor", a.SpaceID, a.ProjectID, a.SourceID, "demo")
 	assetAssert.NoError(t, err)

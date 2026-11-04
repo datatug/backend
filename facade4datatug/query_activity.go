@@ -218,7 +218,7 @@ func (s *QueryActivityService) Report(ctx context.Context, actorID, spaceID stri
 		checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(binding.Period)
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.Period != binding.Period ||
 			checkpoint.State != models4datatug.QueryActivityCheckpointReady {
-			return ErrQueryActivityUnavailable
+			return keepTxAbort(ErrQueryActivityUnavailable, err)
 		}
 		receiptRecord, receipt := models4datatug.NewQueryActivityReceiptRecord(actorID, binding.Period)
 		if err := tx.Get(txCtx, receiptRecord); err != nil && !record.IsNotFound(err) {
@@ -347,12 +347,12 @@ func (s *QueryActivityService) Deliver(ctx context.Context, spaceID, receiptID s
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.Period != stored.Period ||
 			(checkpoint.State != models4datatug.QueryActivityCheckpointReady && checkpoint.State != models4datatug.QueryActivityCheckpointClosed) ||
 			stored.Sequence < 1 || stored.Sequence > checkpoint.AcceptedCount {
-			return ErrQueryActivityConflict
+			return keepTxAbort(ErrQueryActivityConflict, err)
 		}
 		sequenceRecord, sequence := models4datatug.NewQueryActivityPeriodSequenceRecord(stored.Period, stored.Sequence)
 		if err := tx.Get(txCtx, sequenceRecord); err != nil || sequence.Validate() != nil || sequence.Period != stored.Period ||
 			sequence.Sequence != stored.Sequence || sequence.ReceiptID != receiptID || sequence.ActivityDigest != stored.Activity.EvidenceDigest {
-			return ErrQueryActivityConflict
+			return keepTxAbort(ErrQueryActivityConflict, err)
 		}
 		if stored.DeliveryState == models4datatug.QueryActivityPendingStateDelivered {
 			if sequence.DeliveryState != models4datatug.QueryActivitySequenceDelivered || sequence.DeliveryProofDigest != stored.DeliveryProofDigest || sequence.DeliveredAtUTC != stored.DeliveredAtUTC {
@@ -429,12 +429,12 @@ func (s *QueryActivityService) Deliver(ctx context.Context, spaceID, receiptID s
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.Period != stored.Period ||
 			(checkpoint.State != models4datatug.QueryActivityCheckpointReady && checkpoint.State != models4datatug.QueryActivityCheckpointClosed) ||
 			stored.Sequence < 1 || stored.Sequence > checkpoint.AcceptedCount {
-			return ErrQueryActivityConflict
+			return keepTxAbort(ErrQueryActivityConflict, err)
 		}
 		sequenceRecord, sequence := models4datatug.NewQueryActivityPeriodSequenceRecord(stored.Period, stored.Sequence)
 		if err := tx.Get(txCtx, sequenceRecord); err != nil || sequence.Validate() != nil || sequence.ReceiptID != receiptID ||
 			sequence.ActivityDigest != stored.Activity.EvidenceDigest || sequence.Period != stored.Period || sequence.Sequence != stored.Sequence {
-			return ErrQueryActivityConflict
+			return keepTxAbort(ErrQueryActivityConflict, err)
 		}
 		if sequence.DeliveryState == models4datatug.QueryActivitySequenceDelivered {
 			if stored.DeliveryState != models4datatug.QueryActivityPendingStateDelivered || stored.DeliveryProofDigest != sequence.DeliveryProofDigest || stored.DeliveredAtUTC != sequence.DeliveredAtUTC {
@@ -483,7 +483,7 @@ func (s *QueryActivityService) advanceDeliveryWatermark(ctx context.Context, per
 		checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(period)
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.Snapshot.Ref != period ||
 			(checkpoint.State != models4datatug.QueryActivityCheckpointReady && checkpoint.State != models4datatug.QueryActivityCheckpointClosed) {
-			return ErrQueryActivityConflict
+			return keepTxAbort(ErrQueryActivityConflict, err)
 		}
 		if checkpoint.State == models4datatug.QueryActivityCheckpointClosed {
 			return nil

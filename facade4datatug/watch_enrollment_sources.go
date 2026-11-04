@@ -51,6 +51,12 @@ func (m watchEnrollmentSourceManifest) validate(id string) error {
 				return datatug.ErrProjectUsageIncomplete
 			}
 			expected = watchNativeSource(source.SourceID)
+		case "connection":
+			var err error
+			expected, err = watchConnectionSource(source.SourceID)
+			if err != nil {
+				return datatug.ErrProjectUsageIncomplete
+			}
 		case "demo":
 			if source.SourceID != template4datatug.DemoProjectCommit {
 				return datatug.ErrProjectUsageIncomplete
@@ -72,8 +78,14 @@ func (m watchEnrollmentSourceManifest) validate(id string) error {
 	return nil
 }
 
+// sameStoredInstant compares a time kept in a payload with one kept by the
+// store, at the precision DALgo guarantees every adapter round-trips.
+func sameStoredInstant(a, b time.Time) bool {
+	return dal.NormalizeTime(a).Equal(dal.NormalizeTime(b))
+}
+
 func (m watchEnrollmentSourceManifest) matches(grant WatchRunnerEnrollment) bool {
-	return m.validate(grant.ID) == nil && m.Scope == grant.Scope && m.Scope.Environment == grant.Environment && m.OwnerID == grant.OwnerID && m.RequestHash == grant.RequestHash && m.CreatedAt.Equal(grant.CreatedAt) && reflect.DeepEqual(m.SourceIDs, grant.SourceIDs)
+	return m.validate(grant.ID) == nil && m.Scope == grant.Scope && m.Scope.Environment == grant.Environment && m.OwnerID == grant.OwnerID && m.RequestHash == grant.RequestHash && sameStoredInstant(m.CreatedAt, grant.CreatedAt) && reflect.DeepEqual(m.SourceIDs, grant.SourceIDs)
 }
 
 func prepareWatchEnrollmentSources(ctx context.Context, tx dal.ReadwriteTransaction, scope WatchCloudScope, grant WatchRunnerEnrollment, sources []WatchSource, at time.Time) (func() error, error) {
@@ -111,7 +123,7 @@ func readRetainedWatchEnrollmentSourceManifests(ctx context.Context, tx dal.Read
 	out := map[string]watchEnrollmentSourceManifest{}
 	for _, document := range documents {
 		var value watchEnrollmentSourceManifest
-		if document.stored.Revision != 1 || apicontract.DecodeStrict(document.stored.Payload, &value) != nil || value.Scope.Namespace != scope.SpaceID || value.Scope.Project != scope.ProjectID || value.validate(document.stored.ID) != nil || !document.stored.UpdatedAt.Equal(value.CreatedAt) {
+		if document.stored.Revision != 1 || apicontract.DecodeStrict(document.stored.Payload, &value) != nil || value.Scope.Namespace != scope.SpaceID || value.Scope.Project != scope.ProjectID || value.validate(document.stored.ID) != nil || !sameStoredInstant(document.stored.UpdatedAt, value.CreatedAt) {
 			return nil, fmt.Errorf("%w: enrollment descriptor payload", datatug.ErrProjectUsageIncomplete)
 		}
 		if _, exists := out[value.EnrollmentID]; exists {

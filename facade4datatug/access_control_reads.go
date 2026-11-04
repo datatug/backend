@@ -80,7 +80,7 @@ func (s *AccessControlService) loadGrant(ctx context.Context, tx dal.ReadTransac
 		value.Grant.ValidateMVP() != nil || value.CreatedAt.IsZero() || value.CreatedAt.After(s.options.Project.now().UTC()) ||
 		value.Grant.Scope.Connection != models4datatug.AccessProtectionID(scope.ProjectID, value.CatalogConnectionID) ||
 		((value.Grant.State == dataaccess.Approved || value.Grant.State == dataaccess.Refused) && value.Grant.Decision == nil) {
-		return nil, ErrAccessControlDenied
+		return nil, keepTxAbort(ErrAccessControlDenied, err)
 	}
 	return value, nil
 }
@@ -117,7 +117,7 @@ func (s *AccessControlService) listAccessGrants(ctx context.Context, tx dal.Read
 		}
 		value, err := s.loadGrant(ctx, tx, actor, scope.AccessProjectScope, id)
 		if err != nil || value.CatalogConnectionID != scope.ConnectionID || ownOnly && value.Grant.Subject != actor.Subject {
-			return nil, ErrAccessControlDenied
+			return nil, keepTxAbort(ErrAccessControlDenied, err)
 		}
 		result = append(result, *value)
 	}

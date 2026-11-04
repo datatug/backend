@@ -62,18 +62,18 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			return zero, ErrDetectiveUnauthorized
 		}
 	}
-	observedAt := s.now().UTC()
-	if observedAt.IsZero() || s.demoActivation == nil && observedAt.Before(prepared.IssuedAt) {
+	observedAt := dal.NormalizeTime(s.now().UTC())
+	if observedAt.IsZero() || s.demoActivation == nil && observedAt.Before(dal.NormalizeTime(prepared.IssuedAt)) {
 		return zero, ErrDetectiveUnavailable
 	}
 	result := models4datatug.SharedProjectRef{StoreID: models4datatug.FirestoreStoreID, SpaceID: space, ProjectID: projectID}
 	err = s.project.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		if s.demoActivation == nil {
 			if err := prepared.Validator.ValidateSharedProjectCreateInTransaction(txCtx, tx, binding, observedAt); err != nil {
-				return ErrDetectiveUnauthorized
+				return keepTxAbort(ErrDetectiveUnauthorized, err)
 			}
 		} else if err := s.demoOwner.VerifyPersonalOwner(txCtx, sharedProjectReadTransaction{tx}, actor, space); err != nil {
-			return ErrDetectiveUnauthorized
+			return keepTxAbort(ErrDetectiveUnauthorized, err)
 		}
 		receiptRecord, receipt := models4datatug.NewDetectiveDemoCreateReceiptRecord(space, projectID, actor, request.OperationID)
 		if err := tx.Get(txCtx, receiptRecord); err != nil && !record.IsNotFound(err) {
@@ -105,7 +105,7 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			}
 			if s.demoActivation != nil {
 				if _, found, err := s.project.readDemoProjectAccess(txCtx, tx, actor, space, projectID, true); err != nil || !found {
-					return ErrDetectiveUnauthorized
+					return keepTxAbort(ErrDetectiveUnauthorized, err)
 				}
 			}
 			return refresh()
@@ -116,7 +116,7 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 			}
 			if s.demoActivation != nil {
 				if _, found, err := s.project.readDemoProjectAccess(txCtx, tx, actor, space, projectID, true); err != nil || !found {
-					return ErrDetectiveUnauthorized
+					return keepTxAbort(ErrDetectiveUnauthorized, err)
 				}
 			}
 			if err := refresh(); err != nil {
@@ -141,10 +141,10 @@ func (s *DetectiveService) CreateOrResumeDemo(ctx context.Context, actor string,
 				}
 				planned, planErr := s.demoActivation.activator.PlanPersonalCapabilityActivationInTransaction(caller, tx, activation, observedAt)
 				if planErr != nil || sharedProjectPortAbsent(planned) {
-					return ErrDetectiveUnauthorized
+					return keepTxAbort(ErrDetectiveUnauthorized, planErr)
 				}
 				if err := planned.Apply(txCtx, tx); err != nil {
-					return ErrDetectiveUnauthorized
+					return keepTxAbort(ErrDetectiveUnauthorized, err)
 				}
 			}
 			linked.Title, linked.Access, linked.Created = title, models4datatug.AccessProtected, &models4datatug.Created{At: observedAt}

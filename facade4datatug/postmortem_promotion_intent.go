@@ -3,9 +3,10 @@ package facade4datatug
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"github.com/dal-go/dalgo/dal"
 	m "github.com/datatug/backend/models4datatug"
-	"time"
 )
 
 type postmortemPromotionIntent struct {
@@ -84,7 +85,7 @@ func (s *PostmortemService) beginPromotion(ctx context.Context, actor string, r 
 			return ErrDetectiveConflict
 		}
 		intent := postmortemPromotionIntent{WorkItemID: w.ID, Actor: actor, Digest: workHash(chosen), Operation: op, State: "pending", ProposalID: chosen.ID, ProposalRevision: chosen.Revision, WorkVersion: w.Version, ClientOperationID: r.OperationID, RequestDigest: workHash(r), ReportRevision: report.Revision}
-		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 			return referenceErr
 		}
@@ -130,7 +131,7 @@ func (s *PostmortemService) promotionFailure(ctx context.Context, actor string, 
 			return nil
 		}
 		intent.State = "unknown"
-		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: s.Work.project.now().UTC()}
+		u := &workUnit{tx: tx, space: r.SpaceID, project: r.ProjectID, at: dal.NormalizeTime(s.Work.project.now().UTC())}
 		if referenceErr := u.prepareReferences(ctx, actor); referenceErr != nil {
 			return referenceErr
 		}
