@@ -475,7 +475,7 @@ func (s *DetectiveService) readAuthorizedSnapshotInTx(ctx context.Context, tx da
 		return result, "", "", nil, ErrDetectiveSnapshot
 	}
 	var snapshot models4datatug.DetectiveQuerySnapshot
-	if json.Unmarshal(doc.Payload, &snapshot) != nil || !doc.ExpiresAt.Equal(snapshot.ExpiresAt) || snapshot.Version != 1 || snapshot.ActorID != actor || snapshot.SpaceID != space || snapshot.ProjectID != project || snapshot.QueryID != queryID || snapshot.Environment != environment || snapshot.Revision != query.Revision || !s.now().UTC().Before(snapshot.ExpiresAt) || len(snapshot.Result) == 0 || len(snapshot.Result) > maxHostedSnapshotBytes || json.Unmarshal(snapshot.Result, &result) != nil || result.Validate() != nil || result.Execution == nil || *result.Execution != ref {
+	if json.Unmarshal(doc.Payload, &snapshot) != nil || !sameStoredInstant(doc.ExpiresAt, snapshot.ExpiresAt) || snapshot.Version != 1 || snapshot.ActorID != actor || snapshot.SpaceID != space || snapshot.ProjectID != project || snapshot.QueryID != queryID || snapshot.Environment != environment || snapshot.Revision != query.Revision || !s.now().UTC().Before(snapshot.ExpiresAt) || len(snapshot.Result) == 0 || len(snapshot.Result) > maxHostedSnapshotBytes || json.Unmarshal(snapshot.Result, &result) != nil || result.Validate() != nil || result.Execution == nil || *result.Execution != ref {
 		return apicontract.Result{}, "", "", nil, ErrDetectiveSnapshot
 	}
 	if snapshot.SourcePin != nil {

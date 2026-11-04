@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -146,5 +148,40 @@ func TestRetainedWorkInventoryPreservesAdmittedExternalWatchEvidence(t *testing.
 		if evidence.ItemID != created.Item.ID || evidence.Event.Namespace != "native" || evidence.Event.Project != "project" || evidence.Event.CheckID != "native-check" || evidence.Event.CheckRunRef != "native-run-1" {
 			t.Fatal("native Watch selector rebound to operational Work scope")
 		}
+	}
+}
+
+// Activity written before persisted instants were normalised keeps a
+// sub-microsecond At in its payload while storage holds UpdatedAt at storage
+// precision; the inventory must still accept it.
+func TestRetainedWorkInventoryAcceptsLegacySubMicrosecondActivity(t *testing.T) {
+	f := newWorkTestFixture(t)
+	item := f.create("task").Item
+	legacy := dal.NormalizeTime(sharedTestTime).Add(321 * time.Nanosecond)
+	err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		id := fmt.Sprintf("%020d", int64(math.MaxInt64)-item.Version)
+		d := new(m.DetectiveDocument)
+		r := record.NewRecordWithData(record.NewKeyWithParentAndID(workActivityParent(f.space, f.project, item.ID), m.WorkActivityCollection, id), d)
+		if err := tx.Get(ctx, r); err != nil {
+			return err
+		}
+		var body map[string]any
+		if err := json.Unmarshal(d.Payload, &body); err != nil {
+			return err
+		}
+		body["at"] = legacy.Format(time.RFC3339Nano)
+		d.Payload, _ = json.Marshal(body)
+		d.UpdatedAt = legacy
+		return tx.Set(ctx, r)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := retainedWorkRead(f, projectUsageReadBudget{Documents: 1000, Bytes: 16 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Activity[item.ID]) != 1 || !out.Activity[item.ID][0].At.Equal(legacy) {
+		t.Fatalf("legacy activity missing: %+v", out.Activity[item.ID])
 	}
 }
