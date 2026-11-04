@@ -613,3 +613,74 @@ func TestWatchServiceAdmissionSelectedViewExcludesUnrelatedProtection(t *testing
 	require.Equal(t, WatchExecutionBundle{}, failed)
 	require.Positive(t, reads)
 }
+
+// Enrollments made before source manifests existed have no manifest document.
+func (f *watchStageAFixture) dropManifest(t *testing.T, id string) {
+	t.Helper()
+	require.NoError(t, f.s.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		r, _ := models4datatug.NewDetectiveDocumentRecord(f.scope.SpaceID, f.scope.ProjectID, watchEnrollmentSourceManifests, id)
+		return tx.Delete(ctx, r.Key())
+	}))
+}
+
+func TestWatchServiceAdmissionPreManifestEnrollmentWithoutControlPlane(t *testing.T) {
+	f := newWatchStageAFixture(t)
+	f.options.ServiceReadAccess, f.options.ServiceReadMappings = nil, nil
+	var err error
+	f.s, err = NewCloudWatchService(f.options)
+	require.NoError(t, err)
+	ctx := context.Background()
+	native := watchNativeSource(models4datatug.ShippingSourceID)
+	require.Contains(t, f.sourceIDs, native.ID, "the pre-manifest grant selects the native source")
+	g := f.enroll(t)
+	f.dropManifest(t, g.Enrollment.ID)
+	store, id, claim := f.claim(t, g.Token)
+	require.Equal(t, g.Enrollment.ID, id.ID, "legacy runner keeps its raw identity")
+	require.NoError(t, store.Heartbeat(ctx, id, claim.RunID, claim.Fence))
+	bundle, err := f.s.RunnerBundle(ctx, f.scope, g.Token, WatchBundleRequest{ClaimID: claim.RunID, Fence: claim.Fence})
+	require.NoError(t, err)
+	require.Equal(t, claim.Definition.SourceRevision, bundle.SourceRevision)
+	envelope, err := f.s.RunnerBundleEnvelope(ctx, f.scope, g.Token, WatchBundleRequest{ClaimID: claim.RunID, Fence: claim.Fence})
+	require.NoError(t, err)
+	require.NotNil(t, envelope.Bundle)
+	require.Nil(t, envelope.ServiceRead)
+	// A protected source stays fail-closed without the grant-time manifest.
+	f.protection(t)
+	server, raw, err := f.s.ForRunner(ctx, g.Token, f.scope)
+	require.ErrorIs(t, err, watch.ErrForbidden)
+	require.Nil(t, server)
+	require.Equal(t, watch.RunnerIdentity{}, raw)
+	require.Error(t, store.Heartbeat(ctx, id, claim.RunID, claim.Fence))
+}
+
+func TestWatchServiceAdmissionPreManifestProtectedSourcesRefused(t *testing.T) {
+	ctx := context.Background()
+	// Native source mapped to a protected connection.
+	mapped := newWatchStageAFixture(t)
+	mg := mapped.enroll(t)
+	mapped.dropManifest(t, mg.Enrollment.ID)
+	_, _, err := mapped.s.ForRunner(ctx, mg.Token, mapped.scope)
+	require.ErrorIs(t, err, watch.ErrForbidden)
+	// A selected mapped connection source.
+	service := newWatchServiceFixture(t)
+	service.dropManifest(t, service.grant.Enrollment.ID)
+	_, _, err = service.s.ForRunner(ctx, service.grant.Token, service.scope)
+	require.ErrorIs(t, err, watch.ErrForbidden)
+	// A selected connection whose host mapping is gone is still refused.
+	service.s.serviceReads = nil
+	_, _, err = service.s.ForRunner(ctx, service.grant.Token, service.scope)
+	require.ErrorIs(t, err, watch.ErrForbidden)
+	// The project read that classifies a pre-manifest grant fails closed.
+	require.NoError(t, mapped.s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		fault := &watchStageARead{ReadTransaction: tx, get: func(ctx context.Context, r record.Record) error {
+			if r.Key().Collection() == "projects" {
+				return errWatchAuthority
+			}
+			return tx.Get(ctx, r)
+		}}
+		p, e := mapped.s.watchRunnerProtected(ctx, fault, mapped.scope, mg.Enrollment)
+		require.ErrorIs(t, e, errWatchAuthority)
+		require.False(t, p)
+		return nil
+	}))
+}

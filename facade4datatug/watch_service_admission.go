@@ -96,8 +96,10 @@ func (s *CloudWatchService) refuseProtectedWatchQuery(ctx context.Context, tx da
 }
 
 // Classify the whole SELECTED enrollment view before selecting its Store identity.
-// Existing immutable manifests are required. Missing or unsupported retained
-// descriptors never justify selecting the raw-ID path.
+// An existing manifest must be valid; malformed or unsupported retained
+// descriptors never justify selecting the raw-ID path. A grant without a
+// manifest predates manifests and is classified from its own source hashes,
+// but may only ever be legacy: any protected classification is refused.
 func (s *CloudWatchService) watchRunnerProtected(ctx context.Context, tx dal.ReadTransaction, scope WatchCloudScope, grant WatchRunnerEnrollment) (bool, error) {
 	tx = watchBoundReads(ctx, tx, watchSourceReads, true)
 	r, doc, err := readDetectiveDocument(ctx, tx, scope.SpaceID, scope.ProjectID, watchEnrollmentSourceManifests, grant.ID)
@@ -105,7 +107,11 @@ func (s *CloudWatchService) watchRunnerProtected(ctx context.Context, tx dal.Rea
 		return false, err
 	}
 	var manifest watchEnrollmentSourceManifest
-	if !r.Exists() || doc.Revision != 1 || apicontract.DecodeStrict(doc.Payload, &manifest) != nil || !manifest.matches(grant) || !doc.UpdatedAt.Equal(manifest.CreatedAt) {
+	if !r.Exists() {
+		if manifest.Sources, err = watchPreManifestSources(ctx, tx, scope, grant); err != nil {
+			return false, err
+		}
+	} else if doc.Revision != 1 || apicontract.DecodeStrict(doc.Payload, &manifest) != nil || !manifest.matches(grant) || !doc.UpdatedAt.Equal(manifest.CreatedAt) {
 		return false, watch.ErrForbidden
 	}
 	protected := false
@@ -145,7 +151,37 @@ func (s *CloudWatchService) watchRunnerProtected(ctx context.Context, tx dal.Rea
 		}
 		protected = protected || mapped || present
 	}
+	if protected && !r.Exists() {
+		return false, watch.ErrForbidden // Protected sources need the grant-time manifest.
+	}
 	return protected, ctx.Err()
+}
+
+// Enrollments created before source manifests existed (2026-10-24..29) keep
+// working with no control plane. Their opaque source hashes can only be matched
+// against today's descriptors: a hash of any current project connection is
+// refused outright, the native shipping hash is classified like a manifest
+// entry, and every other hash (demo, OVDB) is legacy and still passes
+// refuseProtectedWatchQuery for each accepted query.
+func watchPreManifestSources(ctx context.Context, tx dal.ReadTransaction, scope WatchCloudScope, grant WatchRunnerEnrollment) ([]WatchSource, error) {
+	r, project := models4datatug.NewSharedProjectRecord(scope.SpaceID, scope.ProjectID)
+	if err := tx.Get(ctx, r); err != nil {
+		return nil, err
+	}
+	selected := map[string]bool{}
+	for _, id := range grant.SourceIDs {
+		selected[id] = true
+	}
+	for id := range project.Connections {
+		// An invalid connection ID yields an empty source ID, which no hash matches.
+		if source, _ := watchConnectionSource(id); selected[source.ID] {
+			return nil, watch.ErrForbidden
+		}
+	}
+	if native := watchNativeSource(models4datatug.ShippingSourceID); selected[native.ID] {
+		return []WatchSource{native}, nil
+	}
+	return nil, nil
 }
 
 // This pure identifier codec accepts only the already authenticated incarnation
