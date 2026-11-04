@@ -614,6 +614,21 @@ func TestWatchServiceAdmissionSelectedViewExcludesUnrelatedProtection(t *testing
 	require.Positive(t, reads)
 }
 
+// A pre-manifest grant selecting only legacy (demo, OVDB) hashes has no
+// protected source to classify: it stays legacy.
+func TestWatchServiceAdmissionPreManifestLegacyOnlySources(t *testing.T) {
+	f := newWatchStageAFixture(t)
+	g := f.enroll(t)
+	grant := g.Enrollment
+	grant.SourceIDs = []string{"legacy-demo-source-hash"}
+	require.NoError(t, f.s.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+		sources, err := watchPreManifestSources(ctx, tx, f.scope, grant)
+		require.NoError(t, err)
+		require.Empty(t, sources)
+		return nil
+	}))
+}
+
 // Enrollments made before source manifests existed have no manifest document.
 func (f *watchStageAFixture) dropManifest(t *testing.T, id string) {
 	t.Helper()
