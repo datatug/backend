@@ -279,7 +279,7 @@ func agentGrantVisibleToReviewer(actor AccessActor, grant dataaccess.Grant) bool
 
 // ownAgentSelfApprovalOff is the production floor for own-agent decisions.
 func (s *AccessControlService) ownAgentSelfApprovalOff(policy *models4datatug.AccessProtection) bool {
-	return policy.Protection.Environment == "production" && !(s.options.AllowSelfApproval && policy.AllowSelfApproval)
+	return policy.Protection.Environment == "production" && (!s.options.AllowSelfApproval || !policy.AllowSelfApproval)
 }
 
 func (s *AccessControlService) agentGrantView(actor AccessActor, grant dataaccess.Grant, state dataaccess.GrantState, policy *models4datatug.AccessProtection, roles []string, at time.Time, enabled bool) AccessGrantView {
