@@ -26,7 +26,7 @@ func (s *DetectiveService) aiSnapshotInTx(ctx context.Context, tx dal.ReadTransa
 	var snapshot detectiveai.Snapshot
 	access, err := s.detectiveAccess(ctx, tx, actor, space, project, false)
 	if err != nil || !access.CanRun {
-		return snapshot, ErrDetectiveUnauthorized
+		return snapshot, keepTxAbort(ErrDetectiveUnauthorized, err)
 	}
 	snapshot.Environments = append([]string{}, access.Environments...)
 	read := func(collection string, add func([]byte) error) error {

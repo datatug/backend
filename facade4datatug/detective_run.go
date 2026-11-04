@@ -213,7 +213,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 			if at.Before(acceptance.LeaseUntil) {
 				run, err := readDetectiveRun(txCtx, tx, request.SpaceID, request.Project, runID)
 				if err != nil || run == nil {
-					return ErrDetectiveUnavailable
+					return keepTxAbort(ErrDetectiveUnavailable, err)
 				}
 				response.Run = run
 				return nil
@@ -287,7 +287,7 @@ func (s *DetectiveService) runAction(ctx context.Context, actor string, request 
 				folder, id, _ := splitDetectiveQueryID(queryID)
 				queryRecord, query := models4datatug.NewSharedProjectQueryRecord(request.SpaceID, request.Project, folder, id)
 				if err := tx.Get(txCtx, queryRecord); err != nil || query.Validate() != nil {
-					return ErrDetectiveUnavailable
+					return keepTxAbort(ErrDetectiveUnavailable, err)
 				}
 				encoded, _ := json.Marshal(query.Query)
 				if len(encoded) > maxHostedQueryBytes {
@@ -776,7 +776,7 @@ func (s *DetectiveService) finalizeRun(ctx context.Context, actor string, reques
 		for _, snapshot := range snapshots {
 			snapshotRecord, snapshotDoc, err := readDetectiveDocument(txCtx, tx, request.SpaceID, request.Project, collection, snapshot.id)
 			if err != nil {
-				return ErrDetectiveConflict
+				return keepTxAbort(ErrDetectiveConflict, err)
 			}
 			if snapshotRecord.Exists() {
 				if request.sessionNative == nil {

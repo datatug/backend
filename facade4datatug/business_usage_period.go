@@ -66,11 +66,11 @@ func (r *NativeBusinessUsageCloseTermsReader) ReadBusinessUsageCloseTerms(ctx co
 	}
 	initial, err := r.initialStarts.ReadInitialServiceStart(ctx, tx, scope)
 	if err != nil || !validBusinessInitialServiceStart(initial, scope) || !usagePeriodMatchesOriginalStart(period, initial) {
-		return zero, ErrBusinessUsagePeriodUnavailable
+		return zero, keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 	}
 	state, err := r.periods.ReadPeriod(ctx, tx, period.Ref)
 	if err != nil || state.Snapshot != period || state.Closed {
-		return zero, ErrBusinessUsagePeriodUnavailable
+		return zero, keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 	}
 	owner := contract4paymentus.CapacityOwner{
 		Mode: r.mode, SpaceID: period.Ref.Scope.SpaceID,
@@ -81,7 +81,7 @@ func (r *NativeBusinessUsageCloseTermsReader) ReadBusinessUsageCloseTerms(ctx co
 	})
 	basis, err := ledger.ReadLotBasis(ctx, tx, owner)
 	if err != nil {
-		return zero, ErrBusinessUsagePeriodUnavailable
+		return zero, keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 	}
 	return businessUsageCloseTermsForBasis(r.mode, period, basis)
 }
@@ -295,7 +295,7 @@ func (a *NativeBusinessUsagePeriodAuthority) readCurrentOpenFacts(ctx context.Co
 	if err != nil || access.Mode != string(a.mode) || access.ProductID != BusinessProjectProductID ||
 		access.ServiceID != BusinessProjectServiceID || access.PayerSpaceID != spaceID || access.State != "active" ||
 		!access.PaidUntilUTC.After(observedAt) {
-		return zeroAccess, zeroInitial, zeroPeriod, ErrBusinessUsagePeriodUnavailable
+		return zeroAccess, zeroInitial, zeroPeriod, keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 	}
 	initial, err := a.readInitialStart(ctx, tx, spaceID)
 	if err != nil {
@@ -317,7 +317,7 @@ func (a *NativeBusinessUsagePeriodAuthority) readInitialStart(ctx context.Contex
 	scope := contract4paymentus.ServicePurchaseScope{Mode: a.mode, SpaceID: spaceID, ServiceID: BusinessProjectServiceID}
 	initial, err := a.initialStarts.ReadInitialServiceStart(ctx, tx, scope)
 	if err != nil || !validBusinessInitialServiceStart(initial, scope) {
-		return contract4paymentus.ServiceInitialServiceStart{}, ErrBusinessUsagePeriodUnavailable
+		return contract4paymentus.ServiceInitialServiceStart{}, keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 	}
 	return initial, nil
 }
@@ -427,7 +427,7 @@ func (s *BusinessUsagePeriodService) readPeriod(ctx context.Context, ref contrac
 		}) || !usagePeriodMatchesOriginalStart(checkpoint.Snapshot, initial) ||
 			checkpoint.AnchorUTC != models4datatug.CanonicalQueryActivityTime(initial.AnchorUTC) ||
 			checkpoint.AnchorProofDigest != businessInitialStartDigest(initial) {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		state, err := s.periods.ReadPeriod(txCtx, tx, ref)
 		if err != nil {
@@ -489,7 +489,7 @@ func (s *BusinessUsagePeriodService) recoverOpening(ctx context.Context, ref con
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil ||
 			checkpoint.Period != ref ||
 			(checkpoint.State != models4datatug.QueryActivityCheckpointOpening && checkpoint.State != models4datatug.QueryActivityCheckpointReady) {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		wasOpening := checkpoint.State == models4datatug.QueryActivityCheckpointOpening
 		if wasOpening && (checkpoint.AcceptedCount != 0 || checkpoint.DeliveredThrough != 0) {
@@ -499,7 +499,7 @@ func (s *BusinessUsagePeriodService) recoverOpening(ctx context.Context, ref con
 		if err != nil || !usagePeriodMatchesOriginalStart(checkpoint.Snapshot, initial) ||
 			checkpoint.AnchorUTC != models4datatug.CanonicalQueryActivityTime(initial.AnchorUTC) ||
 			checkpoint.AnchorProofDigest != businessInitialStartDigest(initial) {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		state, err := s.periods.ReadPeriod(txCtx, tx, ref)
 		if errors.Is(err, contract4paymentus.ErrUsagePeriodMissing) {
@@ -567,7 +567,7 @@ func (s *BusinessUsagePeriodService) openCurrent(ctx context.Context, spaceID st
 				// uncommitted checkpoint alone cannot pin superseded pricing.
 				state, readErr := s.periods.ReadPeriod(txCtx, tx, expected.Ref)
 				if readErr != nil || state.Snapshot != checkpoint.Snapshot || state.Closed {
-					return ErrBusinessUsagePeriodUnavailable
+					return keepTxAbort(ErrBusinessUsagePeriodUnavailable, readErr)
 				}
 				expected = checkpoint.Snapshot
 			}
@@ -603,7 +603,7 @@ func (s *BusinessUsagePeriodService) openCurrent(ctx context.Context, spaceID st
 		checkpointRecord, checkpoint := models4datatug.NewQueryActivityPeriodCheckpointRecord(snapshot.Ref)
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.Snapshot != snapshot ||
 			(checkpoint.State != models4datatug.QueryActivityCheckpointOpening && checkpoint.State != models4datatug.QueryActivityCheckpointReady) {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		checkpoint.State = models4datatug.QueryActivityCheckpointReady
 		checkpoint.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(s.now())
@@ -643,7 +643,7 @@ func (s *BusinessUsagePeriodService) Close(ctx context.Context, request contract
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.Snapshot != closed.Period ||
 			checkpoint.DeliveredThrough != checkpoint.AcceptedCount ||
 			(checkpoint.State != models4datatug.QueryActivityCheckpointClosing && checkpoint.State != models4datatug.QueryActivityCheckpointClosed) || checkpoint.CloseRequest != request {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		checkpoint.State = models4datatug.QueryActivityCheckpointClosed
 		checkpoint.UpdatedAtUTC = models4datatug.CanonicalQueryActivityTime(s.now())
@@ -670,7 +670,7 @@ func (s *BusinessUsagePeriodService) CloseDue(ctx context.Context, ref contract4
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.Period != ref ||
 			checkpoint.DeliveredThrough != checkpoint.AcceptedCount ||
 			(checkpoint.State != models4datatug.QueryActivityCheckpointReady && checkpoint.State != models4datatug.QueryActivityCheckpointClosing && checkpoint.State != models4datatug.QueryActivityCheckpointClosed) {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		if checkpoint.State == models4datatug.QueryActivityCheckpointClosing || checkpoint.State == models4datatug.QueryActivityCheckpointClosed {
 			request = checkpoint.CloseRequest
@@ -682,11 +682,11 @@ func (s *BusinessUsagePeriodService) CloseDue(ctx context.Context, ref contract4
 		}
 		state, err := s.periods.ReadPeriod(txCtx, tx, ref)
 		if err != nil || state.Snapshot != checkpoint.Snapshot || state.Closed || state.DistinctMAU != checkpoint.AcceptedCount {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		terms, err := s.authority.closeTerms.ReadBusinessUsageCloseTerms(txCtx, tx, checkpoint.Snapshot)
 		if err != nil {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		request = contract4paymentus.UsageCloseRequest{
 			Ref: ref, Capacity: terms.Capacity, BaseEvent: terms.BaseEvent,
@@ -733,17 +733,17 @@ func (s *BusinessUsagePeriodService) prepareClose(ctx context.Context, request c
 		if err := tx.Get(txCtx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.Period != request.Ref ||
 			checkpoint.DeliveredThrough != checkpoint.AcceptedCount ||
 			(checkpoint.State != models4datatug.QueryActivityCheckpointReady && checkpoint.State != models4datatug.QueryActivityCheckpointClosing && checkpoint.State != models4datatug.QueryActivityCheckpointClosed) {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		initial, err := s.authority.readInitialStart(txCtx, tx, request.Ref.Scope.SpaceID)
 		if err != nil || !usagePeriodMatchesOriginalStart(checkpoint.Snapshot, initial) ||
 			checkpoint.AnchorUTC != models4datatug.CanonicalQueryActivityTime(initial.AnchorUTC) || checkpoint.AnchorProofDigest != businessInitialStartDigest(initial) ||
 			!businessUsageCloseTimeAllowed(checkpoint.Snapshot.EndUTC, observedAt, observedAt) {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		state, err := s.authority.periods.ReadPeriod(txCtx, tx, request.Ref)
 		if err != nil || state.Snapshot != checkpoint.Snapshot || state.DistinctMAU != checkpoint.AcceptedCount {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		if state.Closed {
 			if (checkpoint.State == models4datatug.QueryActivityCheckpointClosing || checkpoint.State == models4datatug.QueryActivityCheckpointClosed) && checkpoint.CloseRequest == request && state.Closure.Request == request {
@@ -762,7 +762,7 @@ func (s *BusinessUsagePeriodService) prepareClose(ctx context.Context, request c
 		terms, err := s.authority.closeTerms.ReadBusinessUsageCloseTerms(txCtx, tx, checkpoint.Snapshot)
 		if err != nil || request.Ref != checkpoint.Period || request.Capacity != terms.Capacity || request.BaseEvent != terms.BaseEvent ||
 			request.BillMonthlyOverage != terms.BillMonthlyOverage || request.DiscountPercent != terms.DiscountPercent {
-			return ErrBusinessUsagePeriodUnavailable
+			return keepTxAbort(ErrBusinessUsagePeriodUnavailable, err)
 		}
 		if checkpoint.State == models4datatug.QueryActivityCheckpointReady {
 			checkpoint.State = models4datatug.QueryActivityCheckpointClosing

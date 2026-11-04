@@ -461,18 +461,18 @@ func (s *DetectiveService) readAuthorizedSnapshotInTx(ctx context.Context, tx da
 	}
 	queryRecord, query := models4datatug.NewSharedProjectQueryRecord(space, project, folder, id)
 	if err := tx.Get(ctx, queryRecord); err != nil || query.Validate() != nil {
-		return result, "", "", nil, ErrDetectiveSnapshot
+		return result, "", "", nil, keepTxAbort(ErrDetectiveSnapshot, err)
 	}
 	saved, err := json.Marshal(query.Query)
 	if err != nil {
 		return result, "", "", nil, ErrDetectiveUnauthorized
 	}
 	if _, err := s.admitExecutionSource(ctx, tx, space, project, environment, saved, access, nil); err != nil {
-		return result, "", "", nil, ErrDetectiveUnauthorized
+		return result, "", "", nil, keepTxAbort(ErrDetectiveUnauthorized, err)
 	}
 	r, doc, err := readDetectiveDocument(ctx, tx, space, project, models4datatug.DetectiveQuerySnapshotsCollection, ref.ExecutionID)
 	if err != nil || !r.Exists() {
-		return result, "", "", nil, ErrDetectiveSnapshot
+		return result, "", "", nil, keepTxAbort(ErrDetectiveSnapshot, err)
 	}
 	var snapshot models4datatug.DetectiveQuerySnapshot
 	if json.Unmarshal(doc.Payload, &snapshot) != nil || !sameStoredInstant(doc.ExpiresAt, snapshot.ExpiresAt) || snapshot.Version != 1 || snapshot.ActorID != actor || snapshot.SpaceID != space || snapshot.ProjectID != project || snapshot.QueryID != queryID || snapshot.Environment != environment || snapshot.Revision != query.Revision || !s.now().UTC().Before(snapshot.ExpiresAt) || len(snapshot.Result) == 0 || len(snapshot.Result) > maxHostedSnapshotBytes || json.Unmarshal(snapshot.Result, &result) != nil || result.Validate() != nil || result.Execution == nil || *result.Execution != ref {

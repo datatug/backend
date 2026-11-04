@@ -75,7 +75,7 @@ func (r *NativeBusinessActivityBindingReader) ReadCurrentBusinessActivityBinding
 		return zero, ErrQueryActivityInvalid
 	}
 	if err := r.actors.VerifyBusinessActivityActor(ctx, sharedProjectReadTransaction{tx}, actorID); err != nil {
-		return zero, ErrQueryActivityUnauthorized
+		return zero, keepTxAbort(ErrQueryActivityUnauthorized, err)
 	}
 
 	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(spaceID, projectID)
@@ -173,7 +173,7 @@ func (r *NativeBusinessActivityBindingReader) readCurrentProjectQueryUse(
 		service := &SharedProjectService{ownerLinks: &sharedProjectOwnerLinks{contacts: r.contacts, catalog: approved}, rootLifecycle: r.rootLifecycle}
 		roles, bases, _, err := service.spaceAccessRoles(ctx, tx, actorID, projectRef, project)
 		if err != nil || len(roles) == 0 {
-			return "", ErrQueryActivityUnauthorized
+			return "", keepTxAbort(ErrQueryActivityUnauthorized, err)
 		}
 		encoded, _ := json.Marshal([]any{"native-space-query-use/1", actorID, projectRef, queryUseRoles(roles, canRunQueries), bases, project.LinkageRevision, admission.RequestDigest, admission.CommandID})
 		digest := sha256.Sum256(encoded)
@@ -190,7 +190,7 @@ func (r *NativeBusinessActivityBindingReader) readCurrentProjectQueryUse(
 		}
 		state, err := r.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contactRef)
 		if err != nil {
-			return "", ErrQueryActivityUnavailable
+			return "", keepTxAbort(ErrQueryActivityUnavailable, err)
 		}
 		if state.Ref != contactRef {
 			return "", ErrSharedProjectConflict
@@ -200,7 +200,7 @@ func (r *NativeBusinessActivityBindingReader) readCurrentProjectQueryUse(
 		}
 		contactRecord, contactGraph := models4datatug.NewProjectContactLinkageRecord(contactRef)
 		if err := tx.Get(ctx, contactRecord); err != nil || contactGraph.Validate() != nil {
-			return "", ErrQueryActivityUnavailable
+			return "", keepTxAbort(ErrQueryActivityUnavailable, err)
 		}
 		edge, err := graphItem(*contactGraph, contactRef.SpaceID, projectRef)
 		if err != nil || !slices.Equal(rolesOf(edge, false), roles) {

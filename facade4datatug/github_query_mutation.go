@@ -142,7 +142,7 @@ func (s *SharedProjectService) saveGitHubQuery(ctx context.Context, actorID stri
 			if op.Version == 2 && op.BodyChanged {
 				candidateRecord, candidate := models4datatug.NewQueryEditCandidateRecord(op.SpaceID, actorID, request.OperationID)
 				if err := tx.Get(txCtx, candidateRecord); err != nil || !queryEditCandidateMatchesOperation(*candidate, *op) {
-					return ErrGitHubQueryConflict
+					return keepTxAbort(ErrGitHubQueryConflict, err)
 				}
 			}
 			committedHead = op.CommittedHead
@@ -211,7 +211,7 @@ func (s *SharedProjectService) saveGitHubQuery(ctx context.Context, actorID stri
 	if err := s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		opRecord, op := models4datatug.NewGitHubQueryOperationRecord(actorID, request.OperationID)
 		if err := tx.Get(txCtx, opRecord); err != nil || op.Validate() != nil || op.RequestDigest != digest || op.RepositoryID != repositoryID || op.QueryPath != queryPath {
-			return ErrGitHubQueryConflict
+			return keepTxAbort(ErrGitHubQueryConflict, err)
 		}
 		if op.CommittedHead != "" && op.CommittedHead != committedHead {
 			return ErrGitHubQueryConflict

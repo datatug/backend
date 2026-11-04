@@ -102,7 +102,7 @@ func (s *HostedSessionDetectiveService) deliverHandoff(ctx context.Context, acto
 		}
 		linked, err := hasDetectiveCaseRunLink(ctx, tx, id.NativeSpaceID, id.NativeProjectID, handoff.CaseID, handoff.DetectiveRunID)
 		if err != nil || !linked {
-			return ErrDetectiveConflict
+			return keepTxAbort(ErrDetectiveConflict, err)
 		}
 		evidence := sessionInputEvidence{actor, handoff.CaseID, handoff.DetectiveRunID, id.NativeOperationID, pin.Reference}
 		record, doc, err := readDetectiveDocument(ctx, tx, id.NativeSpaceID, id.NativeProjectID, sessionInputEvidenceCollection, receiptID)

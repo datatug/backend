@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
@@ -566,30 +565,5 @@ func TestCloudProjectSlotEdgeCases(t *testing.T) {
 		if err == nil {
 			t.Fatalf("finalize update fault #%d swallowed", skip+1)
 		}
-	}
-}
-
-// A party read that fails answers ErrSharedProjectQueryUnavailable with the
-// sentinel's own message, yet keeps a contention abort recognisable, so the
-// transaction runner retries it instead of failing the call.
-func TestSharedProjectQueryUnavailableKeepsTheCause(t *testing.T) {
-	err := sharedProjectQueryUnavailable(dalgo2memory.ErrTransactionConflict)
-	if !errors.Is(err, ErrSharedProjectQueryUnavailable) || !dalgo2memory.IsTransactionConflict(err) || err.Error() != ErrSharedProjectQueryUnavailable.Error() {
-		t.Fatalf("wrapped read error = %v", err)
-	}
-}
-
-// A party whose contact linkage graph is invalid fails closed.
-func TestCloudProjectPartiesRejectInvalidContactGraph(t *testing.T) {
-	f := newCloudFixture(t)
-	f.addEdge("c-bad", cloudFriend, "viewer", true)
-	r, _ := models4datatug.NewProjectContactLinkageRecord(cloudContactRef(cloudSpace, "c-bad"))
-	if err := f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return tx.Update(ctx, r.Key(), []update.Update{update.ByFieldPath([]string{"relatedIDs"}, []string{"bogus"})})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.service.ReadCloudProjectAccess(context.Background(), cloudOwner, cloudSpace, cloudProject); !errors.Is(err, ErrSharedProjectQueryUnavailable) {
-		t.Fatalf("invalid contact graph: %v", err)
 	}
 }

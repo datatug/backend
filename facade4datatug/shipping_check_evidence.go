@@ -106,7 +106,7 @@ func (s *DetectiveService) readShippingCheckRun(ctx context.Context, tx dal.Read
 	// remains authoritative after an authorized definition edit.
 	var current detective.Check
 	if err = readDetectiveTyped(ctx, tx, space, project, models4datatug.DetectiveChecksCollection, ref.CheckID, &current); err != nil || current.ID != ref.CheckID {
-		return out, ErrDetectiveUnauthorized
+		return out, keepTxAbort(ErrDetectiveUnauthorized, err)
 	}
 	steps, err := shippingCheckExecutions(run.Steps)
 	if err != nil {

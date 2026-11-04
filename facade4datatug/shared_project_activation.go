@@ -168,7 +168,7 @@ func (s *SharedProjectService) verifyInitializedQuota(ctx context.Context, payer
 	return s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		r, quota := models4datatug.NewProtectedProjectQuotaRecord(s.paid.Mode, s.paid.Product, payer)
 		if err := tx.Get(txCtx, r); err != nil || quota.Validate() != nil || quota.Mode != s.paid.Mode || quota.Product != s.paid.Product || quota.PayerID != payer || quota.BasisDigest != basis.Digest || quota.Allocated < basis.Allocated {
-			return ErrProtectedProjectQuota
+			return keepTxAbort(ErrProtectedProjectQuota, err)
 		}
 		return nil
 	})
@@ -314,7 +314,7 @@ func (a activationProtectedProjectBasisAuthority) VerifyInitialProtectedProjectB
 		return ErrSharedProjectUnauthorized
 	}
 	if _, err := readCurrentPaidProjectAccess(ctx, tx, *a.service.paid, actor, payer, a.at); err != nil {
-		return ErrSharedProjectUnauthorized
+		return keepTxAbort(ErrSharedProjectUnauthorized, err)
 	}
 	if _, _, _, err := a.service.readCurrentProjectOwnerContact(ctx, tx, a.binding); err != nil {
 		return err

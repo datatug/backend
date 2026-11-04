@@ -111,7 +111,7 @@ func (s *SharedProjectService) readPaidAdmission(ctx context.Context, tx dal.Rea
 func (a *projectAdmissionState) verifyReplay(ctx context.Context, tx dal.ReadwriteTransaction, b SharedProjectCreateBinding, projectID string) error {
 	r, v := models4datatug.NewProjectAdmissionRecord(b.SpaceID, projectID)
 	if err := tx.Get(ctx, r); err != nil {
-		return ErrSharedProjectConflict
+		return keepTxAbort(ErrSharedProjectConflict, err)
 	}
 	if v.Validate() != nil || v.Mode != b.Mode || v.Product != b.Product || v.PayerID != b.PayerID || v.ActorID != b.ActorID || v.SpaceID != b.SpaceID || v.ProjectID != projectID || v.CommandID != b.CommandID || v.RequestDigest != b.RequestDigest {
 		return ErrSharedProjectConflict
@@ -168,7 +168,7 @@ func InitializeProtectedProjectQuota(ctx context.Context, db dal.DB, options Pai
 	}
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		if err := options.Personal.VerifyPersonalOwner(ctx, tx, actor, payer); err != nil {
-			return ErrSharedProjectUnauthorized
+			return keepTxAbort(ErrSharedProjectUnauthorized, err)
 		}
 		if err := authority.VerifyInitialProtectedProjectBasisInTransaction(ctx, tx, actor, options.Mode, options.Product, payer, basis); err != nil {
 			return err

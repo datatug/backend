@@ -53,7 +53,7 @@ func writeBusinessProjectAdmission(ctx context.Context, tx dal.ReadwriteTransact
 func verifyBusinessProjectAdmissionReplay(ctx context.Context, tx dal.ReadwriteTransaction, binding SharedProjectCreateBinding, projectID string) error {
 	r, admission := models4datatug.NewProjectAdmissionRecord(binding.SpaceID, projectID)
 	if err := tx.Get(ctx, r); err != nil {
-		return ErrSharedProjectConflict
+		return keepTxAbort(ErrSharedProjectConflict, err)
 	}
 	if admission.Validate() != nil || admission.Version != 2 || admission.Mode != binding.Mode || admission.Product != binding.Product || admission.PayerID != binding.PayerID || admission.ActorID != binding.ActorID || admission.SpaceID != binding.SpaceID || admission.ProjectID != projectID || admission.CommandID != binding.CommandID || admission.RequestDigest != binding.RequestDigest {
 		return ErrSharedProjectConflict

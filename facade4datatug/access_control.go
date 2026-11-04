@@ -119,7 +119,7 @@ func (s *AccessControlService) grantExpiry(value models4datatug.AccessGrant, pol
 func (s *AccessControlService) projectRoles(ctx context.Context, tx dal.ReadTransaction, actor AccessActor, scope AccessProjectScope) ([]string, bool, error) {
 	r, project := models4datatug.NewSharedLinkedProjectRecord(scope.SpaceID, scope.ProjectID)
 	if err := tx.Get(ctx, r); err != nil || len(project.UserIDs) != 0 || project.GitHub != nil || project.Storage != models4datatug.FirestoreStoreID {
-		return nil, false, ErrAccessControlDenied
+		return nil, false, keepTxAbort(ErrAccessControlDenied, err)
 	}
 	ref := cloudProjectRef(scope.SpaceID, scope.ProjectID)
 	assigned, err := readProjectContactRoles(ref.SpaceID, project.WithRelatedAndIDs, s.options.Project.ownerLinks.catalog)
@@ -128,7 +128,7 @@ func (s *AccessControlService) projectRoles(ctx context.Context, tx dal.ReadTran
 	}
 	access, roles, err := s.options.Project.resolveActorProjectAccess(ctx, sharedProjectReadTransaction{tx}, actor.Subject.ID, ref, project, nil)
 	if err != nil || access == nil {
-		return nil, false, ErrAccessControlDenied
+		return nil, false, keepTxAbort(ErrAccessControlDenied, err)
 	}
 	if managedSpaceProject(project) {
 		return roles, access.CanManageAssignments, nil
@@ -170,7 +170,7 @@ func (s *AccessControlService) protection(ctx context.Context, tx dal.ReadTransa
 func (s *AccessControlService) protectionWithExactSnapshot(ctx context.Context, tx dal.ReadTransaction, scope AccessConnectionScope, connection dataaccess.ConnectionRef) (*models4datatug.AccessProtection, *dataaccess.ExactReadSnapshot, error) {
 	r, value := models4datatug.NewAccessProtectionRecord(scope.SpaceID, connection.ID)
 	if err := tx.Get(ctx, r); err != nil {
-		return nil, nil, ErrAccessControlDenied
+		return nil, nil, keepTxAbort(ErrAccessControlDenied, err)
 	}
 	p := value.Protection
 	if value.ProjectID != scope.ProjectID || value.CatalogConnectionID != scope.ConnectionID || p.ID != connection.ID || p.Revision < 1 ||

@@ -68,7 +68,7 @@ func (a *NativeProjectContactRoleTarget) AuthorizeProjectContactRoleChange(ctx c
 	}
 	current, err := a.contacts.ReadCurrentProjectContact(ctx, tx, change.Contact.Ref)
 	if err != nil {
-		return ErrSharedProjectUnauthorized
+		return keepTxAbort(ErrSharedProjectUnauthorized, err)
 	}
 	if current != change.Contact {
 		return ErrSharedProjectUnauthorized
@@ -96,7 +96,7 @@ func verifyProjectRoleMutationActor(ctx context.Context, tx dal.ReadTransaction,
 		return ErrSharedProjectUnauthorized
 	}
 	if err := actors.VerifyBusinessActivityActor(ctx, sharedProjectReadTransaction{tx}, request.ActorID); err != nil {
-		return ErrSharedProjectUnauthorized
+		return keepTxAbort(ErrSharedProjectUnauthorized, err)
 	}
 	seen := make(map[string]struct{}, len(request.ActorContacts))
 	for _, evidence := range request.ActorContacts {

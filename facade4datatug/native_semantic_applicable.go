@@ -81,7 +81,7 @@ func semanticFenceQueries(ctx context.Context, tx dal.ReadTransaction, space, pr
 	for _, expected := range queries {
 		r, current := models4datatug.NewSharedProjectQueryRecord(space, project, expected.FolderPath, expected.ID)
 		if err := tx.Get(ctx, r); err != nil || current.Validate() != nil || current.SpaceID != space || current.ProjectID != project || models4datatug.SharedProjectQueryRevision(current.Query) != models4datatug.SharedProjectQueryRevision(expected) {
-			return ErrDetectiveConflict
+			return keepTxAbort(ErrDetectiveConflict, err)
 		}
 	}
 	return nil

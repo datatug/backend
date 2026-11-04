@@ -246,7 +246,7 @@ func (s *DetectiveService) detectiveAccess(ctx context.Context, tx dal.ReadTrans
 	if err == nil && s.paidEnvironments != nil {
 		bindings, loadErr := s.paidEnvironments.ReadProjectEnvironments(ctx, tx, space, project)
 		if loadErr != nil {
-			return zero, ErrDetectiveUnavailable
+			return zero, keepTxAbort(ErrDetectiveUnavailable, loadErr)
 		}
 		access.EnvironmentSources = make(map[string][]HostedProjectSourceBinding, len(bindings))
 		access.NativeSources = make(map[string][]string, len(bindings))
@@ -352,14 +352,14 @@ func (s *SharedProjectService) readDemoProjectAccess(ctx context.Context, tx dal
 		}
 		state, err := s.ownerLinks.contacts.ReadCurrentProjectContact(ctx, sharedProjectReadTransaction{tx}, contactRef)
 		if err != nil {
-			return zero, true, ErrDetectiveUnavailable
+			return zero, true, keepTxAbort(ErrDetectiveUnavailable, err)
 		}
 		if state.Ref != contactRef || !state.Exists || !state.Active || state.UserID != actor {
 			continue
 		}
 		contactRecord, graph := models4datatug.NewProjectContactLinkageRecord(contactRef)
 		if err := tx.Get(ctx, contactRecord); err != nil || graph.Validate() != nil {
-			return zero, true, ErrDetectiveUnavailable
+			return zero, true, keepTxAbort(ErrDetectiveUnavailable, err)
 		}
 		edge, err := graphItem(*graph, contactRef.SpaceID, ref)
 		if err != nil || !reflect.DeepEqual(rolesOf(edge, false), assigned) {

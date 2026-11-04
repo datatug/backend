@@ -43,12 +43,12 @@ func (s *SharedProjectService) AuthorizeGitHubProjectWrite(ctx context.Context, 
 	err = s.db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(access.SpaceID, access.SharedProjectID)
 		if err := tx.Get(txCtx, projectRecord); err != nil || project.Status != models4datatug.GitHubProjectReady || project.GitHub == nil || project.GitHub.RepositoryID != repositoryID {
-			return ErrSharedProjectUnauthorized
+			return keepTxAbort(ErrSharedProjectUnauthorized, err)
 		}
 		projectRef := contract4linkage.RelationshipEntityRef{SpaceID: coretypes.SpaceID(access.SpaceID), ItemRef: contract4linkage.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: access.SharedProjectID}}
 		admission, err := readLinkedProjectAdmissionForBusinessMode(txCtx, tx, projectRef, project, configuredBusinessMode(s))
 		if err != nil || admission == nil {
-			return ErrSharedProjectUnauthorized
+			return keepTxAbort(ErrSharedProjectUnauthorized, err)
 		}
 		return s.verifyCurrentProjectService(txCtx, tx, admission, at)
 	})
@@ -94,7 +94,7 @@ func (s *SharedProjectService) ResolveGitHubProjectInTransaction(ctx context.Con
 	}
 	projectRecord, project := models4datatug.NewSharedLinkedProjectRecord(locator.SpaceID, locator.ProjectID)
 	if err := tx.Get(ctx, projectRecord); err != nil {
-		return result, ErrSharedProjectUnauthorized
+		return result, keepTxAbort(ErrSharedProjectUnauthorized, err)
 	}
 	b := project.GitHub
 	if b == nil || b.Validate() != nil || b.RepositoryID != repositoryID || b.Folder != folder || !strings.EqualFold(b.Owner, owner) || !strings.EqualFold(b.Name, name) || project.Storage != models4datatug.GithubStoreID || project.Status != models4datatug.GitHubProjectReady || project.Access != models4datatug.AccessProtected || len(project.UserIDs) != 0 {
@@ -106,7 +106,7 @@ func (s *SharedProjectService) ResolveGitHubProjectInTransaction(ctx context.Con
 	}
 	admission, err := readCurrentGitHubProjectMember(ctx, tx, *s.ownerLinks, s.rootLifecycle, projectRef, project, actorID, configuredBusinessMode(s))
 	if err != nil {
-		return result, ErrSharedProjectUnauthorized
+		return result, keepTxAbort(ErrSharedProjectUnauthorized, err)
 	}
 	if err := verifyGitHubAdmissionSource(ctx, tx, admission, project); err != nil {
 		return result, err
