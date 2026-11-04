@@ -69,7 +69,9 @@ func (s *SharedProjectService) saveGitHubQuery(ctx context.Context, actorID stri
 	digest, _ := request.PayloadDigest()
 	// The creation instant belongs to the durable operation, so regenerating
 	// a preview after a lost response produces the identical metadata/revision.
-	creationTime := s.now().UTC()
+	// Normalised to DALgo's storage precision, so a retry that reads the instant
+	// back from the operation record rebuilds the same revision.
+	creationTime := dal.NormalizeTime(s.now().UTC())
 	priorRecord, prior := models4datatug.NewGitHubQueryOperationRecord(actorID, request.OperationID)
 	if err := s.db.Get(ctx, priorRecord); err != nil && !record.IsNotFound(err) {
 		return nil, err
