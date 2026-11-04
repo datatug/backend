@@ -3,29 +3,29 @@ module github.com/datatug/backend
 go 1.27.3
 
 require (
-	cloud.google.com/go/auth v0.24.1-0.20261001053825-dbc26066f70a
-	cloud.google.com/go/firestore v1.29.0
+	cloud.google.com/go/auth v0.24.1
+	cloud.google.com/go/firestore v1.29.2
 	cloud.google.com/go/kms v1.33.0
 	firebase.google.com/go/v4 v4.22.0
-	github.com/bots-go-framework/bots-api-telegram v0.15.25
+	github.com/bots-go-framework/bots-api-telegram v0.15.26
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
 	github.com/dal-go/dalgo v0.99.0
-	github.com/dal-go/dalgo2firestore v0.10.41
-	github.com/dal-go/dalgo2logs v0.0.0-20261022001426-a99b6aee8037
+	github.com/dal-go/dalgo2firestore v0.10.45
+	github.com/dal-go/dalgo2logs v0.0.0-20261027220144-a3da94610739
 	github.com/dal-go/record v0.1.5
-	github.com/datatug/datatug-cli v0.134.0
-	github.com/datatug/datatug-core v0.136.0
-	github.com/googleapis/gax-go/v2 v2.26.2
+	github.com/datatug/datatug-cli v0.138.3
+	github.com/datatug/datatug-core v0.137.0
+	github.com/googleapis/gax-go/v2 v2.27.0
 	github.com/julienschmidt/httprouter v1.3.0
-	github.com/openvaultdb/openvaultdb-go v0.26.2
+	github.com/openvaultdb/openvaultdb-go v0.26.3
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.9.0
-	github.com/sneat-co/paymentus/backend v0.56.7-0.20261026111134-4564d42c7dbc
+	github.com/sneat-co/paymentus/backend v0.68.0
 	github.com/sneat-co/sneat-core-modules v0.114.0
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639
 	github.com/sneat-co/sneat-go-core v0.77.0
-	github.com/sneat-co/sneat-go-host v0.10.1-0.20261026111041-0968a9268a0f
+	github.com/sneat-co/sneat-go-host v0.20.0
 	github.com/sneat-dev/wb v0.171.0
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.3
@@ -34,41 +34,41 @@ require (
 	github.com/strongo/validation v0.0.17
 	golang.org/x/text v0.43.0
 	golang.org/x/time v0.16.0
-	google.golang.org/api v0.309.0
-	google.golang.org/grpc v1.84.0
+	google.golang.org/api v0.310.0
+	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	modernc.org/sqlite v1.61.0
+	modernc.org/sqlite v1.61.1
 )
 
 require (
-	cel.dev/expr v0.25.2 // indirect
+	cel.dev/expr v0.25.3 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.3.0 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
-	cloud.google.com/go/iam v1.12.0 // indirect
-	cloud.google.com/go/logging v1.20.0 // indirect
-	cloud.google.com/go/longrunning v1.2.0 // indirect
+	cloud.google.com/go/iam v1.14.0 // indirect
+	cloud.google.com/go/logging v1.21.0 // indirect
+	cloud.google.com/go/longrunning v1.3.0 // indirect
 	cloud.google.com/go/monitoring v1.30.0 // indirect
 	cloud.google.com/go/storage v1.62.3 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
-	github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.34.0 // indirect
+	github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.35.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.56.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.56.0 // indirect
 	github.com/MicahParks/keyfunc v1.9.0 // indirect
 	github.com/RoaringBitmap/roaring/v2 v2.30.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
-	github.com/bots-go-framework/bots-go-core v0.3.6 // indirect
+	github.com/bots-go-framework/bots-go-core v0.3.7 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
-	github.com/dal-go/dalgo2http v0.4.0 // indirect
+	github.com/dal-go/dalgo2http v0.4.3 // indirect
 	github.com/dal-go/dalgo2mysql v0.2.2 // indirect
 	github.com/dal-go/dalgo2postgres v0.10.1 // indirect
-	github.com/dal-go/dalgo2sql v0.31.0 // indirect
-	github.com/dal-go/dalgo2sqlite v0.5.1 // indirect
+	github.com/dal-go/dalgo2sql v0.32.2 // indirect
+	github.com/dal-go/dalgo2sqlite v0.6.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
-	github.com/envoyproxy/go-control-plane/envoy v1.37.0 // indirect
+	github.com/envoyproxy/go-control-plane/envoy v1.39.1-0.20260819172001-e6e3fd93e4be // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/georgysavva/scany/v2 v2.1.4 // indirect
@@ -84,7 +84,7 @@ require (
 	github.com/google/go-querystring v1.2.0 // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/googleapis/enterprise-certificate-proxy v0.3.23 // indirect
+	github.com/googleapis/enterprise-certificate-proxy v0.3.24 // indirect
 	github.com/gosimple/slug v1.15.0 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/ingitdb/dalgo2ingitdb v0.7.3 // indirect
@@ -105,7 +105,7 @@ require (
 	github.com/qri-io/jsonschema v0.2.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2 // indirect
-	github.com/sneat-co/sneat-translations v0.10.15 // indirect
+	github.com/sneat-co/sneat-translations v0.10.16 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/strongo/analytics v0.2.12 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
@@ -117,14 +117,15 @@ require (
 	github.com/technoweenie/multipartstreamer v1.0.1 // indirect
 	github.com/tuigoff/tuigoff v0.8.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
-	go.opentelemetry.io/contrib/detectors/gcp v1.44.0 // indirect
+	go.opentelemetry.io/contrib/detectors/gcp v1.45.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.70.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.70.0 // indirect
-	go.opentelemetry.io/otel v1.46.0 // indirect
-	go.opentelemetry.io/otel/metric v1.46.0 // indirect
-	go.opentelemetry.io/otel/sdk v1.46.0 // indirect
-	go.opentelemetry.io/otel/sdk/metric v1.46.0 // indirect
-	go.opentelemetry.io/otel/trace v1.46.0 // indirect
+	go.opentelemetry.io/otel v1.47.0 // indirect
+	go.opentelemetry.io/otel/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/metric v1.47.0 // indirect
+	go.opentelemetry.io/otel/sdk v1.47.0 // indirect
+	go.opentelemetry.io/otel/sdk/metric v1.47.0 // indirect
+	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.starlark.net v0.0.0-20261021141710-4f4267fb140d // indirect
 	go.uber.org/mock v0.6.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
@@ -135,8 +136,8 @@ require (
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	google.golang.org/appengine/v2 v2.0.6 // indirect
-	google.golang.org/genproto v0.0.0-20260803160001-6ac0973c030d // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20260819154853-08b0e4226688 // indirect
+	google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261026165753-2ffab32bce7e // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect
 	modernc.org/libc v1.79.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
