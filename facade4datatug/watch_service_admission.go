@@ -2,7 +2,6 @@ package facade4datatug
 
 import (
 	"context"
-	"sort"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -96,7 +95,7 @@ func (s *CloudWatchService) refuseProtectedWatchQuery(ctx context.Context, tx da
 	return nil
 }
 
-// Classify the whole enrollment view before selecting its Store identity.
+// Classify the whole SELECTED enrollment view before selecting its Store identity.
 // Existing immutable manifests are required; unsupported connection descriptors
 // remain unavailable in Stage A, never a reason to select the raw-ID path.
 func (s *CloudWatchService) watchRunnerProtected(ctx context.Context, tx dal.ReadTransaction, scope WatchCloudScope, grant WatchRunnerEnrollment) (bool, error) {
@@ -109,34 +108,35 @@ func (s *CloudWatchService) watchRunnerProtected(ctx context.Context, tx dal.Rea
 	if !r.Exists() || doc.Revision != 1 || apicontract.DecodeStrict(doc.Payload, &manifest) != nil || !manifest.matches(grant) || !doc.UpdatedAt.Equal(manifest.CreatedAt) {
 		return false, watch.ErrForbidden
 	}
-	r, project := models4datatug.NewSharedProjectRecord(scope.SpaceID, scope.ProjectID)
-	if err = tx.Get(ctx, r); err != nil {
-		return false, err
-	}
-	configured := map[string]bool{}
-	if s.serviceReads != nil {
-		configured = s.serviceReads.mappings[scope]
-	}
-	for id := range configured {
-		if _, exists := project.Connections[id]; !exists {
-			return false, watch.ErrForbidden
+	protected := false
+	for _, source := range manifest.Sources {
+		// The closed manifest validates native as ONLY shipping-working-copy.
+		// shippingQuery and watchQuerySources bind that descriptor to the exact
+		// same catalog ID. Demo/OVDB are closed non-catalog source descriptors;
+		// every actual accepted query still passes refuseProtectedWatchQuery
+		// before any legacy selection. Do not infer an alias from a host map.
+		if source.Kind != "native" {
+			continue
 		}
-	}
-	ids := make([]string, 0, len(project.Connections))
-	for id := range project.Connections {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	protected := len(configured) > 0
-	for _, id := range ids {
+		id := source.SourceID
 		present, e := watchProtectionPresent(ctx, tx, scope, id)
 		if e != nil {
 			return false, e
 		}
-		if present && !configured[id] {
+		mapped := s.watchMappedConnection(scope, id)
+		if present && !mapped {
 			return false, watch.ErrForbidden // Removed/absent mapping is not legacy.
 		}
-		protected = protected || present
+		if mapped {
+			r, project := models4datatug.NewSharedProjectRecord(scope.SpaceID, scope.ProjectID)
+			if e = tx.Get(ctx, r); e != nil {
+				return false, e
+			}
+			if _, exists := project.Connections[id]; !exists {
+				return false, watch.ErrForbidden
+			}
+		}
+		protected = protected || mapped || present
 	}
 	return protected, ctx.Err()
 }

@@ -36,11 +36,20 @@ func newWatchStageAFixture(t *testing.T) *watchStageAFixture {
 	project.db = db // The same owned contract DB, before trusted composition.
 	project.now = func() time.Time { return f.at }
 	old.detective.now = project.now
-	scope := AccessConnectionScope{AccessProjectScope: AccessProjectScope{f.scope.SpaceID, f.scope.ProjectID}, ConnectionID: "catalog"}
+	// A is the selected legacy demo query. B is the independently selected
+	// native shipping descriptor, whose existing contract names its catalog ID.
+	action := models4datatug.ShippingAction{SpaceID: f.scope.SpaceID, ProjectID: f.scope.ProjectID}
+	query := shippingSQLDefinition("from chinook.Customer")
+	query.FolderPath, query.ID, query.Type, query.ConnectionID, query.Recordsets = "stage-a", "legacy", datatug.QueryTypeTugQL, "catalog", nil
+	query.Federation = &datatug.QueryFederation{OVDBBaseURL: HostedEmbeddedDemoOrigin, Tables: []datatug.QueryFederationTable{{Database: "chinook", Name: "Customer"}}}
+	shippingSaveTestQuery(t, old.detective, action, query)
+	check := shippingSaveTestCheck(t, old.detective, action, "stage-a-legacy", "stage-a/legacy")
+	f.definition.CheckID = check.ID
+	scope := AccessConnectionScope{AccessProjectScope: AccessProjectScope{f.scope.SpaceID, f.scope.ProjectID}, ConnectionID: models4datatug.ShippingSourceID}
 	connection := dataaccess.ConnectionRef{Space: scope.SpaceID, ID: models4datatug.AccessProtectionID(scope.ProjectID, scope.ConnectionID), Fingerprint: dataaccess.Fingerprint{Engine: "sqlite", Database: "fixture", EngineIdentity: "owned-fixture"}}
 	access, err := NewAccessControlService(AccessControlOptions{Project: project, Connections: &accessUnitConnections{}, Realm: "fixture", MaxReadSeconds: 60, ExactReadBindings: []AccessExactReadBinding{{Scope: scope, Connection: connection, NativeNamespace: "main", Objects: []dataaccess.ObjectRef{{Namespace: "main", Name: "A"}}, WriterRevision: 1}}})
 	require.NoError(t, err)
-	f.options = CloudWatchOptions{DB: db, Detective: old.detective, Identity: old.identity, Now: project.now, Limits: old.limits, ProjectUIBase: old.projectUIBase, Enqueue: old.enqueue, ServiceReadAccess: access, ServiceReadMappings: []WatchServiceReadMapping{{Scope: f.scope, CatalogConnectionID: "catalog"}}}
+	f.options = CloudWatchOptions{DB: db, Detective: old.detective, Identity: old.identity, Now: project.now, Limits: old.limits, ProjectUIBase: old.projectUIBase, Enqueue: old.enqueue, ServiceReadAccess: access, ServiceReadMappings: []WatchServiceReadMapping{{Scope: f.scope, CatalogConnectionID: scope.ConnectionID}}}
 	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		r, p := models4datatug.NewSharedProjectRecord(f.scope.SpaceID, f.scope.ProjectID)
 		if e := tx.Get(ctx, r); e != nil {
@@ -50,6 +59,7 @@ func newWatchStageAFixture(t *testing.T) *watchStageAFixture {
 			p.Connections = map[string]string{}
 		}
 		p.Connections["catalog"] = `{"engine":"sqlite"}`
+		p.Connections[models4datatug.ShippingSourceID] = `{"engine":"sqlite"}`
 		return tx.Update(ctx, r.Key(), []update.Update{update.ByFieldName("connections", p.Connections)})
 	}))
 	f.s, err = NewCloudWatchService(f.options)
@@ -192,7 +202,7 @@ func TestWatchServiceAdmissionCompositionAndDetachedMapping(t *testing.T) {
 		require.Nil(t, s)
 	}
 	f.options.ServiceReadMappings[0].CatalogConnectionID = "changed"
-	require.True(t, f.s.watchMappedConnection(f.scope, "catalog"))
+	require.True(t, f.s.watchMappedConnection(f.scope, models4datatug.ShippingSourceID))
 	require.False(t, f.s.watchMappedConnection(f.scope, "changed"))
 }
 
@@ -212,7 +222,7 @@ func TestWatchServiceAdmissionProtectionAbsenceIsExplicit(t *testing.T) {
 		present, err := watchProtectionPresent(ctx, tx, f.scope, "catalog")
 		require.NoError(t, err)
 		require.False(t, present)
-		require.ErrorIs(t, f.s.refuseProtectedWatchQuery(ctx, tx, f.scope, "catalog"), watch.ErrForbidden)
+		require.ErrorIs(t, f.s.refuseProtectedWatchQuery(ctx, tx, f.scope, models4datatug.ShippingSourceID), watch.ErrForbidden)
 		require.NoError(t, f.s.refuseProtectedWatchQuery(ctx, tx, f.scope, "unprotected"))
 		require.NoError(t, f.s.refuseProtectedWatchQuery(ctx, tx, f.scope, ""))
 		return nil
@@ -249,7 +259,7 @@ func TestWatchServiceAdmissionProtectionAbsenceIsExplicit(t *testing.T) {
 
 func (f *watchStageAFixture) protection(t *testing.T) {
 	t.Helper()
-	r, p := models4datatug.NewAccessProtectionRecord(f.scope.SpaceID, models4datatug.AccessProtectionID(f.scope.ProjectID, "catalog"))
+	r, p := models4datatug.NewAccessProtectionRecord(f.scope.SpaceID, models4datatug.AccessProtectionID(f.scope.ProjectID, models4datatug.ShippingSourceID))
 	p.ProjectID = f.scope.ProjectID // Deliberately unsupported policy still counts as present.
 	require.NoError(t, f.s.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, r) }))
 }
@@ -273,7 +283,7 @@ func TestWatchServiceAdmissionMappingLossAndLegacyControl(t *testing.T) {
 	require.Nil(t, h)
 	require.Equal(t, watch.RunnerIdentity{}, raw)
 	require.NoError(t, f.s.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
-		require.ErrorIs(t, f.s.refuseProtectedWatchQuery(ctx, tx, f.scope, "catalog"), watch.ErrForbidden)
+		require.ErrorIs(t, f.s.refuseProtectedWatchQuery(ctx, tx, f.scope, models4datatug.ShippingSourceID), watch.ErrForbidden)
 		return nil
 	}))
 	// A real no-protection/no-mapping/no-retained-connection control keeps raw IDs.
@@ -311,7 +321,7 @@ func TestWatchServiceAdmissionClassificationFailures(t *testing.T) {
 			}))
 		})
 	}
-	for _, malformed := range []bool{false, true} {
+	for _, kind := range []string{"absent", "malformed", "unsupported-connection", "native-alias"} {
 		f := newWatchStageAFixture(t)
 		g := f.enroll(t)
 		require.NoError(t, f.s.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -319,10 +329,25 @@ func TestWatchServiceAdmissionClassificationFailures(t *testing.T) {
 			if e != nil {
 				return e
 			}
-			if !malformed {
+			if kind == "absent" {
 				return tx.Delete(ctx, r.Key())
 			}
-			doc.Payload = json.RawMessage(`{}`)
+			if kind == "malformed" {
+				doc.Payload = json.RawMessage(`{}`)
+			} else {
+				var manifest watchEnrollmentSourceManifest
+				if e = json.Unmarshal(doc.Payload, &manifest); e != nil {
+					return e
+				}
+				manifest.Sources[0].Kind = "connection"
+				if kind == "native-alias" {
+					manifest.Sources[0].Kind, manifest.Sources[0].SourceID = "native", "catalog"
+				}
+				doc.Payload, e = json.Marshal(manifest)
+				if e != nil {
+					return e
+				}
+			}
 			return tx.Set(ctx, r)
 		}))
 		h, id, err := f.s.ForRunner(context.Background(), g.Token, f.scope)
@@ -454,11 +479,11 @@ func TestWatchServiceAdmissionProtectedBundleCannotDispatch(t *testing.T) {
 	_, err := f.s.ForUser(context.Background(), "actor", f.scope)
 	require.NoError(t, err)
 	require.NoError(t, f.s.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		r, q := models4datatug.NewSharedProjectQueryRecord(f.scope.SpaceID, f.scope.ProjectID, "shipping", "receipt")
+		r, q := models4datatug.NewSharedProjectQueryRecord(f.scope.SpaceID, f.scope.ProjectID, "stage-a", "legacy")
 		if e := tx.Get(ctx, r); e != nil {
 			return e
 		}
-		q.Query.ConnectionID = "catalog"
+		q.Query.ConnectionID = models4datatug.ShippingSourceID
 		q.Revision = models4datatug.SharedProjectQueryRevision(q.Query)
 		return tx.Set(ctx, r)
 	}))
@@ -497,4 +522,94 @@ func TestWatchServiceAdmissionPreservesDefinitionGateRollback(t *testing.T) {
 	require.True(t, called)
 	_, err = store.GetDefinition(ctx, actor, f.definition.ID)
 	require.ErrorIs(t, err, watch.ErrNotFound)
+}
+
+type watchStageAProtectionFaultDB struct {
+	dal.DB
+	key   string
+	calls *int
+}
+
+func (db watchStageAProtectionFaultDB) RunReadonlyTransaction(ctx context.Context, fn dal.ROTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		return fn(ctx, &watchStageARead{ReadTransaction: tx, get: func(ctx context.Context, r record.Record) error {
+			if r.Key().String() == db.key {
+				*db.calls = *db.calls + 1
+				return errWatchAuthority
+			}
+			return tx.Get(ctx, r)
+		}})
+	}, options...)
+}
+
+func TestWatchServiceAdmissionSelectedViewExcludesUnrelatedProtection(t *testing.T) {
+	f := newWatchStageAFixture(t)
+	ctx := context.Background()
+	// These are ACTUAL currently offered source descriptors, not catalog IDs
+	// or a new descriptor/hash invented by the test or transport.
+	sources, err := f.s.Sources(ctx, "actor", f.scope)
+	require.NoError(t, err)
+	var a WatchSource
+	for _, source := range sources {
+		if source.Kind == "demo" {
+			a = source
+		}
+	}
+	require.Equal(t, "demo", a.Kind)
+	b := watchNativeSource(models4datatug.ShippingSourceID)
+	require.Contains(t, f.sourceIDs, a.ID)
+	require.Contains(t, f.sourceIDs, b.ID)
+	enroll := func(operation string, ids []string) WatchEnrollmentResult {
+		g, err := f.s.EnrollRunner(ctx, "actor", f.scope, WatchEnrollmentRequest{OperationID: operation, SourceIDs: ids})
+		require.NoError(t, err)
+		return g
+	}
+	ga := enroll("only-a", []string{a.ID})
+	_, aid, claim := f.claim(t, ga.Token)
+	require.Equal(t, ga.Enrollment.ID, aid.ID)
+	before, err := f.s.RunnerBundle(ctx, f.scope, ga.Token, WatchBundleRequest{ClaimID: claim.RunID, Fence: claim.Fence})
+	require.NoError(t, err)
+	beforeBytes, err := json.Marshal(before)
+	require.NoError(t, err)
+	f.protection(t) // Current protected B is NOT selected by the A-only runner.
+	gb := enroll("only-b", []string{b.ID})
+	gm := enroll("mixed-a-b", []string{a.ID, b.ID})
+	for _, g := range []WatchEnrollmentResult{gb, gm} {
+		server, id, e := f.s.ForRunner(ctx, g.Token, f.scope)
+		require.NoError(t, e)
+		require.Equal(t, watchStoreRunnerID(f.scope, g.Enrollment), id.ID)
+		require.NotEqual(t, g.Enrollment.ID, id.ID)
+		require.NoError(t, server.Store.(*watch.Store).RegisterRunner(ctx, id))
+	}
+	key, _ := models4datatug.NewAccessProtectionRecord(f.scope.SpaceID, models4datatug.AccessProtectionID(f.scope.ProjectID, models4datatug.ShippingSourceID))
+	reads := 0
+	f.s.db = watchAdmissionDB{watchStageAProtectionFaultDB{DB: f.options.DB, key: key.Key().String(), calls: &reads}}
+	for range 2 {
+		server, id, e := f.s.ForRunner(ctx, ga.Token, f.scope)
+		require.NoError(t, e)
+		require.NotNil(t, server)
+		require.Equal(t, aid, id)
+		after, e := f.s.RunnerBundle(ctx, f.scope, ga.Token, WatchBundleRequest{ClaimID: claim.RunID, Fence: claim.Fence})
+		require.NoError(t, e)
+		afterBytes, e := json.Marshal(after)
+		require.NoError(t, e)
+		require.Equal(t, beforeBytes, afterBytes, "unrelated B changed legacy A bundle bytes")
+		f.s.serviceReads = nil // An unrelated removed host mapping changes nothing for A.
+	}
+	require.Zero(t, reads, "unselected B protection was probed")
+	f.s.db = watchAdmissionDB{f.options.DB}
+	for _, g := range []WatchEnrollmentResult{gb, gm} {
+		server, id, e := f.s.ForRunner(ctx, g.Token, f.scope)
+		require.Error(t, e)
+		require.Nil(t, server)
+		require.Equal(t, watch.RunnerIdentity{}, id)
+	}
+	// An unknown SELECTED query's protection is a refusal, never absence.
+	key, _ = models4datatug.NewAccessProtectionRecord(f.scope.SpaceID, models4datatug.AccessProtectionID(f.scope.ProjectID, "catalog"))
+	reads = 0
+	f.s.db = watchAdmissionDB{watchStageAProtectionFaultDB{DB: f.options.DB, key: key.Key().String(), calls: &reads}}
+	failed, err := f.s.RunnerBundle(ctx, f.scope, ga.Token, WatchBundleRequest{ClaimID: claim.RunID, Fence: claim.Fence})
+	require.Error(t, err)
+	require.Equal(t, WatchExecutionBundle{}, failed)
+	require.Positive(t, reads)
 }
