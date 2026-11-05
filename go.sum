@@ -274,8 +274,8 @@ github.com/sijms/go-ora/v3 v3.0.1 h1:BU9j2MEji/hqprUFvY8DBbnfmVrt5TpVf4ngy9tqpWY
 github.com/sijms/go-ora/v3 v3.0.1/go.mod h1:9NMI4/C/J9ExE/YNgQQlZXic2U1aCLHchJmmnDOK0jM=
 github.com/sneat-co/contactus/backend v0.9.0 h1:fsmB2ZRztGgENygIiY/DgHpW8CHkh8ifnvWflXOCGBk=
 github.com/sneat-co/contactus/backend v0.9.0/go.mod h1:hXpp3uhsTbDcuwKhrwFB6HMJ3RrosrTwi/S1nL4Z5Wk=
-github.com/sneat-co/paymentus/backend v0.68.0 h1:l9r0FXLy3TuqAPWNS47/31G/cVIXLdenjH1evsi38oU=
-github.com/sneat-co/paymentus/backend v0.68.0/go.mod h1:/Y8jX1rMLauy1hDFSJ7RsP3a5kfa3cwRcJPF7nRpJwU=
+github.com/sneat-co/paymentus/backend v0.70.0 h1:h8/Uzx7/e93wCQabDRKo2xPPhkgGoeSZu/aTJqm9WcI=
+github.com/sneat-co/paymentus/backend v0.70.0/go.mod h1:/Y8jX1rMLauy1hDFSJ7RsP3a5kfa3cwRcJPF7nRpJwU=
 github.com/sneat-co/sneat-core-modules v0.115.0 h1:/gwc43qteUZASm0CgVmZB29DmsL0b7Bg6ayvqS1WMhQ=
 github.com/sneat-co/sneat-core-modules v0.115.0/go.mod h1:U66jp6Vzjkp0dZpbsedUx8Art042BmFz8yE00u+IU/w=
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639 h1:aPM02qzqhkTMnqo4fmtCM2cAGD7EdK2oGXGVl4vv1Uo=
