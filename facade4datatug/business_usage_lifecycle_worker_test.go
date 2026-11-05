@@ -444,7 +444,7 @@ func newBusinessOpeningRecoveryFixture(t *testing.T, nativeCommitted, currentAcc
 		CustomerID: "original-customer", SessionID: "original-session", SubscriptionID: "original-subscription",
 		InvoiceID: "original-invoice", InvoiceLineID: "original-line", PaymentID: "original-payment",
 		PriceID: "business-price", Currency: "eur", PaymentType: "new_subscription", ExecutionGeneration: 1,
-		CashMinor: 9900, CashConfirmed: true, RefundsKnown: true, NoRefunds: true, DisputeResolved: true,
+		CashMinor: 19900, CashConfirmed: true, RefundsKnown: true, NoRefunds: true, DisputeResolved: true,
 		AnchorUTC: anchor, InitialPeriodEndUTC: anchor.AddDate(0, 1, 0), ObservedAtUTC: anchor.Add(time.Minute),
 	}
 	initialReader := initialServiceStartReaderFunc(func(_ context.Context, tx dal.ReadTransaction, got contract4paymentus.ServicePurchaseScope) (contract4paymentus.ServiceInitialServiceStart, error) {

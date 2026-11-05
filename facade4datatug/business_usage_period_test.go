@@ -430,7 +430,7 @@ func TestBusinessUsagePeriodReadValidatesFrozenCheckpointAndHistoricalNativeStat
 		QuoteID: "quote", QuoteFingerprint: "quote-fingerprint", ProviderAccountID: "provider-account",
 		CustomerID: "customer", SessionID: "session", SubscriptionID: "subscription", InvoiceID: "invoice",
 		InvoiceLineID: "invoice-line", PaymentID: "payment", PriceID: "price", Currency: "eur",
-		PaymentType: "new_subscription", ExecutionGeneration: 1, CashMinor: 9900, CashConfirmed: true,
+		PaymentType: "new_subscription", ExecutionGeneration: 1, CashMinor: 19900, CashConfirmed: true,
 		RefundsKnown: true, NoRefunds: true, DisputeResolved: true, AnchorUTC: anchor,
 		InitialPeriodEndUTC: anchor.AddDate(0, 1, 0), ObservedAtUTC: anchor.Add(time.Minute),
 	}
@@ -587,7 +587,7 @@ func TestNativeBusinessCloseTermsRejectBrokenAnchorAndPeriodReads(t *testing.T) 
 		QuoteID: "quote", QuoteFingerprint: "quote-fingerprint", ProviderAccountID: "provider",
 		CustomerID: "customer", SessionID: "session", SubscriptionID: "subscription", InvoiceID: "invoice",
 		InvoiceLineID: "invoice-line", PaymentID: "payment", PriceID: "price", Currency: "eur",
-		PaymentType: "new_subscription", ExecutionGeneration: 1, CashMinor: 9900,
+		PaymentType: "new_subscription", ExecutionGeneration: 1, CashMinor: 19900,
 		CashConfirmed: true, RefundsKnown: true, NoRefunds: true, DisputeResolved: true,
 		AnchorUTC: anchor, InitialPeriodEndUTC: anchor.AddDate(0, 1, 0), ObservedAtUTC: anchor.Add(time.Minute),
 	}
@@ -708,7 +708,7 @@ func TestBusinessUsagePeriodOpenRecoversAfterLedgerCommitAndCloseUsesHistoricalP
 		ProviderAccountID: "provider-account", CustomerID: "original-customer", SessionID: "initial-session",
 		SubscriptionID: "initial-subscription", InvoiceID: "initial-invoice", InvoiceLineID: "initial-line",
 		PaymentID: "initial-payment", PriceID: "business-price", Currency: "eur", PaymentType: "new_subscription",
-		ExecutionGeneration: 1, CashMinor: 9900, CashConfirmed: true, RefundsKnown: true, NoRefunds: true, DisputeResolved: true,
+		ExecutionGeneration: 1, CashMinor: 19900, CashConfirmed: true, RefundsKnown: true, NoRefunds: true, DisputeResolved: true,
 		AnchorUTC: anchor, InitialPeriodEndUTC: anchor.AddDate(0, 1, 0), ObservedAtUTC: anchor.Add(time.Minute),
 	}
 	initialReader := initialServiceStartReaderFunc(func(_ context.Context, tx dal.ReadTransaction, got contract4paymentus.ServicePurchaseScope) (contract4paymentus.ServiceInitialServiceStart, error) {
@@ -941,7 +941,7 @@ func TestBusinessUsagePeriodOpenRecoversAfterLedgerCommitAndCloseUsesHistoricalP
 	periods.states[snapshot.Ref] = committedPeriod
 	periods.mu.Unlock()
 	opened, err := service.OpenCurrent(ctx, scope.SpaceID)
-	if err != nil || opened != snapshot || opened.Config.Version != "2026-10-10" {
+	if err != nil || opened != snapshot || opened.Config.Version != contract4paymentus.DataTugBusinessUsagePricing().Version {
 		t.Fatalf("Open retry did not confirm exact ledger snapshot: %+v / %v", opened, err)
 	}
 	if err := db.Get(ctx, checkpointRecord); err != nil || checkpoint.Validate() != nil || checkpoint.State != models4datatug.QueryActivityCheckpointReady || checkpoint.AnchorUTC != anchor {
@@ -1382,7 +1382,7 @@ func TestResumeOpeningRecreatesOnlyTheExactCurrentlyAuthorizedMissingPeriod(t *t
 		QuoteID: "quote", QuoteFingerprint: "quote-fingerprint", ProviderAccountID: "provider-account",
 		CustomerID: "customer", SessionID: "session", SubscriptionID: "subscription", InvoiceID: "invoice",
 		InvoiceLineID: "invoice-line", PaymentID: "payment", PriceID: "price", Currency: "eur",
-		PaymentType: "new_subscription", ExecutionGeneration: 1, CashMinor: 9900, CashConfirmed: true,
+		PaymentType: "new_subscription", ExecutionGeneration: 1, CashMinor: 19900, CashConfirmed: true,
 		RefundsKnown: true, NoRefunds: true, DisputeResolved: true, AnchorUTC: anchor,
 		InitialPeriodEndUTC: anchor.AddDate(0, 1, 0), ObservedAtUTC: anchor.Add(time.Minute),
 	}

@@ -123,8 +123,8 @@ func TestBusinessTestPurchaseUsesSharedFoundingPolicyWithIsolatedCoupon(t *testi
 		listMinor     int
 		dueAfterOffer int
 	}{
-		{planID: "datatug-business-usage-monthly", listMinor: 9900, dueAfterOffer: 6930},
-		{planID: "datatug-business-usage-annual", listMinor: 99000, dueAfterOffer: 69300},
+		{planID: "datatug-business-usage-monthly", listMinor: 19900, dueAfterOffer: 13930},
+		{planID: "datatug-business-usage-annual", listMinor: 199000, dueAfterOffer: 139300},
 	} {
 		plan := subscriptions.PlanByID(tc.planID)
 		if plan == nil {

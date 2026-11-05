@@ -99,7 +99,7 @@ func newBusinessActivityFixture(t *testing.T, actorID string, githubProject ...b
 		ProviderAccountID: "provider-account", CustomerID: "original-customer", SessionID: "original-session",
 		SubscriptionID: "original-subscription", InvoiceID: "initial-invoice", InvoiceLineID: "initial-line",
 		PaymentID: "initial-payment", PriceID: "business-price", Currency: "eur", PaymentType: "new_subscription",
-		ExecutionGeneration: 1, CashMinor: 9900, CashConfirmed: true, RefundsKnown: true, NoRefunds: true, DisputeResolved: true,
+		ExecutionGeneration: 1, CashMinor: 19900, CashConfirmed: true, RefundsKnown: true, NoRefunds: true, DisputeResolved: true,
 		AnchorUTC:           time.Date(2026, 10, 1, 9, 30, 0, 0, time.UTC),
 		InitialPeriodEndUTC: time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC),
 		ObservedAtUTC:       time.Date(2026, 10, 1, 9, 31, 0, 0, time.UTC),
