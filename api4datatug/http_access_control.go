@@ -516,7 +516,7 @@ func executeAccessAgentUser(service AccessAgentRouteService, r *http.Request, ac
 		}
 		command.AgentID = id
 		return service.DisableAccessAgent(ctx, actor, command)
-	default:
+	case "forward":
 		var command facade4datatug.AccessForwardCommand
 		id, err := accessPathID(r, base+"grants/", "/forward", &command)
 		if err != nil {
@@ -524,13 +524,20 @@ func executeAccessAgentUser(service AccessAgentRouteService, r *http.Request, ac
 		}
 		command.GrantID = id
 		return service.ForwardAccess(ctx, actor, command)
+	default:
+		// A new person-side action must be routed explicitly, never by default.
+		return nil, facade4datatug.ErrAccessControlInvalid
 	}
 }
 
 // isDecisionAgentAlias reports the web review aliases of the person's agent
 // routes (see registerAccessControlRoutes).
 func isDecisionAgentAlias(action string) bool {
-	return strings.HasPrefix(action, "decision-agents-") || action == "decision-forward"
+	switch action {
+	case "decision-agents-list", "decision-agents-register", "decision-agents-disable", "decision-agents-inbox", "decision-forward":
+		return true
+	}
+	return false
 }
 
 // accessPathID decodes the body and extracts the one safe ID segment.

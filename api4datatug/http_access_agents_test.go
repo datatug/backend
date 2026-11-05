@@ -3,6 +3,7 @@ package api4datatug
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -242,6 +243,14 @@ func TestAgentDecisionAliasesServeTheirOrdinaryAction(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, agentRouteCall(t, o, http.MethodPost, c.action, c.path, c.body, c.change), name)
 		require.Empty(t, recorder.method, name)
 	}
+	// A session credential never rides on an alias either.
+	require.Equal(t, http.StatusBadRequest, agentRouteCall(t, o, http.MethodGet, "decision-agents-list", "/v0/datatug/access/decision/agents?spaceID=s&projectId=p", "", func(r *http.Request) { r.Header.Set(agentSessionHeader, "as-1.x") }))
+	// An action without its own case fails closed instead of reaching another one.
+	recorder.method = ""
+	_, err := executeAccessAgentUser(recorder, httptest.NewRequest(http.MethodPost, "/v0/datatug/access/agents/a1/enable", nil), facade4datatug.AccessActor{}, "agents-enable", "/v0/datatug/access/")
+	require.ErrorIs(t, err, facade4datatug.ErrAccessControlInvalid)
+	require.Empty(t, recorder.method)
+	require.False(t, isDecisionAgentAlias("decision-agents-enable"))
 	o.AgentService = nil
 	require.Equal(t, http.StatusServiceUnavailable, agentRouteCall(t, o, http.MethodPost, "decision-forward", "/v0/datatug/access/decision/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil))
 }
