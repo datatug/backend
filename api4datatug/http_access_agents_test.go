@@ -198,3 +198,50 @@ func TestAgentRoutesRefuseBadInputsBeforeTheService(t *testing.T) {
 	o.AgentService = nil
 	require.Equal(t, http.StatusServiceUnavailable, agentRouteCall(t, o, http.MethodPost, "agents-register", "/v0/datatug/access/agents", `{"spaceID":"s","projectId":"p","name":"helper"}`, nil))
 }
+
+// The web review aliases reach exactly their ordinary action, verified as
+// decision routes, so a controlled host admits a fresh web sign-in there.
+func TestAgentDecisionAliasesServeTheirOrdinaryAction(t *testing.T) {
+	recorder := &agentServiceRecorder{}
+	o := accessRouteTestOptions(new(accessRouteRecorder))
+	o.AgentService = recorder
+	cases := []struct {
+		method, action, path, body, want string
+	}{
+		{http.MethodPost, "decision-agents-register", "/v0/datatug/access/decision/agents", `{"spaceID":"s","projectId":"p","name":"helper"}`, "register"},
+		{http.MethodGet, "decision-agents-list", "/v0/datatug/access/decision/agents?spaceID=s&projectId=p", "", "list"},
+		{http.MethodPost, "decision-agents-disable", "/v0/datatug/access/decision/agents/agent-1/disable", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, "disable"},
+		{http.MethodGet, "decision-agents-inbox", "/v0/datatug/access/decision/agent-requests?spaceID=s&projectId=p&connectionId=c", "", "inbox"},
+		{http.MethodPost, "decision-forward", "/v0/datatug/access/decision/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, "forward"},
+	}
+	for _, c := range cases {
+		recorder.method = ""
+		require.Equal(t, http.StatusOK, agentRouteCall(t, o, c.method, c.action, c.path, c.body, nil), c.action)
+		require.Equal(t, c.want, recorder.method, c.action)
+		require.NotNil(t, recorder.actor.Decision, c.action)
+	}
+	agentRouteCall(t, o, http.MethodPost, "decision-agents-disable", "/v0/datatug/access/decision/agents/agent-1/disable", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil)
+	require.Equal(t, "agent-1", recorder.command.(facade4datatug.AccessAgentStateCommand).AgentID)
+	agentRouteCall(t, o, http.MethodPost, "decision-forward", "/v0/datatug/access/decision/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil)
+	require.Equal(t, "g1", recorder.command.(facade4datatug.AccessForwardCommand).GrantID)
+	// The ordinary routes stay non-decision routes.
+	agentRouteCall(t, o, http.MethodGet, "agents-list", "/v0/datatug/access/agents?spaceID=s&projectId=p", "", nil)
+	require.Nil(t, recorder.actor.Decision)
+
+	// An alias only accepts its own path family, and never an agent selector.
+	for name, c := range map[string]struct {
+		action, path, body string
+		change             func(*http.Request)
+	}{
+		"forward on the ordinary path": {"decision-forward", "/v0/datatug/access/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil},
+		"disable on the ordinary path": {"decision-agents-disable", "/v0/datatug/access/agents/a1/disable", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil},
+		"escaped path":                 {"decision-forward", "/v0/datatug/access/decision/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, func(r *http.Request) { r.URL.RawPath = "/v0/datatug/access/decision/grants/g%2F1/forward" }},
+		"agent selector":               {"decision-agents-register", "/v0/datatug/access/decision/agents", `{"spaceID":"s","projectId":"p","name":"x"}`, func(r *http.Request) { r.Header.Set(agentHeader, "a") }},
+	} {
+		recorder.method = ""
+		require.Equal(t, http.StatusBadRequest, agentRouteCall(t, o, http.MethodPost, c.action, c.path, c.body, c.change), name)
+		require.Empty(t, recorder.method, name)
+	}
+	o.AgentService = nil
+	require.Equal(t, http.StatusServiceUnavailable, agentRouteCall(t, o, http.MethodPost, "decision-forward", "/v0/datatug/access/decision/grants/g1/forward", `{"spaceID":"s","projectId":"p","expectedRevision":1}`, nil))
+}
