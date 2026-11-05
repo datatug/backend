@@ -125,6 +125,14 @@ func registerAccessControlRoutes(handle func(string, string, http.HandlerFunc), 
 		{http.MethodPost, "/v0/datatug/access/agent/sessions", "agent-session-start"},
 		{http.MethodPost, "/v0/datatug/access/agent/sessions/:id/refresh", "agent-session-refresh"},
 		{http.MethodPost, "/v0/datatug/access/agent/sessions/:id/end", "agent-session-end"},
+		// Web review aliases: the person's agent registry, inbox and forwarding
+		// from a fresh web sign-in, which a controlled host admits only on
+		// decision routes. Each serves exactly its ordinary action.
+		{http.MethodGet, "/v0/datatug/access/decision/agents", "decision-agents-list"},
+		{http.MethodPost, "/v0/datatug/access/decision/agents", "decision-agents-register"},
+		{http.MethodPost, "/v0/datatug/access/decision/agents/:id/disable", "decision-agents-disable"},
+		{http.MethodGet, "/v0/datatug/access/decision/agent-requests", "decision-agents-inbox"},
+		{http.MethodPost, "/v0/datatug/access/decision/grants/:id/forward", "decision-forward"},
 	} {
 		handle(operation.method, operation.path, accessControlHandler(options, operation.action))
 	}
@@ -163,7 +171,8 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 		case "agent-resolve":
 			unavailable = unavailable || accessRouteAbsent(options.AgentBaselineResolver)
 		case "agent-request", "forward", "agents-list", "agents-register", "agents-disable", "agents-inbox",
-			"agent-session-start", "agent-session-refresh", "agent-session-end":
+			"agent-session-start", "agent-session-refresh", "agent-session-end",
+			"decision-forward", "decision-agents-list", "decision-agents-register", "decision-agents-disable", "decision-agents-inbox":
 			unavailable = unavailable || accessRouteAbsent(options.AgentService)
 		default:
 			unavailable = unavailable || accessRouteAbsent(options.Service) || action == "read" && accessRouteAbsent(options.RecordReader)
@@ -182,7 +191,8 @@ func accessControlHandler(options AccessControlRouteOptions, action string) http
 			return
 		}
 		decision := action == "protection" || action == "approve" || action == "refuse" ||
-			action == "decision-read-protection" || action == "decision-list" || action == "decision-revoke" || action == "decision-activation-read" || action == "decision-activation-set"
+			action == "decision-read-protection" || action == "decision-list" || action == "decision-revoke" || action == "decision-activation-read" || action == "decision-activation-set" ||
+			isDecisionAgentAlias(action)
 		actor, err := options.Verifier.VerifyAccessActor(r.Context(), strings.TrimSpace(bearer), decision)
 		if err != nil {
 			accessControlError(w, err)
@@ -278,7 +288,10 @@ func executeAccessControl(options AccessControlRouteOptions, r *http.Request, ac
 		return executeAccessAgent(options, r, actor, strings.TrimPrefix(action, "agent-"))
 	}
 	if strings.HasPrefix(action, "agents-") || action == "forward" {
-		return executeAccessAgentUser(options.AgentService, r, actor, action)
+		return executeAccessAgentUser(options.AgentService, r, actor, action, "/v0/datatug/access/")
+	}
+	if isDecisionAgentAlias(action) {
+		return executeAccessAgentUser(options.AgentService, r, actor, strings.TrimPrefix(action, "decision-"), "/v0/datatug/access/decision/")
 	}
 	switch action {
 	case "decision-activation-read", "decision-activation-set":
@@ -473,7 +486,8 @@ func accessAgentSessionCredential(r *http.Request, action string) (string, error
 
 // executeAccessAgentUser serves the person's side of agent access: their
 // agent registry, their agents' requests, and forwarding one to approvers.
-func executeAccessAgentUser(service AccessAgentRouteService, r *http.Request, actor facade4datatug.AccessActor, action string) (any, error) {
+// base is the route family's path prefix, ordinary or web review alias.
+func executeAccessAgentUser(service AccessAgentRouteService, r *http.Request, actor facade4datatug.AccessActor, action, base string) (any, error) {
 	ctx := r.Context()
 	switch action {
 	case "agents-list":
@@ -496,21 +510,34 @@ func executeAccessAgentUser(service AccessAgentRouteService, r *http.Request, ac
 		return service.RegisterAccessAgent(ctx, actor, command)
 	case "agents-disable":
 		var command facade4datatug.AccessAgentStateCommand
-		id, err := accessPathID(r, "/v0/datatug/access/agents/", "/disable", &command)
+		id, err := accessPathID(r, base+"agents/", "/disable", &command)
 		if err != nil {
 			return nil, err
 		}
 		command.AgentID = id
 		return service.DisableAccessAgent(ctx, actor, command)
-	default:
+	case "forward":
 		var command facade4datatug.AccessForwardCommand
-		id, err := accessPathID(r, "/v0/datatug/access/grants/", "/forward", &command)
+		id, err := accessPathID(r, base+"grants/", "/forward", &command)
 		if err != nil {
 			return nil, err
 		}
 		command.GrantID = id
 		return service.ForwardAccess(ctx, actor, command)
+	default:
+		// A new person-side action must be routed explicitly, never by default.
+		return nil, facade4datatug.ErrAccessControlInvalid
 	}
+}
+
+// isDecisionAgentAlias reports the web review aliases of the person's agent
+// routes (see registerAccessControlRoutes).
+func isDecisionAgentAlias(action string) bool {
+	switch action {
+	case "decision-agents-list", "decision-agents-register", "decision-agents-disable", "decision-agents-inbox", "decision-forward":
+		return true
+	}
+	return false
 }
 
 // accessPathID decodes the body and extracts the one safe ID segment.
