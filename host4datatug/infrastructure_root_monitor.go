@@ -3,7 +3,6 @@ package host4datatug
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,31 +34,25 @@ type InfrastructureRootMonitorConfig struct {
 	TelegramBotID   int64  `json:"telegramBotID"`
 }
 
-// InfrastructureRootMonitorConfigEnv names the environment variable holding the
-// standard-base64 InfrastructureRootMonitorConfig JSON. It is not a credential.
-const InfrastructureRootMonitorConfigEnv = "DB_SCHEMA_MONITOR_CONFIG_B64"
-
 var errInfrastructureConfig = errors.New("invalid infrastructure monitor configuration")
 var errInfrastructureRecipient = errors.New("infrastructure monitor recipient unavailable")
 var errInfrastructureDelivery = errors.New("infrastructure monitor delivery unavailable")
 
 // NewInfrastructureRootMonitor is shared by the scanner host and independent
-// freshness host. Missing config disables it. No account or bot state is created.
-func NewInfrastructureRootMonitor(db dal.DB, observer bool, listRoots func(context.Context, string, string) ([]string, error)) (*infrastructureroots.Monitor, bool, error) {
-	return newInfrastructureRootMonitor(db, observer, listRoots, os.Getenv, http.DefaultTransport)
+// freshness host. configJSON is the host's InfrastructureRootMonitorConfig JSON,
+// normally embedded in its binary from the same commit (it holds no credential);
+// empty disables the monitor. No account or bot state is created.
+func NewInfrastructureRootMonitor(db dal.DB, observer bool, listRoots func(context.Context, string, string) ([]string, error), configJSON []byte) (*infrastructureroots.Monitor, bool, error) {
+	return newInfrastructureRootMonitor(db, observer, listRoots, configJSON, os.Getenv, http.DefaultTransport)
 }
-func newInfrastructureRootMonitor(db dal.DB, observer bool, listRoots func(context.Context, string, string) ([]string, error), getenv func(string) string, transport http.RoundTripper) (*infrastructureroots.Monitor, bool, error) {
-	encoded := getenv(InfrastructureRootMonitorConfigEnv)
-	if encoded == "" {
+func newInfrastructureRootMonitor(db dal.DB, observer bool, listRoots func(context.Context, string, string) ([]string, error), raw []byte, getenv func(string) string, transport http.RoundTripper) (*infrastructureroots.Monitor, bool, error) {
+	if len(raw) == 0 {
 		return nil, false, nil
 	}
-	if len(encoded) > 131072 {
+	if len(raw) > 131072 {
 		return nil, false, errInfrastructureConfig
 	}
-	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil {
-		return nil, false, errInfrastructureConfig
-	}
+	var err error
 	var config InfrastructureRootMonitorConfig
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

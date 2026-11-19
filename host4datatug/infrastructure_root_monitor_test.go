@@ -3,7 +3,6 @@ package host4datatug
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -39,17 +38,15 @@ func infrastructureTestConfig(t *testing.T) InfrastructureRootMonitorConfig {
 	sum := sha256.Sum256(artifact)
 	return InfrastructureRootMonitorConfig{RegistryDigest: digest, CatalogArtifact: artifact, CatalogDigest: hex.EncodeToString(sum[:]), CatalogRevision: strings.Repeat("a", 40), OperatorUserID: "native-operator", TelegramChatID: 42, TelegramBotID: 123}
 }
-func infrastructureEnv(c InfrastructureRootMonitorConfig) func(string) string {
+func infrastructureJSON(c InfrastructureRootMonitorConfig) []byte {
 	b, _ := json.Marshal(c)
-	return func(key string) string {
-		switch key {
-		case "DB_SCHEMA_MONITOR_CONFIG_B64":
-			return base64.StdEncoding.EncodeToString(b)
-		case "TELEGRAM_BOT_TOKEN_DATATUGBOT":
-			return "123:fake-test-token"
-		}
-		return ""
+	return b
+}
+func infrastructureEnv(key string) string {
+	if key == "TELEGRAM_BOT_TOKEN_DATATUGBOT" {
+		return "123:fake-test-token"
 	}
+	return ""
 }
 func seedInfrastructureRecipient(t *testing.T, db dal.DB, c InfrastructureRootMonitorConfig) {
 	t.Helper()
@@ -74,44 +71,41 @@ func seedInfrastructureRecipient(t *testing.T, db dal.DB, c InfrastructureRootMo
 func TestInfrastructureConfig(t *testing.T) {
 	c := infrastructureTestConfig(t)
 	db := sneatcoretesting.NewMemoryDB()
-	if m, on, e := newInfrastructureRootMonitor(nil, false, nil, func(string) string { return "" }, nil); m != nil || on || e != nil {
+	if m, on, e := newInfrastructureRootMonitor(nil, false, nil, nil, func(string) string { return "" }, nil); m != nil || on || e != nil {
 		t.Fatal(m, on, e)
 	}
-	t.Setenv(InfrastructureRootMonitorConfigEnv, "")
-	if _, on, e := NewInfrastructureRootMonitor(nil, false, nil); on || e != nil {
+	if _, on, e := NewInfrastructureRootMonitor(nil, false, nil, nil); on || e != nil {
 		t.Fatal(on, e)
 	}
-	for _, encoded := range []string{"bad=", strings.Repeat("a", 131073), base64.StdEncoding.EncodeToString([]byte(`{"extra":true}`)), base64.StdEncoding.EncodeToString([]byte(`{} {}`))} {
-		env := func(string) string { return encoded }
-		if _, on, e := newInfrastructureRootMonitor(db, true, nil, env, nil); e == nil || on {
+	for _, raw := range []string{"bad", strings.Repeat("a", 131073), `{"extra":true}`, `{} {}`} {
+		if _, on, e := newInfrastructureRootMonitor(db, true, nil, []byte(raw), infrastructureEnv, nil); e == nil || on {
 			t.Fatal("bad config accepted")
 		}
 	}
 	for _, mutate := range []func(*InfrastructureRootMonitorConfig){func(c *InfrastructureRootMonitorConfig) { c.OperatorUserID = "bad/user" }, func(c *InfrastructureRootMonitorConfig) { c.TelegramChatID = -1 }, func(c *InfrastructureRootMonitorConfig) { c.TelegramBotID = 0 }, func(c *InfrastructureRootMonitorConfig) { c.RegistryDigest = "other" }} {
 		bad := c
 		mutate(&bad)
-		if _, _, e := newInfrastructureRootMonitor(db, true, nil, infrastructureEnv(bad), nil); e == nil {
+		if _, _, e := newInfrastructureRootMonitor(db, true, nil, infrastructureJSON(bad), infrastructureEnv, nil); e == nil {
 			t.Fatal("bad config accepted")
 		}
 	}
 	for _, token := range []string{"", "wrong", "other:token", "124:token", "123:token ", "123:", "+123:token"} {
-		env := infrastructureEnv(c)
-		if _, _, e := newInfrastructureRootMonitor(db, true, nil, func(k string) string {
+		if _, _, e := newInfrastructureRootMonitor(db, true, nil, infrastructureJSON(c), func(k string) string {
 			if k == "TELEGRAM_BOT_TOKEN_DATATUGBOT" {
 				return token
 			}
-			return env(k)
+			return ""
 		}, nil); e == nil {
 			t.Fatal("bad token accepted")
 		}
 	}
-	if _, on, e := newInfrastructureRootMonitor(db, true, nil, infrastructureEnv(c), nil); e != nil || !on {
+	if _, on, e := newInfrastructureRootMonitor(db, true, nil, infrastructureJSON(c), infrastructureEnv, nil); e != nil || !on {
 		t.Fatal(on, e)
 	}
-	if _, on, e := newInfrastructureRootMonitor(db, false, func(context.Context, string, string) ([]string, error) { return nil, nil }, infrastructureEnv(c), nil); e != nil || !on {
+	if _, on, e := newInfrastructureRootMonitor(db, false, func(context.Context, string, string) ([]string, error) { return nil, nil }, infrastructureJSON(c), infrastructureEnv, nil); e != nil || !on {
 		t.Fatal(on, e)
 	}
-	if _, _, e := newInfrastructureRootMonitor(db, false, nil, infrastructureEnv(c), nil); e == nil {
+	if _, _, e := newInfrastructureRootMonitor(db, false, nil, infrastructureJSON(c), infrastructureEnv, nil); e == nil {
 		t.Fatal("missing lister")
 	}
 }
@@ -287,7 +281,7 @@ func TestInfrastructureAdapterDeliveryRereadsNativeProof(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})
-	m, on, e := newInfrastructureRootMonitor(db, true, nil, infrastructureEnv(c), transport)
+	m, on, e := newInfrastructureRootMonitor(db, true, nil, infrastructureJSON(c), infrastructureEnv, transport)
 	if e != nil || !on {
 		t.Fatal(e)
 	}
