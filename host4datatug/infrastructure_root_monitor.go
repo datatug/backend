@@ -35,6 +35,10 @@ type InfrastructureRootMonitorConfig struct {
 	TelegramBotID   int64  `json:"telegramBotID"`
 }
 
+// InfrastructureRootMonitorConfigEnv names the environment variable holding the
+// standard-base64 InfrastructureRootMonitorConfig JSON. It is not a credential.
+const InfrastructureRootMonitorConfigEnv = "DB_SCHEMA_MONITOR_CONFIG_B64"
+
 var errInfrastructureConfig = errors.New("invalid infrastructure monitor configuration")
 var errInfrastructureRecipient = errors.New("infrastructure monitor recipient unavailable")
 var errInfrastructureDelivery = errors.New("infrastructure monitor delivery unavailable")
@@ -45,7 +49,7 @@ func NewInfrastructureRootMonitor(db dal.DB, observer bool, listRoots func(conte
 	return newInfrastructureRootMonitor(db, observer, listRoots, os.Getenv, http.DefaultTransport)
 }
 func newInfrastructureRootMonitor(db dal.DB, observer bool, listRoots func(context.Context, string, string) ([]string, error), getenv func(string) string, transport http.RoundTripper) (*infrastructureroots.Monitor, bool, error) {
-	encoded := getenv("DATATUG_INFRASTRUCTURE_CONFIG_B64")
+	encoded := getenv(InfrastructureRootMonitorConfigEnv)
 	if encoded == "" {
 		return nil, false, nil
 	}
