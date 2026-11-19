@@ -30,7 +30,7 @@ jobs:
       # Attribute actual host/API conformance calls across owning Go packages.
       coverpkg: ./...
       min_test_coverage_percent: 100
-      go_version: '1.27.3'
+      go_version: '1.27.4'
       # Existing Sneat Releaser App; private-module tokens request read-only
       # access to these exact repositories. Checkout/release still use GITHUB_TOKEN.
       GOPRIVATE: github.com/sneat-co/sneat-core-modules,github.com/sneat-co/paymentus,github.com/sneat-co/sneat-go-host,github.com/sneat-co/contactus,github.com/datatug/datatug-core,github.com/datatug/datatug-cli

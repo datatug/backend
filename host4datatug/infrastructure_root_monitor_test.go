@@ -43,7 +43,7 @@ func infrastructureEnv(c InfrastructureRootMonitorConfig) func(string) string {
 	b, _ := json.Marshal(c)
 	return func(key string) string {
 		switch key {
-		case "DATATUG_INFRASTRUCTURE_CONFIG_B64":
+		case "DB_SCHEMA_MONITOR_CONFIG_B64":
 			return base64.StdEncoding.EncodeToString(b)
 		case "TELEGRAM_BOT_TOKEN_DATATUGBOT":
 			return "123:fake-test-token"
@@ -77,7 +77,7 @@ func TestInfrastructureConfig(t *testing.T) {
 	if m, on, e := newInfrastructureRootMonitor(nil, false, nil, func(string) string { return "" }, nil); m != nil || on || e != nil {
 		t.Fatal(m, on, e)
 	}
-	t.Setenv("DATATUG_INFRASTRUCTURE_CONFIG_B64", "")
+	t.Setenv(InfrastructureRootMonitorConfigEnv, "")
 	if _, on, e := NewInfrastructureRootMonitor(nil, false, nil); on || e != nil {
 		t.Fatal(on, e)
 	}
