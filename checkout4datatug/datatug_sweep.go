@@ -4,6 +4,7 @@ package checkout4datatug
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -20,20 +21,27 @@ const (
 	businessRefreshTimeout  = 2 * time.Minute
 )
 
-// ErrAccountSweepRetry reports that the sweep left work behind that is still
-// resolving (an open or not-yet-readable checkout session). It is expected
-// next-tick work, so it implements Retryable() and the cron host logs it as a
-// warning instead of an error.
-var ErrAccountSweepRetry error = sweepRetryError("DataTug account reconciliation has retryable work")
+// ErrAccountSweepRetry reports that the sweep left retryable work behind. The
+// returned error wraps it with bounded per-class counts, because Paymentus
+// folds provider failures, identity mismatches and sessionless quotes into
+// ErrCheckoutResolving too: none of the classes is provably benign, so the
+// outcome stays error-level and the counts say which kind of work is stuck.
+var ErrAccountSweepRetry = errors.New("DataTug account reconciliation has retryable work")
 
-// ErrAccountSweepFailed reports reconciliation work that failed for a reason
-// other than a still-resolving checkout. It stays an error-level outcome.
-var ErrAccountSweepFailed = errors.New("DataTug account reconciliation failed")
+type accountSweepClasses struct{ resolving, untrusted, busy, other int }
 
-type sweepRetryError string
-
-func (e sweepRetryError) Error() string { return string(e) }
-func (sweepRetryError) Retryable() bool { return true }
+func (c *accountSweepClasses) add(err error) {
+	switch {
+	case errors.Is(err, subscriptions.ErrCheckoutResolving):
+		c.resolving++
+	case errors.Is(err, subscriptions.ErrUntrustedFact):
+		c.untrusted++
+	case errors.Is(err, subscriptions.ErrReconcileBusy), errors.Is(err, subscriptions.ErrReconcileStale):
+		c.busy++
+	default:
+		c.other++
+	}
+}
 
 // AccountSweepReport counts what one account-reconciliation sweep scanned,
 // attempted and left retryable. It is the JSON result of the cron route.
@@ -42,7 +50,6 @@ type AccountSweepReport struct {
 	ScannedPages             int                                          `json:"scannedPages"`
 	Attempted                int                                          `json:"attempted"`
 	Retryable                int                                          `json:"retryable"`
-	Failed                   int                                          `json:"failed"`
 	BusinessRefreshPages     int                                          `json:"businessRefreshPages"`
 	BusinessRefreshAttempted int                                          `json:"businessRefreshAttempted"`
 	BusinessRefreshRetryable int                                          `json:"businessRefreshRetryable"`
@@ -57,9 +64,6 @@ type AccountSweep struct {
 }
 
 var datatugAccountSweep AccountSweep
-
-// reconcileAccountWork is a test seam for the per-item reconciliation call.
-var reconcileAccountWork = subscriptions.ReconcileAccountWork
 
 type currentServiceRefreshAuthority interface {
 	ListDueCurrentSpaceServiceRefresh(context.Context, string, int) ([]subscriptions.CurrentSpaceServiceRefreshWork, string, error)
@@ -198,6 +202,7 @@ func (s *AccountSweep) Run(ctx context.Context, now time.Time, db dal.DB, cfg su
 	if s.cursor == nil {
 		s.cursor = map[subscriptions.Mode]string{}
 	}
+	var classes accountSweepClasses
 	for _, mode := range []struct {
 		id   subscriptions.Mode
 		keys subscriptions.Keys
@@ -216,11 +221,9 @@ func (s *AccountSweep) Run(ctx context.Context, now time.Time, db dal.DB, cfg su
 			report.ScannedPages++
 			for _, item := range work {
 				report.Attempted++
-				if err := reconcileAccountWork(ctx, cfg.AccountReconciliation, provider, item, now); err != nil {
+				if err := subscriptions.ReconcileAccountWork(ctx, cfg.AccountReconciliation, provider, item, now); err != nil {
 					report.Retryable++
-					if !errors.Is(err, subscriptions.ErrCheckoutResolving) {
-						report.Failed++
-					}
+					classes.add(err)
 				}
 			}
 			s.cursor[mode.id] = next
@@ -229,11 +232,8 @@ func (s *AccountSweep) Run(ctx context.Context, now time.Time, db dal.DB, cfg su
 			}
 		}
 	}
-	if report.Failed != 0 {
-		return report, errors.Join(ErrAccountSweepRetry, ErrAccountSweepFailed)
-	}
 	if report.Retryable != 0 {
-		return report, ErrAccountSweepRetry
+		return report, fmt.Errorf("%w [resolving=%d untrusted=%d busy=%d other=%d]", ErrAccountSweepRetry, classes.resolving, classes.untrusted, classes.busy, classes.other)
 	}
 	return report, nil
 }

@@ -704,19 +704,8 @@ func proHostSignedJourney(t *testing.T, planID string, live bool) {
 	if !errors.Is(openErr, ErrAccountSweepRetry) || openReport.Retryable == 0 {
 		t.Fatalf("open payable form released without provider terminal proof: %+v %v", openReport, openErr)
 	}
-	if marked, ok := openErr.(interface{ Retryable() bool }); !ok || !marked.Retryable() || openReport.Failed != 0 || errors.Is(openErr, ErrAccountSweepFailed) {
-		t.Fatalf("still-resolving checkout must be warning-level retryable work: %+v %v", openReport, openErr)
-	}
-	reconcileAccountWork = func(context.Context, *subscriptions.AccountReconciliationConfig, subscriptions.StripeGateway, subscriptions.AccountReconciliationWork, time.Time) error {
-		return subscriptions.ErrUntrustedFact
-	}
-	failedReport, failedErr := (&AccountSweep{}).Run(context.Background(), now.Add(time.Minute), db, cfg, func(subscriptions.Mode, subscriptions.Keys) subscriptions.StripeGateway { return client })
-	reconcileAccountWork = subscriptions.ReconcileAccountWork
-	if !errors.Is(failedErr, ErrAccountSweepFailed) || failedReport.Failed == 0 || failedErr.Error() != ErrAccountSweepRetry.Error()+"\n"+ErrAccountSweepFailed.Error() {
-		t.Fatalf("non-resolving reconciliation failure must stay error-level: %+v %v", failedReport, failedErr)
-	}
-	if marked, ok := failedErr.(interface{ Retryable() bool }); ok && marked.Retryable() {
-		t.Fatal("joined failure must not be marked retryable")
+	if want := fmt.Sprintf("%s [resolving=%d untrusted=0 busy=0 other=0]", ErrAccountSweepRetry, openReport.Retryable); openErr.Error() != want {
+		t.Fatalf("retryable work must name its class: %q, want %q", openErr, want)
 	}
 	transport.phase = 1
 	sink.failOnce = true
