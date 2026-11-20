@@ -704,6 +704,9 @@ func proHostSignedJourney(t *testing.T, planID string, live bool) {
 	if !errors.Is(openErr, ErrAccountSweepRetry) || openReport.Retryable == 0 {
 		t.Fatalf("open payable form released without provider terminal proof: %+v %v", openReport, openErr)
 	}
+	if want := fmt.Sprintf("%s [resolving=%d untrusted=0 busy=0 other=0]", ErrAccountSweepRetry, openReport.Retryable); openErr.Error() != want {
+		t.Fatalf("retryable work must name its class: %q, want %q", openErr, want)
+	}
 	transport.phase = 1
 	sink.failOnce = true
 	payload := fmt.Sprintf(`{"id":"evt_paid","type":"invoice.paid","livemode":%t,"created":%d,"data":{"object":{"id":"in_1","parent":{"subscription_details":{"subscription":"sub_1"}}}}}`, live, now.Unix())
