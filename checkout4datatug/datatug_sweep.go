@@ -20,8 +20,20 @@ const (
 	businessRefreshTimeout  = 2 * time.Minute
 )
 
-// ErrAccountSweepRetry reports that the sweep left retryable work behind.
-var ErrAccountSweepRetry = errors.New("DataTug account reconciliation has retryable work")
+// ErrAccountSweepRetry reports that the sweep left work behind that is still
+// resolving (an open or not-yet-readable checkout session). It is expected
+// next-tick work, so it implements Retryable() and the cron host logs it as a
+// warning instead of an error.
+var ErrAccountSweepRetry error = sweepRetryError("DataTug account reconciliation has retryable work")
+
+// ErrAccountSweepFailed reports reconciliation work that failed for a reason
+// other than a still-resolving checkout. It stays an error-level outcome.
+var ErrAccountSweepFailed = errors.New("DataTug account reconciliation failed")
+
+type sweepRetryError string
+
+func (e sweepRetryError) Error() string { return string(e) }
+func (sweepRetryError) Retryable() bool { return true }
 
 // AccountSweepReport counts what one account-reconciliation sweep scanned,
 // attempted and left retryable. It is the JSON result of the cron route.
@@ -30,6 +42,7 @@ type AccountSweepReport struct {
 	ScannedPages             int                                          `json:"scannedPages"`
 	Attempted                int                                          `json:"attempted"`
 	Retryable                int                                          `json:"retryable"`
+	Failed                   int                                          `json:"failed"`
 	BusinessRefreshPages     int                                          `json:"businessRefreshPages"`
 	BusinessRefreshAttempted int                                          `json:"businessRefreshAttempted"`
 	BusinessRefreshRetryable int                                          `json:"businessRefreshRetryable"`
@@ -44,6 +57,9 @@ type AccountSweep struct {
 }
 
 var datatugAccountSweep AccountSweep
+
+// reconcileAccountWork is a test seam for the per-item reconciliation call.
+var reconcileAccountWork = subscriptions.ReconcileAccountWork
 
 type currentServiceRefreshAuthority interface {
 	ListDueCurrentSpaceServiceRefresh(context.Context, string, int) ([]subscriptions.CurrentSpaceServiceRefreshWork, string, error)
@@ -200,8 +216,11 @@ func (s *AccountSweep) Run(ctx context.Context, now time.Time, db dal.DB, cfg su
 			report.ScannedPages++
 			for _, item := range work {
 				report.Attempted++
-				if subscriptions.ReconcileAccountWork(ctx, cfg.AccountReconciliation, provider, item, now) != nil {
+				if err := reconcileAccountWork(ctx, cfg.AccountReconciliation, provider, item, now); err != nil {
 					report.Retryable++
+					if !errors.Is(err, subscriptions.ErrCheckoutResolving) {
+						report.Failed++
+					}
 				}
 			}
 			s.cursor[mode.id] = next
@@ -209,6 +228,9 @@ func (s *AccountSweep) Run(ctx context.Context, now time.Time, db dal.DB, cfg su
 				break
 			}
 		}
+	}
+	if report.Failed != 0 {
+		return report, errors.Join(ErrAccountSweepRetry, ErrAccountSweepFailed)
 	}
 	if report.Retryable != 0 {
 		return report, ErrAccountSweepRetry
