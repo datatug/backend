@@ -24,7 +24,7 @@ jobs:
   go-security:
     name: Go vulnerability and source scans
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && vars.CI_RUNS_ON) || '"ubuntu-latest"') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -236,7 +236,7 @@ jobs:
 
   workflow-and-secret-security:
     name: Workflow and secret scans
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && vars.CI_RUNS_ON) || '"ubuntu-latest"') }}
     timeout-minutes: 15
     permissions:
       contents: read
