@@ -308,7 +308,7 @@ fi
         # Required reusable checks, proof settings and custom jobs stay pinned.
         self.assertIn("  backend:\n", workflow)
         self.assertIn(
-            "    uses: strongo/cicd/.github/workflows/workflow.yml@a62ab9a0ed90f3fba476e37dd59d49002d4d86b6",
+            "    uses: strongo/cicd/.github/workflows/workflow.yml@28352de52e25d014654c4f88e2d0c5076421ea8c",
             workflow,
         )
         for input_line in (
