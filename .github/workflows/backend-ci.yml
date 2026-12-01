@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   backend:
-    uses: strongo/cicd/.github/workflows/workflow.yml@a62ab9a0ed90f3fba476e37dd59d49002d4d86b6 # v1.23.1
+    uses: strongo/cicd/.github/workflows/workflow.yml@28352de52e25d014654c4f88e2d0c5076421ea8c # v1.27.0
     permissions:
       contents: write
     secrets:
@@ -25,6 +25,9 @@ jobs:
       build_command: |
         set -euo pipefail
         GOWORK=off go run github.com/sneat-co/cicd/cmd/check-go-native-firestore-sites@40765b99ee6f9b1d2fefe8cee3e1a7a09934d67e --root "$(git rev-parse --show-toplevel)" --repository "$GITHUB_REPOSITORY" --manifest .ci/native-firestore-sites.json
+      # Core adapters are permitted by AGENTS.md; architecture tests reject
+      # separate dalgo2* modules and maintain the existing import-debt list.
+      allowed_imports: 'github.com/datatug/backend/... github.com/dal-go/dalgo/adapters/dalgo2memory'
       tag_prefix: v
       code_coverage: true
       # Attribute actual host/API conformance calls across owning Go packages.
@@ -94,7 +97,7 @@ jobs:
     outputs:
       binary_sha256: ${{ steps.cli-artifact.outputs.binary_sha256 }}
       receipt_sha256: ${{ steps.cli-artifact.outputs.receipt_sha256 }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && vars.CI_RUNS_ON) || '"ubuntu-latest"') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -271,7 +274,7 @@ jobs:
     name: Paid project and private session Firestore roundtrips
     needs: google_cloud_logging_firestore
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && vars.CI_RUNS_ON) || '"ubuntu-latest"') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -452,7 +455,7 @@ jobs:
 
   new_packages_zero_uncovered:
     name: New backend packages have no uncovered statement
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && vars.CI_RUNS_ON) || '"ubuntu-latest"') }}
     timeout-minutes: 15
     permissions:
       contents: read
