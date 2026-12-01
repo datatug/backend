@@ -27,7 +27,7 @@ jobs:
         GOWORK=off go run github.com/sneat-co/cicd/cmd/check-go-native-firestore-sites@40765b99ee6f9b1d2fefe8cee3e1a7a09934d67e --root "$(git rev-parse --show-toplevel)" --repository "$GITHUB_REPOSITORY" --manifest .ci/native-firestore-sites.json
       # Core adapters are permitted by AGENTS.md; architecture tests reject
       # separate dalgo2* modules and maintain the existing import-debt list.
-      forbidden_imports: ''
+      allowed_imports: 'github.com/datatug/backend/... github.com/dal-go/dalgo/adapters/dalgo2memory'
       tag_prefix: v
       code_coverage: true
       # Attribute actual host/API conformance calls across owning Go packages.
