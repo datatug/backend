@@ -198,6 +198,22 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 		project.DedicatedSpace = true
 		project.EnvironmentGeneration = 1
 		project.EnvironmentIndex = clone.environmentIndex()
+		environment := new(datatug.Environment)
+		environment.ID, environment.Title = CloudProjectEnvironmentID, CloudProjectEnvironmentID
+		stored := datatug.Environments{environment}
+		if clone != nil {
+			for i := range clone.environments {
+				if clone.environments[i].ID == CloudProjectEnvironmentID {
+					*environment = clone.environments[i]
+				} else {
+					stored = append(stored, &clone.environments[i])
+				}
+			}
+		}
+		// The summary of every environment this transaction stores: the dev
+		// environment and the copied ones (datatug/datatug-cli#659). Copied IDs
+		// are validated identifiers taken from distinct file paths.
+		project.Environments = hostedEnvironmentsSummary(stored, project.EnvironmentOrder)
 		// Bound the whole native project envelope, including compressed source bytes
 		// and copied connection declarations, below Firestore's document limit.
 		if body, e := json.Marshal(linked); e != nil || len(body) > 900<<10 {
@@ -206,15 +222,6 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 
 		// SaveEnvironment reads the empty environments collection and then
 		// writes, so it is the last reader and the first writer.
-		environment := new(datatug.Environment)
-		environment.ID, environment.Title = CloudProjectEnvironmentID, CloudProjectEnvironmentID
-		if clone != nil {
-			for _, env := range clone.environments {
-				if env.ID == CloudProjectEnvironmentID {
-					*environment = env
-				}
-			}
-		}
 		environments, err := dalgostore.NewProjectItemsStore(tx, projectID, projectRecord.Key())
 		if err == nil {
 			err = environments.SaveEnvironment(txCtx, environment)

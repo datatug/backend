@@ -76,6 +76,12 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 	for p, entry := range snapshot.allFiles {
 		plan.ExpectedTree[p] = facade4datatug.GitHubQueryExpectedFile{OID: entry.OID, Mode: entry.Mode, Size: entry.Size}
 	}
+	// The project file is read once: an order save rewrites it, and both kinds
+	// rebuild its environments summary in the same commit (datatug/datatug-cli#659).
+	projectFile, err := snapshot.ReadFile(ctx, "datatug-project.json")
+	if err != nil {
+		return nil, nil, err
+	}
 	var path string
 	var content []byte
 	if kind == "create-environment" {
@@ -100,16 +106,13 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 			return nil, nil, facade4datatug.ErrEnvironmentInvalid
 		}
 		path = "datatug-project.json"
-		raw, readErr := snapshot.ReadFile(ctx, path)
-		if readErr != nil {
-			return nil, nil, readErr
-		}
 		var metadata map[string]json.RawMessage
-		if json.Unmarshal(raw, &metadata) != nil || metadata == nil {
+		if json.Unmarshal(projectFile, &metadata) != nil || metadata == nil {
 			return nil, nil, ErrInvalidProjectSnapshot
 		}
 		metadata["environmentOrder"], _ = json.Marshal(order)
 		content, err = json.MarshalIndent(metadata, "", "  ")
+		projectFile = content
 		state.SavedOrder = order
 		state.Order = order
 	}
@@ -117,11 +120,21 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 	if err == nil {
 		after, err = facade4datatug.BuildGitHubEnvironmentState(actor, scope, snapshot.Head, state.SavedOrder, state.Environments, true)
 	}
+	var synced []byte
+	if err == nil {
+		synced, err = syncProjectFileEnvironmentsSummary(projectFile, state.Environments)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	result.AfterStateDigest = facade4datatug.EnvironmentStateDigest(after)
+	if synced != nil && path == "datatug-project.json" {
+		content, synced = synced, nil
+	}
 	plan.Changes = append(plan.Changes, facade4datatug.GitHubQueryFileChange{Path: *scope.Folder + "/" + path, Content: content})
+	if synced != nil {
+		plan.Changes = append(plan.Changes, facade4datatug.GitHubQueryFileChange{Path: *scope.Folder + "/datatug-project.json", Content: synced})
+	}
 	marker := facade4datatug.EnvironmentMarkerID(result.OperationID)
 	plan.Changes = append(plan.Changes, facade4datatug.GitHubQueryFileChange{Path: *scope.Folder + "/.datatug/environment-operations/" + marker + ".json", Content: facade4datatug.EnvironmentOperationMarker(result, state.ScopeBinding)})
 	return plan, &result, nil
@@ -194,4 +207,22 @@ func (r *queryRepository) VerifyEnvironmentProjectIdentity(ctx context.Context, 
 		return ErrInvalidProjectSnapshot
 	}
 	return nil
+}
+
+// syncProjectFileEnvironmentsSummary rebuilds the project file's environments
+// summary from the environments after the change, keeping every other member.
+// It returns the rewritten project file, or nil when the summary is in sync.
+func syncProjectFileEnvironmentsSummary(projectFile []byte, briefs []dto.EnvironmentBrief) ([]byte, error) {
+	environments := make(datatug.Environments, len(briefs))
+	for i, brief := range briefs {
+		environments[i] = &datatug.Environment{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: brief.ID, Title: brief.Title}}}
+	}
+	synced, changed, err := datatug.SyncProjectFileJSONEnvironments(projectFile, environments)
+	if err != nil {
+		return nil, ErrInvalidProjectSnapshot
+	}
+	if !changed {
+		return nil, nil
+	}
+	return synced, nil
 }
