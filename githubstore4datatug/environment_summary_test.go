@@ -1,6 +1,7 @@
 package githubstore4datatug
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -76,10 +77,67 @@ func TestEnvironmentProviderCreateCommitsProjectFileSummary(t *testing.T) {
 	}
 }
 
-// datatug/datatug-cli#659: saving the order rewrites the summary in that order.
-func TestEnvironmentProviderOrderCommitsProjectFileSummary(t *testing.T) {
+// memberNames lists the top-level member names of a JSON object in order.
+func memberNames(t *testing.T, body []byte) []string {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if _, err := dec.Token(); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for dec.More() {
+		key, _ := dec.Token()
+		names = append(names, key.(string))
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return names
+}
+
+// assertOnlyMembersChanged checks that after keeps every member of before,
+// in place and byte for byte, except the named ones.
+func assertOnlyMembersChanged(t *testing.T, before, after []byte, changed ...string) {
+	t.Helper()
+	var b, a map[string]json.RawMessage
+	if json.Unmarshal(before, &b) != nil || json.Unmarshal(after, &a) != nil {
+		t.Fatal("project file is not a JSON object")
+	}
+	for key, value := range b {
+		if !slices.Contains(changed, key) && !bytes.Equal(a[key], value) {
+			t.Fatalf("member %q changed:\n%s\n->\n%s", key, value, a[key])
+		}
+	}
+	var kept []string
+	for _, name := range memberNames(t, after) {
+		if _, existed := b[name]; existed {
+			kept = append(kept, name)
+		}
+	}
+	if !slices.Equal(kept, memberNames(t, before)) {
+		t.Fatalf("member order changed: %v -> %v", memberNames(t, before), memberNames(t, after))
+	}
+}
+
+func demoProjectFile(t *testing.T, fake *queryFake) []byte {
+	t.Helper()
+	for _, entry := range fake.tree {
+		if entry.Path == "demo-project-1/datatug-project.json" {
+			return fake.files[entry.OID]
+		}
+	}
+	t.Fatal("no project file")
+	return nil
+}
+
+// datatug/datatug-cli#659: saving the order changes only environmentOrder and
+// the summary, which follows that order; every other member keeps its bytes
+// and position (the project file used to be re-serialized with sorted keys).
+func TestEnvironmentProviderOrderCommitsMinimalProjectFileDiff(t *testing.T) {
 	ctx := context.Background()
 	fake := &queryFake{snapshotFake: newSnapshotFake(t)}
+	before := demoProjectFile(t, fake)
 	repo := &queryRepository{client: fake}
 	scope := environmentRepoScope()
 	state, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
@@ -93,18 +151,27 @@ func TestEnvironmentProviderOrderCommitsProjectFileSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(plan.Changes) != 2 {
+		t.Fatalf("plan %d changes", len(plan.Changes))
+	}
 	summary, ok := planProjectFileSummary(t, plan)
 	if !ok || !slices.Equal(summaryIDs(summary), order) {
 		t.Fatalf("summary %v, want %v", summaryIDs(summary), order)
 	}
+	after := plan.Changes[0].Content
+	assertOnlyMembersChanged(t, before, after, "environments", "environmentOrder")
+	// The appended order is laid out like the file's other members.
+	encoded, _ := json.MarshalIndent(order, "  ", "  ")
+	if !bytes.Contains(after, append([]byte("\n  \"environmentOrder\": "), encoded...)) {
+		t.Fatalf("environmentOrder not in the file's layout:\n%s", after)
+	}
 }
 
-// A project file whose members do not decode as a project file is refused
-// rather than committed with a summary that cannot be rebuilt.
-func TestEnvironmentProviderCreateRefusesUndecodableProjectFile(t *testing.T) {
+// A create changes only the summary member of the project file.
+func TestEnvironmentProviderCreateCommitsMinimalProjectFileDiff(t *testing.T) {
 	ctx := context.Background()
 	fake := &queryFake{snapshotFake: newSnapshotFake(t)}
-	replaceEnvironmentFixtureFile(fake, "demo-project-1/datatug-project.json", []byte(`{"title":7}`))
+	before := demoProjectFile(t, fake)
 	repo := &queryRepository{client: fake}
 	scope := environmentRepoScope()
 	state, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
@@ -112,13 +179,39 @@ func TestEnvironmentProviderCreateRefusesUndecodableProjectFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := dto.EnvironmentOperationResult{OperationID: state.ScopeBinding + ".11111111-1111-4111-8111-111111111111", Kind: "create-environment", EnvironmentID: "staging"}
-	if plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, result.Kind, "Staging", nil, result); err == nil || plan != nil {
-		t.Fatalf("undecodable project file admitted: %v", err)
+	plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, result.Kind, "Staging", nil, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOnlyMembersChanged(t, before, plan.Changes[1].Content, "environments")
+}
+
+// A project file with members core cannot decode (a mistyped title, a future
+// dataModels version) is carried opaquely: environment writes still work and
+// change only the summary.
+func TestEnvironmentProviderCreateCarriesOpaqueProjectFile(t *testing.T) {
+	ctx := context.Background()
+	fake := &queryFake{snapshotFake: newSnapshotFake(t)}
+	before := []byte(`{"title":7,"dataModels":{"version":99,"future":true}}`)
+	replaceEnvironmentFixtureFile(fake, "demo-project-1/datatug-project.json", before)
+	repo := &queryRepository{client: fake}
+	scope := environmentRepoScope()
+	state, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := dto.EnvironmentOperationResult{OperationID: state.ScopeBinding + ".11111111-1111-4111-8111-111111111111", Kind: "create-environment", EnvironmentID: "staging"}
+	plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, result.Kind, "Staging", nil, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := plan.Changes[1].Content
+	if !bytes.HasPrefix(after, before[:len(before)-1]) || !strings.HasPrefix(string(after[len(before)-1:]), `,"environments":[`) {
+		t.Fatalf("project file %s", after)
 	}
 }
 
-// A project file whose summary is already in sync is written as the order save
-// builds it, once.
+// A project file whose summary is already in sync changes only environmentOrder.
 func TestEnvironmentProviderOrderKeepsInSyncSummary(t *testing.T) {
 	ctx := context.Background()
 	fake := &queryFake{snapshotFake: newSnapshotFake(t)}
@@ -144,10 +237,9 @@ func TestEnvironmentProviderOrderKeepsInSyncSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Changes) != 2 || !strings.HasPrefix(string(plan.Changes[0].Content), "{\n  \"environmentOrder\"") {
-		t.Fatalf("plan %d changes, project file %s", len(plan.Changes), plan.Changes[0].Content)
-	}
-	if got, _ := planProjectFileSummary(t, plan); !slices.Equal(summaryIDs(got), order) {
-		t.Fatalf("summary %v, want %v", summaryIDs(got), order)
+	encoded, _ := json.Marshal(order)
+	want := string(body[:len(body)-1]) + `,"environmentOrder":` + string(encoded) + "}"
+	if len(plan.Changes) != 2 || string(plan.Changes[0].Content) != want {
+		t.Fatalf("plan %d changes, project file\n%s\nwant\n%s", len(plan.Changes), plan.Changes[0].Content, want)
 	}
 }

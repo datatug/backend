@@ -110,8 +110,10 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 		if json.Unmarshal(projectFile, &metadata) != nil || metadata == nil {
 			return nil, nil, ErrInvalidProjectSnapshot
 		}
-		metadata["environmentOrder"], _ = json.Marshal(order)
-		content, err = json.MarshalIndent(metadata, "", "  ")
+		// Only the environmentOrder member changes (and, below, the summary):
+		// every other member keeps its bytes, so the commit's diff is minimal.
+		encodedOrder, _ := json.Marshal(order)
+		content = facade4datatug.SetProjectFileMember(projectFile, "environmentOrder", encodedOrder)
 		projectFile = content
 		state.SavedOrder = order
 		state.Order = order
@@ -120,19 +122,26 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 	if err == nil {
 		after, err = facade4datatug.BuildGitHubEnvironmentState(actor, scope, snapshot.Head, state.SavedOrder, state.Environments, true)
 	}
+	// The summary of the environments after the change, rebuilt in the same
+	// commit (datatug/datatug-cli#659); only that member's bytes change.
 	var synced []byte
+	var summaryChanged bool
 	if err == nil {
-		synced, err = syncProjectFileEnvironmentsSummary(projectFile, state.Environments)
+		environments := make(datatug.Environments, len(state.Environments))
+		for i, brief := range state.Environments {
+			environments[i] = &datatug.Environment{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: brief.ID, Title: brief.Title}}}
+		}
+		synced, summaryChanged, err = facade4datatug.SyncProjectFileEnvironmentsSummary(projectFile, environments)
 	}
 	if err != nil {
 		return nil, nil, err
 	}
 	result.AfterStateDigest = facade4datatug.EnvironmentStateDigest(after)
-	if synced != nil && path == "datatug-project.json" {
-		content, synced = synced, nil
+	if path == "datatug-project.json" {
+		content = synced
 	}
 	plan.Changes = append(plan.Changes, facade4datatug.GitHubQueryFileChange{Path: *scope.Folder + "/" + path, Content: content})
-	if synced != nil {
+	if summaryChanged && path != "datatug-project.json" {
 		plan.Changes = append(plan.Changes, facade4datatug.GitHubQueryFileChange{Path: *scope.Folder + "/datatug-project.json", Content: synced})
 	}
 	marker := facade4datatug.EnvironmentMarkerID(result.OperationID)
@@ -207,22 +216,4 @@ func (r *queryRepository) VerifyEnvironmentProjectIdentity(ctx context.Context, 
 		return ErrInvalidProjectSnapshot
 	}
 	return nil
-}
-
-// syncProjectFileEnvironmentsSummary rebuilds the project file's environments
-// summary from the environments after the change, keeping every other member.
-// It returns the rewritten project file, or nil when the summary is in sync.
-func syncProjectFileEnvironmentsSummary(projectFile []byte, briefs []dto.EnvironmentBrief) ([]byte, error) {
-	environments := make(datatug.Environments, len(briefs))
-	for i, brief := range briefs {
-		environments[i] = &datatug.Environment{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: brief.ID, Title: brief.Title}}}
-	}
-	synced, changed, err := datatug.SyncProjectFileJSONEnvironments(projectFile, environments)
-	if err != nil {
-		return nil, ErrInvalidProjectSnapshot
-	}
-	if !changed {
-		return nil, nil
-	}
-	return synced, nil
 }
