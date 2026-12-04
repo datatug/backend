@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/datatug/backend/template4datatug"
@@ -134,5 +135,21 @@ func TestGitHubProjectCloneTakesEnvironmentIDFromFolder(t *testing.T) {
 	}
 	if string(files["datatug/environments/dev/dev.env.json"]) != `{"title":"R&D"}` {
 		t.Fatal("environment file changed")
+	}
+}
+
+// Review of datatug/datatug-core#476: an oversized project file is refused
+// before core's in-place edit runs on it.
+func TestGitHubProjectCloneRefusesOversizedProjectFile(t *testing.T) {
+	command := cloneCommand()
+	command.ReadSource = func(context.Context) (map[string][]byte, error) {
+		return map[string][]byte{
+			"datatug-project.json":          []byte(`{"id":"source-project","x":"` + strings.Repeat("a", datatug.MaxProjectFileJSONSize) + `"}`),
+			"environments/dev/dev.env.json": []byte(`{"id":"dev"}`),
+		}, nil
+	}
+	_, service, _ := paidCreateFixture(t)
+	if _, err := command.cloneFiles(context.Background(), "destination", service.now()); !errors.Is(err, ErrGitHubProjectInvalid) {
+		t.Fatalf("oversized project file: %v", err)
 	}
 }

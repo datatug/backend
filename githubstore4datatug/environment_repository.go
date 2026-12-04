@@ -78,6 +78,8 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 	}
 	// The project file is read once: an order save rewrites it, and both kinds
 	// rebuild its environments summary in the same commit (datatug/datatug-cli#659).
+	// The snapshot refuses a file over maxProjectReadFile, which is within
+	// datatug.MaxProjectFileJSONSize, the bound core's in-place edits require.
 	projectFile, err := snapshot.ReadFile(ctx, "datatug-project.json")
 	if err != nil {
 		return nil, nil, err
@@ -112,7 +114,7 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 		}
 		// Only the environmentOrder member changes (and, below, the summary):
 		// every other member keeps its bytes, so the commit's diff is minimal.
-		content, err = datatug.SetProjectFileJSONEnvironmentOrder(projectFile, order)
+		content, _, err = datatug.SetProjectFileJSONEnvironmentOrder(projectFile, order)
 		projectFile = content
 		state.SavedOrder = order
 		state.Order = order

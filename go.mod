@@ -14,7 +14,7 @@ require (
 	github.com/dal-go/dalgo2firestore v0.10.45
 	github.com/dal-go/record v0.1.5
 	github.com/datatug/datatug-cli v0.139.0
-	github.com/datatug/datatug-core v0.145.1-0.20261204131137-6f9f9fe4361a
+	github.com/datatug/datatug-core v0.145.1-0.20261204140431-d43a0d9f07bf
 	github.com/googleapis/gax-go/v2 v2.27.0
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.3

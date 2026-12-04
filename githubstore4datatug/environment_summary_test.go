@@ -304,3 +304,12 @@ func TestEnvironmentProviderOrderConvergesDuplicatesAndKeepsCRLF(t *testing.T) {
 		t.Fatalf("mixed line endings:\n%q", after)
 	}
 }
+
+// Review of datatug/datatug-core#476: core's in-place project-file edits
+// require a bounded file. PrepareEnvironment reads it through the snapshot,
+// which refuses any file over maxProjectReadFile.
+func TestProjectSnapshotBoundsTheProjectFileForCoreEdits(t *testing.T) {
+	if maxProjectReadFile > datatug.MaxProjectFileJSONSize {
+		t.Fatalf("snapshot reads files of up to %d bytes; core edits project files of up to %d", maxProjectReadFile, datatug.MaxProjectFileJSONSize)
+	}
+}

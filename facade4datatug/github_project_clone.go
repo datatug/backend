@@ -99,6 +99,9 @@ func syncClonedEnvironmentsSummary(files map[string][]byte, folder string) error
 		environments = append(environments, env)
 	}
 	manifest := path.Join(folder, "datatug-project.json")
+	if len(files[manifest]) > datatug.MaxProjectFileJSONSize {
+		return ErrGitHubProjectInvalid
+	}
 	synced, changed, err := datatug.SyncProjectFileJSONEnvironmentsSummary(files[manifest], environments)
 	if err != nil {
 		return ErrGitHubProjectInvalid
