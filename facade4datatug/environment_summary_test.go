@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/template4datatug"
+	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
 )
 
@@ -155,7 +156,8 @@ func TestCreateCloudCloneWritesEnvironmentsSummaryOfCopiedEnvironments(t *testin
 		if e != nil {
 			return e
 		}
-		want, _ := json.Marshal(hostedEnvironmentsSummary(stored, nil))
+		summary, _ := datatug.EnvironmentsSummary(stored, nil)
+		want, _ := json.Marshal(summary)
 		assertHostedEnvironmentsSummary(t, db, scope, string(want))
 		return nil
 	}); err != nil {

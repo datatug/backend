@@ -294,6 +294,10 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 		metadata.EnvironmentGeneration++
 		metadata.EnvironmentIndex = envs
 		after, err := hostedEnvironmentState(actor, scope, metadata, envs, true)
+		var summaryField update.Update
+		if err == nil {
+			summaryField, err = environmentsSummaryUpdate(stored, metadata.EnvironmentOrder)
+		}
 		var at time.Time
 		if err == nil {
 			at = s.now().UTC()
@@ -331,7 +335,7 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 				return storeErr
 			}
 		}
-		fields := []update.Update{update.ByFieldName("environmentGeneration", metadata.EnvironmentGeneration), update.ByFieldName("environmentIndex", metadata.EnvironmentIndex), environmentsSummaryUpdate(stored, metadata.EnvironmentOrder)}
+		fields := []update.Update{update.ByFieldName("environmentGeneration", metadata.EnvironmentGeneration), update.ByFieldName("environmentIndex", metadata.EnvironmentIndex), summaryField}
 		if kind == "save-environment-order" {
 			fields = append(fields, update.ByFieldName("environmentOrder", metadata.EnvironmentOrder))
 		}
@@ -349,25 +353,17 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 	return &result, nil
 }
 
-// hostedEnvironmentsSummary is the project record's environments summary
-// (datatug/datatug-cli#659): datatug.EnvironmentsSummary of the stored
-// environments in the project's saved order, nil when there are none.
-func hostedEnvironmentsSummary(stored datatug.Environments, order []string) []*datatug.ProjEnvBrief {
-	// Callers have already resolved the order of these IDs (a superset of them
-	// in hostedEnvironmentState), the only way EnvironmentsSummary can fail.
-	summary, _ := datatug.EnvironmentsSummary(stored, order)
-	return summary
-}
-
-// environmentsSummaryUpdate sets the project record's environments summary in
-// the same transaction as the environment write, removing the member when the
-// project has no stored environments rather than storing null or [].
-func environmentsSummaryUpdate(stored datatug.Environments, order []string) update.Update {
-	summary := hostedEnvironmentsSummary(stored, order)
+// environmentsSummaryUpdate sets the project record's environments summary
+// (datatug/datatug-cli#659), datatug.EnvironmentsSummary of the stored
+// environments in the saved order, in the same transaction as the environment
+// write. It removes the member when the project has no stored environments
+// rather than storing null or [].
+func environmentsSummaryUpdate(stored datatug.Environments, order []string) (update.Update, error) {
+	summary, err := datatug.EnvironmentsSummary(stored, order)
 	if summary == nil {
-		return update.DeleteByFieldName("environments")
+		return update.DeleteByFieldName("environments"), err
 	}
-	return update.ByFieldName("environments", summary)
+	return update.ByFieldName("environments", summary), err
 }
 func (s *SharedProjectService) EnvironmentOperationStatus(ctx context.Context, actor string, request dto.EnvironmentOperationStatusRequest) (*dto.EnvironmentOperationResult, error) {
 	scope, err := resolveHostedEnvironmentScope(request.Scope)

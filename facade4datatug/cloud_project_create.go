@@ -213,10 +213,11 @@ func (s *SharedProjectService) CreateCloudProject(ctx context.Context, command C
 		// The summary of every environment this transaction stores: the dev
 		// environment and the copied ones (datatug/datatug-cli#659). Copied IDs
 		// are validated identifiers taken from distinct file paths.
-		project.Environments = hostedEnvironmentsSummary(stored, project.EnvironmentOrder)
+		var summaryErr error
+		project.Environments, summaryErr = datatug.EnvironmentsSummary(stored, project.EnvironmentOrder)
 		// Bound the whole native project envelope, including compressed source bytes
 		// and copied connection declarations, below Firestore's document limit.
-		if body, e := json.Marshal(linked); e != nil || len(body) > 900<<10 {
+		if body, e := json.Marshal(linked); summaryErr != nil || e != nil || len(body) > 900<<10 {
 			return ErrSharedProjectInvalid
 		}
 

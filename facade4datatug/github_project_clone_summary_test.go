@@ -113,3 +113,26 @@ func TestGitHubProjectCloneRefusesUnreadableEnvironments(t *testing.T) {
 		})
 	}
 }
+
+// Review of #163: an environment file may omit "id"; like core's file store,
+// the clone takes it from the folder name.
+func TestGitHubProjectCloneTakesEnvironmentIDFromFolder(t *testing.T) {
+	command := cloneCommand()
+	command.ReadSource = func(context.Context) (map[string][]byte, error) {
+		return map[string][]byte{
+			"datatug-project.json":          []byte(`{"id":"source-project"}`),
+			"environments/dev/dev.env.json": []byte(`{"title":"R&D"}`),
+		}, nil
+	}
+	_, service, _ := paidCreateFixture(t)
+	files, err := command.cloneFiles(context.Background(), "destination", service.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clonedSummary(t, files["datatug/datatug-project.json"]); got != `[{"id":"dev","title":"R\u0026D"}]` {
+		t.Fatalf("cloned summary %s", got)
+	}
+	if string(files["datatug/environments/dev/dev.env.json"]) != `{"title":"R&D"}` {
+		t.Fatal("environment file changed")
+	}
+}

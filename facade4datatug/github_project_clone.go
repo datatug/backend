@@ -92,13 +92,14 @@ func syncClonedEnvironmentsSummary(files map[string][]byte, folder string) error
 	environments := make(datatug.Environments, 0, len(bodies))
 	for id, content := range bodies {
 		env := new(datatug.Environment)
-		if json.Unmarshal(content, env) != nil || env.ID != id {
+		if json.Unmarshal(content, env) != nil || env.ID != "" && env.ID != id {
 			return ErrGitHubProjectInvalid
 		}
+		env.ID = id // a file may omit it: core's file store takes the folder name
 		environments = append(environments, env)
 	}
 	manifest := path.Join(folder, "datatug-project.json")
-	synced, changed, err := SyncProjectFileEnvironmentsSummary(files[manifest], environments)
+	synced, changed, err := datatug.SyncProjectFileJSONEnvironmentsSummary(files[manifest], environments)
 	if err != nil {
 		return ErrGitHubProjectInvalid
 	}

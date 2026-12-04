@@ -243,3 +243,64 @@ func TestEnvironmentProviderOrderKeepsInSyncSummary(t *testing.T) {
 		t.Fatalf("plan %d changes, project file\n%s\nwant\n%s", len(plan.Changes), plan.Changes[0].Content, want)
 	}
 }
+
+// Review of #163 (blocker): a null project file must never be committed as
+// invalid JSON; it becomes an object holding the summary.
+func TestEnvironmentProviderCreateOnNullProjectFileCommitsValidJSON(t *testing.T) {
+	ctx := context.Background()
+	fake := &queryFake{snapshotFake: newSnapshotFake(t)}
+	replaceEnvironmentFixtureFile(fake, "demo-project-1/datatug-project.json", []byte(`null`))
+	repo := &queryRepository{client: fake}
+	scope := environmentRepoScope()
+	state, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := dto.EnvironmentOperationResult{OperationID: state.ScopeBinding + ".11111111-1111-4111-8111-111111111111", Kind: "create-environment", EnvironmentID: "staging"}
+	plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, result.Kind, "Staging", nil, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, ok := planProjectFileSummary(t, plan)
+	if !ok || !slices.Contains(summaryIDs(summary), "staging") {
+		t.Fatalf("summary %v", summaryIDs(summary))
+	}
+	for _, change := range plan.Changes {
+		if !json.Valid(change.Content) {
+			t.Fatalf("%s is not valid JSON: %q", change.Path, change.Content)
+		}
+	}
+}
+
+// Review of #163: duplicate members converge (the decoder reads the last one),
+// and CRLF files keep CRLF in the rewritten members.
+func TestEnvironmentProviderOrderConvergesDuplicatesAndKeepsCRLF(t *testing.T) {
+	ctx := context.Background()
+	fake := &queryFake{snapshotFake: newSnapshotFake(t)}
+	body := "{\r\n  \"environments\": [{\"id\": \"stale\"}],\r\n  \"environmentOrder\": [\"dev\"],\r\n  \"id\": \"p\",\r\n  \"Environments\": [{\"id\": \"stale2\"}],\r\n  \"EnvironmentOrder\": [\"local\"]\r\n}\r\n"
+	replaceEnvironmentFixtureFile(fake, "demo-project-1/datatug-project.json", []byte(body))
+	repo := &queryRepository{client: fake}
+	scope := environmentRepoScope()
+	state, err := repo.ReadEnvironmentState(ctx, "actor", scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := slices.Clone(state.Order)
+	slices.Reverse(order)
+	result := dto.EnvironmentOperationResult{OperationID: state.ScopeBinding + ".11111111-1111-4111-8111-111111111111", Kind: "save-environment-order"}
+	plan, _, err := repo.PrepareEnvironment(ctx, "actor", scope, state.Revision, result.Kind, "", order, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := plan.Changes[0].Content
+	var decoded struct {
+		EnvironmentOrder []string `json:"environmentOrder"`
+	}
+	summary, _ := planProjectFileSummary(t, plan)
+	if json.Unmarshal(after, &decoded) != nil || !slices.Equal(decoded.EnvironmentOrder, order) || !slices.Equal(summaryIDs(summary), order) {
+		t.Fatalf("decoded order %v, summary %v, want %v:\n%s", decoded.EnvironmentOrder, summaryIDs(summary), order, after)
+	}
+	if bytes.Count(after, []byte("\n")) != bytes.Count(after, []byte("\r\n")) {
+		t.Fatalf("mixed line endings:\n%q", after)
+	}
+}

@@ -112,8 +112,7 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 		}
 		// Only the environmentOrder member changes (and, below, the summary):
 		// every other member keeps its bytes, so the commit's diff is minimal.
-		encodedOrder, _ := json.Marshal(order)
-		content = facade4datatug.SetProjectFileMember(projectFile, "environmentOrder", encodedOrder)
+		content, err = datatug.SetProjectFileJSONEnvironmentOrder(projectFile, order)
 		projectFile = content
 		state.SavedOrder = order
 		state.Order = order
@@ -131,7 +130,7 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 		for i, brief := range state.Environments {
 			environments[i] = &datatug.Environment{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: brief.ID, Title: brief.Title}}}
 		}
-		synced, summaryChanged, err = facade4datatug.SyncProjectFileEnvironmentsSummary(projectFile, environments)
+		synced, summaryChanged, err = datatug.SyncProjectFileJSONEnvironmentsSummary(projectFile, environments)
 	}
 	if err != nil {
 		return nil, nil, err
