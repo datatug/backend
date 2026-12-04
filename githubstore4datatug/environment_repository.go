@@ -76,6 +76,14 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 	for p, entry := range snapshot.allFiles {
 		plan.ExpectedTree[p] = facade4datatug.GitHubQueryExpectedFile{OID: entry.OID, Mode: entry.Mode, Size: entry.Size}
 	}
+	// The project file is read once: an order save rewrites it, and both kinds
+	// rebuild its environments summary in the same commit (datatug/datatug-cli#659).
+	// The snapshot refuses a file over maxProjectReadFile, which is within
+	// datatug.MaxProjectFileJSONSize, the bound core's in-place edits require.
+	projectFile, err := snapshot.ReadFile(ctx, "datatug-project.json")
+	if err != nil {
+		return nil, nil, err
+	}
 	var path string
 	var content []byte
 	if kind == "create-environment" {
@@ -100,16 +108,14 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 			return nil, nil, facade4datatug.ErrEnvironmentInvalid
 		}
 		path = "datatug-project.json"
-		raw, readErr := snapshot.ReadFile(ctx, path)
-		if readErr != nil {
-			return nil, nil, readErr
-		}
 		var metadata map[string]json.RawMessage
-		if json.Unmarshal(raw, &metadata) != nil || metadata == nil {
+		if json.Unmarshal(projectFile, &metadata) != nil || metadata == nil {
 			return nil, nil, ErrInvalidProjectSnapshot
 		}
-		metadata["environmentOrder"], _ = json.Marshal(order)
-		content, err = json.MarshalIndent(metadata, "", "  ")
+		// Only the environmentOrder member changes (and, below, the summary):
+		// every other member keeps its bytes, so the commit's diff is minimal.
+		content, _, err = datatug.SetProjectFileJSONEnvironmentOrder(projectFile, order)
+		projectFile = content
 		state.SavedOrder = order
 		state.Order = order
 	}
@@ -117,11 +123,28 @@ func (r *queryRepository) PrepareEnvironment(ctx context.Context, actor string, 
 	if err == nil {
 		after, err = facade4datatug.BuildGitHubEnvironmentState(actor, scope, snapshot.Head, state.SavedOrder, state.Environments, true)
 	}
+	// The summary of the environments after the change, rebuilt in the same
+	// commit (datatug/datatug-cli#659); only that member's bytes change.
+	var synced []byte
+	var summaryChanged bool
+	if err == nil {
+		environments := make(datatug.Environments, len(state.Environments))
+		for i, brief := range state.Environments {
+			environments[i] = &datatug.Environment{ProjectItem: datatug.ProjectItem{ProjItemBrief: datatug.ProjItemBrief{ID: brief.ID, Title: brief.Title}}}
+		}
+		synced, summaryChanged, err = datatug.SyncProjectFileJSONEnvironmentsSummary(projectFile, environments)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	result.AfterStateDigest = facade4datatug.EnvironmentStateDigest(after)
+	if path == "datatug-project.json" {
+		content = synced
+	}
 	plan.Changes = append(plan.Changes, facade4datatug.GitHubQueryFileChange{Path: *scope.Folder + "/" + path, Content: content})
+	if summaryChanged && path != "datatug-project.json" {
+		plan.Changes = append(plan.Changes, facade4datatug.GitHubQueryFileChange{Path: *scope.Folder + "/datatug-project.json", Content: synced})
+	}
 	marker := facade4datatug.EnvironmentMarkerID(result.OperationID)
 	plan.Changes = append(plan.Changes, facade4datatug.GitHubQueryFileChange{Path: *scope.Folder + "/.datatug/environment-operations/" + marker + ".json", Content: facade4datatug.EnvironmentOperationMarker(result, state.ScopeBinding)})
 	return plan, &result, nil

@@ -54,15 +54,28 @@ func resolveHostedEnvironmentScope(scope dto.EnvironmentScope) (dto.EnvironmentS
 	return scope, nil
 }
 func readHostedEnvironments(ctx context.Context, tx dal.ReadTransaction, scope dto.EnvironmentScope, order []string) ([]dto.EnvironmentBrief, error) {
+	out, _, err := readHostedEnvironmentsWithStored(ctx, tx, scope, order)
+	return out, err
+}
+
+// readHostedEnvironmentsWithStored also returns the stored environments alone,
+// without the virtual demo environment: the project record's environments
+// summary is built from them, as a project file's is from its folder.
+func readHostedEnvironmentsWithStored(ctx context.Context, tx dal.ReadTransaction, scope dto.EnvironmentScope, order []string) ([]dto.EnvironmentBrief, datatug.Environments, error) {
 	root, _ := models4datatug.NewSharedProjectRecord(*scope.SpaceID, scope.ProjectID)
 	store, err := dalgostore.NewProjectItemsStore(tx, scope.ProjectID, root.Key(), dalgostore.WithEnvironmentOrder(order))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	envs, err := store.LoadEnvironments(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	out, err := hostedEnvironmentBriefs(ctx, tx, scope, envs)
+	return out, envs, err
+}
+
+func hostedEnvironmentBriefs(ctx context.Context, tx dal.ReadTransaction, scope dto.EnvironmentScope, envs datatug.Environments) ([]dto.EnvironmentBrief, error) {
 	out := make([]dto.EnvironmentBrief, len(envs))
 	for i, env := range envs {
 		data, err := json.Marshal(env)
@@ -241,7 +254,7 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 		if err = tx.Get(ctx, root); err != nil {
 			return err
 		}
-		envs, err := readHostedEnvironments(ctx, tx, scope, metadata.EnvironmentOrder)
+		envs, stored, err := readHostedEnvironmentsWithStored(ctx, tx, scope, metadata.EnvironmentOrder)
 		var before *dto.EnvironmentState
 		if err == nil {
 			before, err = hostedEnvironmentState(actor, scope, metadata, envs, true)
@@ -264,8 +277,7 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 			newEnv.ID = id
 			newEnv.Title = name
 			create = newEnv
-			newEnv.ID = id
-			newEnv.Title = name
+			stored = append(stored, newEnv)
 			envs = append(envs, dto.EnvironmentBrief{ID: id, Title: name})
 			result.EnvironmentID = id
 		} else {
@@ -282,6 +294,10 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 		metadata.EnvironmentGeneration++
 		metadata.EnvironmentIndex = envs
 		after, err := hostedEnvironmentState(actor, scope, metadata, envs, true)
+		var summaryField update.Update
+		if err == nil {
+			summaryField, err = environmentsSummaryUpdate(stored, metadata.EnvironmentOrder)
+		}
 		var at time.Time
 		if err == nil {
 			at = s.now().UTC()
@@ -319,7 +335,7 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 				return storeErr
 			}
 		}
-		fields := []update.Update{update.ByFieldName("environmentGeneration", metadata.EnvironmentGeneration), update.ByFieldName("environmentIndex", metadata.EnvironmentIndex)}
+		fields := []update.Update{update.ByFieldName("environmentGeneration", metadata.EnvironmentGeneration), update.ByFieldName("environmentIndex", metadata.EnvironmentIndex), summaryField}
 		if kind == "save-environment-order" {
 			fields = append(fields, update.ByFieldName("environmentOrder", metadata.EnvironmentOrder))
 		}
@@ -335,6 +351,19 @@ func (s *SharedProjectService) mutateHostedEnvironment(ctx context.Context, acto
 		return nil, err
 	}
 	return &result, nil
+}
+
+// environmentsSummaryUpdate sets the project record's environments summary
+// (datatug/datatug-cli#659), datatug.EnvironmentsSummary of the stored
+// environments in the saved order, in the same transaction as the environment
+// write. It removes the member when the project has no stored environments
+// rather than storing null or [].
+func environmentsSummaryUpdate(stored datatug.Environments, order []string) (update.Update, error) {
+	summary, err := datatug.EnvironmentsSummary(stored, order)
+	if summary == nil {
+		return update.DeleteByFieldName("environments"), err
+	}
+	return update.ByFieldName("environments", summary), err
 }
 func (s *SharedProjectService) EnvironmentOperationStatus(ctx context.Context, actor string, request dto.EnvironmentOperationStatusRequest) (*dto.EnvironmentOperationResult, error) {
 	scope, err := resolveHostedEnvironmentScope(request.Scope)

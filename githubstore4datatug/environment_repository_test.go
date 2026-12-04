@@ -31,7 +31,9 @@ func TestEnvironmentProviderAtomicCreateAndProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Changes) != 2 || plan.Response.BranchHead != createCommittedHead || accepted.AfterStateDigest == "" {
+	// The environment file, the project file with its rebuilt environments
+	// summary (datatug/datatug-cli#659) and the operation marker.
+	if len(plan.Changes) != 3 || plan.Response.BranchHead != createCommittedHead || accepted.AfterStateDigest == "" {
 		t.Fatalf("plan %+v", plan)
 	}
 	marker := facade4datatug.EnvironmentMarkerID(result.OperationID)

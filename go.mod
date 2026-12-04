@@ -10,11 +10,11 @@ require (
 	github.com/bots-go-framework/bots-api-telegram v0.15.26
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/crediterra/money v0.4.2
-	github.com/dal-go/dalgo v0.101.0
+	github.com/dal-go/dalgo v0.104.0
 	github.com/dal-go/dalgo2firestore v0.10.45
 	github.com/dal-go/record v0.1.5
 	github.com/datatug/datatug-cli v0.139.0
-	github.com/datatug/datatug-core v0.141.0
+	github.com/datatug/datatug-core v0.146.0
 	github.com/googleapis/gax-go/v2 v2.27.0
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/openvaultdb/openvaultdb-go v0.26.3
@@ -27,11 +27,11 @@ require (
 	github.com/sneat-co/sneat-go-host v0.20.0
 	github.com/sneat-dev/wb v0.171.0
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.15.3
+	github.com/strongo/aichat v0.15.7
 	github.com/strongo/logus v0.4.8
 	github.com/strongo/strongoapp v0.31.72
-	github.com/strongo/validation v0.0.17
-	golang.org/x/text v0.43.0
+	github.com/strongo/validation v0.0.19
+	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
 	google.golang.org/api v0.310.0
 	google.golang.org/grpc v1.85.0
@@ -75,7 +75,7 @@ require (
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-sql-driver/mysql v1.10.0 // indirect
-	github.com/gofrs/flock v0.13.1 // indirect
+	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
@@ -88,7 +88,7 @@ require (
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/ingitdb/dalgo2ingitdb v0.7.3 // indirect
 	github.com/ingitdb/dalgo2ingitdb4github v0.2.3 // indirect
-	github.com/ingitdb/ingitdb-go/ingitdb v0.10.6 // indirect
+	github.com/ingitdb/ingitdb-go/ingitdb v0.11.3 // indirect
 	github.com/ingr-io/ingr-go v0.0.2 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
@@ -112,9 +112,9 @@ require (
 	github.com/strongo/gotwilio v0.0.0-20160123000810-f024bbefe80f // indirect
 	github.com/strongo/i18n v0.8.25 // indirect
 	github.com/strongo/random v0.0.3 // indirect
-	github.com/strongo/slice v0.3.14 // indirect
+	github.com/strongo/slice v0.3.15 // indirect
 	github.com/technoweenie/multipartstreamer v1.0.1 // indirect
-	github.com/tuigoff/tuigoff v0.8.0 // indirect
+	github.com/tuigoff/tuigoff v0.8.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/detectors/gcp v1.45.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.70.0 // indirect
@@ -127,13 +127,13 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.starlark.net v0.0.0-20261021141710-4f4267fb140d // indirect
 	go.uber.org/mock v0.6.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.61.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
-	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	google.golang.org/appengine/v2 v2.0.6 // indirect
 	google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261026165753-2ffab32bce7e // indirect

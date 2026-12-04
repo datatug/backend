@@ -95,13 +95,18 @@ type Project struct {
 	EnvironmentOrder      []string               `json:"environmentOrder,omitempty" firestore:"environmentOrder"`
 	EnvironmentGeneration int64                  `json:"environmentGeneration,omitempty" firestore:"environmentGeneration"`
 	EnvironmentIndex      []dto.EnvironmentBrief `json:"environmentIndex,omitempty" firestore:"environmentIndex"`
-	Title                 string                 `json:"title" firestore:"title"`
-	Access                string                 `json:"access,omitempty" firestore:"access,omitempty"`
-	UserIDs               []string               `json:"userIDs,omitempty" firestore:"userIDs,omitempty"`
-	Created               *Created               `json:"created,omitempty" firestore:"created,omitempty"`
-	Storage               string                 `json:"storage,omitempty" firestore:"storage,omitempty"`
-	Status                string                 `json:"status,omitempty" firestore:"status,omitempty"`
-	GitHub                *GitHubProjectBinding  `json:"github,omitempty" firestore:"github,omitempty"`
+	// Environments is the project's environments summary, as in a project
+	// file: datatug.EnvironmentsSummary of the stored environments. Every
+	// hosted environment write rebuilds it in its own transaction
+	// (datatug/datatug-cli#659); it is absent when there are none.
+	Environments []*datatug.ProjEnvBrief `json:"environments,omitempty" firestore:"environments,omitempty"`
+	Title        string                  `json:"title" firestore:"title"`
+	Access       string                  `json:"access,omitempty" firestore:"access,omitempty"`
+	UserIDs      []string                `json:"userIDs,omitempty" firestore:"userIDs,omitempty"`
+	Created      *Created                `json:"created,omitempty" firestore:"created,omitempty"`
+	Storage      string                  `json:"storage,omitempty" firestore:"storage,omitempty"`
+	Status       string                  `json:"status,omitempty" firestore:"status,omitempty"`
+	GitHub       *GitHubProjectBinding   `json:"github,omitempty" firestore:"github,omitempty"`
 	// Archived is set while the project is archived: kept intact, set aside in lists.
 	Archived *Created `json:"archived,omitempty" firestore:"archived,omitempty"`
 	// CloudProjectSharing holds the share-and-join state of a cloud project.

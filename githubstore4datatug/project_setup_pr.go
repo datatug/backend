@@ -365,7 +365,7 @@ func projectFolderFromFiles(files map[string][]byte) string {
 	return ""
 }
 func cloneProjectFiles(files map[string][]byte) map[string][]byte {
-	result := make(map[string][]byte, len(files)+2)
+	result := make(map[string][]byte, len(files))
 	for path, value := range files {
 		result[path] = append([]byte(nil), value...)
 	}
