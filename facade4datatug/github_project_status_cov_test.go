@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 )
 
 type dbGetFaultWrapper struct {
@@ -343,25 +344,51 @@ func TestMarkGitHubCreateClosed_ConflictBranches(t *testing.T) {
 		}
 	})
 
-	// 7. Remove role fails in contact linkage
+	// 7. Remove role fails in contact linkage. The newer core linkage accepts
+	// any role ID being removed, so the failure is injected through the project
+	// item reference: after the owner contact is read, the operation's project
+	// ID gains an empty "@" space suffix, which the linkage command validation
+	// refuses. A stored operation can never carry such an ID (its own
+	// validation forbids it), hence the in-transaction wrapper.
 	t.Run("remove role fails", func(t *testing.T) {
 		_, service, _ := createPendingGitHubProjectFixture(t)
 		opRec, op := models4datatug.NewGitHubProjectCreateOperationRecord("actor", "op")
 		if err := service.db.Get(ctx, opRec); err != nil {
 			t.Fatal(err)
 		}
-		admRec, adm := models4datatug.NewProjectAdmissionRecord(op.SpaceID, op.ProjectID)
-		if err := service.db.Get(ctx, admRec); err != nil {
-			t.Fatal(err)
-		}
-		adm.OwnerContact.Role = " leading_space_role"
-		if err := service.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-			return tx.Set(txCtx, admRec)
-		}); err != nil {
-			t.Fatal(err)
-		}
+		service.db = badProjectRefAfterContactDB{DB: service.db}
 		if err := service.markGitHubCreateClosed(ctx, *op); !errors.Is(err, ErrGitHubProjectConflict) {
 			t.Fatalf("expected ErrGitHubProjectConflict on role removal failure, got %v", err)
 		}
 	})
+}
+
+// badProjectRefAfterContactDB corrupts the operation's project ID in memory
+// once the owner contact's linkage has been read in a transaction.
+type badProjectRefAfterContactDB struct{ dal.DB }
+
+func (d badProjectRefAfterContactDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, &badProjectRefTx{ReadwriteTransaction: tx})
+	}, options...)
+}
+
+type badProjectRefTx struct {
+	dal.ReadwriteTransaction
+	op *models4datatug.GitHubProjectCreateOperation
+}
+
+func (t *badProjectRefTx) Get(ctx context.Context, rec record.Record) error {
+	if err := t.ReadwriteTransaction.Get(ctx, rec); err != nil {
+		return err
+	}
+	switch data := rec.Data().(type) {
+	case *models4datatug.GitHubProjectCreateOperation:
+		t.op = data
+	case *contract4linkage.WithRelatedAndIDs:
+		if t.op != nil {
+			t.op.ProjectID += "@"
+		}
+	}
+	return nil
 }
