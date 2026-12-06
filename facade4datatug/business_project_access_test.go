@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -16,7 +17,7 @@ import (
 
 type businessServiceAccessReader func(context.Context, dal.ReadTransaction, contract4paymentus.ServicePurchaseScope) (contract4paymentus.CurrentSpaceServiceAccess, error)
 
-func (businessServiceAccessReader) Mode() contract4paymentus.Mode { return contract4paymentus.ModeLive }
+func (businessServiceAccessReader) Mode() subscriptions.Mode { return subscriptions.ModeLive }
 
 func (r businessServiceAccessReader) ReadCurrentSpaceServiceAccess(ctx context.Context, tx dal.ReadTransaction, scope contract4paymentus.ServicePurchaseScope) (contract4paymentus.CurrentSpaceServiceAccess, error) {
 	return r(ctx, tx, scope)
@@ -24,8 +25,8 @@ func (r businessServiceAccessReader) ReadCurrentSpaceServiceAccess(ctx context.C
 
 type businessTestModeServiceReader struct{}
 
-func (businessTestModeServiceReader) Mode() contract4paymentus.Mode {
-	return contract4paymentus.ModeTest
+func (businessTestModeServiceReader) Mode() subscriptions.Mode {
+	return subscriptions.ModeTest
 }
 func (businessTestModeServiceReader) ReadCurrentSpaceServiceAccess(context.Context, dal.ReadTransaction, contract4paymentus.ServicePurchaseScope) (contract4paymentus.CurrentSpaceServiceAccess, error) {
 	return contract4paymentus.CurrentSpaceServiceAccess{}, nil
@@ -33,7 +34,7 @@ func (businessTestModeServiceReader) ReadCurrentSpaceServiceAccess(context.Conte
 
 func validPaymentusBusinessAccess(at time.Time) contract4paymentus.CurrentSpaceServiceAccess {
 	return contract4paymentus.CurrentSpaceServiceAccess{
-		Scope:        contract4paymentus.ServicePurchaseScope{Mode: contract4paymentus.ModeLive, SpaceID: "business-space", ServiceID: BusinessProjectServiceID},
+		Scope:        contract4paymentus.ServicePurchaseScope{Mode: subscriptions.ModeLive, SpaceID: "business-space", ServiceID: BusinessProjectServiceID},
 		PayerSpaceID: "business-space", OwnerFamily: BusinessProjectOwnerFamily, AccountKind: BusinessProjectAccountKind,
 		ProductID: BusinessProjectProductID, PlanID: BusinessMonthlyPlanID,
 		ProviderAccountID: "provider-account", CustomerID: "original-customer", LineageID: "initial-lineage",
@@ -45,7 +46,7 @@ func validPaymentusBusinessAccess(at time.Time) contract4paymentus.CurrentSpaceS
 
 func newBusinessVerifier(t *testing.T, reader contract4paymentus.CurrentSpaceServiceReader, now func() time.Time) *BusinessProjectAccessVerifier {
 	t.Helper()
-	v, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: contract4paymentus.ModeLive}, now)
+	v, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: subscriptions.ModeLive}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestBusinessAccessUsesCallerTransactionAndVerifiedSpace(t *testing.T) {
 	called := 0
 	reader := businessServiceAccessReader(func(_ context.Context, tx dal.ReadTransaction, scope contract4paymentus.ServicePurchaseScope) (contract4paymentus.CurrentSpaceServiceAccess, error) {
 		called++
-		if tx == nil || scope != (contract4paymentus.ServicePurchaseScope{Mode: contract4paymentus.ModeLive, SpaceID: "business-space", ServiceID: "datatug"}) {
+		if tx == nil || scope != (contract4paymentus.ServicePurchaseScope{Mode: subscriptions.ModeLive, SpaceID: "business-space", ServiceID: "datatug"}) {
 			t.Fatalf("wrong current service scope %+v, tx %T", scope, tx)
 		}
 		if _, canWrite := tx.(dal.ReadwriteTransaction); canWrite {
@@ -80,7 +81,7 @@ func TestBusinessAccessUsesCallerTransactionAndVerifiedSpace(t *testing.T) {
 }
 
 func TestBusinessAccessVerifierRejectsTestModeReader(t *testing.T) {
-	if _, err := NewBusinessProjectAccessVerifier(businessTestModeServiceReader{}, BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: contract4paymentus.ModeLive}, func() time.Time { return sharedTestTime }); !errors.Is(err, ErrBusinessServiceUnproved) {
+	if _, err := NewBusinessProjectAccessVerifier(businessTestModeServiceReader{}, BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: subscriptions.ModeLive}, func() time.Time { return sharedTestTime }); !errors.Is(err, ErrBusinessServiceUnproved) {
 		t.Fatalf("TEST current-service reader error = %v, want LIVE-only refusal", err)
 	}
 }
@@ -89,7 +90,7 @@ func TestBusinessAccessRejectsIncompleteAndCrossScopeProof(t *testing.T) {
 	at := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
 	base := validPaymentusBusinessAccess(at)
 	for name, change := range map[string]func(*contract4paymentus.CurrentSpaceServiceAccess){
-		"TEST":                  func(a *contract4paymentus.CurrentSpaceServiceAccess) { a.Scope.Mode = contract4paymentus.ModeTest },
+		"TEST":                  func(a *contract4paymentus.CurrentSpaceServiceAccess) { a.Scope.Mode = subscriptions.ModeTest },
 		"wrong service":         func(a *contract4paymentus.CurrentSpaceServiceAccess) { a.Scope.ServiceID = "sso" },
 		"foreign Space":         func(a *contract4paymentus.CurrentSpaceServiceAccess) { a.PayerSpaceID = "other-space" },
 		"wrong account kind":    func(a *contract4paymentus.CurrentSpaceServiceAccess) { a.AccountKind = "organisation" },
@@ -216,7 +217,7 @@ func TestBusinessAccessRechecksServerTimeAfterSourceRead(t *testing.T) {
 }
 
 func TestBusinessAccessRequiresReaderPolicyAndTransaction(t *testing.T) {
-	if _, err := NewBusinessProjectAccessVerifier(nil, BusinessProjectAccessPolicy{GrantVersion: "v1", Mode: contract4paymentus.ModeLive}, time.Now); !errors.Is(err, ErrBusinessServiceUnproved) {
+	if _, err := NewBusinessProjectAccessVerifier(nil, BusinessProjectAccessPolicy{GrantVersion: "v1", Mode: subscriptions.ModeLive}, time.Now); !errors.Is(err, ErrBusinessServiceUnproved) {
 		t.Fatal(err)
 	}
 	if _, err := NewBusinessProjectAccessVerifier(businessServiceAccessReader(func(context.Context, dal.ReadTransaction, contract4paymentus.ServicePurchaseScope) (contract4paymentus.CurrentSpaceServiceAccess, error) {

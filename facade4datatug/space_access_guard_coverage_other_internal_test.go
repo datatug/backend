@@ -24,7 +24,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/dataaccess"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/sneat-co/contactus/backend/dal4contactus"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
@@ -252,7 +252,7 @@ func (f *otherGuardManagedGrantFixture) service() *SharedProjectService {
 		ownerLinks:    &sharedProjectOwnerLinks{contacts: projectContactFixturePort{}, catalog: catalog},
 		rootLifecycle: facade4spaceus.NewRootSpaceLifecycleAuthority(),
 		paid:          &PaidSharedProjectOptions{Mode: "live", Product: "datatug"},
-		business:      &BusinessProjectAccessVerifier{mode: contract4paymentus.ModeLive},
+		business:      &BusinessProjectAccessVerifier{mode: subscriptions.ModeLive},
 	}
 }
 

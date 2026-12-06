@@ -16,7 +16,7 @@ import (
 	"github.com/datatug/backend/models4datatug"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/datatug/datatug-core/pkg/dto"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
@@ -897,11 +897,11 @@ func TestSharedProjectQuery_BusinessErrorPropagation(t *testing.T) {
 	dbBiz := sneatcoretesting.NewMemoryDB()
 	seedPaidOwnerContact(t, dbBiz, "space")
 	access := validPaymentusBusinessAccess(sharedTestTime)
-	access.Scope.Mode = contract4paymentus.ModeTest
+	access.Scope.Mode = subscriptions.ModeTest
 	access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
-	reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+	reader := &businessCurrentServiceReader{access: access, mode: subscriptions.ModeTest}
 	sBiz, err := NewBusinessSharedProjectService(dbBiz, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{
-		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest},
+		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: subscriptions.ModeTest},
 		ServiceReader: reader, ContactLinks: sharedProjectQueryOwnerLinks(),
 	})
 	if err != nil {

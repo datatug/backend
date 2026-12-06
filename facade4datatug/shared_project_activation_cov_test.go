@@ -10,7 +10,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -115,7 +115,7 @@ func TestPlanExplicitProjectCreateActivation_CoverageBranches(t *testing.T) {
 	access := validPaymentusBusinessAccess(sharedTestTime)
 	access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
 	reader := &businessCurrentServiceReader{access: access}
-	businessVerifier, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-v1", Mode: contract4paymentus.ModeLive}, func() time.Time { return sharedTestTime })
+	businessVerifier, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-v1", Mode: subscriptions.ModeLive}, func() time.Time { return sharedTestTime })
 	if err != nil {
 		t.Fatal(err)
 	}

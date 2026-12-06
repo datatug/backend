@@ -271,6 +271,7 @@ func (f *fakeProStripe) InvoiceHasWalletCredit(context.Context, string) (bool, e
 	return false, nil
 }
 func (f *fakeProStripe) VoidInvoice(context.Context, string, string) error { return nil }
+func (f *fakeProStripe) PayInvoice(context.Context, string, string) error  { return nil }
 func (f *fakeProStripe) GetHostedInvoice(_ context.Context, id string) (stripeplumbing.HostedInvoice, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

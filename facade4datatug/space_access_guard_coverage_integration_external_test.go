@@ -372,7 +372,7 @@ func (integGuardTargetPort) AuthorizeProjectContactRoleChange(context.Context, d
 func integGuardPolicy(t *testing.T) *facade4datatug.PaidProjectLinkagePolicy {
 	t.Helper()
 	verifier, err := facade4datatug.NewBusinessProjectAccessVerifier(integGuardServiceReader{},
-		facade4datatug.BusinessProjectAccessPolicy{GrantVersion: "integ-guard-business", Mode: contract4paymentus.ModeLive}, time.Now)
+		facade4datatug.BusinessProjectAccessPolicy{GrantVersion: "integ-guard-business", Mode: subscriptions.ModeLive}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

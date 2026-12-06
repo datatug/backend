@@ -11,7 +11,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 )
 
@@ -355,7 +355,7 @@ func TestReserveGitHubCreate_ReplayAndConflictBranches(t *testing.T) {
 	access := validPaymentusBusinessAccess(sharedTestTime)
 	access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
 	reader := &businessCurrentServiceReader{access: access}
-	bizVerifier, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-v1", Mode: contract4paymentus.ModeLive}, func() time.Time { return sharedTestTime })
+	bizVerifier, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-v1", Mode: subscriptions.ModeLive}, func() time.Time { return sharedTestTime })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -911,7 +911,7 @@ func TestGitHubProjectCreate_RemainingBranches(t *testing.T) {
 	access := validPaymentusBusinessAccess(sharedTestTime)
 	access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
 	reader := &businessCurrentServiceReader{access: access}
-	bizVerifier, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-v1", Mode: contract4paymentus.ModeLive}, func() time.Time { return sharedTestTime })
+	bizVerifier, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-v1", Mode: subscriptions.ModeLive}, func() time.Time { return sharedTestTime })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,7 +11,7 @@ import (
 	"github.com/datatug/backend/const4datatug"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/facade4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -120,7 +120,7 @@ func ProjectRelationshipMutationPolicies(db dal.DB, businessReader facade4datatu
 	var business *facade4datatug.BusinessProjectAccessVerifier
 	if businessReader.ServiceReader != nil {
 		mode := businessReader.ServiceReader.Mode()
-		if mode != contract4paymentus.ModeLive && mode != contract4paymentus.ModeTest {
+		if mode != subscriptions.ModeLive && mode != subscriptions.ModeTest {
 			return nil, facade4datatug.ErrSharedProjectUnavailable
 		}
 		businessReader.AccessPolicy = facade4datatug.BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: mode}

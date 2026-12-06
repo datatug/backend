@@ -15,7 +15,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -91,11 +91,11 @@ func newBusinessTestLinkagePolicyFixture(t *testing.T) *linkagePolicyFixture {
 	db := sneatcoretesting.NewMemoryDB()
 	seedPaidOwnerContact(t, db, "space")
 	access := validPaymentusBusinessAccess(sharedTestTime)
-	access.Scope.Mode = contract4paymentus.ModeTest
+	access.Scope.Mode = subscriptions.ModeTest
 	access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
-	reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+	reader := &businessCurrentServiceReader{access: access, mode: subscriptions.ModeTest}
 	service, err := NewBusinessSharedProjectService(db, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{
-		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest},
+		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: subscriptions.ModeTest},
 		ServiceReader: reader, ContactLinks: paidFixtureOwnerLinks(),
 	})
 	if err != nil {
@@ -105,7 +105,7 @@ func newBusinessTestLinkagePolicyFixture(t *testing.T) *linkagePolicyFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	business, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest}, func() time.Time { return sharedTestTime })
+	business, err := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: subscriptions.ModeTest}, func() time.Time { return sharedTestTime })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestBusinessTestLinkageMutationUsesFixedTestModeAndRejectsLiveRead(t *testi
 	liveAccess := validPaymentusBusinessAccess(sharedTestTime)
 	liveAccess.Scope.SpaceID, liveAccess.PayerSpaceID = "space", "space"
 	liveReader := &businessCurrentServiceReader{access: liveAccess}
-	liveBusiness, err := NewBusinessProjectAccessVerifier(liveReader, BusinessProjectAccessPolicy{GrantVersion: "business-project-live-v1", Mode: contract4paymentus.ModeLive}, func() time.Time { return sharedTestTime })
+	liveBusiness, err := NewBusinessProjectAccessVerifier(liveReader, BusinessProjectAccessPolicy{GrantVersion: "business-project-live-v1", Mode: subscriptions.ModeLive}, func() time.Time { return sharedTestTime })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -865,9 +865,9 @@ func TestPaidProjectLinkagePolicy_AuthorizeProject_Coverage(t *testing.T) {
 		seedPaidOwnerContact(t, liveDB, "space")
 		liveAccess := validPaymentusBusinessAccess(sharedTestTime)
 		liveAccess.Scope.SpaceID, liveAccess.PayerSpaceID = "space", "space"
-		liveReader := &businessCurrentServiceReader{access: liveAccess, mode: contract4paymentus.ModeLive}
+		liveReader := &businessCurrentServiceReader{access: liveAccess, mode: subscriptions.ModeLive}
 		liveService, err := NewBusinessSharedProjectService(liveDB, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{
-			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-live-v1", Mode: contract4paymentus.ModeLive},
+			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-live-v1", Mode: subscriptions.ModeLive},
 			ServiceReader: liveReader, ContactLinks: paidFixtureOwnerLinks(),
 		})
 		if err != nil {
@@ -902,13 +902,13 @@ func TestPaidProjectLinkagePolicy_AuthorizeProject_Coverage(t *testing.T) {
 
 		// 3b. access expired -> verifyBusinessProjectAccessAfterRead returns error
 		access := validPaymentusBusinessAccess(sharedTestTime)
-		access.Scope.Mode = contract4paymentus.ModeTest
+		access.Scope.Mode = subscriptions.ModeTest
 		access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
 		access.PaidThroughUTC = sharedTestTime.Add(5 * time.Minute)
 		access.EffectiveEndUTC = sharedTestTime.Add(5 * time.Minute)
 		access.EvidenceValidUntilUTC = sharedTestTime.Add(5 * time.Minute)
-		reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
-		business, _ := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest}, func() time.Time { return sharedTestTime })
+		reader := &businessCurrentServiceReader{access: access, mode: subscriptions.ModeTest}
+		business, _ := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: subscriptions.ModeTest}, func() time.Time { return sharedTestTime })
 		f.policy.business = business
 		f.policy.now = func() time.Time { return sharedTestTime.Add(10 * time.Minute) }
 		err = f.change("test-team", []string{"role-b"}, nil, false, false, nil)
@@ -924,10 +924,10 @@ func TestPaidProjectLinkagePolicy_AuthorizeProject_Coverage(t *testing.T) {
 
 		// 4a. p.paid.validate() != nil, but p.business != nil
 		access := validPaymentusBusinessAccess(sharedTestTime)
-		access.Scope.Mode = contract4paymentus.ModeTest
+		access.Scope.Mode = subscriptions.ModeTest
 		access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
-		reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
-		business, _ := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest}, func() time.Time { return sharedTestTime })
+		reader := &businessCurrentServiceReader{access: access, mode: subscriptions.ModeTest}
+		business, _ := NewBusinessProjectAccessVerifier(reader, BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: subscriptions.ModeTest}, func() time.Time { return sharedTestTime })
 		f.policy.business = business
 		f.policy.paid.Mode = "invalid-mode"
 		err := f.change("contact-1", []string{"role-b"}, nil, false, false, nil)

@@ -12,12 +12,13 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
-type modeReader struct{ mode contract4paymentus.Mode }
+type modeReader struct{ mode subscriptions.Mode }
 
-func (r modeReader) Mode() contract4paymentus.Mode { return r.mode }
+func (r modeReader) Mode() subscriptions.Mode { return r.mode }
 
 func (modeReader) ReadCurrentSpaceServiceAccess(context.Context, dal.ReadTransaction, contract4paymentus.ServicePurchaseScope) (contract4paymentus.CurrentSpaceServiceAccess, error) {
 	return contract4paymentus.CurrentSpaceServiceAccess{}, errors.New("not read in this test")
@@ -83,7 +84,7 @@ func TestProjectRelationshipMutationPoliciesPropagateEveryRefusal(t *testing.T) 
 	db := sneatcoretesting.NewMemoryDB()
 	t.Setenv(PlanSettingsEnv, `{"version":"test-v1","projectGuestsKnown":true}`)
 	none := facade4datatug.BusinessSharedProjectOptions{}
-	live := facade4datatug.BusinessSharedProjectOptions{ServiceReader: modeReader{mode: contract4paymentus.ModeLive}}
+	live := facade4datatug.BusinessSharedProjectOptions{ServiceReader: modeReader{mode: subscriptions.ModeLive}}
 	boom := errors.New("refused")
 
 	restore := func() func() {

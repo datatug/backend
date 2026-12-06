@@ -119,7 +119,7 @@ func planSettings() host4datatug.PlanSettings {
 
 func paidBusinessAccess(now time.Time) contract4paymentus.CurrentSpaceServiceAccess {
 	return contract4paymentus.CurrentSpaceServiceAccess{
-		Scope:        contract4paymentus.ServicePurchaseScope{Mode: contract4paymentus.ModeLive, SpaceID: SpaceID, ServiceID: facade4datatug.BusinessProjectServiceID},
+		Scope:        contract4paymentus.ServicePurchaseScope{Mode: subscriptions.ModeLive, SpaceID: SpaceID, ServiceID: facade4datatug.BusinessProjectServiceID},
 		PayerSpaceID: SpaceID, OwnerFamily: facade4datatug.BusinessProjectOwnerFamily,
 		AccountKind: facade4datatug.BusinessProjectAccountKind, ProductID: facade4datatug.BusinessProjectProductID,
 		PlanID: facade4datatug.BusinessMonthlyPlanID, OwnerSubscriptionID: "business-subscription",
@@ -214,7 +214,7 @@ func NewProtectedProjectWithDatabase(t testing.TB, db dal.DB) *ProtectedProject 
 	}))
 
 	business := facade4datatug.BusinessSharedProjectOptions{
-		AccessPolicy:  facade4datatug.BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: contract4paymentus.ModeLive},
+		AccessPolicy:  facade4datatug.BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: subscriptions.ModeLive},
 		ServiceReader: businessReader{access: paidBusinessAccess(now)},
 	}
 	catalog := models4datatug.ProjectRoleCatalog()

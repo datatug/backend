@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 )
 
 const (
@@ -46,11 +47,11 @@ type BusinessProjectAccessPolicy struct {
 	GrantVersion string
 	// Mode is fixed by trusted server composition. Request values never select
 	// the Paymentus environment.
-	Mode contract4paymentus.Mode
+	Mode subscriptions.Mode
 }
 
 func (p BusinessProjectAccessPolicy) validate() error {
-	if p.GrantVersion == "" || len(p.GrantVersion) > 128 || (p.Mode != contract4paymentus.ModeTest && p.Mode != contract4paymentus.ModeLive) {
+	if p.GrantVersion == "" || len(p.GrantVersion) > 128 || (p.Mode != subscriptions.ModeTest && p.Mode != subscriptions.ModeLive) {
 		return ErrBusinessServiceUnproved
 	}
 	return nil
@@ -62,7 +63,7 @@ func (p BusinessProjectAccessPolicy) validate() error {
 type BusinessProjectAccessVerifier struct {
 	reader contract4paymentus.CurrentSpaceServiceReader
 	policy BusinessProjectAccessPolicy
-	mode   contract4paymentus.Mode
+	mode   subscriptions.Mode
 	now    func() time.Time
 }
 
@@ -73,7 +74,7 @@ func NewBusinessProjectAccessVerifier(reader contract4paymentus.CurrentSpaceServ
 	return &BusinessProjectAccessVerifier{reader: reader, policy: policy, mode: policy.Mode, now: now}, nil
 }
 
-func (v *BusinessProjectAccessVerifier) Mode() contract4paymentus.Mode {
+func (v *BusinessProjectAccessVerifier) Mode() subscriptions.Mode {
 	if v == nil {
 		return ""
 	}

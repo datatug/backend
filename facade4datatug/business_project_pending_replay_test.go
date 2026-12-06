@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
@@ -20,12 +21,12 @@ func pendingBusinessTestFixture(t *testing.T) (dal.DB, *SharedProjectService, *b
 	db := sneatcoretesting.NewMemoryDB()
 	seedPaidOwnerContact(t, db, "space")
 	access := validPaymentusBusinessAccess(sharedTestTime)
-	access.Scope.Mode = contract4paymentus.ModeTest
+	access.Scope.Mode = subscriptions.ModeTest
 	access.Scope.SpaceID = "space"
 	access.PayerSpaceID = "space"
-	reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+	reader := &businessCurrentServiceReader{access: access, mode: subscriptions.ModeTest}
 	authority := &sharedAuthority{}
-	service, err := NewBusinessSharedProjectService(db, &sharedCounterIDs{}, authority, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{AccessPolicy: BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest}, ServiceReader: reader, ContactLinks: paidFixtureOwnerLinks()})
+	service, err := NewBusinessSharedProjectService(db, &sharedCounterIDs{}, authority, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{AccessPolicy: BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: subscriptions.ModeTest}, ServiceReader: reader, ContactLinks: paidFixtureOwnerLinks()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestBusinessPendingSetupPRReplayRejectsChangedProofAndRevokedAuthority(t *t
 			case "current service":
 				reader.access.State = contract4paymentus.ServiceCurrentFinancialRefunded
 			case "service mode":
-				reader.mode = contract4paymentus.ModeLive
+				reader.mode = subscriptions.ModeLive
 			case "repository write":
 				repo.scope.Permission = "read"
 			case "repository identity":
@@ -126,11 +127,11 @@ func TestPendingCreationReplayPurposeDoesNotAuthorizeOrdinaryAccessOrTerminalSta
 			snapshot := *project
 			snapshot.Status = status
 			if err := db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
-				_, ordinaryErr := readLinkedProjectAdmissionForBusinessMode(ctx, tx, ref, &snapshot, string(contract4paymentus.ModeTest))
+				_, ordinaryErr := readLinkedProjectAdmissionForBusinessMode(ctx, tx, ref, &snapshot, string(subscriptions.ModeTest))
 				if (ordinaryErr == nil) != (status == models4datatug.GitHubProjectReady) {
 					t.Fatalf("ordinary read %s: %v", status, ordinaryErr)
 				}
-				_, replayErr := readLinkedProjectAdmissionForMode(ctx, tx, ref, &snapshot, string(contract4paymentus.ModeTest), linkedProjectAdmissionCreateReplay)
+				_, replayErr := readLinkedProjectAdmissionForMode(ctx, tx, ref, &snapshot, string(subscriptions.ModeTest), linkedProjectAdmissionCreateReplay)
 				allowed := status == models4datatug.GitHubProjectReady || status == models4datatug.GitHubProjectInitializing || status == models4datatug.GitHubProjectPendingMerge
 				if (replayErr == nil) != allowed {
 					t.Fatalf("creation replay %s: %v", status, replayErr)
@@ -145,11 +146,11 @@ func TestPendingCreationReplayPurposeDoesNotAuthorizeOrdinaryAccessOrTerminalSta
 	snapshot.Status = models4datatug.GitHubProjectReady
 	if err := db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
 		for _, purposes := range [][]linkedProjectAdmissionPurpose{{linkedProjectAdmissionPurpose(255)}, {linkedProjectAdmissionReadyOnly, linkedProjectAdmissionCreateReplay}} {
-			if _, err := readLinkedProjectAdmissionForMode(ctx, tx, ref, &snapshot, string(contract4paymentus.ModeTest), purposes...); err == nil {
+			if _, err := readLinkedProjectAdmissionForMode(ctx, tx, ref, &snapshot, string(subscriptions.ModeTest), purposes...); err == nil {
 				t.Fatal("unknown/ambiguous purpose accepted")
 			}
 		}
-		if _, err := readLinkedProjectAdmissionForMode(ctx, tx, ref, &snapshot, string(contract4paymentus.ModeTest), linkedProjectAdmissionReadyOnly); err != nil {
+		if _, err := readLinkedProjectAdmissionForMode(ctx, tx, ref, &snapshot, string(subscriptions.ModeTest), linkedProjectAdmissionReadyOnly); err != nil {
 			t.Fatalf("explicit ordinary read: %v", err)
 		}
 		return nil
@@ -216,7 +217,7 @@ func TestPendingOwnerReplayFailsClosedOnLegacyACLGraphAndReadFailures(t *testing
 	}
 	db := sneatcoretesting.NewMemoryDB()
 	if err := db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
-		_, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, projectFixtureRef("space", "missing"), &models4datatug.SharedLinkedProject{}, string(contract4paymentus.ModeTest))
+		_, err := readLinkedProjectAdmissionForBusinessMode(ctx, tx, projectFixtureRef("space", "missing"), &models4datatug.SharedLinkedProject{}, string(subscriptions.ModeTest))
 		if !record.IsNotFound(err) {
 			t.Fatalf("missing admission returned %v", err)
 		}
