@@ -5,7 +5,7 @@ status: Draft
 
 # Feature: Hosted shipping SQL and pinned evidence
 
-> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-sql-evidence?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-sql-evidence?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-sql-evidence?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-sql-evidence?op=request-change) |
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-sql-evidence?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-sql-evidence?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-sql-evidence?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-sql-evidence?op=request-change) |
 **Status:** Draft
 **Source Ideas:** —
 

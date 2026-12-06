@@ -4,7 +4,7 @@ format: https://specscore.md/feature-specification
 
 # Acceptance launcher scripts
 
-> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration/scripts?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration/scripts?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration/scripts?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration/scripts?op=request-change) |
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration/scripts?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration/scripts?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration/scripts?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/work-watch-integration/scripts?op=request-change) |
 
 `launch.py` starts the existing Northwind order 11045 Work/Watch integration in
 a disposable runtime. See the [repeatable walkthrough](../demo.md) for the

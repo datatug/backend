@@ -5,7 +5,7 @@ status: Draft
 
 # Feature: Shipping working-copy durability
 
-> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-working-copy?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-working-copy?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-working-copy?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-working-copy?op=request-change) |
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-working-copy?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-working-copy?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-working-copy?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/shipping-working-copy?op=request-change) |
 **Status:** Draft
 **Source Ideas:** —
 

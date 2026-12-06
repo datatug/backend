@@ -5,7 +5,7 @@ status: Draft
 
 # Feature: GitHub training copy contract (P1)
 
-> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/training-copy-github?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/training-copy-github?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/training-copy-github?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/training-copy-github?op=request-change) |
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/training-copy-github?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/training-copy-github?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/training-copy-github?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/training-copy-github?op=request-change) |
 **Status:** Draft
 **Source Ideas:** —
 
