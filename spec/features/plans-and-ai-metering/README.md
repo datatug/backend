@@ -5,7 +5,7 @@ status: Draft
 
 # Feature: Plans and AI metering
 
-> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/plans-and-ai-metering?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/plans-and-ai-metering?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/plans-and-ai-metering?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/plans-and-ai-metering?op=request-change) |
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/plans-and-ai-metering?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/plans-and-ai-metering?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/plans-and-ai-metering?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/plans-and-ai-metering?op=request-change) |
 **Status:** Draft
 **Source Ideas:** —
 
