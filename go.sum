@@ -272,8 +272,8 @@ github.com/sijms/go-ora/v3 v3.0.1 h1:BU9j2MEji/hqprUFvY8DBbnfmVrt5TpVf4ngy9tqpWY
 github.com/sijms/go-ora/v3 v3.0.1/go.mod h1:9NMI4/C/J9ExE/YNgQQlZXic2U1aCLHchJmmnDOK0jM=
 github.com/sneat-co/contactus/backend v0.9.0 h1:fsmB2ZRztGgENygIiY/DgHpW8CHkh8ifnvWflXOCGBk=
 github.com/sneat-co/contactus/backend v0.9.0/go.mod h1:hXpp3uhsTbDcuwKhrwFB6HMJ3RrosrTwi/S1nL4Z5Wk=
-github.com/sneat-co/paymentus/backend v0.103.2-0.20261205145454-bbab51c03e4d h1:RR4VeXXEv1/wQcokWxSSFqEBcvpC+9m8T5K0UCL0/dc=
-github.com/sneat-co/paymentus/backend v0.103.2-0.20261205145454-bbab51c03e4d/go.mod h1:OLeVEERM5jDe8pnkCeRK0chMQyc9DRafOdUGTbJiCkc=
+github.com/sneat-co/paymentus/backend v0.104.1-0.20261206133812-a0009657cc06 h1:ICnTQhz6ENS0NJhFAKLihXSOrM8Rn9rpuYF2OMwL8RY=
+github.com/sneat-co/paymentus/backend v0.104.1-0.20261206133812-a0009657cc06/go.mod h1:OLeVEERM5jDe8pnkCeRK0chMQyc9DRafOdUGTbJiCkc=
 github.com/sneat-co/sneat-core-modules v0.137.2-0.20261205103032-a6c934e649f9 h1:TKKWTpYE/WzYcRis5RoIlrBF074elqLmE608w0cjJVM=
 github.com/sneat-co/sneat-core-modules v0.137.2-0.20261205103032-a6c934e649f9/go.mod h1:1HjRxiB5fVkmJXW2Rp7XKQ9yM9Ub6W4DFIbaGmqVdOk=
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6 h1:tAVCH3jI8m6360bei+8Z1jzIftWvw2L01M7beQLHg7U=
@@ -322,8 +322,6 @@ github.com/strongo/validation v0.0.19 h1:oUGIS2OAlHnl7cR8U5xJVZWYy8NYcfegTVy1dTG
 github.com/strongo/validation v0.0.19/go.mod h1:lyS4a8AddH+6xB7omJN6Ycx/oetqTkQD7vJvDQ71+EI=
 github.com/technoweenie/multipartstreamer v1.0.1 h1:XRztA5MXiR1TIRHxH2uNxXxaIkKQDeX7m2XsSOlQEnM=
 github.com/technoweenie/multipartstreamer v1.0.1/go.mod h1:jNVxdtShOxzAsukZwTSw6MDx5eUJoiEBsSvzDU9uzog=
-github.com/tuigoff/tuigoff v0.8.1 h1:cSA5b5/v5syo+BENMBXcwkbpiFM464btG0Xj8lm3oQ0=
-github.com/tuigoff/tuigoff v0.8.1/go.mod h1:LJaZzBq+VLMspcisfUrhXoHjoC9/g7b6FwNUPbpDz7c=
 github.com/xdg-go/pbkdf2 v1.0.0 h1:Su7DPu48wXMwC3bs7MCNG+z4FhcyEuz5dlvchbq0B0c=
 github.com/xdg-go/pbkdf2 v1.0.0/go.mod h1:jrpuAogTd400dnrH08LKmI/xc1MbPOebTwRqcT5RDeI=
 github.com/xdg-go/scram v1.2.0 h1:bYKF2AEwG5rqd1BumT4gAnvwU/M9nBp2pTSxeZw7Wvs=

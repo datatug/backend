@@ -1,0 +1,608 @@
+// Copyright 2026 Sneat.co
+package checkout4datatug
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/datatug/backend/facade4datatug"
+	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/paymentus/backend/capabilities"
+	"github.com/sneat-co/paymentus/backend/exactlyonce"
+	"github.com/sneat-co/paymentus/backend/moneymodule"
+	"github.com/sneat-co/paymentus/backend/stripeevents"
+	"github.com/sneat-co/paymentus/backend/stripeplumbing"
+	"github.com/sneat-co/paymentus/backend/stripesubs"
+)
+
+const (
+	// ProProductID is the canonical Paymentus product= ID for DataTug Pro.
+	ProProductID = "datatug"
+	// ProMaxWrites bounds the number of DAL writes one DataTug Pro hook may
+	// perform inside a single transaction (AC launch-handlers-max-writes).
+	ProMaxWrites = 8
+)
+
+var (
+	// ErrDatabaseMismatch is returned at startup when DataTug's plan database
+	// and Paymentus's dispatcher/runner database are not the same dal.DB.
+	ErrDatabaseMismatch = errors.New("checkout4datatug: DataTug plan store and Paymentus dispatcher must share one dal.DB")
+	// ErrProStartNotFound is returned when a Stripe event references a start
+	// or subscription record not yet committed in DataTug's store (5xx retry).
+	ErrProStartNotFound = errors.New("checkout4datatug: Pro subscription record not found")
+	// ErrProStartInvalid is returned for malformed or conflicting Pro starts.
+	ErrProStartInvalid = errors.New("checkout4datatug: invalid Pro subscription start")
+	// ErrProPaymentOwnerUnknown is returned when a refund or dispute payment
+	// has no resolvable DataTug Pro space owner (5xx retry).
+	ErrProPaymentOwnerUnknown = errors.New("checkout4datatug: unknown owner for DataTug Pro payment")
+)
+
+// AssertSameDB verifies at startup that DataTug's plan database and Paymentus's
+// dispatcher/runner database are the exact same non-nil dal.DB instance and ID.
+func AssertSameDB(planDB, dispatcherDB dal.DB) error {
+	if planDB == nil || dispatcherDB == nil {
+		return fmt.Errorf("%w: nil database", ErrDatabaseMismatch)
+	}
+	if !sameDBInstance(planDB, dispatcherDB) || planDB.ID() != dispatcherDB.ID() {
+		return fmt.Errorf("%w: plan=%q dispatcher=%q", ErrDatabaseMismatch, planDB.ID(), dispatcherDB.ID())
+	}
+	return nil
+}
+
+func sameDBInstance(a, b dal.DB) bool {
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+// ProProductConfig configures the DataTug Pro capability product (G7 + G2).
+type ProProductConfig struct {
+	// PlanDB is the database holding DataTug's plan and Pro subscription records.
+	PlanDB dal.DB
+	// DispatcherDB is the database of Paymentus's dispatcher and task runner.
+	// Must be the same dal.DB as PlanDB (startup same-DB assertion).
+	DispatcherDB dal.DB
+	// Scope is this deployment's scope= (exactlyonce.Config.Scope).
+	Scope string
+	// Stripe returns the G7 Stripe client for the mode (test or live).
+	Stripe func(live bool) stripesubs.Stripe
+	// MoneyStripe reads payments and refunds for G2. If nil and Stripe returns
+	// *stripeplumbing.Client, StripeClients is built automatically.
+	MoneyStripe moneymodule.Stripe
+	// Disputes reads Stripe disputes for G2. If nil and Stripe returns
+	// *stripeplumbing.Client, StripeDisputes is built automatically.
+	Disputes moneymodule.Disputes
+	// Parents optionally resolves invoice-to-subscription owner metadata for
+	// subscription PaymentIntents that carry no metadata directly on the PI.
+	Parents func(account string, live bool) stripeevents.Parents
+	// ResolveLimits resolves the reviewed Pro plan limits for a plan ID.
+	// Defaults to host4datatug.ReadPlanSettings when nil.
+	ResolveLimits func(planID string) (models4datatug.PlanLimits, error)
+	// Now is Paymentus's clock (defaults to time.Now).
+	Now func() time.Time
+}
+
+// ProCheckoutRequest starts a DataTug Pro subscription via G7 setup-mode Checkout.
+type ProCheckoutRequest struct {
+	SpaceID    string
+	BuyerID    string
+	Ref        string
+	PlanID     string
+	Live       bool
+	Currency   string
+	Price      stripeplumbing.SubscriptionPrice
+	Coupon     string
+	Founding   bool
+	SuccessURL string
+	CancelURL  string
+	RequestID  string
+}
+
+type proPaymentOwner struct {
+	SpaceID string
+	Ref     string
+	Live    bool
+}
+
+// ProProduct owns DataTug Pro's G7 subscription module, G2 refund/dispute
+// money module, and validated capabilities.Product registration.
+type ProProduct struct {
+	db            dal.DB
+	scope         string
+	now           func() time.Time
+	resolveLimits func(planID string) (models4datatug.PlanLimits, error)
+	subs          *stripesubs.Module
+	money         *moneymodule.Module[proPolicyState]
+	product       *capabilities.Product
+
+	ownersMu sync.RWMutex
+	owners   map[string]proPaymentOwner
+}
+
+var newCapabilityProduct = capabilities.NewProduct
+
+// NewProProduct validates cfg (including the startup same-DB assertion) and
+// builds DataTug Pro on generic Paymentus capabilities (stripesubs + moneymodule).
+func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
+	if err := AssertSameDB(cfg.PlanDB, cfg.DispatcherDB); err != nil {
+		return nil, err
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	resolveLimits := cfg.ResolveLimits
+	if resolveLimits == nil {
+		resolveLimits = defaultResolveProLimits
+	}
+	p := &ProProduct{
+		db:            cfg.PlanDB,
+		scope:         cfg.Scope,
+		now:           now,
+		resolveLimits: resolveLimits,
+		owners:        map[string]proPaymentOwner{},
+	}
+	subs, err := stripesubs.New(stripesubs.Config[proReadyState, proFactState]{
+		Product:       ProProductID,
+		Scope:         cfg.Scope,
+		Stripe:        cfg.Stripe,
+		Now:           now,
+		WalletFunding: false, // DataTug Pro has no trial; charged at once.
+		CardOptional:  false, // Card collected via setup-mode Checkout (SaveCard).
+		Ready:         capabilities.HookFuncs(p.loadReady, p.applyReady),
+		Terms:         p.readTerms,
+		Facts:         capabilities.HookFuncs(p.loadFact, p.applyFact),
+		Refused:       capabilities.HookFuncs(p.loadRefused, p.applyRefused),
+	})
+	if err != nil {
+		return nil, err
+	}
+	moneyStripe, disputes, parents := resolveMoneyAdapters(cfg)
+	wrappedMoneyStripe := proMoneyStripe{inner: moneyStripe, parents: parents, record: p.rememberOwner}
+	money, err := moneymodule.New(moneymodule.Config[proPolicyState]{
+		Product:  ProProductID,
+		Scope:    cfg.Scope,
+		Stripe:   wrappedMoneyStripe,
+		Disputes: disputes,
+		Legs:     moneymodule.LegSourceFunc(p.originLegs),
+		Policy:   moneymodule.RightsPolicy(proPlanRights, capabilities.HookFuncs(p.loadPolicy, p.applyPolicy)),
+		Now:      now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	events := append(append([]capabilities.Route(nil), subs.Events...), money.Route())
+	tasks := append(append([]capabilities.Task(nil), subs.Tasks...), money.Tasks()...)
+	prod, err := newCapabilityProduct(capabilities.Spec{
+		ID:        ProProductID,
+		MaxWrites: ProMaxWrites,
+		Events:    events,
+		Tasks:     tasks,
+		Actions:   subs.Actions,
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.subs = subs
+	p.money = money
+	p.product = prod
+	return p, nil
+}
+
+func resolveMoneyAdapters(cfg ProProductConfig) (moneymodule.Stripe, moneymodule.Disputes, func(string, bool) stripeevents.Parents) {
+	moneyStripe, disputes, parents := cfg.MoneyStripe, cfg.Disputes, cfg.Parents
+	testClient, _ := cfg.Stripe(false).(*stripeplumbing.Client)
+	liveClient, _ := cfg.Stripe(true).(*stripeplumbing.Client)
+	if moneyStripe == nil && (testClient != nil || liveClient != nil) {
+		moneyStripe = moneymodule.StripeClients{Test: testClient, Live: liveClient}
+	}
+	if disputes == nil && (testClient != nil || liveClient != nil) {
+		disputes = moneymodule.StripeDisputes{Stripe: moneymodule.StripeDisputeClients{Test: testClient, Live: liveClient}}
+	}
+	if parents == nil && (testClient != nil || liveClient != nil) {
+		parents = func(account string, live bool) stripeevents.Parents {
+			c := testClient
+			if live {
+				c = liveClient
+			}
+			if c == nil {
+				return nil
+			}
+			return c.ForAccount(account)
+		}
+	}
+	return moneyStripe, disputes, parents
+}
+
+// Product returns the validated capabilities.Product for dispatcher registration.
+func (p *ProProduct) Product() *capabilities.Product { return p.product }
+
+// Register registers DataTug Pro's event routes, tasks and actions.
+func (p *ProProduct) Register(routes capabilities.Routes) error {
+	return capabilities.Register(routes, p.product)
+}
+
+// Module returns the underlying G7 stripesubs module.
+func (p *ProProduct) Module() *stripesubs.Module { return p.subs }
+
+// Money returns the underlying G2 moneymodule.
+func (p *ProProduct) Money() *moneymodule.Module[proPolicyState] { return p.money }
+
+// SaveCard persists the Pro start's commercial terms in DataTug's database and
+// opens a G7 setup-mode Checkout session to save the buyer's card.
+func (p *ProProduct) SaveCard(ctx context.Context, req ProCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
+	period, ok := proPlanPeriod(req.PlanID)
+	if !ok || req.SpaceID == "" || req.BuyerID == "" || req.Ref == "" || req.SuccessURL == "" || req.RequestID == "" || !validSubscriptionPrice(req.Price) {
+		return stripeplumbing.SetupCheckout{}, ErrProStartInvalid
+	}
+	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
+	if currency == "" {
+		currency = "EUR"
+	}
+	start := models4datatug.ProStart{
+		V:          1,
+		SpaceID:    req.SpaceID,
+		Ref:        req.Ref,
+		BuyerID:    req.BuyerID,
+		Live:       req.Live,
+		PlanID:     req.PlanID,
+		Period:     period,
+		Currency:   currency,
+		PriceID:    req.Price.Price,
+		ProductID:  req.Price.ProductID,
+		UnitAmount: req.Price.UnitAmount,
+		Coupon:     req.Coupon,
+		Founding:   req.Founding,
+		CreatedAt:  p.now().UTC().Truncate(time.Microsecond),
+	}
+	if err := p.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		var existing models4datatug.ProStart
+		rec := record.NewRecordWithData(models4datatug.NewProStartKey(req.SpaceID, req.Ref), &existing)
+		err := tx.Get(txCtx, rec)
+		if err != nil && !record.IsNotFound(err) {
+			return err
+		}
+		if err == nil && rec.Exists() {
+			if !sameProStartTerms(existing, start) {
+				return fmt.Errorf("%w: start ref %q already exists with different terms", ErrProStartInvalid, req.Ref)
+			}
+			return nil
+		}
+		return tx.Insert(txCtx, record.NewRecordWithData(models4datatug.NewProStartKey(req.SpaceID, req.Ref), &start))
+	}); err != nil {
+		return stripeplumbing.SetupCheckout{}, err
+	}
+	return p.subs.SaveCard(ctx, stripesubs.SaveCardRequest{
+		Space:      req.SpaceID,
+		Ref:        req.Ref,
+		Live:       req.Live,
+		Currency:   currency,
+		SuccessURL: req.SuccessURL,
+		CancelURL:  req.CancelURL,
+		RequestID:  req.RequestID,
+	})
+}
+
+// Cancel cancels an active DataTug Pro subscription through G7 commands.
+func (p *ProProduct) Cancel(ctx context.Context, runner *exactlyonce.Runner, id string, cmd stripesubs.Command, atPeriodEnd bool) (exactlyonce.Result, error) {
+	return p.subs.Cancel(ctx, runner, id, cmd, atPeriodEnd)
+}
+
+// UpdateCard opens a setup-mode Checkout to replace a subscription's card.
+func (p *ProProduct) UpdateCard(ctx context.Context, req stripesubs.UpdateCardRequest) (stripeplumbing.SetupCheckout, error) {
+	return p.subs.UpdateCard(ctx, req)
+}
+
+// HostedInvoiceURL returns the hosted invoice payment URL for SCA recovery.
+func (p *ProProduct) HostedInvoiceURL(ctx context.Context, cmd stripesubs.Command, invoice string) (string, error) {
+	return p.subs.HostedInvoiceURL(ctx, cmd, invoice)
+}
+
+func validSubscriptionPrice(pr stripeplumbing.SubscriptionPrice) bool {
+	if pr.Price != "" {
+		return true
+	}
+	return pr.Currency != "" && pr.ProductID != "" && pr.UnitAmount > 0 && pr.Interval != ""
+}
+
+func sameProStartTerms(a, b models4datatug.ProStart) bool {
+	return a.V == b.V && a.SpaceID == b.SpaceID && a.Ref == b.Ref && a.BuyerID == b.BuyerID &&
+		a.Live == b.Live && a.PlanID == b.PlanID && a.Period == b.Period && a.Currency == b.Currency &&
+		a.PriceID == b.PriceID && a.ProductID == b.ProductID && a.UnitAmount == b.UnitAmount &&
+		a.Coupon == b.Coupon && a.Founding == b.Founding
+}
+
+type proReadyState struct {
+	start models4datatug.ProStart
+	card  stripesubs.SavedCard
+}
+
+// Now reports true: DataTug Pro creates its subscription immediately once the
+// card is saved, with no trial and no quorum wait.
+func (proReadyState) Now() bool { return true }
+
+func (p *ProProduct) loadReady(ctx context.Context, tx dal.ReadTransaction, card stripesubs.SavedCard) (proReadyState, error) {
+	start, err := readProStart(ctx, tx, card.Space, card.Ref, card.Live)
+	if err != nil {
+		return proReadyState{}, err
+	}
+	return proReadyState{start: start, card: card}, nil
+}
+
+func (p *ProProduct) applyReady(ctx context.Context, tx dal.ReadwriteTransaction, st proReadyState, _ *capabilities.Draft, _ capabilities.Effects) error {
+	st.start.SessionID = st.card.Session
+	st.start.CustomerID = st.card.Customer
+	return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProStartKey(st.start.SpaceID, st.start.Ref), &st.start))
+}
+
+func (p *ProProduct) readTerms(ctx context.Context, tx dal.ReadTransaction, s stripesubs.Start) (stripesubs.Terms, error) {
+	start, err := readProStart(ctx, tx, s.Space, s.Ref, s.Live)
+	if err != nil {
+		return stripesubs.Terms{}, err
+	}
+	price := stripeplumbing.SubscriptionPrice{Price: start.PriceID}
+	if price.Price == "" {
+		price = stripeplumbing.SubscriptionPrice{
+			Currency:      start.Currency,
+			ProductID:     start.ProductID,
+			UnitAmount:    start.UnitAmount,
+			Interval:      start.Period,
+			IntervalCount: 1,
+		}
+	}
+	// ChargeAt is zero: no trial, charged at once on subscription_create.
+	return stripesubs.Terms{Price: price, Coupon: start.Coupon}, nil
+}
+
+func (p *ProProduct) loadRefused(ctx context.Context, tx dal.ReadTransaction, r stripesubs.Refusal) (any, error) {
+	start, err := readProStart(ctx, tx, r.Space, r.Ref, r.Live)
+	if err != nil {
+		return nil, err
+	}
+	start.RefusalCode = r.Code
+	return start, nil
+}
+
+func (p *ProProduct) applyRefused(ctx context.Context, tx dal.ReadwriteTransaction, st any, _ *capabilities.Draft, _ capabilities.Effects) error {
+	start := st.(models4datatug.ProStart)
+	return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProStartKey(start.SpaceID, start.Ref), &start))
+}
+
+type proFactState struct {
+	fact         stripesubs.Fact
+	start        models4datatug.ProStart
+	sub          models4datatug.ProSubscription
+	subExists    bool
+	existingPlan models4datatug.PlanRecord
+	planExists   bool
+	limits       *models4datatug.PlanLimits
+}
+
+// ObservedAt returns the stored stripeObservedAt for G7's ordering guard.
+func (s proFactState) ObservedAt() time.Time { return s.sub.ObservedAt() }
+
+func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f stripesubs.Fact) (proFactState, error) {
+	start, err := readProStart(ctx, tx, f.Start.Space, f.Start.Ref, f.Start.Live)
+	if err != nil {
+		return proFactState{}, err
+	}
+	sub, subExists, err := readProSubscription(ctx, tx, f.Start.Space, f.Start.Live)
+	if err != nil {
+		return proFactState{}, err
+	}
+	existingPlan, planExists, err := readProPlanRecord(ctx, tx, f.Start.Space, f.Start.Live)
+	if err != nil {
+		return proFactState{}, err
+	}
+	var limits *models4datatug.PlanLimits
+	if needsProLimits(f.Subscription.Status) {
+		resolved, err := p.resolveLimits(start.PlanID)
+		if err != nil {
+			return proFactState{}, err
+		}
+		limits = &resolved
+	}
+	return proFactState{
+		fact:         f,
+		start:        start,
+		sub:          sub,
+		subExists:    subExists,
+		existingPlan: existingPlan,
+		planExists:   planExists,
+		limits:       limits,
+	}, nil
+}
+
+func needsProLimits(status string) bool {
+	return status == "active" || status == "trialing" || status == "past_due"
+}
+
+func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction, st proFactState, d *capabilities.Draft, _ capabilities.Effects) error {
+	f := st.fact
+	sub := st.sub
+	observed := f.ObservedAt.UTC().Truncate(time.Microsecond)
+
+	if sub.SubscriptionID != f.Subscription.ID {
+		sub.Generation++
+		sub.Revision = 0
+		sub.ReversedPayments = nil
+		sub.LastInvoiceID = ""
+		sub.LastPaymentFailed = false
+		sub.ActionRequiredInvoiceID = ""
+	}
+	sub.V = 1
+	sub.SpaceID = f.Start.Space
+	sub.Live = f.Start.Live
+	sub.Ref = f.Start.Ref
+	sub.BuyerID = st.start.BuyerID
+	sub.PlanID = st.start.PlanID
+	sub.Period = st.start.Period
+	sub.Founding = st.start.Founding
+	sub.SubscriptionID = f.Subscription.ID
+	sub.Revision++
+	sub.StripeStatus = f.Subscription.Status
+	sub.StripeObservedAt = observed
+	sub.UpdatedAt = observed
+
+	if periodEnd := factPeriodEnd(f); !periodEnd.IsZero() {
+		sub.PaidUntil = &periodEnd
+	}
+	sub.EndsAt = factEndsAt(f, sub.PaidUntil)
+	if st.limits != nil {
+		cloned := clonePlanLimits(*st.limits)
+		sub.Limits = &cloned
+	}
+
+	switch f.Kind {
+	case stripesubs.KindPaid:
+		sub.LastInvoiceID = f.Invoice.ID
+		sub.LastPaymentFailed = false
+		sub.ActionRequiredInvoiceID = ""
+	case stripesubs.KindPaymentFailed:
+		sub.LastPaymentFailed = true
+	case stripesubs.KindActionRequired:
+		sub.ActionRequiredInvoiceID = f.Invoice.ID
+	default:
+		if f.Subscription.Status == "active" {
+			sub.LastPaymentFailed = false
+			sub.ActionRequiredInvoiceID = ""
+		}
+	}
+
+	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
+		return err
+	}
+	if err := writeProjectedPlan(ctx, tx, sub, st.existingPlan, st.planExists, observed); err != nil {
+		return err
+	}
+	d.Outcome = "applied"
+	return nil
+}
+
+func factPeriodEnd(f stripesubs.Fact) time.Time {
+	if !f.Subscription.CurrentPeriodEnd.IsZero() {
+		return f.Subscription.CurrentPeriodEnd.UTC()
+	}
+	if f.Invoice != nil && !f.Invoice.PeriodEnd.IsZero() {
+		return f.Invoice.PeriodEnd.UTC()
+	}
+	return time.Time{}
+}
+
+func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
+	if !f.Subscription.CancelAt.IsZero() {
+		t := f.Subscription.CancelAt.UTC()
+		return &t
+	}
+	if f.Subscription.CancelAtPeriodEnd && paidUntil != nil {
+		t := paidUntil.UTC()
+		return &t
+	}
+	return nil
+}
+
+func projectProPlanRecord(sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) (facade4datatug.PlanStateResult, error) {
+	reversed := len(sub.ReversedPayments) > 0
+	var grants *models4datatug.PlanLimits
+	if sub.Limits != nil {
+		cloned := clonePlanLimits(*sub.Limits)
+		grants = &cloned
+	}
+	facts := facade4datatug.PlanFacts{
+		AccountKind:               "personal",
+		Tier:                      "pro",
+		Period:                    sub.Period,
+		ProviderStatus:            sub.StripeStatus,
+		PaidUntil:                 sub.PaidUntil,
+		EndsAt:                    sub.EndsAt,
+		LastInvoiceRefundedInFull: reversed,
+		TerminalFullRefund:        reversed,
+		Founding:                  sub.Founding,
+		Grants:                    grants,
+	}
+	res := facade4datatug.PlanStateFor(facts)
+	if res.Outcome == "refuse" {
+		return facade4datatug.PlanStateResult{}, fmt.Errorf("%w: unsupported subscription state %q (%s)", ErrProStartInvalid, sub.StripeStatus, res.Reason)
+	}
+	if res.Outcome == "write" {
+		if existing.AIExtraQuestions > 0 {
+			res.Record.AIExtraQuestions = existing.AIExtraQuestions
+		}
+		at := now.UTC()
+		res.Record.UpdatedAt = &at
+		if !sub.StripeObservedAt.IsZero() {
+			obs := sub.StripeObservedAt.UTC()
+			res.Record.StripeObservedAt = &obs
+		}
+	}
+	return res, nil
+}
+
+func writeProjectedPlan(ctx context.Context, tx dal.ReadwriteTransaction, sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, _ bool, now time.Time) error {
+	res, err := projectProPlanRecord(sub, existing, now)
+	if err != nil {
+		return err
+	}
+	if res.Outcome != "write" {
+		return nil
+	}
+	return tx.Set(ctx, record.NewRecordWithData(planKeyForMode(sub.SpaceID, sub.Live), res.Record))
+}
+
+func planKeyForMode(spaceID string, live bool) *record.Key {
+	if live {
+		return models4datatug.NewCurrentPlanKey(spaceID)
+	}
+	return models4datatug.NewTestPlanKey(spaceID)
+}
+
+func readProStart(ctx context.Context, tx dal.ReadTransaction, spaceID, ref string, live bool) (models4datatug.ProStart, error) {
+	var start models4datatug.ProStart
+	rec := record.NewRecordWithData(models4datatug.NewProStartKey(spaceID, ref), &start)
+	err := tx.Get(ctx, rec)
+	if record.IsNotFound(err) {
+		return models4datatug.ProStart{}, fmt.Errorf("%w: space=%s ref=%s", ErrProStartNotFound, spaceID, ref)
+	}
+	if err != nil {
+		return models4datatug.ProStart{}, err
+	}
+	if start.V != 1 || start.SpaceID != spaceID || start.Ref != ref || start.Live != live {
+		return models4datatug.ProStart{}, fmt.Errorf("%w: start %s/%s mismatch", ErrProStartInvalid, spaceID, ref)
+	}
+	return start, nil
+}
+
+func readProSubscription(ctx context.Context, tx dal.ReadTransaction, spaceID string, live bool) (models4datatug.ProSubscription, bool, error) {
+	var sub models4datatug.ProSubscription
+	rec := record.NewRecordWithData(models4datatug.NewProSubscriptionKey(spaceID, live), &sub)
+	err := tx.Get(ctx, rec)
+	if record.IsNotFound(err) {
+		return models4datatug.ProSubscription{}, false, nil
+	}
+	if err != nil {
+		return models4datatug.ProSubscription{}, false, err
+	}
+	return sub, true, nil
+}
+
+func readProPlanRecord(ctx context.Context, tx dal.ReadTransaction, spaceID string, live bool) (models4datatug.PlanRecord, bool, error) {
+	var plan models4datatug.PlanRecord
+	rec := record.NewRecordWithData(planKeyForMode(spaceID, live), &plan)
+	err := tx.Get(ctx, rec)
+	if record.IsNotFound(err) {
+		return models4datatug.PlanRecord{}, false, nil
+	}
+	if err != nil {
+		return models4datatug.PlanRecord{}, false, err
+	}
+	return plan, true, nil
+}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/facade4datatug"
-	"github.com/datatug/backend/host4datatug"
 	m "github.com/datatug/backend/models4datatug"
 	"github.com/datatug/backend/testsupport4datatug"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -28,8 +27,6 @@ func TestSpaceAccessGuardCoverageOtherNativeAIAndQueryUse(t *testing.T) {
 	ref := grantProjectRef(fixture)
 	changeSpaceGrant(t, fixture, testsupport4datatug.OwnerUID, team.ID, []string{"viewer"}, m.SpaceAccessSetRoles, "native_ai_query_grant")
 
-	reader := facade4datatug.GuardNewQueryUseReader(host4datatug.ProjectContacts(), host4datatug.RootSpaceLifecycle())
-
 	assertNativeReader := func(t *testing.T, actor string, wantAuthorized bool) {
 		t.Helper()
 		elig, err := fixture.Service.ReadSharedProjectAIEligibility(ctx, actor, ref.SpaceID, ref.ProjectID)
@@ -43,13 +40,6 @@ func TestSpaceAccessGuardCoverageOtherNativeAIAndQueryUse(t *testing.T) {
 			if errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized) {
 				t.Fatal("native Space-only role was not accepted as current membership")
 			}
-			proof, e := facade4datatug.GuardReadCurrentProjectQueryUse(fixture.DB, reader, ref.SpaceID, ref.ProjectID, actor)
-			if e != nil {
-				t.Fatalf("native Business query-use proof = %v", e)
-			}
-			if len(proof) != 64 {
-				t.Fatalf("query-use proof length = %d, want 64", len(proof))
-			}
 			return
 		}
 		if !errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized) {
@@ -57,9 +47,6 @@ func TestSpaceAccessGuardCoverageOtherNativeAIAndQueryUse(t *testing.T) {
 		}
 		if elig.AIAllowed {
 			t.Fatalf("denied AI eligibility allowed: %+v", elig)
-		}
-		if _, e := facade4datatug.GuardReadCurrentProjectQueryUse(fixture.DB, reader, ref.SpaceID, ref.ProjectID, actor); !errors.Is(e, facade4datatug.ErrQueryActivityUnauthorized) {
-			t.Fatalf("denied query-use error = %v, want ErrQueryActivityUnauthorized", e)
 		}
 	}
 

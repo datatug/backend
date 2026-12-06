@@ -27,7 +27,6 @@ import (
 	detectivecore "github.com/datatug/datatug-core/pkg/detective"
 	"github.com/datatug/datatug-core/pkg/dto"
 	"github.com/datatug/datatug-core/pkg/sessioncontext"
-	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -440,9 +439,15 @@ func (p workPaidPorts) VerifyPersonalOwner(ctx context.Context, tx dal.ReadTrans
 	return facade4spaceus.VerifyPersonalSpaceOwner(ctx, tx, actor, coretypes.SpaceID(account))
 }
 func (p workPaidPorts) ReadOwner(ctx context.Context, tx dal.ReadTransaction, mode, family, account string) (facade4datatug.PlanOwnerFence, error) {
-	source := subscriptions.NewDalgoAccountReconciliationStore(p.db)
-	f, e := source.ReadAccountOwner(ctx, tx, subscriptions.Mode(mode), family, account)
-	return facade4datatug.PlanOwnerFence{Mode: string(f.Mode), Family: f.Family, AccountID: f.AccountID, OwnerSubscriptionID: f.OwnerSubscriptionID, OwnerGeneration: f.OwnerGeneration, SubscriptionRevision: f.SubscriptionRevision}, e
+	var sub m.ProSubscription
+	err := tx.Get(ctx, record.NewRecordWithData(m.NewProSubscriptionKey(account, mode == "live"), &sub))
+	if record.IsNotFound(err) {
+		return facade4datatug.PlanOwnerFence{Mode: mode, Family: family, AccountID: account}, nil
+	}
+	if err != nil {
+		return facade4datatug.PlanOwnerFence{}, err
+	}
+	return facade4datatug.PlanOwnerFence{Mode: mode, Family: family, AccountID: account, OwnerSubscriptionID: sub.SubscriptionID, OwnerGeneration: sub.Generation, SubscriptionRevision: sub.Revision}, nil
 }
 
 func workPaidAdmissionService(t *testing.T, db dal.DB, now time.Time) *facade4datatug.SharedProjectService {
@@ -484,8 +489,8 @@ func workPaidAdmissionService(t *testing.T, db dal.DB, now time.Time) *facade4da
 	end := now.Add(24 * time.Hour)
 	plan := m.PlanRecord{V: 1, Plan: "pro", Status: "active", Period: "month", PaidUntil: &end, Limits: &pro}
 	application := m.PlanApplication{V: 1, Mode: "live", Family: "datatug", AccountID: "personal", OwnerSubscriptionID: "subscription", OwnerGeneration: 1, SubscriptionRevision: 1, EffectDigest: "emulator-accepted-effect", LimitsVersion: "limits-1", LastProSubscriptionID: "subscription", LastProOwnerGeneration: 1, LastProQuoteKey: "emulator-quote", LastProPlanID: "datatug-pro-monthly", LastProPaidServiceProofID: "emulator-paid-invoice", LastProProtectedProjects: 5, LastProProtectedProjectUsers: 5}
-	owner := map[string]any{"v": 1, "mode": "live", "accountId": "personal", "subscriptionId": "subscription", "generation": int64(1), "revision": int64(1)}
-	records = append(records, record.NewRecordWithData(m.NewCurrentPlanKey("personal"), &plan), record.NewRecordWithData(m.NewPlanApplicationKey("live", "datatug", "personal"), &application), record.NewRecordWithData(subscriptions.AccountMoneyFenceKey(subscriptions.ModeLive, "datatug", "personal"), owner))
+	sub := m.ProSubscription{V: 1, SpaceID: "personal", Live: true, SubscriptionID: "subscription", Generation: 1, Revision: 1}
+	records = append(records, record.NewRecordWithData(m.NewCurrentPlanKey("personal"), &plan), record.NewRecordWithData(m.NewPlanApplicationKey("live", "datatug", "personal"), &application), record.NewRecordWithData(m.NewProSubscriptionKey("personal", true), &sub))
 	// Seed only absent documents; restarting cannot revive revoked ownership or an
 	// expired plan. Read all existence checks before the first Firestore write.
 	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {

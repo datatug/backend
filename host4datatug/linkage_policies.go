@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/const4datatug"
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
-	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/facade4linkage"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -49,30 +49,32 @@ func (personalDirectory) ReadPersonalAccount(ctx context.Context, tx dal.ReadTra
 	return ReadPersonalAccountInTransaction(ctx, tx, userID)
 }
 
-type projectAccountOwnerSource interface {
-	ReadAccountOwner(context.Context, dal.ReadTransaction, subscriptions.Mode, string, string) (subscriptions.AccountOwnerFence, error)
-}
+type projectAccountOwner struct{ db dal.DB }
 
-type projectAccountOwner struct{ source projectAccountOwnerSource }
-
-// ProjectAccountOwner keeps Paymentus's current owner fence in the same DataTug
-// admission transaction. Checkout's wider writer adapter stays checkout-owned.
+// ProjectAccountOwner reads DataTug's G7 ProSubscription ownership tuple in
+// the same DataTug admission transaction, without touching any legacy Paymentus
+// account-reconciliation collection.
 func ProjectAccountOwner(db dal.DB) projectAccountOwner {
-	return projectAccountOwner{source: subscriptions.NewDalgoAccountReconciliationStore(db)}
+	return projectAccountOwner{db: db}
 }
 
 func (p projectAccountOwner) ReadOwner(ctx context.Context, tx dal.ReadTransaction, mode, family, account string) (facade4datatug.PlanOwnerFence, error) {
-	if p.source == nil {
+	if p.db == nil || tx == nil || (mode != "live" && mode != "test") || family != "datatug" || account == "" {
 		return facade4datatug.PlanOwnerFence{}, facade4datatug.ErrSharedProjectUnavailable
 	}
-	fence, err := p.source.ReadAccountOwner(ctx, tx, subscriptions.Mode(mode), family, account)
+	var sub models4datatug.ProSubscription
+	rec := record.NewRecordWithData(models4datatug.NewProSubscriptionKey(account, mode == "live"), &sub)
+	err := tx.Get(ctx, rec)
+	if record.IsNotFound(err) {
+		return facade4datatug.PlanOwnerFence{Mode: mode, Family: family, AccountID: account}, nil
+	}
 	if err != nil {
 		return facade4datatug.PlanOwnerFence{}, err
 	}
 	return facade4datatug.PlanOwnerFence{
-		Mode: string(fence.Mode), Family: fence.Family, AccountID: fence.AccountID,
-		OwnerSubscriptionID: fence.OwnerSubscriptionID, OwnerGeneration: fence.OwnerGeneration,
-		SubscriptionRevision: fence.SubscriptionRevision,
+		Mode: mode, Family: family, AccountID: account,
+		OwnerSubscriptionID: sub.SubscriptionID, OwnerGeneration: sub.Generation,
+		SubscriptionRevision: sub.Revision,
 	}, nil
 }
 

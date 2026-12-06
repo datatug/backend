@@ -106,7 +106,7 @@
         {
           "file": "api4datatug/work_browser_services_test.go",
           "import": "cloud.google.com/go/firestore",
-          "sha256": "eeeb63661adec8028e82b336a3f3f1a01cd75b747606998a6dac1857fe257c61",
+          "sha256": "6ecce9d101e51ea40c14c34965bc5f78694173524d9635a68cd88658a514bf96",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -116,7 +116,7 @@
         {
           "file": "api4datatug/work_browser_services_test.go",
           "import": "firebase.google.com/go/v4",
-          "sha256": "eeeb63661adec8028e82b336a3f3f1a01cd75b747606998a6dac1857fe257c61",
+          "sha256": "6ecce9d101e51ea40c14c34965bc5f78694173524d9635a68cd88658a514bf96",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -214,59 +214,9 @@
           "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/native_semantic_firestore_integration_test.go#L22"
         },
         {
-          "file": "facade4datatug/query_activity_drain_test.go",
-          "import": "cloud.google.com/go/firestore",
-          "sha256": "a79757b9f348a3d57776de64b1d5b70fb4156a51ac92ae5ebf9eefc6f8440a78",
-          "class": "test-only",
-          "owner": "datatug/backend",
-          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
-          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
-          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_drain_test.go#L75"
-        },
-        {
-          "file": "facade4datatug/query_activity_drain_test.go",
-          "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
-          "sha256": "a79757b9f348a3d57776de64b1d5b70fb4156a51ac92ae5ebf9eefc6f8440a78",
-          "class": "test-only",
-          "owner": "datatug/backend",
-          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
-          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
-          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_drain_test.go#L75"
-        },
-        {
-          "file": "facade4datatug/query_activity_drain_test.go",
-          "import": "github.com/dal-go/dalgo2firestore",
-          "sha256": "a79757b9f348a3d57776de64b1d5b70fb4156a51ac92ae5ebf9eefc6f8440a78",
-          "class": "test-only",
-          "owner": "datatug/backend",
-          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
-          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
-          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_drain_test.go#L75"
-        },
-        {
-          "file": "facade4datatug/query_activity_firestore_precision_test.go",
-          "import": "cloud.google.com/go/firestore",
-          "sha256": "3c62fb6c1f8e2f8148ffbe60452fb0da3eeeda90aee212b1e8cff2194796fa18",
-          "class": "test-only",
-          "owner": "datatug/backend",
-          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
-          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
-          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_firestore_precision_test.go#L131"
-        },
-        {
-          "file": "facade4datatug/query_activity_firestore_precision_test.go",
-          "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
-          "sha256": "3c62fb6c1f8e2f8148ffbe60452fb0da3eeeda90aee212b1e8cff2194796fa18",
-          "class": "test-only",
-          "owner": "datatug/backend",
-          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
-          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
-          "test": "https://github.com/datatug/backend/blob/ddeeeb1f190eeb4b00aa3ed6edb2b271725f46ba/facade4datatug/query_activity_firestore_precision_test.go#L131"
-        },
-        {
           "file": "facade4datatug/shared_project_admission_firestore_integration_test.go",
           "import": "cloud.google.com/go/firestore",
-          "sha256": "cc75ae042b631bf76f3546c1a4050cfaa1667e5214407735d0246f3417e83206",
+          "sha256": "53559b9c23d3b03b6d220bddbb18cbea1ec398b9b2be91485860e3696732926d",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -276,7 +226,7 @@
         {
           "file": "facade4datatug/shared_project_admission_firestore_integration_test.go",
           "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
-          "sha256": "cc75ae042b631bf76f3546c1a4050cfaa1667e5214407735d0246f3417e83206",
+          "sha256": "53559b9c23d3b03b6d220bddbb18cbea1ec398b9b2be91485860e3696732926d",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -286,7 +236,7 @@
         {
           "file": "facade4datatug/shared_project_admission_firestore_integration_test.go",
           "import": "github.com/dal-go/dalgo2firestore",
-          "sha256": "cc75ae042b631bf76f3546c1a4050cfaa1667e5214407735d0246f3417e83206",
+          "sha256": "53559b9c23d3b03b6d220bddbb18cbea1ec398b9b2be91485860e3696732926d",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
@@ -486,7 +436,7 @@
         {
           "file": "facade4datatug/cloud_query_firestore_codec_test.go",
           "import": "cloud.google.com/go/firestore",
-          "sha256": "fd420709d24f967951767ea116534215958e06c84a4af284853a89d49f91f8d3",
+          "sha256": "57d385ce51bb3c0e0beee1b8449b04a8aadcf3338c9bbf25f23622355fe4a56f",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only native SDK/protobuf codec roundtrip over an in-process bufconn transport. No machine port, credentials, remote database or production SDK authority; no emulator transaction/query or live-provider claim.",
@@ -496,7 +446,7 @@
         {
           "file": "facade4datatug/cloud_query_firestore_codec_test.go",
           "import": "cloud.google.com/go/firestore/apiv1/firestorepb",
-          "sha256": "fd420709d24f967951767ea116534215958e06c84a4af284853a89d49f91f8d3",
+          "sha256": "57d385ce51bb3c0e0beee1b8449b04a8aadcf3338c9bbf25f23622355fe4a56f",
           "class": "test-only",
           "owner": "datatug/backend",
           "rationale": "Test-only native SDK/protobuf codec roundtrip over an in-process bufconn transport. No machine port, credentials, remote database or production SDK authority; no emulator transaction/query or live-provider claim.",
