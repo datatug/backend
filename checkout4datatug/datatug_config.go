@@ -145,15 +145,15 @@ func proPlanPeriod(planID string) (string, bool) {
 	}
 }
 
-func defaultResolveProLimits(planID string) (models4datatug.PlanLimits, error) {
+func defaultResolveProLimits(planID string) (models4datatug.PlanLimits, string, error) {
 	if _, ok := proPlanPeriod(planID); !ok {
-		return models4datatug.PlanLimits{}, facade4datatug.ErrPlanEffectUnproved
+		return models4datatug.PlanLimits{}, "", facade4datatug.ErrPlanEffectUnproved
 	}
 	settings, err := host4datatug.ReadPlanSettings()
-	if err != nil || facade4datatug.ValidatePlanConfig(settings.Config) != nil {
-		return models4datatug.PlanLimits{}, facade4datatug.ErrPlanEffectUnproved
+	if err != nil || facade4datatug.ValidatePlanConfig(settings.Config) != nil || settings.Version == "" {
+		return models4datatug.PlanLimits{}, "", facade4datatug.ErrPlanEffectUnproved
 	}
-	return clonePlanLimits(settings.Config.ProLimits), nil
+	return clonePlanLimits(settings.Config.ProLimits), settings.Version, nil
 }
 
 func clonePlanLimits(in models4datatug.PlanLimits) models4datatug.PlanLimits {

@@ -53,9 +53,13 @@ func TestDataTugProFirestoreEmulator(t *testing.T) {
 	}
 	t.Cleanup(func() { newProTestDB = orig })
 	for name, fn := range map[string]func(*testing.T){
-		"full-lifecycle-and-g2-policy":      TestDataTugProFullLifecycleAndG2Policy,
-		"stale-observed-at-and-concurrency": TestStaleStripeObservedAtSkippedAndConcurrentFactsConverge,
-		"own-record-missing-and-refusal":    TestOwnRecordMissingAndRefusalAndErrors,
+		"full-lifecycle-and-g2-policy":       TestDataTugProFullLifecycleAndG2Policy,
+		"stale-observed-at-and-concurrency":  TestStaleStripeObservedAtSkippedAndConcurrentFactsConverge,
+		"own-record-missing-and-refusal":     TestOwnRecordMissingAndRefusalAndErrors,
+		"superseded-sub-cannot-overwrite":    TestSupersededSubscriptionCannotOverwriteReplacement,
+		"per-invoice-reversal-and-month2":    TestPerInvoiceReversalIsolationAndMonth2Renewal,
+		"open-dispute-preserves-full-refund": TestOpenDisputeDoesNotUndoFullRefund,
+		"e2e-protected-project-readiness":    TestProBuyerAccessesProtectedProjectAndPurchaseReadiness,
 	} {
 		t.Run(name, fn)
 	}

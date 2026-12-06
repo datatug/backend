@@ -98,10 +98,14 @@ type fakeProStripe struct {
 	updates        []stripeplumbing.SubscriptionUpdate
 	n              int
 
-	onGetSub   func(id string, sub stripeplumbing.Subscription)
-	createErr  error
-	readPayErr error
-	parentErr  error
+	onGetSub             func(id string, sub stripeplumbing.Subscription)
+	createErr            error
+	readPayErr           error
+	listRefundsErr       error
+	parentErr            error
+	readInvSubErr        error
+	readSubMetaErr       error
+	readPaymentMetaCalls int
 }
 
 func newFakeProStripe(live bool) *fakeProStripe {
@@ -298,6 +302,9 @@ func (f *fakeProStripe) ReadPayment(_ context.Context, _, pi string, _ bool) (mo
 func (f *fakeProStripe) ListRefunds(_ context.Context, _, pi string, _ bool) ([]moneymodule.Refund, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listRefundsErr != nil {
+		return nil, f.listRefundsErr
+	}
 	return slices.Clone(f.refunds[pi]), nil
 }
 
@@ -329,6 +336,7 @@ func (f *fakeProStripe) ListDisputes(_ context.Context, _, pi string, _ bool) ([
 func (f *fakeProStripe) ReadPaymentMetadata(_ context.Context, id string, _ bool) (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.readPaymentMetaCalls++
 	if f.parentErr != nil {
 		return nil, f.parentErr
 	}
@@ -338,18 +346,27 @@ func (f *fakeProStripe) ReadPaymentMetadata(_ context.Context, id string, _ bool
 func (f *fakeProStripe) ReadSubscriptionMetadata(_ context.Context, id string, _ bool) (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.readSubMetaErr != nil {
+		return nil, f.readSubMetaErr
+	}
 	return maps.Clone(f.subs[id].Metadata), nil
 }
 
 func (f *fakeProStripe) ListInvoicePayments(_ context.Context, pi string, _ bool) ([]string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.parentErr != nil {
+		return nil, false, f.parentErr
+	}
 	return slices.Clone(f.piInvoices[pi]), false, nil
 }
 
 func (f *fakeProStripe) ReadInvoiceSubscription(_ context.Context, inv string, _ bool) (string, map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.readInvSubErr != nil {
+		return "", nil, f.readInvSubErr
+	}
 	in := f.invoices[inv]
 	return in.Subscription, maps.Clone(in.OwnerMetadata), nil
 }
@@ -428,11 +445,11 @@ func newProRig(t *testing.T, live bool) *proRig {
 		MoneyStripe:  fake,
 		Disputes:     moneymodule.StripeDisputes{Stripe: fake},
 		Parents:      func(string, bool) stripeevents.Parents { return fake },
-		ResolveLimits: func(planID string) (models4datatug.PlanLimits, error) {
+		ResolveLimits: func(planID string) (models4datatug.PlanLimits, string, error) {
 			if _, ok := proPlanPeriod(planID); !ok {
-				return models4datatug.PlanLimits{}, errors.New("unknown plan")
+				return models4datatug.PlanLimits{}, "", errors.New("unknown plan")
 			}
-			return testProLimits(), nil
+			return testProLimits(), "v2026-12-06", nil
 		},
 		Now: clk.now,
 	})
@@ -524,6 +541,20 @@ func (r *proRig) readStart(t *testing.T, space, ref string) models4datatug.ProSt
 		t.Fatalf("read start: %v", err)
 	}
 	return start
+}
+
+func (r *proRig) readPlanApp(t *testing.T, space string) (models4datatug.PlanApplication, bool) {
+	t.Helper()
+	var app models4datatug.PlanApplication
+	rec := record.NewRecordWithData(models4datatug.NewPlanApplicationKey(proMode(r.live), ProProductID, space), &app)
+	err := r.db.Get(context.Background(), rec)
+	if record.IsNotFound(err) {
+		return models4datatug.PlanApplication{}, false
+	}
+	if err != nil {
+		t.Fatalf("read plan application: %v", err)
+	}
+	return app, true
 }
 
 func proOwnerMeta(space, ref string) map[string]string {

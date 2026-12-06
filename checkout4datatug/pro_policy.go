@@ -18,14 +18,18 @@ import (
 
 // proPlanRights implements DataTug Pro's G2 policy (plan generic-paymentus
 // §0 batch 1 item 3 and §3 G2):
-//   - While a dispute is open (and not lost): plan stays on.
-//   - Lost dispute or full refund (ratio == 1): plan ends.
-//   - Failed refund or won dispute (ratio falls below 1, not lost): plan is restored.
+//   - Lost dispute or full refund (refundOut >= captured): plan ends, even if
+//     an inquiry/warning dispute is also open.
+//   - While a dispute is open (and not lost, and not already fully refunded):
+//     plan stays on.
+//   - Failed refund or won dispute (ratio falls below 1, not lost): plan is
+//     restored.
 //   - Partial refund: keeps access and writes no note.
-func proPlanRights(s moneymodule.PaymentState) moneymodule.Rights {
+func proPlanRights(s moneymodule.PaymentState, refundOut int64) moneymodule.Rights {
 	r := moneymodule.PlanRights(s)
+	fullRefund := s.Captured > 0 && refundOut >= s.Captured
 	switch {
-	case s.DisputeLost:
+	case s.DisputeLost || fullRefund:
 		r.Ended = true
 	case s.DisputeOpen:
 		r.Ended = false
@@ -37,12 +41,15 @@ func proPlanRights(s moneymodule.PaymentState) moneymodule.Rights {
 }
 
 // proMoneyStripe enriches subscription-invoice PaymentIntents with their
-// subscription's owner metadata during Fetch (outside the transaction) and
-// remembers the immutable pi -> (space, ref, live) mapping for Policy.Load.
+// subscription's owner metadata and invoice ID during Fetch (outside the
+// transaction) without duplicating ReadPaymentMetadata, and records refundOut
+// from ListRefunds so Policy.Load can distinguish full refunds from open
+// disputes.
 type proMoneyStripe struct {
-	inner   moneymodule.Stripe
-	parents func(account string, live bool) stripeevents.Parents
-	record  func(pi string, owner proPaymentOwner)
+	inner           moneymodule.Stripe
+	parents         func(account string, live bool) stripeevents.Parents
+	recordPayment   func(pi string, owner proPaymentOwner)
+	recordRefundOut func(pi string, refundOut int64)
 }
 
 func (s proMoneyStripe) ReadPayment(ctx context.Context, account, pi string, live bool) (moneymodule.Payment, error) {
@@ -50,30 +57,81 @@ func (s proMoneyStripe) ReadPayment(ctx context.Context, account, pi string, liv
 	if err != nil {
 		return moneymodule.Payment{}, err
 	}
-	if p.Metadata[stripemeta.KeySpace] == "" && s.parents != nil {
-		md, err := (stripeevents.PaymentIntentChain{
-			Parents: func(acct string) stripeevents.Parents { return s.parents(acct, live) },
-		}).PaymentOwner(ctx, pi, live, account)
-		if err != nil {
-			return moneymodule.Payment{}, err
-		}
-		if len(md) > 0 {
-			merged := maps.Clone(p.Metadata)
-			if merged == nil {
-				merged = map[string]string{}
+	var invoiceID string
+	if s.parents != nil {
+		if parents := s.parents(account, live); parents != nil {
+			invoices, _, err := parents.ListInvoicePayments(ctx, pi, live)
+			if err != nil {
+				return moneymodule.Payment{}, err
 			}
-			maps.Copy(merged, md)
-			p.Metadata = merged
+			if len(invoices) > 0 {
+				invoiceID = invoices[0]
+				if p.Metadata[stripemeta.KeySpace] == "" {
+					inv, md, err := ownerFromInvoices(ctx, parents, invoices, live)
+					if err != nil {
+						return moneymodule.Payment{}, err
+					}
+					if inv != "" {
+						invoiceID = inv
+					}
+					if len(md) > 0 {
+						merged := maps.Clone(p.Metadata)
+						if merged == nil {
+							merged = map[string]string{}
+						}
+						maps.Copy(merged, md)
+						p.Metadata = merged
+					}
+				}
+			}
 		}
 	}
 	if space := p.Metadata[stripemeta.KeySpace]; space != "" {
-		s.record(pi, proPaymentOwner{SpaceID: space, Ref: p.Metadata[stripemeta.KeyRef], Live: p.Live})
+		s.recordPayment(pi, proPaymentOwner{
+			SpaceID:   space,
+			Ref:       p.Metadata[stripemeta.KeyRef],
+			InvoiceID: invoiceID,
+			Live:      p.Live,
+		})
 	}
 	return p, nil
 }
 
+func ownerFromInvoices(ctx context.Context, parents stripeevents.Parents, invoices []string, live bool) (string, map[string]string, error) {
+	for _, inv := range invoices {
+		subID, md, err := parents.ReadInvoiceSubscription(ctx, inv, live)
+		if err != nil {
+			return "", nil, err
+		}
+		if md[stripemeta.KeySpace] != "" {
+			return inv, md, nil
+		}
+		if subID != "" {
+			subMD, err := parents.ReadSubscriptionMetadata(ctx, subID, live)
+			if err != nil {
+				return "", nil, err
+			}
+			if subMD[stripemeta.KeySpace] != "" {
+				return inv, subMD, nil
+			}
+		}
+	}
+	return "", nil, nil
+}
+
 func (s proMoneyStripe) ListRefunds(ctx context.Context, account, pi string, live bool) ([]moneymodule.Refund, error) {
-	return s.inner.ListRefunds(ctx, account, pi, live)
+	refunds, err := s.inner.ListRefunds(ctx, account, pi, live)
+	if err != nil {
+		return nil, err
+	}
+	var refundOut int64
+	for _, r := range refunds {
+		if (r.Status == moneymodule.RefundPending || r.Status == moneymodule.RefundRequiresAction || r.Status == moneymodule.RefundSucceeded) && r.Amount > 0 {
+			refundOut += r.Amount
+		}
+	}
+	s.recordRefundOut(pi, refundOut)
+	return refunds, nil
 }
 
 func (s proMoneyStripe) ReadRefund(ctx context.Context, account, re string, live bool) (moneymodule.Refund, error) {
@@ -84,10 +142,50 @@ func (s proMoneyStripe) CreateRefund(ctx context.Context, account string, live b
 	return s.inner.CreateRefund(ctx, account, live, r, key)
 }
 
-func (p *ProProduct) rememberOwner(pi string, owner proPaymentOwner) {
+func (p *ProProduct) evictOwnerIfFullLocked() {
+	if len(p.owners) >= p.maxOwners && len(p.ownerOrder) > 0 {
+		evict := p.ownerOrder[0]
+		p.ownerOrder = p.ownerOrder[1:]
+		delete(p.owners, evict)
+	}
+}
+
+func (p *ProProduct) rememberPayment(pi string, owner proPaymentOwner) {
 	p.ownersMu.Lock()
 	defer p.ownersMu.Unlock()
+	if _, exists := p.owners[pi]; !exists {
+		p.evictOwnerIfFullLocked()
+		p.ownerOrder = append(p.ownerOrder, pi)
+	}
 	p.owners[pi] = owner
+}
+
+func (p *ProProduct) recordRefundOut(pi string, refundOut int64) {
+	p.ownersMu.Lock()
+	defer p.ownersMu.Unlock()
+	if owner, exists := p.owners[pi]; exists {
+		owner.RefundOut = refundOut
+		p.owners[pi] = owner
+	}
+}
+
+func (p *ProProduct) ensureOriginOwner(pi, space, ref string, live bool) {
+	p.ownersMu.Lock()
+	defer p.ownersMu.Unlock()
+	if cur, exists := p.owners[pi]; exists {
+		if cur.SpaceID == "" {
+			cur.SpaceID = space
+			cur.Live = live
+		}
+		if cur.Ref == "" {
+			cur.Ref = ref
+		}
+		p.owners[pi] = cur
+		return
+	}
+	p.evictOwnerIfFullLocked()
+	p.ownerOrder = append(p.ownerOrder, pi)
+	p.owners[pi] = proPaymentOwner{SpaceID: space, Ref: ref, Live: live}
 }
 
 func (p *ProProduct) lookupOwner(pi string) (proPaymentOwner, bool) {
@@ -104,7 +202,7 @@ func (p *ProProduct) originLegs(_ context.Context, _ dal.ReadTransaction, pay mo
 	if space == "" {
 		return moneymodule.Origin{}, fmt.Errorf("%w: payment %s has no space metadata", ErrProPaymentOwnerUnknown, pay.ID)
 	}
-	p.rememberOwner(pay.ID, proPaymentOwner{SpaceID: space, Ref: pay.Metadata[stripemeta.KeyRef], Live: pay.Live})
+	p.ensureOriginOwner(pay.ID, space, pay.Metadata[stripemeta.KeyRef], pay.Live)
 	return moneymodule.Origin{
 		Header: paymentreversal.Header{Product: ProProductID, SpaceID: space, Live: pay.Live},
 	}, nil
@@ -118,18 +216,20 @@ type proPolicyState struct {
 	planExists   bool
 }
 
-func (p *ProProduct) loadPolicy(ctx context.Context, tx dal.ReadTransaction, rights moneymodule.Rights) (proPolicyState, error) {
-	pi := rights.State.PaymentID
+func (p *ProProduct) loadPolicy(ctx context.Context, tx dal.ReadTransaction, state moneymodule.PaymentState) (proPolicyState, error) {
+	pi := state.PaymentID
 	owner, ok := p.lookupOwner(pi)
-	s1, err := paymentreversal.Load(ctx, tx, pi)
-	if err != nil {
-		return proPolicyState{}, err
-	}
-	if s1.Exists() {
-		rec := s1.Record()
-		owner.SpaceID = rec.SpaceID
-		owner.Live = rec.Live
-		ok = owner.SpaceID != ""
+	if !ok || owner.SpaceID == "" {
+		s1, err := paymentreversal.Load(ctx, tx, pi)
+		if err != nil {
+			return proPolicyState{}, err
+		}
+		if s1.Exists() {
+			rec := s1.Record()
+			owner.SpaceID = rec.SpaceID
+			owner.Live = rec.Live
+			ok = owner.SpaceID != ""
+		}
 	}
 	if !ok || owner.SpaceID == "" {
 		return proPolicyState{}, fmt.Errorf("%w: payment %s", ErrProPaymentOwnerUnknown, pi)
@@ -146,7 +246,7 @@ func (p *ProProduct) loadPolicy(ctx context.Context, tx dal.ReadTransaction, rig
 		return proPolicyState{}, err
 	}
 	return proPolicyState{
-		rights:       rights,
+		rights:       proPlanRights(state, owner.RefundOut),
 		owner:        owner,
 		sub:          sub,
 		existingPlan: existingPlan,
@@ -161,8 +261,9 @@ func (p *ProProduct) applyPolicy(ctx context.Context, tx dal.ReadwriteTransactio
 		return nil
 	}
 	pi := st.rights.State.PaymentID
-	wasEnded := st.sub.ReversedPayments[pi]
-	if st.rights.Ended == wasEnded {
+	inv := st.owner.InvoiceID
+	prevInv, wasEnded := st.sub.ReversedPayments[pi]
+	if st.rights.Ended == wasEnded && (!wasEnded || prevInv == inv) {
 		// Partial refund or open dispute: keep access and write no note.
 		return nil
 	}
@@ -170,9 +271,9 @@ func (p *ProProduct) applyPolicy(ctx context.Context, tx dal.ReadwriteTransactio
 	reversed := maps.Clone(sub.ReversedPayments)
 	if st.rights.Ended {
 		if reversed == nil {
-			reversed = map[string]bool{}
+			reversed = map[string]string{}
 		}
-		reversed[pi] = true
+		reversed[pi] = inv
 	} else {
 		delete(reversed, pi)
 		if len(reversed) == 0 {
@@ -185,5 +286,5 @@ func (p *ProProduct) applyPolicy(ctx context.Context, tx dal.ReadwriteTransactio
 	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
 		return err
 	}
-	return writeProjectedPlan(ctx, tx, sub, st.existingPlan, st.planExists, st.rights.State.ObservedAt)
+	return writeProjectedPlanAndApplication(ctx, tx, sub, st.existingPlan, st.rights.State.ObservedAt)
 }

@@ -670,7 +670,7 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 		t.Fatalf("missing ProSubscription in policy = %v", err)
 	}
 	if err := r.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
-		_, err := r.pro.loadPolicy(ctx, tx, moneymodule.Rights{State: moneymodule.PaymentState{PaymentID: "pi_unseenowner"}})
+		_, err := r.pro.loadPolicy(ctx, tx, moneymodule.PaymentState{PaymentID: "pi_unseenowner"})
 		if !errors.Is(err, ErrProPaymentOwnerUnknown) {
 			t.Fatalf("unseen owner = %v", err)
 		}
@@ -678,9 +678,14 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// proMoneyStripe error & pass-through methods
+	// proMoneyStripe error, ReadSubscriptionMetadata fallback, ListRefunds error & pass-through methods
 	r.fake.readPayErr = errors.New("stripe down")
-	ms := proMoneyStripe{inner: r.fake, parents: func(string, bool) stripeevents.Parents { return r.fake }, record: r.pro.rememberOwner}
+	ms := proMoneyStripe{
+		inner:           r.fake,
+		parents:         func(string, bool) stripeevents.Parents { return r.fake },
+		recordPayment:   r.pro.rememberPayment,
+		recordRefundOut: r.pro.recordRefundOut,
+	}
 	if _, err := ms.ReadPayment(context.Background(), "", "pi_nosub", false); err == nil {
 		t.Fatal("ReadPayment error swallowed")
 	}
@@ -691,6 +696,37 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 		t.Fatal("parent error swallowed")
 	}
 	r.fake.parentErr = nil
+	r.fake.piInvoices["pi_parenterr"] = []string{"in_parenterr"}
+	r.fake.readInvSubErr = errors.New("inv sub down")
+	if _, err := ms.ReadPayment(context.Background(), "", "pi_parenterr", false); err == nil {
+		t.Fatal("ReadInvoiceSubscription error swallowed")
+	}
+	r.fake.readInvSubErr = nil
+	r.fake.invoices["in_parenterr"] = stripeplumbing.SubscriptionInvoice{ID: "in_parenterr", Subscription: "sub_parenterr"}
+	r.fake.readSubMetaErr = errors.New("sub meta down")
+	if _, err := ms.ReadPayment(context.Background(), "", "pi_parenterr", false); err == nil {
+		t.Fatal("ReadSubscriptionMetadata error swallowed")
+	}
+	r.fake.readSubMetaErr = nil
+	r.fake.readPaymentMetaCalls = 0
+	// Subscription metadata fallback when invoice has empty OwnerMetadata (and no metadata returns nil)
+	r.fake.subs["sub_parenterr"] = stripeplumbing.Subscription{ID: "sub_parenterr", Metadata: map[string]string{}}
+	if _, err := ms.ReadPayment(context.Background(), "", "pi_parenterr", false); err != nil {
+		t.Fatalf("empty sub metadata should not error: %v", err)
+	}
+	r.fake.subs["sub_parenterr"] = stripeplumbing.Subscription{ID: "sub_parenterr", Metadata: proOwnerMeta(proTestSpace, "ref_submeta")}
+	gotPay, err := ms.ReadPayment(context.Background(), "", "pi_parenterr", false)
+	if err != nil || gotPay.Metadata["space"] != proTestSpace {
+		t.Fatalf("sub metadata fallback = %+v %v", gotPay, err)
+	}
+	if r.fake.readPaymentMetaCalls != 0 {
+		t.Fatalf("ReadPaymentMetadata called %d times, want 0", r.fake.readPaymentMetaCalls)
+	}
+	r.fake.listRefundsErr = errors.New("refunds down")
+	if _, err := ms.ListRefunds(context.Background(), "", "pi_nosub", false); err == nil {
+		t.Fatal("ListRefunds error swallowed")
+	}
+	r.fake.listRefundsErr = nil
 	if _, err := ms.ReadRefund(context.Background(), "", "re_nosub", false); err != nil {
 		t.Fatalf("ReadRefund pass-through: %v", err)
 	}
@@ -704,17 +740,20 @@ func TestProPlanRightsMutationChecks(t *testing.T) {
 	cases := []struct {
 		name      string
 		state     moneymodule.PaymentState
+		refundOut int64
 		wantEnded bool
 	}{
-		{"partial refund 500/1900 keeps access", moneymodule.PaymentState{Captured: 1900, TargetOut: 500, OutsideOut: 500}, false},
-		{"full refund 1900/1900 ends plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900}, true},
-		{"failed refund 0/1900 restores plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 0}, false},
-		{"open dispute with funds withdrawn stays active", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeOpen: true}, false},
-		{"lost dispute ends plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeLost: true}, true},
-		{"won dispute restores plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 0}, false},
+		{"partial refund 500/1900 keeps access", moneymodule.PaymentState{Captured: 1900, TargetOut: 500, OutsideOut: 500}, 500, false},
+		{"full refund 1900/1900 ends plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900}, 1900, true},
+		{"full refund 1900/1900 + open inquiry dispute stays ended", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeOpen: true}, 1900, true},
+		{"partial refund 500/1900 + open dispute keeps access", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeOpen: true}, 500, false},
+		{"failed refund 0/1900 restores plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 0}, 0, false},
+		{"open dispute with funds withdrawn stays active", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeOpen: true}, 0, false},
+		{"lost dispute ends plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeLost: true}, 0, true},
+		{"won dispute restores plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 0}, 0, false},
 	}
 	for _, tc := range cases {
-		got := proPlanRights(tc.state)
+		got := proPlanRights(tc.state, tc.refundOut)
 		if got.Ended != tc.wantEnded || got.Frozen {
 			t.Errorf("%s: got Ended=%v Frozen=%v, want Ended=%v Frozen=false", tc.name, got.Ended, got.Frozen, tc.wantEnded)
 		}
@@ -801,22 +840,33 @@ func TestProProductStorageFaultBranches(t *testing.T) {
 		})
 	}
 	origResolve := r.pro.resolveLimits
-	r.pro.resolveLimits = func(string) (models4datatug.PlanLimits, error) { return models4datatug.PlanLimits{}, boom }
+	r.pro.resolveLimits = func(string) (models4datatug.PlanLimits, string, error) {
+		return models4datatug.PlanLimits{}, "", boom
+	}
 	_ = r.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
 		if _, err := r.pro.loadFact(ctx, tx, fact); !errors.Is(err, boom) {
 			t.Fatalf("loadFact resolveLimits err = %v", err)
 		}
 		return nil
 	})
+	r.pro.resolveLimits = func(string) (models4datatug.PlanLimits, string, error) {
+		return testProLimits(), "", nil
+	}
+	_ = r.db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+		if _, err := r.pro.loadFact(ctx, tx, fact); !errors.Is(err, facade4datatug.ErrPlanEffectUnproved) {
+			t.Fatalf("loadFact empty limitsVersion = %v", err)
+		}
+		return nil
+	})
 	r.pro.resolveLimits = origResolve
 
-	// applyFact Set errors (1st Set = ProSubscription, 2nd Set = PlanRecord) and invalid status
+	// applyFact Set errors (1st Set = ProSubscription, 2nd Set = PlanRecord, 3rd Set = PlanApplication) and invalid status
 	_ = r.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		st, err := r.pro.loadFact(ctx, tx, fact)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, failSet := range []int{1, 2} {
+		for _, failSet := range []int{1, 2, 3} {
 			ftx := &failGetTx{ReadwriteTransaction: tx, setAt: failSet, err: boom}
 			if err := r.pro.applyFact(ctx, ftx, st, &capabilities.Draft{}, nil); !errors.Is(err, boom) {
 				t.Fatalf("applyFact failSet=%d got %v", failSet, err)
@@ -830,20 +880,32 @@ func TestProProductStorageFaultBranches(t *testing.T) {
 		return nil
 	})
 
-	// loadPolicy and applyPolicy storage faults
-	r.pro.rememberOwner(piID, proPaymentOwner{SpaceID: proTestSpace, Ref: "start_fault", Live: true})
-	rights := moneymodule.Rights{State: moneymodule.PaymentState{PaymentID: piID, Captured: 1900, TargetOut: 1900, ObservedAt: r.clock.now()}, Ended: true}
-	for _, failGet := range []int{1, 2, 3} {
+	// loadPolicy and applyPolicy storage faults (both cached-owner and S1-fallback paths)
+	state := moneymodule.PaymentState{PaymentID: piID, Captured: 1900, TargetOut: 1900, ObservedAt: r.clock.now()}
+	// Uncached -> reads S1 first (failGet=1 hits S1).
+	r.pro.ownersMu.Lock()
+	delete(r.pro.owners, piID)
+	r.pro.ownersMu.Unlock()
+	_ = r.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		ftx := &failGetTx{ReadwriteTransaction: tx, failAt: 1, err: boom}
+		if _, err := r.pro.loadPolicy(ctx, ftx, state); !errors.Is(err, boom) {
+			t.Fatalf("loadPolicy S1 failGet=1 got %v", err)
+		}
+		return nil
+	})
+	// Cached -> skips S1 (failGet=1 hits ProSubscription, failGet=2 hits PlanRecord).
+	r.pro.rememberPayment(piID, proPaymentOwner{SpaceID: proTestSpace, Ref: "start_fault", Live: true, RefundOut: 1900})
+	for _, failGet := range []int{1, 2} {
 		_ = r.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			ftx := &failGetTx{ReadwriteTransaction: tx, failAt: failGet, err: boom}
-			if _, err := r.pro.loadPolicy(ctx, ftx, rights); !errors.Is(err, boom) {
-				t.Fatalf("loadPolicy failGet=%d got %v", failGet, err)
+			if _, err := r.pro.loadPolicy(ctx, ftx, state); !errors.Is(err, boom) {
+				t.Fatalf("loadPolicy cached failGet=%d got %v", failGet, err)
 			}
 			return nil
 		})
 	}
 	_ = r.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		// Seed S1 so loadPolicy reads s1.Exists() == true path too.
+		// Seed S1 and evict cache so loadPolicy exercises s1.Exists() == true fallback path.
 		s1, err := paymentreversal.Load(ctx, tx, piID)
 		if err != nil {
 			t.Fatal(err)
@@ -856,8 +918,11 @@ func TestProProductStorageFaultBranches(t *testing.T) {
 		}
 		return nil
 	})
+	r.pro.ownersMu.Lock()
+	delete(r.pro.owners, piID)
+	r.pro.ownersMu.Unlock()
 	_ = r.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		pst, err := r.pro.loadPolicy(ctx, tx, rights)
+		pst, err := r.pro.loadPolicy(ctx, tx, state)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -975,15 +1040,15 @@ func TestConfigReadinessAndTestProfile(t *testing.T) {
 	if !ReviewedCheckoutSettings(map[string]bool{ProMonthlyPlanID: true}) {
 		t.Fatal("ReviewedCheckoutSettings false for valid settings")
 	}
-	limits, err := defaultResolveProLimits(ProMonthlyPlanID)
-	if err != nil || limits.AIQuestions != 500 || *limits.ProtectedProjects != 5 {
-		t.Fatalf("defaultResolveProLimits = %+v %v", limits, err)
+	limits, version, err := defaultResolveProLimits(ProMonthlyPlanID)
+	if err != nil || version != "v2026-12-06" || limits.AIQuestions != 500 || *limits.ProtectedProjects != 5 {
+		t.Fatalf("defaultResolveProLimits = %+v %q %v", limits, version, err)
 	}
-	if _, err := defaultResolveProLimits("bad-plan"); !errors.Is(err, facade4datatug.ErrPlanEffectUnproved) {
+	if _, _, err := defaultResolveProLimits("bad-plan"); !errors.Is(err, facade4datatug.ErrPlanEffectUnproved) {
 		t.Fatalf("bad plan defaultResolveProLimits = %v", err)
 	}
 	t.Setenv(host4datatug.PlanSettingsEnv, "")
-	if _, err := defaultResolveProLimits(ProMonthlyPlanID); !errors.Is(err, facade4datatug.ErrPlanEffectUnproved) {
+	if _, _, err := defaultResolveProLimits(ProMonthlyPlanID); !errors.Is(err, facade4datatug.ErrPlanEffectUnproved) {
 		t.Fatalf("missing settings defaultResolveProLimits = %v", err)
 	}
 

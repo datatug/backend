@@ -28,6 +28,8 @@ const (
 	// ProMaxWrites bounds the number of DAL writes one DataTug Pro hook may
 	// perform inside a single transaction (AC launch-handlers-max-writes).
 	ProMaxWrites = 8
+
+	maxProOwnerCache = 512
 )
 
 var (
@@ -47,13 +49,21 @@ var (
 // AssertSameDB verifies at startup that DataTug's plan database and Paymentus's
 // dispatcher/runner database are the exact same non-nil dal.DB instance and ID.
 func AssertSameDB(planDB, dispatcherDB dal.DB) error {
-	if planDB == nil || dispatcherDB == nil {
+	if isNilDB(planDB) || isNilDB(dispatcherDB) {
 		return fmt.Errorf("%w: nil database", ErrDatabaseMismatch)
 	}
 	if !sameDBInstance(planDB, dispatcherDB) || planDB.ID() != dispatcherDB.ID() {
 		return fmt.Errorf("%w: plan=%q dispatcher=%q", ErrDatabaseMismatch, planDB.ID(), dispatcherDB.ID())
 	}
 	return nil
+}
+
+func isNilDB(db dal.DB) bool {
+	if db == nil {
+		return true
+	}
+	rv := reflect.ValueOf(db)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 func sameDBInstance(a, b dal.DB) bool {
@@ -84,9 +94,9 @@ type ProProductConfig struct {
 	// Parents optionally resolves invoice-to-subscription owner metadata for
 	// subscription PaymentIntents that carry no metadata directly on the PI.
 	Parents func(account string, live bool) stripeevents.Parents
-	// ResolveLimits resolves the reviewed Pro plan limits for a plan ID.
-	// Defaults to host4datatug.ReadPlanSettings when nil.
-	ResolveLimits func(planID string) (models4datatug.PlanLimits, error)
+	// ResolveLimits resolves the reviewed Pro plan limits and version for a
+	// plan ID. Defaults to host4datatug.ReadPlanSettings when nil.
+	ResolveLimits func(planID string) (models4datatug.PlanLimits, string, error)
 	// Now is Paymentus's clock (defaults to time.Now).
 	Now func() time.Time
 }
@@ -108,9 +118,11 @@ type ProCheckoutRequest struct {
 }
 
 type proPaymentOwner struct {
-	SpaceID string
-	Ref     string
-	Live    bool
+	SpaceID   string
+	Ref       string
+	InvoiceID string
+	Live      bool
+	RefundOut int64
 }
 
 // ProProduct owns DataTug Pro's G7 subscription module, G2 refund/dispute
@@ -119,13 +131,15 @@ type ProProduct struct {
 	db            dal.DB
 	scope         string
 	now           func() time.Time
-	resolveLimits func(planID string) (models4datatug.PlanLimits, error)
+	resolveLimits func(planID string) (models4datatug.PlanLimits, string, error)
 	subs          *stripesubs.Module
 	money         *moneymodule.Module[proPolicyState]
 	product       *capabilities.Product
 
-	ownersMu sync.RWMutex
-	owners   map[string]proPaymentOwner
+	ownersMu   sync.RWMutex
+	owners     map[string]proPaymentOwner
+	ownerOrder []string
+	maxOwners  int
 }
 
 var newCapabilityProduct = capabilities.NewProduct
@@ -150,6 +164,7 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 		now:           now,
 		resolveLimits: resolveLimits,
 		owners:        map[string]proPaymentOwner{},
+		maxOwners:     maxProOwnerCache,
 	}
 	subs, err := stripesubs.New(stripesubs.Config[proReadyState, proFactState]{
 		Product:       ProProductID,
@@ -167,14 +182,22 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 		return nil, err
 	}
 	moneyStripe, disputes, parents := resolveMoneyAdapters(cfg)
-	wrappedMoneyStripe := proMoneyStripe{inner: moneyStripe, parents: parents, record: p.rememberOwner}
+	var wrappedMoneyStripe moneymodule.Stripe
+	if moneyStripe != nil {
+		wrappedMoneyStripe = proMoneyStripe{
+			inner:           moneyStripe,
+			parents:         parents,
+			recordPayment:   p.rememberPayment,
+			recordRefundOut: p.recordRefundOut,
+		}
+	}
 	money, err := moneymodule.New(moneymodule.Config[proPolicyState]{
 		Product:  ProProductID,
 		Scope:    cfg.Scope,
 		Stripe:   wrappedMoneyStripe,
 		Disputes: disputes,
 		Legs:     moneymodule.LegSourceFunc(p.originLegs),
-		Policy:   moneymodule.RightsPolicy(proPlanRights, capabilities.HookFuncs(p.loadPolicy, p.applyPolicy)),
+		Policy:   capabilities.HookFuncs(p.loadPolicy, p.applyPolicy),
 		Now:      now,
 	})
 	if err != nil {
@@ -241,28 +264,29 @@ func (p *ProProduct) Money() *moneymodule.Module[proPolicyState] { return p.mone
 // opens a G7 setup-mode Checkout session to save the buyer's card.
 func (p *ProProduct) SaveCard(ctx context.Context, req ProCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
 	period, ok := proPlanPeriod(req.PlanID)
-	if !ok || req.SpaceID == "" || req.BuyerID == "" || req.Ref == "" || req.SuccessURL == "" || req.RequestID == "" || !validSubscriptionPrice(req.Price) {
+	if !ok || req.SpaceID == "" || req.BuyerID == "" || req.Ref == "" || req.SuccessURL == "" || req.RequestID == "" {
 		return stripeplumbing.SetupCheckout{}, ErrProStartInvalid
 	}
-	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
-	if currency == "" {
-		currency = "EUR"
+	currency, intervalCount, ok := resolveProPrice(req.Currency, period, req.Price)
+	if !ok {
+		return stripeplumbing.SetupCheckout{}, ErrProStartInvalid
 	}
 	start := models4datatug.ProStart{
-		V:          1,
-		SpaceID:    req.SpaceID,
-		Ref:        req.Ref,
-		BuyerID:    req.BuyerID,
-		Live:       req.Live,
-		PlanID:     req.PlanID,
-		Period:     period,
-		Currency:   currency,
-		PriceID:    req.Price.Price,
-		ProductID:  req.Price.ProductID,
-		UnitAmount: req.Price.UnitAmount,
-		Coupon:     req.Coupon,
-		Founding:   req.Founding,
-		CreatedAt:  p.now().UTC().Truncate(time.Microsecond),
+		V:             1,
+		SpaceID:       req.SpaceID,
+		Ref:           req.Ref,
+		BuyerID:       req.BuyerID,
+		Live:          req.Live,
+		PlanID:        req.PlanID,
+		Period:        period,
+		Currency:      currency,
+		PriceID:       req.Price.Price,
+		ProductID:     req.Price.ProductID,
+		UnitAmount:    req.Price.UnitAmount,
+		IntervalCount: intervalCount,
+		Coupon:        req.Coupon,
+		Founding:      req.Founding,
+		CreatedAt:     p.now().UTC().Truncate(time.Microsecond),
 	}
 	if err := p.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		var existing models4datatug.ProStart
@@ -307,18 +331,35 @@ func (p *ProProduct) HostedInvoiceURL(ctx context.Context, cmd stripesubs.Comman
 	return p.subs.HostedInvoiceURL(ctx, cmd, invoice)
 }
 
-func validSubscriptionPrice(pr stripeplumbing.SubscriptionPrice) bool {
+func resolveProPrice(reqCurrency, period string, pr stripeplumbing.SubscriptionPrice) (currency string, intervalCount int, ok bool) {
+	currency = strings.ToUpper(strings.TrimSpace(reqCurrency))
+	priceCurrency := strings.ToUpper(strings.TrimSpace(pr.Currency))
 	if pr.Price != "" {
-		return true
+		if currency == "" {
+			currency = "EUR"
+		}
+		return currency, 0, true
 	}
-	return pr.Currency != "" && pr.ProductID != "" && pr.UnitAmount > 0 && pr.Interval != ""
+	if priceCurrency == "" || pr.ProductID == "" || pr.UnitAmount <= 0 || pr.Interval != period || pr.IntervalCount < 0 {
+		return "", 0, false
+	}
+	if currency == "" {
+		currency = priceCurrency
+	} else if currency != priceCurrency {
+		return "", 0, false
+	}
+	intervalCount = pr.IntervalCount
+	if intervalCount == 0 {
+		intervalCount = 1
+	}
+	return currency, intervalCount, true
 }
 
 func sameProStartTerms(a, b models4datatug.ProStart) bool {
 	return a.V == b.V && a.SpaceID == b.SpaceID && a.Ref == b.Ref && a.BuyerID == b.BuyerID &&
 		a.Live == b.Live && a.PlanID == b.PlanID && a.Period == b.Period && a.Currency == b.Currency &&
 		a.PriceID == b.PriceID && a.ProductID == b.ProductID && a.UnitAmount == b.UnitAmount &&
-		a.Coupon == b.Coupon && a.Founding == b.Founding
+		a.IntervalCount == b.IntervalCount && a.Coupon == b.Coupon && a.Founding == b.Founding
 }
 
 type proReadyState struct {
@@ -351,12 +392,16 @@ func (p *ProProduct) readTerms(ctx context.Context, tx dal.ReadTransaction, s st
 	}
 	price := stripeplumbing.SubscriptionPrice{Price: start.PriceID}
 	if price.Price == "" {
+		intervalCount := start.IntervalCount
+		if intervalCount <= 0 {
+			intervalCount = 1
+		}
 		price = stripeplumbing.SubscriptionPrice{
 			Currency:      start.Currency,
 			ProductID:     start.ProductID,
 			UnitAmount:    start.UnitAmount,
 			Interval:      start.Period,
-			IntervalCount: 1,
+			IntervalCount: intervalCount,
 		}
 	}
 	// ChargeAt is zero: no trial, charged at once on subscription_create.
@@ -378,13 +423,14 @@ func (p *ProProduct) applyRefused(ctx context.Context, tx dal.ReadwriteTransacti
 }
 
 type proFactState struct {
-	fact         stripesubs.Fact
-	start        models4datatug.ProStart
-	sub          models4datatug.ProSubscription
-	subExists    bool
-	existingPlan models4datatug.PlanRecord
-	planExists   bool
-	limits       *models4datatug.PlanLimits
+	fact          stripesubs.Fact
+	start         models4datatug.ProStart
+	sub           models4datatug.ProSubscription
+	subExists     bool
+	existingPlan  models4datatug.PlanRecord
+	planExists    bool
+	limits        *models4datatug.PlanLimits
+	limitsVersion string
 }
 
 // ObservedAt returns the stored stripeObservedAt for G7's ordering guard.
@@ -404,21 +450,27 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 		return proFactState{}, err
 	}
 	var limits *models4datatug.PlanLimits
+	var limitsVersion string
 	if needsProLimits(f.Subscription.Status) {
-		resolved, err := p.resolveLimits(start.PlanID)
-		if err != nil {
-			return proFactState{}, err
+		resolved, version, err := p.resolveLimits(start.PlanID)
+		if err != nil || version == "" {
+			if err != nil {
+				return proFactState{}, err
+			}
+			return proFactState{}, facade4datatug.ErrPlanEffectUnproved
 		}
 		limits = &resolved
+		limitsVersion = version
 	}
 	return proFactState{
-		fact:         f,
-		start:        start,
-		sub:          sub,
-		subExists:    subExists,
-		existingPlan: existingPlan,
-		planExists:   planExists,
-		limits:       limits,
+		fact:          f,
+		start:         start,
+		sub:           sub,
+		subExists:     subExists,
+		existingPlan:  existingPlan,
+		planExists:    planExists,
+		limits:        limits,
+		limitsVersion: limitsVersion,
 	}, nil
 }
 
@@ -426,23 +478,44 @@ func needsProLimits(status string) bool {
 	return status == "active" || status == "trialing" || status == "past_due"
 }
 
+func isActiveProStatus(status string) bool {
+	return status == "active" || status == "trialing"
+}
+
 func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction, st proFactState, d *capabilities.Draft, _ capabilities.Effects) error {
 	f := st.fact
 	sub := st.sub
 	observed := f.ObservedAt.UTC().Truncate(time.Microsecond)
+
+	if sub.SubscriptionID != "" && sub.SubscriptionID != f.Subscription.ID {
+		// Never let a delayed webhook from an older superseded start overwrite
+		// a newer subscription, and never let a non-active/terminal status from
+		// another subscription wipe out an active subscription.
+		if (!sub.StartCreatedAt.IsZero() && st.start.CreatedAt.Before(sub.StartCreatedAt)) ||
+			(isActiveProStatus(sub.StripeStatus) && !isActiveProStatus(f.Subscription.Status)) {
+			d.Outcome = "superseded"
+			return nil
+		}
+	}
 
 	if sub.SubscriptionID != f.Subscription.ID {
 		sub.Generation++
 		sub.Revision = 0
 		sub.ReversedPayments = nil
 		sub.LastInvoiceID = ""
+		sub.LatestInvoiceID = ""
 		sub.LastPaymentFailed = false
 		sub.ActionRequiredInvoiceID = ""
+		sub.PaidUntil = nil
+		sub.EndsAt = nil
+		sub.Limits = nil
+		sub.LimitsVersion = ""
 	}
 	sub.V = 1
 	sub.SpaceID = f.Start.Space
 	sub.Live = f.Start.Live
 	sub.Ref = f.Start.Ref
+	sub.StartCreatedAt = st.start.CreatedAt.UTC().Truncate(time.Microsecond)
 	sub.BuyerID = st.start.BuyerID
 	sub.PlanID = st.start.PlanID
 	sub.Period = st.start.Period
@@ -452,6 +525,9 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	sub.StripeStatus = f.Subscription.Status
 	sub.StripeObservedAt = observed
 	sub.UpdatedAt = observed
+	if f.Subscription.LatestInvoice != "" {
+		sub.LatestInvoiceID = f.Subscription.LatestInvoice
+	}
 
 	if periodEnd := factPeriodEnd(f); !periodEnd.IsZero() {
 		sub.PaidUntil = &periodEnd
@@ -460,11 +536,15 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	if st.limits != nil {
 		cloned := clonePlanLimits(*st.limits)
 		sub.Limits = &cloned
+		sub.LimitsVersion = st.limitsVersion
 	}
 
 	switch f.Kind {
 	case stripesubs.KindPaid:
 		sub.LastInvoiceID = f.Invoice.ID
+		if f.Invoice.ID != "" {
+			sub.LatestInvoiceID = f.Invoice.ID
+		}
 		sub.LastPaymentFailed = false
 		sub.ActionRequiredInvoiceID = ""
 	case stripesubs.KindPaymentFailed:
@@ -481,7 +561,7 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
 		return err
 	}
-	if err := writeProjectedPlan(ctx, tx, sub, st.existingPlan, st.planExists, observed); err != nil {
+	if err := writeProjectedPlanAndApplication(ctx, tx, sub, st.existingPlan, observed); err != nil {
 		return err
 	}
 	d.Outcome = "applied"
@@ -510,8 +590,24 @@ func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
 	return nil
 }
 
+func currentInvoiceReversed(sub models4datatug.ProSubscription) bool {
+	if len(sub.ReversedPayments) == 0 {
+		return false
+	}
+	activeInvoice := sub.LastInvoiceID
+	if activeInvoice == "" {
+		activeInvoice = sub.LatestInvoiceID
+	}
+	for _, inv := range sub.ReversedPayments {
+		if activeInvoice == "" || inv == "" || inv == activeInvoice {
+			return true
+		}
+	}
+	return false
+}
+
 func projectProPlanRecord(sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) (facade4datatug.PlanStateResult, error) {
-	reversed := len(sub.ReversedPayments) > 0
+	reversed := currentInvoiceReversed(sub)
 	var grants *models4datatug.PlanLimits
 	if sub.Limits != nil {
 		cloned := clonePlanLimits(*sub.Limits)
@@ -547,15 +643,63 @@ func projectProPlanRecord(sub models4datatug.ProSubscription, existing models4da
 	return res, nil
 }
 
-func writeProjectedPlan(ctx context.Context, tx dal.ReadwriteTransaction, sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, _ bool, now time.Time) error {
+func proMode(live bool) string {
+	if live {
+		return "live"
+	}
+	return "test"
+}
+
+func buildProPlanApplication(sub models4datatug.ProSubscription, res facade4datatug.PlanStateResult) models4datatug.PlanApplication {
+	app := models4datatug.PlanApplication{
+		V:                    1,
+		Mode:                 proMode(sub.Live),
+		Family:               ProProductID,
+		AccountID:            sub.SpaceID,
+		OwnerSubscriptionID:  sub.SubscriptionID,
+		OwnerGeneration:      sub.Generation,
+		SubscriptionRevision: sub.Revision,
+		EffectDigest:         fmt.Sprintf("g7:%s:%d:%d", sub.SubscriptionID, sub.Generation, sub.Revision),
+		LimitsVersion:        sub.LimitsVersion,
+	}
+	if res.Outcome == "write" && res.Record != nil && res.Record.Plan == "pro" &&
+		res.Record.Limits != nil &&
+		res.Record.Limits.ProtectedProjects != nil && *res.Record.Limits.ProtectedProjects > 0 &&
+		res.Record.Limits.ProtectedProjectUsers != nil && *res.Record.Limits.ProtectedProjectUsers > 0 {
+		proofID := sub.LastInvoiceID
+		if proofID == "" {
+			proofID = sub.LatestInvoiceID
+		}
+		if proofID == "" {
+			proofID = sub.SubscriptionID
+		}
+		app.LastFullEffectSubscriptionID = sub.SubscriptionID
+		app.LastFullEffectOwnerGeneration = sub.Generation
+		app.LastFullEffectRevision = sub.Revision
+		app.LastFullEffectQuoteKey = sub.Ref
+		app.LastProSubscriptionID = sub.SubscriptionID
+		app.LastProOwnerGeneration = sub.Generation
+		app.LastProQuoteKey = sub.Ref
+		app.LastProPlanID = sub.PlanID
+		app.LastProPaidServiceProofID = proofID
+		app.LastProProtectedProjects = *res.Record.Limits.ProtectedProjects
+		app.LastProProtectedProjectUsers = *res.Record.Limits.ProtectedProjectUsers
+	}
+	return app
+}
+
+func writeProjectedPlanAndApplication(ctx context.Context, tx dal.ReadwriteTransaction, sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) error {
 	res, err := projectProPlanRecord(sub, existing, now)
 	if err != nil {
 		return err
 	}
-	if res.Outcome != "write" {
-		return nil
+	if res.Outcome == "write" {
+		if err := tx.Set(ctx, record.NewRecordWithData(planKeyForMode(sub.SpaceID, sub.Live), res.Record)); err != nil {
+			return err
+		}
 	}
-	return tx.Set(ctx, record.NewRecordWithData(planKeyForMode(sub.SpaceID, sub.Live), res.Record))
+	app := buildProPlanApplication(sub, res)
+	return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewPlanApplicationKey(app.Mode, app.Family, app.AccountID), &app))
 }
 
 func planKeyForMode(spaceID string, live bool) *record.Key {
