@@ -9,7 +9,7 @@ require (
 	firebase.google.com/go/v4 v4.23.0
 	github.com/bots-go-framework/bots-api-telegram v0.15.26
 	github.com/bots-go-framework/bots-fw-store v0.14.2
-	github.com/dal-go/dalgo v0.105.0
+	github.com/dal-go/dalgo v0.105.1
 	github.com/dal-go/dalgo2firestore v0.11.7
 	github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a
 	github.com/datatug/datatug-cli v0.139.0
@@ -19,10 +19,10 @@ require (
 	github.com/openvaultdb/openvaultdb-go v0.26.3
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.9.0
-	github.com/sneat-co/paymentus/backend v0.104.1-0.20261206191114-c74cd18e7652
+	github.com/sneat-co/paymentus/backend v0.105.1
 	github.com/sneat-co/sneat-core-modules v0.137.2-0.20261205103032-a6c934e649f9
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6
-	github.com/sneat-co/sneat-go-core v0.88.0
+	github.com/sneat-co/sneat-go-core v0.89.2
 	github.com/sneat-co/sneat-go-host v0.20.0
 	github.com/sneat-dev/wb v0.171.0
 	github.com/stretchr/testify v1.12.1
@@ -57,7 +57,7 @@ require (
 	github.com/bots-go-framework/bots-go-core v0.3.7 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
-	github.com/crediterra/money v0.4.2 // indirect
+	github.com/crediterra/money v0.4.3 // indirect
 	github.com/dal-go/dalgo2http v0.4.3 // indirect
 	github.com/dal-go/dalgo2mysql v0.2.2 // indirect
 	github.com/dal-go/dalgo2postgres v0.10.1 // indirect
@@ -105,7 +105,7 @@ require (
 	github.com/spiffe/go-spiffe/v2 v2.9.0 // indirect
 	github.com/strongo/analytics v0.2.13 // indirect
 	github.com/strongo/decimal v0.2.0 // indirect
-	github.com/strongo/delaying v0.2.11 // indirect
+	github.com/strongo/delaying v0.3.0 // indirect
 	github.com/strongo/gotwilio v0.0.0-20160123000810-f024bbefe80f // indirect
 	github.com/strongo/i18n v0.8.27 // indirect
 	github.com/strongo/logus v0.4.9 // indirect
