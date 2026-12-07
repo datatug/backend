@@ -57,6 +57,7 @@ type PlanRecord struct {
 	Founding         bool        `json:"founding" firestore:"founding"`
 	Limits           *PlanLimits `json:"limits,omitempty" firestore:"limits,omitempty"`
 	AIExtraQuestions int64       `json:"aiExtraQuestions,omitempty" firestore:"aiExtraQuestions,omitempty"`
+	StripeObservedAt *time.Time  `json:"stripeObservedAt,omitempty" firestore:"stripeObservedAt,omitempty"`
 	UpdatedAt        *time.Time  `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`
 }
 

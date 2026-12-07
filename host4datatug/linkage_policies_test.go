@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/facade4datatug"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
 	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -22,40 +24,50 @@ func (modeReader) ReadCurrentSpaceServiceAccess(context.Context, dal.ReadTransac
 	return contract4paymentus.CurrentSpaceServiceAccess{}, errors.New("not read in this test")
 }
 
-type ownerSourceProbe struct {
-	mode            subscriptions.Mode
-	family, account string
-	fence           subscriptions.AccountOwnerFence
-	err             error
+type failingReadTx struct {
+	dal.ReadTransaction
+	err error
 }
 
-func (p *ownerSourceProbe) ReadAccountOwner(_ context.Context, _ dal.ReadTransaction, mode subscriptions.Mode, family, account string) (subscriptions.AccountOwnerFence, error) {
-	p.mode, p.family, p.account = mode, family, account
-	return p.fence, p.err
-}
+func (f failingReadTx) Get(context.Context, record.Record) error { return f.err }
 
-func TestProjectAccountOwnerPreservesPaymentusFenceAndErrors(t *testing.T) {
-	probe := &ownerSourceProbe{fence: subscriptions.AccountOwnerFence{
-		Mode: "live", Family: "datatug", AccountID: "payer",
-		OwnerSubscriptionID: "sub", OwnerGeneration: 3, SubscriptionRevision: 9,
-	}}
-	port := projectAccountOwner{source: probe}
-	got, err := port.ReadOwner(context.Background(), nil, "live", "datatug", "payer")
-	if err != nil || got.Mode != "live" || got.Family != "datatug" || got.AccountID != "payer" || got.OwnerSubscriptionID != "sub" || got.OwnerGeneration != 3 || got.SubscriptionRevision != 9 {
-		t.Fatalf("mapped fence = %+v, %v", got, err)
+func TestProjectAccountOwnerReadsProSubscriptionAndPropagatesErrors(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	port := ProjectAccountOwner(db)
+	// Absent record yields the empty ownership tuple for that account.
+	err := db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+		got, err := port.ReadOwner(ctx, tx, "live", "datatug", "payer")
+		if err != nil || got.Mode != "live" || got.Family != "datatug" || got.AccountID != "payer" || got.OwnerSubscriptionID != "" || got.OwnerGeneration != 0 || got.SubscriptionRevision != 0 {
+			t.Fatalf("absent fence = %+v, %v", got, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if probe.mode != "live" || probe.family != "datatug" || probe.account != "payer" {
-		t.Fatalf("Paymentus call = %q %q %q", probe.mode, probe.family, probe.account)
+	// Present ProSubscription maps to PlanOwnerFence.
+	sub := models4datatug.ProSubscription{V: 1, SpaceID: "payer", Live: true, SubscriptionID: "sub_1", Generation: 3, Revision: 9}
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey("payer", true), &sub))
+	}); err != nil {
+		t.Fatal(err)
 	}
-	probe.err = errors.New("provider unavailable")
-	if got, err := port.ReadOwner(context.Background(), nil, "live", "datatug", "payer"); !errors.Is(err, probe.err) || got.OwnerSubscriptionID != "" {
+	err = db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
+		got, err := port.ReadOwner(ctx, tx, "live", "datatug", "payer")
+		if err != nil || got.Mode != "live" || got.Family != "datatug" || got.AccountID != "payer" || got.OwnerSubscriptionID != "sub_1" || got.OwnerGeneration != 3 || got.SubscriptionRevision != 9 {
+			t.Fatalf("mapped fence = %+v, %v", got, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("storage unavailable")
+	if got, err := port.ReadOwner(context.Background(), failingReadTx{err: boom}, "live", "datatug", "payer"); !errors.Is(err, boom) || got.OwnerSubscriptionID != "" {
 		t.Fatalf("failed owner read = %+v, %v", got, err)
 	}
 	if _, err := (projectAccountOwner{}).ReadOwner(context.Background(), nil, "live", "datatug", "payer"); !errors.Is(err, facade4datatug.ErrSharedProjectUnavailable) {
-		t.Fatalf("owner without a source = %v", err)
-	}
-	if ProjectAccountOwner(sneatcoretesting.NewMemoryDB()).source == nil {
-		t.Fatal("ProjectAccountOwner has no Paymentus source")
+		t.Fatalf("owner without db/tx = %v", err)
 	}
 }
 

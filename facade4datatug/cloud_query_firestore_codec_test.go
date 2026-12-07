@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -176,5 +177,106 @@ func TestSharedQuerySaveStillRejectsNumericTypedStringBeforeStorage(t *testing.T
 				t.Fatalf("unattested string input reached write boundary: result=%v err=%v mutations=%d", result, err, db.mutations)
 			}
 		})
+	}
+}
+
+type queryActivityFirestoreCodecStore struct {
+	pb.UnimplementedFirestoreServer
+	mu   sync.Mutex
+	docs map[string]*pb.Document
+}
+
+func (s *queryActivityFirestoreCodecStore) Commit(_ context.Context, request *pb.CommitRequest) (*pb.CommitResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := timestamppb.Now()
+	response := &pb.CommitResponse{CommitTime: now}
+	for _, write := range request.Writes {
+		update := write.GetUpdate()
+		if update == nil {
+			continue
+		}
+		document := proto.Clone(update).(*pb.Document)
+		for _, value := range document.Fields {
+			truncateFirestoreTimestampToMicros(value)
+		}
+		document.CreateTime, document.UpdateTime = now, now
+		s.docs[document.Name] = document
+		response.WriteResults = append(response.WriteResults, &pb.WriteResult{UpdateTime: now})
+	}
+	return response, nil
+}
+
+func (s *queryActivityFirestoreCodecStore) BatchGetDocuments(request *pb.BatchGetDocumentsRequest, stream pb.Firestore_BatchGetDocumentsServer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, name := range request.Documents {
+		document := s.docs[name]
+		if document == nil {
+			continue
+		}
+		if err := stream.Send(&pb.BatchGetDocumentsResponse{
+			Result: &pb.BatchGetDocumentsResponse_Found{Found: document}, ReadTime: timestamppb.Now(),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func truncateFirestoreTimestampToMicros(value *pb.Value) {
+	if timestamp := value.GetTimestampValue(); timestamp != nil {
+		timestamp.Nanos = timestamp.Nanos / 1000 * 1000
+	}
+	if nested := value.GetMapValue(); nested != nil {
+		for _, field := range nested.Fields {
+			truncateFirestoreTimestampToMicros(field)
+		}
+	}
+	if nested := value.GetArrayValue(); nested != nil {
+		for _, item := range nested.Values {
+			truncateFirestoreTimestampToMicros(item)
+		}
+	}
+}
+
+func newQueryActivityFirestoreCodecClient(t *testing.T) *firestore.Client {
+	t.Helper()
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	pb.RegisterFirestoreServer(server, &queryActivityFirestoreCodecStore{docs: make(map[string]*pb.Document)})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = listener.Close()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := firestore.NewClient(ctx, "query-activity-precision-test",
+		option.WithoutAuthentication(),
+		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		option.WithGRPCDialOption(grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() })),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func roundTripQueryActivityFirestoreValue(t *testing.T, client *firestore.Client, path string, value, destination any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	doc := client.Doc(path)
+	if _, err := doc.Set(ctx, value); err != nil {
+		t.Fatalf("Firestore SDK encode %s: %v", path, err)
+	}
+	snapshot, err := doc.Get(ctx)
+	if err != nil {
+		t.Fatalf("Firestore SDK read %s: %v", path, err)
+	}
+	if err := snapshot.DataTo(destination); err != nil {
+		t.Fatalf("Firestore SDK decode %s: %v", path, err)
 	}
 }

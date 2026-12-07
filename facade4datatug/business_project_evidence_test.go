@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	coreSpaceFacade "github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
@@ -123,7 +124,7 @@ func TestBusinessEvidenceRefreshCreateAuthorityAndFinalRecheck(t *testing.T) {
 						}
 						return nil
 					})
-					options := BusinessSharedProjectOptions{AccessPolicy: BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: contract4paymentus.ModeLive}, ServiceReader: reader, EvidenceEnsurer: ensurer, ContactLinks: paidFixtureOwnerLinks()}
+					options := BusinessSharedProjectOptions{AccessPolicy: BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: subscriptions.ModeLive}, ServiceReader: reader, EvidenceEnsurer: ensurer, ContactLinks: paidFixtureOwnerLinks()}
 					var service *SharedProjectService
 					var err error
 					if native {
@@ -222,7 +223,7 @@ func TestEnsureBusinessCreateEvidence_MoreBranches(t *testing.T) {
 	s2 := &SharedProjectService{
 		db:               raw,
 		businessEvidence: evidenceEnsurerFunc(func(context.Context, contract4paymentus.ServicePurchaseScope) error { return nil }),
-		business:         &BusinessProjectAccessVerifier{mode: contract4paymentus.ModeTest},
+		business:         &BusinessProjectAccessVerifier{mode: subscriptions.ModeTest},
 	}
 	if err := s2.ensureBusinessCreateEvidence(ctx, binding, prepared, at, userCtx); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("expected ErrSharedProjectUnauthorized on mode mismatch, got %v", err)
@@ -232,7 +233,7 @@ func TestEnsureBusinessCreateEvidence_MoreBranches(t *testing.T) {
 	s3 := &SharedProjectService{
 		db:               raw,
 		businessEvidence: evidenceEnsurerFunc(func(context.Context, contract4paymentus.ServicePurchaseScope) error { return nil }),
-		business:         &BusinessProjectAccessVerifier{mode: contract4paymentus.ModeLive},
+		business:         &BusinessProjectAccessVerifier{mode: subscriptions.ModeLive},
 		activation:       &sharedProjectActivation{},
 	}
 	err3 := s3.ensureBusinessCreateEvidence(ctx, binding, prepared, at, nil)
@@ -245,7 +246,7 @@ func TestEnsureBusinessCreateEvidence_MoreBranches(t *testing.T) {
 	s4 := &SharedProjectService{
 		db:               raw,
 		businessEvidence: evidenceEnsurerFunc(func(context.Context, contract4paymentus.ServicePurchaseScope) error { return nil }),
-		business:         &BusinessProjectAccessVerifier{mode: contract4paymentus.ModeLive},
+		business:         &BusinessProjectAccessVerifier{mode: subscriptions.ModeLive},
 		activation:       &sharedProjectActivation{activator: fakeActivator},
 	}
 	err4 := s4.ensureBusinessCreateEvidence(ctx, binding, prepared, at, userCtx)

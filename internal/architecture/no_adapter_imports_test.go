@@ -34,7 +34,6 @@ var adapterImportDebt = []string{
 	"facade4datatug/detective_ai_firestore_integration_test.go",
 	"facade4datatug/hosted_project_lifecycle_firestore_integration_test.go",
 	"facade4datatug/native_semantic_firestore_integration_test.go",
-	"facade4datatug/query_activity_drain_test.go",
 	"facade4datatug/shared_project_admission_firestore_integration_test.go",
 	"facade4datatug/shipping_component_firestore_integration_test.go",
 	"facade4datatug/shipping_firestore_integration_test.go",

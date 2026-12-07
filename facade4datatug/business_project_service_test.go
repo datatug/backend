@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
@@ -67,7 +67,7 @@ func TestNewProBusinessSharedProjectService_ValidationErrors(t *testing.T) {
 	validOpts := ProBusinessSharedProjectOptions{
 		Pro: pro,
 		Business: BusinessSharedProjectOptions{
-			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: contract4paymentus.ModeLive},
+			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: subscriptions.ModeLive},
 			ServiceReader: reader,
 		},
 	}
@@ -136,7 +136,7 @@ func TestNewProBusinessSharedProjectService_ValidationErrors(t *testing.T) {
 
 	// 10. NewBusinessProjectAccessVerifier error: reader mode != policy mode
 	opts10 := validOpts
-	opts10.Business.AccessPolicy.Mode = contract4paymentus.ModeTest
+	opts10.Business.AccessPolicy.Mode = subscriptions.ModeTest
 	if _, err := NewProBusinessSharedProjectService(db, &sharedCounterIDs{}, authority, now, opts10); err == nil {
 		t.Fatal("expected error on mode mismatch in access verifier")
 	}
@@ -156,7 +156,7 @@ func TestNewActivatingProBusinessSharedProjectService_Errors(t *testing.T) {
 	validOpts := ProBusinessSharedProjectOptions{
 		Pro: pro,
 		Business: BusinessSharedProjectOptions{
-			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: contract4paymentus.ModeLive},
+			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: subscriptions.ModeLive},
 			ServiceReader: reader,
 		},
 	}
@@ -182,7 +182,7 @@ func TestNewBusinessSharedProjectService_Errors(t *testing.T) {
 	now := func() time.Time { return sharedTestTime }
 
 	validOpts := BusinessSharedProjectOptions{
-		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: contract4paymentus.ModeLive},
+		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: subscriptions.ModeLive},
 		ServiceReader: reader,
 		ContactLinks:  paidFixtureOwnerLinks(),
 	}
@@ -215,7 +215,7 @@ func TestNewBusinessSharedProjectService_Errors(t *testing.T) {
 
 	// 4. NewBusinessProjectAccessVerifier fails: mode mismatch
 	badOpts4 := validOpts
-	badOpts4.AccessPolicy.Mode = contract4paymentus.ModeTest
+	badOpts4.AccessPolicy.Mode = subscriptions.ModeTest
 	if _, err := NewBusinessSharedProjectService(db, &sharedCounterIDs{}, authority, now, badOpts4); err == nil {
 		t.Fatal("expected error on mode mismatch")
 	}
@@ -229,7 +229,7 @@ func TestNewActivatingBusinessSharedProjectService_Errors(t *testing.T) {
 	now := func() time.Time { return sharedTestTime }
 
 	validOpts := BusinessSharedProjectOptions{
-		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: contract4paymentus.ModeLive},
+		AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-v1", Mode: subscriptions.ModeLive},
 		ServiceReader: reader,
 		ContactLinks:  paidFixtureOwnerLinks(),
 	}
@@ -278,7 +278,7 @@ func TestNewActivatingBusinessSharedProjectService_Errors(t *testing.T) {
 
 	// 4. NewBusinessProjectAccessVerifier error: mode mismatch (line 141)
 	badOptsMode := validOpts
-	badOptsMode.AccessPolicy.Mode = contract4paymentus.ModeTest
+	badOptsMode.AccessPolicy.Mode = subscriptions.ModeTest
 	if _, err := NewActivatingBusinessSharedProjectService(db, &sharedCounterIDs{}, now, badOptsMode, validActivation); !errors.Is(err, ErrSharedProjectActivationUnavailable) {
 		t.Fatalf("expected ErrSharedProjectActivationUnavailable on access verifier error, got %v", err)
 	}

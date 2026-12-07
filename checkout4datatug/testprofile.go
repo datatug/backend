@@ -24,41 +24,19 @@ const (
 	TestPublicOrigin = "https://datatug.io"
 	// TestAppOrigin is the DataTug app origin.
 	TestAppOrigin = "https://datatug.app"
-	// BusinessTestArmEnv arms the Business TEST checkout inside the profile.
-	BusinessTestArmEnv = "DATATUG_BUSINESS_TEST_CHECKOUT_ENABLED"
 )
 
 // TestPreviewEnabled is a process-level deployment choice, never a request
 // parameter. The shared production service leaves it unset.
 func TestPreviewEnabled() bool { return os.Getenv(TestPreviewEnv) == "1" }
 
-// BusinessTestCheckoutEnabled reports whether the isolated TEST process armed
-// the Business TEST checkout.
-func BusinessTestCheckoutEnabled() bool {
-	return TestPreviewEnabled() && os.Getenv(BusinessTestArmEnv) == "1"
-}
-
 // TestPreviewBuyerUID returns the startup-validated Firebase UID for the
 // isolated test service. It is never derived from a request or email alias.
 func TestPreviewBuyerUID() string { return os.Getenv(TestBuyerEnv) }
 
-// TestPreviewSignedEventScope is the signed-event scope of the TEST profile
-// for the given buyer UID.
-func TestPreviewSignedEventScope(uid string) subscriptions.SignedEventScope {
-	return subscriptions.SignedEventScope{
-		Mode: subscriptions.ModeTest, SiteID: "datatug", Family: "datatug", BuyerID: uid,
-		PlanIDs: TestPreviewProPlanIDs(),
-	}
-}
-
 // TestPreviewProPlanIDs lists the personal Pro plans sold by the TEST profile.
 func TestPreviewProPlanIDs() []string {
-	return []string{"datatug-pro-monthly", "datatug-pro-annual"}
-}
-
-// TestPreviewBusinessPlanIDs lists the Business plans sold by the TEST profile.
-func TestPreviewBusinessPlanIDs() []string {
-	return []string{"datatug-business-usage-monthly", "datatug-business-usage-annual"}
+	return []string{ProMonthlyPlanID, ProAnnualPlanID}
 }
 
 // TestBuyerAuthenticator adds one deployment-owned UID restriction after the
@@ -78,20 +56,4 @@ func (a TestBuyerAuthenticator) AuthenticateCheckout(ctx context.Context, token 
 		return subscriptions.BuyerIdentity{}, errors.New("test checkout buyer unavailable")
 	}
 	return buyer, nil
-}
-
-var businessTestAdmissionConfig subscriptions.TestServiceAdmissionIssuerConfig
-
-// SetBusinessTestAdmissionConfig stores the startup-validated admission
-// exercise facts, or the zero value to clear them.
-func SetBusinessTestAdmissionConfig(config subscriptions.TestServiceAdmissionIssuerConfig) {
-	businessTestAdmissionConfig = config
-}
-
-// BusinessTestAdmissionEnabled reports whether the admission exercise is armed.
-func BusinessTestAdmissionEnabled() bool { return businessTestAdmissionConfig.Enabled }
-
-// ConfiguredBusinessTestAdmissionConfig returns the stored admission facts.
-func ConfiguredBusinessTestAdmissionConfig() subscriptions.TestServiceAdmissionIssuerConfig {
-	return businessTestAdmissionConfig
 }

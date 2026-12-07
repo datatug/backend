@@ -338,35 +338,3 @@ func GuardRunWithIncompletePreparedEnrollment(t *testing.T, run func() error) er
 	t.Cleanup(func() { prepareSpaceAccessEnrollmentFn = prev })
 	return run()
 }
-
-// GuardNewQueryUseReader builds the production query-use reader with only the
-// two ports that path actually consumes. It is test-only and never widens the
-// production constructor's all-port requirement.
-func GuardNewQueryUseReader(contacts CurrentProjectContactPort, rootLifecycle contract4spaceus.RootSpaceLifecycleAuthority) *NativeBusinessActivityBindingReader {
-	return &NativeBusinessActivityBindingReader{contacts: contacts, rootLifecycle: rootLifecycle}
-}
-
-// GuardReadCurrentProjectQueryUse runs the real private query-use reader in the
-// caller's read transaction after reading the real project and Business
-// admission.
-func GuardReadCurrentProjectQueryUse(db dal.DB, reader *NativeBusinessActivityBindingReader, spaceID, projectID, actor string) (string, error) {
-	var out string
-	err := db.RunReadonlyTransaction(context.Background(), func(ctx context.Context, tx dal.ReadTransaction) error {
-		ref := nativeProjectSpaceRef(m.TeamProjectRef{StoreID: m.FirestoreStoreID, SpaceID: spaceID, ProjectID: projectID})
-		record, project := m.NewSharedLinkedProjectRecord(spaceID, projectID)
-		if e := tx.Get(ctx, record); e != nil {
-			return e
-		}
-		mode := "live"
-		if reader.access != nil {
-			mode = string(reader.access.Mode())
-		}
-		admission, e := readLinkedProjectAdmissionForMode(ctx, tx, ref, project, mode)
-		if e != nil {
-			return e
-		}
-		out, e = reader.readCurrentProjectQueryUse(ctx, tx, ref, project, admission, actor)
-		return e
-	})
-	return out, err
-}

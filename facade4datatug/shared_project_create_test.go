@@ -14,7 +14,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/datatug/backend/models4datatug"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
@@ -547,11 +547,11 @@ func TestSharedProjectCreate_Coverage(t *testing.T) {
 		dbBiz := sneatcoretesting.NewMemoryDB()
 		seedPaidOwnerContact(t, dbBiz, "space")
 		access := validPaymentusBusinessAccess(sharedTestTime)
-		access.Scope.Mode = contract4paymentus.ModeTest
+		access.Scope.Mode = subscriptions.ModeTest
 		access.Scope.SpaceID, access.PayerSpaceID = "space", "space"
-		reader := &businessCurrentServiceReader{access: access, mode: contract4paymentus.ModeTest}
+		reader := &businessCurrentServiceReader{access: access, mode: subscriptions.ModeTest}
 		sBiz, err := NewBusinessSharedProjectService(dbBiz, &sharedCounterIDs{}, &sharedAuthority{}, func() time.Time { return sharedTestTime }, BusinessSharedProjectOptions{
-			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: contract4paymentus.ModeTest},
+			AccessPolicy:  BusinessProjectAccessPolicy{GrantVersion: "business-project-test-v1", Mode: subscriptions.ModeTest},
 			ServiceReader: reader, ContactLinks: paidFixtureOwnerLinks(),
 		})
 		if err != nil {
@@ -601,7 +601,7 @@ func TestSharedProjectCreate_Coverage(t *testing.T) {
 			if err := tx.Get(ctx, receiptRecord); err != nil {
 				return err
 			}
-			receipt.Mode = string(contract4paymentus.ModeTest)
+			receipt.Mode = string(subscriptions.ModeTest)
 			receipt.ActorID = "another-actor"
 			receipt.RequestDigest = models4datatug.PaidSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product)
 			return tx.Set(ctx, receiptRecord)
@@ -632,7 +632,7 @@ func TestSharedProjectCreate_Coverage(t *testing.T) {
 
 		// 8d. Replay: restore mode, but corrupt admission to cause verifyBusinessProjectAdmissionReplay error (line 207)
 		err = dbBiz.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			receipt.Mode = string(contract4paymentus.ModeTest)
+			receipt.Mode = string(subscriptions.ModeTest)
 			receipt.OwnerContact.Role = "role-a"
 			receipt.RequestDigest = models4datatug.PaidSharedProjectCreateDigest(receipt.ActorID, receipt.SpaceID, receipt.CommandID, receipt.Title, receipt.PayerID, receipt.Mode, receipt.Product)
 			if err := tx.Set(ctx, receiptRecord); err != nil {

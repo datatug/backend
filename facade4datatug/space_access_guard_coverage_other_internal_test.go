@@ -24,7 +24,7 @@ import (
 	"github.com/datatug/datatug-core/pkg/dataaccess"
 	"github.com/datatug/datatug-core/pkg/datatug"
 	"github.com/sneat-co/contactus/backend/dal4contactus"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
@@ -252,7 +252,7 @@ func (f *otherGuardManagedGrantFixture) service() *SharedProjectService {
 		ownerLinks:    &sharedProjectOwnerLinks{contacts: projectContactFixturePort{}, catalog: catalog},
 		rootLifecycle: facade4spaceus.NewRootSpaceLifecycleAuthority(),
 		paid:          &PaidSharedProjectOptions{Mode: "live", Product: "datatug"},
-		business:      &BusinessProjectAccessVerifier{mode: contract4paymentus.ModeLive},
+		business:      &BusinessProjectAccessVerifier{mode: subscriptions.ModeLive},
 	}
 }
 
@@ -350,53 +350,6 @@ func TestGuardCoverageOtherAIEligibilityIsolatedStoredState(t *testing.T) {
 	})
 	if _, err = service.ReadSharedProjectAIEligibility(ctx, otherGuardMember, otherGuardOwnerSpace, otherGuardProject); !errors.Is(err, ErrSharedProjectUnauthorized) {
 		t.Fatalf("revoked member error = %v", err)
-	}
-}
-
-func TestGuardCoverageOtherBusinessActivityIsolatedQueryUse(t *testing.T) {
-	f := otherGuardNewManagedGrantFixture(t)
-	reader := &NativeBusinessActivityBindingReader{
-		contacts:      projectContactFixturePort{},
-		rootLifecycle: facade4spaceus.NewRootSpaceLifecycleAuthority(),
-	}
-	run := func(actor string) (string, error) {
-		var proof string
-		err := otherGuardReadonly(t, f.db, func(ctx context.Context, tx dal.ReadTransaction) error {
-			var e error
-			proof, e = reader.readCurrentProjectQueryUse(ctx, tx, f.projectRef, f.project, f.admission, actor)
-			return e
-		})
-		return proof, err
-	}
-
-	proof, err := run(otherGuardMember)
-	if err != nil || len(proof) != sha256.Size*2 {
-		t.Fatalf("native grant query-use proof = %q, %v", proof, err)
-	}
-	if _, err = run("stranger"); !errors.Is(err, ErrQueryActivityUnauthorized) {
-		t.Fatalf("stranger query-use error = %v", err)
-	}
-
-	// Missing root authority stays fail-closed even with a valid grant.
-	reader.rootLifecycle = nil
-	if _, err = run(otherGuardMember); !errors.Is(err, ErrQueryActivityUnauthorized) {
-		t.Fatalf("missing root authority error = %v", err)
-	}
-	reader.rootLifecycle = facade4spaceus.NewRootSpaceLifecycleAuthority()
-
-	// Cleared grant generation drops the derived basis.
-	otherGuardWrite(t, f.db, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		r, state := spaceAccessStateRecord(f.projectRef)
-		if err := tx.Get(ctx, r); err != nil {
-			return err
-		}
-		slot := state.Slots[otherGuardGranteeSpace]
-		slot.Generation = 0
-		state.Slots[otherGuardGranteeSpace] = slot
-		return tx.Set(ctx, r)
-	})
-	if _, err = run(otherGuardMember); !errors.Is(err, ErrQueryActivityUnauthorized) {
-		t.Fatalf("cleared grant query-use error = %v", err)
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/datatug/backend/facade4datatug"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 )
 
 // failureRecorder stands in for *testing.T so the setup helper's failure path
@@ -47,7 +47,7 @@ func TestBusinessReaderAnswersOnlyTheFixtureScope(t *testing.T) {
 	if _, err := reader.ReadCurrentSpaceServiceAccess(context.Background(), nil, other); !errors.Is(err, facade4datatug.ErrSharedProjectUnauthorized) {
 		t.Fatalf("foreign scope = %v", err)
 	}
-	if reader.Mode() != contract4paymentus.ModeLive {
+	if reader.Mode() != subscriptions.ModeLive {
 		t.Fatalf("reader mode = %q", reader.Mode())
 	}
 }

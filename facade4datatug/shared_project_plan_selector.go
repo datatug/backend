@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/datatug/backend/models4datatug"
-	"github.com/sneat-co/paymentus/backend/contract4paymentus"
+	"github.com/sneat-co/paymentus/backend/subscriptions"
 )
 
 // resolveSharedProjectCreateBinding uses an explicit plan intent when a
@@ -50,6 +50,6 @@ func (s *SharedProjectService) resolveSharedProjectCreateBinding(ctx context.Con
 }
 
 func isBusinessProjectBinding(binding SharedProjectCreateBinding) bool {
-	return (binding.Mode == string(contract4paymentus.ModeTest) || binding.Mode == string(contract4paymentus.ModeLive)) &&
+	return (binding.Mode == string(subscriptions.ModeTest) || binding.Mode == string(subscriptions.ModeLive)) &&
 		binding.Product == BusinessProjectProductID && binding.PayerID == binding.SpaceID
 }
