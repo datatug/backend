@@ -79,9 +79,9 @@ type GitHubActor struct {
 }
 
 type GitHubRepositoryPermissions struct {
-	Pull  bool
-	Push  bool
-	Admin bool
+	Pull  bool `json:"pull"`
+	Push  bool `json:"push"`
+	Admin bool `json:"admin"`
 }
 
 type GitHubRepository struct {

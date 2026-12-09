@@ -3,7 +3,7 @@ package host4datatug
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -201,7 +201,10 @@ func TestPublicInviteLinkIntoProjectSpaceIsGated(t *testing.T) {
 			t.Fatalf("invite_link_for_member(%s) = %d: %s", contactID, w.Code, w.Body.String())
 		}
 		var resp struct {
-			Invite struct{ ID, Pin string } `json:"invite"`
+			Invite struct {
+				ID  string `json:"id"`
+				Pin string `json:"pin"`
+			} `json:"invite"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
