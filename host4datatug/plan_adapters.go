@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -108,12 +107,10 @@ type PlanSettings struct {
 }
 
 var durationUnmarshalers = json.WithUnmarshalers(json.UnmarshalFunc(func(b []byte, d *time.Duration) error {
-	n, err := strconv.ParseInt(string(b), 10, 64)
-	if err != nil {
-		return err
-	}
+	var n int64
+	err := json.Unmarshal(b, &n)
 	*d = time.Duration(n)
-	return nil
+	return err
 }))
 
 func ReadPlanSettings() (PlanSettings, error) {
