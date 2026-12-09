@@ -3,7 +3,7 @@ package template4datatug
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"github.com/datatug/datatug-core/pkg/storage/filestore"
 	"os"
