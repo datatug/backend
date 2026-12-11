@@ -41,6 +41,8 @@ var (
 	ErrProStartNotFound = errors.New("checkout4datatug: Pro subscription record not found")
 	// ErrProStartInvalid is returned for malformed or conflicting Pro starts.
 	ErrProStartInvalid = errors.New("checkout4datatug: invalid Pro subscription start")
+	// ErrProAlreadySubscribed means an accepted setup or a nonterminal subscription owns this space and mode.
+	ErrProAlreadySubscribed = errors.New("checkout4datatug: Pro subscription already pending or current")
 	// ErrProPaymentOwnerUnknown is returned when a refund or dispute payment
 	// has no resolvable DataTug Pro space owner (5xx retry).
 	ErrProPaymentOwnerUnknown = errors.New("checkout4datatug: unknown owner for DataTug Pro payment")
@@ -294,9 +296,18 @@ func (p *ProProduct) SaveCard(ctx context.Context, req ProCheckoutRequest) (stri
 		if err != nil && !record.IsNotFound(err) {
 			return err
 		}
-		if err == nil && rec.Exists() {
-			if !sameProStartTerms(existing, start) {
-				return fmt.Errorf("%w: start ref %q already exists with different terms", ErrProStartInvalid, req.Ref)
+		found := err == nil && rec.Exists()
+		if found && !sameProStartTerms(existing, start) {
+			return fmt.Errorf("%w: start ref %q already exists with different terms", ErrProStartInvalid, req.Ref)
+		}
+		if _, busy, err := proStartOwner(txCtx, tx, start); err != nil {
+			return err
+		} else if busy {
+			return ErrProAlreadySubscribed
+		}
+		if found {
+			if existing.SessionID != "" || existing.RefusalCode != "" {
+				return ErrProStartInvalid // a finished attempt needs a fresh reference
 			}
 			return nil
 		}
@@ -361,26 +372,68 @@ func sameProStartTerms(a, b models4datatug.ProStart) bool {
 		a.IntervalCount == b.IntervalCount && a.Coupon == b.Coupon && a.Founding == b.Founding
 }
 
-type proReadyState struct {
-	start models4datatug.ProStart
-	card  stripesubs.SavedCard
+// proStartOwner checks the existing per-mode subscription, not the public
+// plan. A refund or past-due period can remove access while billing continues.
+// An accepted card owns the slot until a subscription arrives or G7 records a
+// definitive refusal. Never time out an ambiguous provider result.
+func proStartOwner(ctx context.Context, tx dal.ReadTransaction, start models4datatug.ProStart) (generation int64, busy bool, err error) {
+	sub, exists, err := readProSubscription(ctx, tx, start.SpaceID, start.Live)
+	if err != nil || !exists {
+		return 0, false, err
+	}
+	if sub.SubscriptionID != "" {
+		return sub.Generation, sub.StripeStatus != "canceled" && sub.StripeStatus != "incomplete_expired", nil
+	}
+	pending, err := readProStart(ctx, tx, start.SpaceID, sub.Ref, start.Live)
+	return sub.Generation, pending.RefusalCode == "", err
 }
 
-// Now reports true: DataTug Pro creates its subscription immediately once the
-// card is saved, with no trial and no quorum wait.
-func (proReadyState) Now() bool { return true }
+type proReadyState struct {
+	start      models4datatug.ProStart
+	card       stripesubs.SavedCard
+	generation int64
+	busy       bool
+}
+
+func (st proReadyState) Now() bool {
+	return !st.busy && st.start.SessionID == "" && st.start.RefusalCode == ""
+}
 
 func (p *ProProduct) loadReady(ctx context.Context, tx dal.ReadTransaction, card stripesubs.SavedCard) (proReadyState, error) {
 	start, err := readProStart(ctx, tx, card.Space, card.Ref, card.Live)
 	if err != nil {
 		return proReadyState{}, err
 	}
-	return proReadyState{start: start, card: card}, nil
+	generation, busy, err := proStartOwner(ctx, tx, start)
+	return proReadyState{start: start, card: card, generation: generation, busy: busy}, err
+}
+
+// A replacement inherits the generation counter, never its predecessor's
+// invoice, reversal, or entitlement state.
+func subscriptionForStart(start models4datatug.ProStart, generation int64) models4datatug.ProSubscription {
+	return models4datatug.ProSubscription{
+		V: 1, SpaceID: start.SpaceID, Live: start.Live, Ref: start.Ref,
+		StartCreatedAt: start.CreatedAt.UTC().Truncate(time.Microsecond), BuyerID: start.BuyerID,
+		PlanID: start.PlanID, Period: start.Period, Founding: start.Founding, Generation: generation,
+	}
 }
 
 func (p *ProProduct) applyReady(ctx context.Context, tx dal.ReadwriteTransaction, st proReadyState, _ *capabilities.Draft, _ capabilities.Effects) error {
+	if st.start.SessionID != "" || st.start.RefusalCode != "" {
+		return nil // another delivery cannot change the accepted card or queue another create
+	}
 	st.start.SessionID = st.card.Session
 	st.start.CustomerID = st.card.Customer
+	if st.busy {
+		st.start.RefusalCode = "already_subscribed"
+	} else {
+		// Commit the owner in the same transaction that queues G7's create.
+		// Merely opening (or abandoning) a setup page never claims this slot.
+		pending := subscriptionForStart(st.start, st.generation)
+		if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(pending.SpaceID, pending.Live), &pending)); err != nil {
+			return err
+		}
+	}
 	return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProStartKey(st.start.SpaceID, st.start.Ref), &st.start))
 }
 
@@ -388,6 +441,14 @@ func (p *ProProduct) readTerms(ctx context.Context, tx dal.ReadTransaction, s st
 	start, err := readProStart(ctx, tx, s.Space, s.Ref, s.Live)
 	if err != nil {
 		return stripesubs.Terms{}, err
+	}
+	// G7 reads terms once on setup completion and again before provider
+	// creation. A queued task cannot act for a displaced or refused start.
+	if start.SessionID != "" {
+		owner, exists, err := readProSubscription(ctx, tx, s.Space, s.Live)
+		if err != nil || !exists || owner.Ref != s.Ref || start.SessionID != s.Session || start.RefusalCode != "" {
+			return stripesubs.Terms{}, err // empty terms are a definitive G7 refusal
+		}
 	}
 	price := stripeplumbing.SubscriptionPrice{Price: start.PriceID}
 	if price.Price == "" {
@@ -477,49 +538,23 @@ func needsProLimits(status string) bool {
 	return status == "active" || status == "trialing" || status == "past_due"
 }
 
-func isActiveProStatus(status string) bool {
-	return status == "active" || status == "trialing"
-}
-
 func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction, st proFactState, d *capabilities.Draft, _ capabilities.Effects) error {
 	f := st.fact
 	sub := st.sub
 	observed := f.ObservedAt.UTC().Truncate(time.Microsecond)
 
-	if sub.SubscriptionID != "" && sub.SubscriptionID != f.Subscription.ID {
-		// Never let a delayed webhook from an older superseded start overwrite
-		// a newer subscription, and never let a non-active/terminal status from
-		// another subscription wipe out an active subscription.
-		if (!sub.StartCreatedAt.IsZero() && st.start.CreatedAt.Before(sub.StartCreatedAt)) ||
-			(isActiveProStatus(sub.StripeStatus) && !isActiveProStatus(f.Subscription.Status)) {
-			d.Outcome = "superseded"
-			return nil
-		}
+	// Only the setup that won the transaction may advance its generation.
+	// An older subscription can still send facts while its replacement is
+	// waiting for the first provider event, even at the same timestamp.
+	if (sub.Ref != "" && sub.Ref != f.Start.Ref) || (sub.SubscriptionID != "" && sub.SubscriptionID != f.Subscription.ID) {
+		d.Outcome = "superseded"
+		return nil
 	}
 
 	if sub.SubscriptionID != f.Subscription.ID {
-		sub.Generation++
-		sub.Revision = 0
-		sub.ReversedPayments = nil
-		sub.LastInvoiceID = ""
-		sub.LatestInvoiceID = ""
-		sub.LastPaymentFailed = false
-		sub.ActionRequiredInvoiceID = ""
-		sub.PaidUntil = nil
-		sub.EndsAt = nil
-		sub.Limits = nil
-		sub.LimitsVersion = ""
+		sub = subscriptionForStart(st.start, sub.Generation+1)
+		sub.SubscriptionID = f.Subscription.ID
 	}
-	sub.V = 1
-	sub.SpaceID = f.Start.Space
-	sub.Live = f.Start.Live
-	sub.Ref = f.Start.Ref
-	sub.StartCreatedAt = st.start.CreatedAt.UTC().Truncate(time.Microsecond)
-	sub.BuyerID = st.start.BuyerID
-	sub.PlanID = st.start.PlanID
-	sub.Period = st.start.Period
-	sub.Founding = st.start.Founding
-	sub.SubscriptionID = f.Subscription.ID
 	sub.Revision++
 	sub.StripeStatus = f.Subscription.Status
 	sub.StripeObservedAt = observed

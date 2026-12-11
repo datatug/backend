@@ -75,13 +75,16 @@ func TestSupersededSubscriptionCannotOverwriteReplacement(t *testing.T) {
 
 	// Also prove a non-active subscription from a newer start cannot wipe out active sub_2.
 	r.clock.advance(time.Minute)
-	req3 := ProCheckoutRequest{
-		SpaceID: proTestSpace, BuyerID: proTestBuyer, Ref: "start_3", PlanID: ProMonthlyPlanID, Live: true,
-		Price:      stripeplumbing.SubscriptionPrice{Price: "price_pro_monthly"},
-		SuccessURL: "https://datatug.app/ok", RequestID: "req_start_3",
+	if _, err := r.pro.SaveCard(t.Context(), proCardRequest("start_3", true)); !errors.Is(err, ErrProAlreadySubscribed) {
+		t.Fatalf("SaveCard while active: %v", err)
 	}
-	if _, err := r.pro.SaveCard(context.Background(), req3); err != nil {
-		t.Fatalf("SaveCard start_3: %v", err)
+	// Model a conflicting start saved by the previous checkout implementation.
+	legacy := models4datatug.ProStart{V: 1, SpaceID: proTestSpace, Ref: "start_3", Live: true,
+		BuyerID: proTestBuyer, PlanID: ProMonthlyPlanID, Period: "month", CreatedAt: r.clock.now()}
+	if err := r.db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProStartKey(proTestSpace, legacy.Ref), &legacy))
+	}); err != nil {
+		t.Fatal(err)
 	}
 	r.fake.setSub(stripeplumbing.Subscription{
 		ID: "sub_3_incomplete", Status: "incomplete", Live: true, Metadata: proOwnerMeta(proTestSpace, "start_3"),

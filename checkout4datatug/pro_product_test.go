@@ -803,14 +803,13 @@ func TestProProductStorageFaultBranches(t *testing.T) {
 
 	// SaveCard DB read error
 	origDB := r.pro.db
-	r.pro.db = wrapFaultDB{DB: origDB, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-		return &failGetTx{ReadwriteTransaction: tx, failAt: 1, err: boom}
-	}}
-	if _, err := r.pro.SaveCard(context.Background(), ProCheckoutRequest{
-		SpaceID: proTestSpace, BuyerID: proTestBuyer, Ref: "start_fault_2", PlanID: ProMonthlyPlanID, Live: true,
-		Price: stripeplumbing.SubscriptionPrice{Price: "price_1"}, SuccessURL: "https://datatug.app/ok", RequestID: "req_f2",
-	}); !errors.Is(err, boom) {
-		t.Fatalf("SaveCard tx err = %v", err)
+	for _, failAt := range []int{1, 2} {
+		r.pro.db = wrapFaultDB{DB: origDB, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &failGetTx{ReadwriteTransaction: tx, failAt: failAt, err: boom}
+		}}
+		if _, err := r.pro.SaveCard(t.Context(), proCardRequest("start_fault_2", true)); !errors.Is(err, boom) {
+			t.Fatalf("SaveCard read %d: %v", failAt, err)
+		}
 	}
 	r.pro.db = origDB
 
