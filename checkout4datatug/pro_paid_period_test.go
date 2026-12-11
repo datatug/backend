@@ -2,11 +2,15 @@
 package checkout4datatug
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
@@ -162,5 +166,77 @@ func TestProPaidProofRacingSubscriptionUpdate(t *testing.T) {
 	}
 	if app, ok := r.readPlanApp(t, proTestSpace); !ok || app.LastProPaidServiceProofID != sub.LatestInvoice {
 		t.Fatalf("paid proof missing after fresh delivery: %+v", app)
+	}
+}
+
+func TestProDelayedPaymentProblemsDoNotOverrideFreshInvoice(t *testing.T) {
+	for _, event := range []string{"invoice.payment_failed", "invoice.payment_action_required"} {
+		for _, scenario := range []string{"now-paid", "previous-period"} {
+			t.Run(event+"/"+scenario, func(t *testing.T) {
+				r := newProRig(t, true)
+				subID, invoiceID, _ := startAndActivatePro(t, r, "first", ProMonthlyPlanID, 1900)
+				if scenario == "previous-period" {
+					old := r.fake.invoices[invoiceID]
+					old.ID, old.Status = "in_previous", "open"
+					old.PeriodEnd = old.PeriodStart
+					old.PeriodStart = old.PeriodEnd.Add(-30 * 24 * time.Hour)
+					r.fake.invoices[old.ID] = old
+					invoiceID = old.ID
+				}
+				if _, err := r.dispatchObj(t, "", event, map[string]any{
+					"id": invoiceID, "parent": map[string]any{"subscription_details": map[string]any{"subscription": subID, "metadata": proOwnerMeta(proTestSpace, "first")}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if sub, _ := r.readSub(t, proTestSpace); sub.LastPaymentFailed || sub.ActionRequiredInvoiceID != "" {
+					t.Fatalf("obsolete payment instruction: %+v", sub)
+				}
+			})
+		}
+	}
+}
+
+func TestProLegacySubscriptionPeriodNeedsFirstPaidProof(t *testing.T) {
+	for _, scenario := range []string{"current", "refunded", "older-period"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newProRig(t, true)
+			_, invoiceID, pi := startAndActivatePro(t, r, "first", ProMonthlyPlanID, 1900)
+			// Pre-fix subscription.updated stored a period even without invoice.paid.
+			state, _ := r.readSub(t, proTestSpace)
+			state.LastInvoiceID = ""
+			if scenario == "refunded" {
+				state.ReversedPayments = map[string]string{pi: invoiceID}
+			}
+			if err := r.db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(proTestSpace, true), &state))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			inv := r.fake.invoices[invoiceID]
+			if scenario == "older-period" {
+				inv.PeriodEnd = inv.PeriodStart
+				inv.PeriodStart = inv.PeriodEnd.Add(-30 * 24 * time.Hour)
+			}
+			r.sendProInvoice(t, inv)
+			state, _ = r.readSub(t, proTestSpace)
+			plan, _ := r.readPlan(t, proTestSpace)
+			app, _ := r.readPlanApp(t, proTestSpace)
+			if scenario == "older-period" {
+				if state.LastInvoiceID != "" || app.LastProPaidServiceProofID != "" {
+					t.Fatalf("older invoice accepted: %+v", state)
+				}
+				return
+			}
+			if state.LastInvoiceID != invoiceID {
+				t.Fatalf("first paid proof lost: %+v", state)
+			}
+			if scenario == "refunded" {
+				if plan.Plan != "free" || plan.EndedReason != "refunded" || app.LastProPaidServiceProofID != "" {
+					t.Fatalf("refunded proof restored access: %+v", plan)
+				}
+			} else if plan.Plan != "pro" || app.LastProPaidServiceProofID != invoiceID {
+				t.Fatalf("verified service not restored: %+v", app)
+			}
+		})
 	}
 }

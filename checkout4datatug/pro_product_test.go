@@ -283,6 +283,7 @@ func TestDataTugProFullLifecycleAndG2Policy(t *testing.T) {
 	r.clock.advance(time.Minute)
 	sub := r.fake.subs[subID]
 	sub.Status = "past_due"
+	sub.LatestInvoice = "in_fail"
 	r.fake.setSub(sub)
 	r.fake.invoices["in_fail"] = stripeplumbing.SubscriptionInvoice{
 		ID: "in_fail", Subscription: subID, Status: "open", Currency: "EUR", AmountDue: 1900,
@@ -301,6 +302,8 @@ func TestDataTugProFullLifecycleAndG2Policy(t *testing.T) {
 	}
 
 	r.clock.advance(time.Minute)
+	sub.LatestInvoice = "in_sca"
+	r.fake.setSub(sub)
 	r.fake.invoices["in_sca"] = stripeplumbing.SubscriptionInvoice{
 		ID: "in_sca", Subscription: subID, Status: "open", Currency: "EUR", AmountDue: 1900,
 		OwnerMetadata: proOwnerMeta(proTestSpace, "start_1"),

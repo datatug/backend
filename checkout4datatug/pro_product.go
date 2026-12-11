@@ -588,10 +588,14 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 			sub.LastPaymentFailed = false
 			sub.ActionRequiredInvoiceID = ""
 		}
-	case stripesubs.KindPaymentFailed:
-		sub.LastPaymentFailed = true
-	case stripesubs.KindActionRequired:
-		sub.ActionRequiredInvoiceID = f.Invoice.ID
+	case stripesubs.KindPaymentFailed, stripesubs.KindActionRequired:
+		if currentProInvoice(f) && f.Invoice.Status == "open" {
+			if f.Kind == stripesubs.KindPaymentFailed {
+				sub.LastPaymentFailed = true
+			} else {
+				sub.ActionRequiredInvoiceID = f.Invoice.ID
+			}
+		}
 	default:
 		if f.Subscription.Status == "active" {
 			sub.LastPaymentFailed = false
@@ -610,16 +614,24 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	return nil
 }
 
+func currentProInvoice(f stripesubs.Fact) bool {
+	inv := f.Invoice
+	return inv != nil && inv.ID != "" && inv.ID == f.Subscription.LatestInvoice &&
+		inv.Subscription == f.Subscription.ID
+}
+
 // A fresh G7 subscription snapshot can accompany a delayed invoice. Provider
 // latest and last paid are independent: neither a new billing period nor an
 // invoice for an older or equal period can move the paid proof past a refund.
 func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) bool {
 	inv := f.Invoice
-	return inv != nil && inv.ID != "" && inv.ID == f.Subscription.LatestInvoice &&
-		inv.Subscription == f.Subscription.ID && inv.Status == "paid" &&
+	// Older writers populated PaidUntil on subscription.updated. The first
+	// verified invoice may bind that same date, never replace existing proof.
+	return currentProInvoice(f) && inv.Status == "paid" &&
 		(inv.BillingReason == "subscription_create" || inv.BillingReason == "subscription_cycle") &&
 		!inv.PeriodStart.IsZero() && inv.PeriodEnd.After(inv.PeriodStart) &&
-		(sub.PaidUntil == nil || inv.PeriodEnd.After(*sub.PaidUntil)) &&
+		(sub.PaidUntil == nil || inv.PeriodEnd.After(*sub.PaidUntil) ||
+			(sub.LastInvoiceID == "" && inv.PeriodEnd.Equal(*sub.PaidUntil))) &&
 		sub.LastInvoiceID != inv.ID
 }
 
