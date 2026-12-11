@@ -2,10 +2,12 @@
 package checkout4datatug
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 )
@@ -152,8 +154,8 @@ func TestProPaidProofRacingSubscriptionUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err == nil {
-		t.Fatal("racing paid event was acknowledged without paid service proof")
+	if err := <-done; !errors.Is(err, exactlyonce.ErrRefetch) {
+		t.Fatalf("racing paid event: %v, want fresh delivery", err)
 	}
 	if err := paid(); err != nil {
 		t.Fatal(err)

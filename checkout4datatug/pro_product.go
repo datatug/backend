@@ -513,7 +513,7 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 	if f.Kind == stripesubs.KindPaid && sub.SubscriptionID == f.Subscription.ID &&
 		sub.LatestInvoiceID == f.Subscription.LatestInvoice && advancesPaidService(sub, f) &&
 		paymentreversal.Guard(sub.ObservedAt(), f.ObservedAt) == paymentreversal.Stale {
-		return proFactState{}, fmt.Errorf("checkout4datatug: refresh concurrent paid invoice %q", f.Invoice.ID)
+		return proFactState{}, fmt.Errorf("%w: checkout4datatug: refresh concurrent paid invoice %q", exactlyonce.ErrRefetch, f.Invoice.ID)
 	}
 	existingPlan, planExists, err := readProPlanRecord(ctx, tx, f.Start.Space, f.Start.Live)
 	if err != nil {
