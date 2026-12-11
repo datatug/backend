@@ -172,7 +172,6 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 		Stripe:        cfg.Stripe,
 		Now:           now,
 		WalletFunding: false, // DataTug Pro has no trial; charged at once.
-		CardOptional:  false, // Card collected via setup-mode Checkout (SaveCard).
 		Ready:         capabilities.HookFuncs(p.loadReady, p.applyReady),
 		Terms:         p.readTerms,
 		Facts:         capabilities.HookFuncs(p.loadFact, p.applyFact),

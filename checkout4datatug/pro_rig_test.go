@@ -136,6 +136,23 @@ func (f *fakeProStripe) EnsurePayerCustomer(_ context.Context, scope, space stri
 	return f.customers[k], nil
 }
 
+func (f *fakeProStripe) EnsureProductPayerCustomer(_ context.Context, _, product, space string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := product + ":" + space
+	if c, ok := f.customers[k]; ok {
+		return c, nil
+	}
+	f.customers[k] = f.id("cus")
+	return f.customers[k], nil
+}
+
+func (f *fakeProStripe) GetCustomerTaxStatus(context.Context, string) (string, error) {
+	return "supported", nil
+}
+
+func (f *fakeProStripe) RemoveInvoiceCredit(context.Context, string, string) error { return nil }
+
 func (f *fakeProStripe) CreateSetupCheckout(_ context.Context, req stripeplumbing.SetupCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -224,7 +241,7 @@ func (f *fakeProStripe) GetInvoice(_ context.Context, id string) (stripeplumbing
 	return inv, nil
 }
 
-func (f *fakeProStripe) InvoiceWalletCredits(context.Context, string) ([]stripeplumbing.InvoiceCreditLine, error) {
+func (f *fakeProStripe) InvoiceWalletCredits(context.Context, string) ([]stripeplumbing.InvoiceWalletCredit, error) {
 	return nil, nil
 }
 
