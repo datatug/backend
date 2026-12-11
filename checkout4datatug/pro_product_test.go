@@ -649,13 +649,16 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 		t.Fatalf("weird status = %v", err)
 	}
 
-	// Invoice PeriodEnd fallback when CurrentPeriodEnd is zero; zero when neither set.
+	// Only the paid invoice line establishes its service period, even when
+	// the subscription snapshot does not report a period end.
 	end := proBaseNow.Add(24 * time.Hour)
-	if got := factPeriodEnd(stripesubs.Fact{Invoice: &stripeplumbing.SubscriptionInvoice{PeriodEnd: end}}); !got.Equal(end) {
-		t.Fatalf("factPeriodEnd invoice fallback = %v", got)
+	inv := stripeplumbing.SubscriptionInvoice{ID: "in_paid", Subscription: "sub_paid", Status: "paid", BillingReason: "subscription_create", PeriodStart: proBaseNow, PeriodEnd: end}
+	f := stripesubs.Fact{Invoice: &inv, Subscription: stripeplumbing.Subscription{ID: inv.Subscription, LatestInvoice: inv.ID}}
+	if !advancesPaidService(models4datatug.ProSubscription{}, f) || advancesPaidService(models4datatug.ProSubscription{}, stripesubs.Fact{}) {
+		t.Fatal("only a verified invoice period can advance paid service")
 	}
-	if got := factPeriodEnd(stripesubs.Fact{}); !got.IsZero() {
-		t.Fatalf("factPeriodEnd empty = %v", got)
+	if advancesPaidService(models4datatug.ProSubscription{LastInvoiceID: "in_another", PaidUntil: &end}, f) {
+		t.Fatal("a different invoice for the same period replaced the paid proof")
 	}
 
 	// G2 policy errors: unknown payment owner, missing ProSubscription, ReadPayment error, Parent error, ReadRefund/CreateRefund pass-through.

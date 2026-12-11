@@ -53,6 +53,7 @@ func TestDataTugProFirestoreEmulator(t *testing.T) {
 	}
 	t.Cleanup(func() { newProTestDB = orig })
 	for name, fn := range map[string]func(*testing.T){
+		"delayed-renewal-after-refund":       TestProDelayedRenewalCannotUndoCurrentRefund,
 		"competing-completed-setups":         TestProCompetingCompletedSetups,
 		"full-lifecycle-and-g2-policy":       TestDataTugProFullLifecycleAndG2Policy,
 		"stale-observed-at-and-concurrency":  TestStaleStripeObservedAtSkippedAndConcurrentFactsConverge,

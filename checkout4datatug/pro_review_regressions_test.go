@@ -550,7 +550,7 @@ type typedNilDB struct{ dal.DB }
 //   - nil MoneyStripe with custom Disputes is not wrapped into non-nil interface
 //   - SaveCard currency fallback to req.Price.Currency, consistency check, IntervalCount preserved
 //   - bounded ProProduct.owners cache evicts oldest entries cleanly
-//   - currentInvoiceReversed with LatestInvoiceID fallback & buildProPlanApplication fallbacks
+//   - currentInvoiceReversed with LatestInvoiceID fallback & buildProPlanApplication proof requirements
 func TestReviewMinorFixesAndCostTips(t *testing.T) {
 	// Typed-nil dal.DB in AssertSameDB -> ErrDatabaseMismatch (no panic).
 	var nilPtr *typedNilDB
@@ -655,7 +655,7 @@ func TestReviewMinorFixesAndCostTips(t *testing.T) {
 		t.Fatal("newest owner cache entry pi_c3 missing")
 	}
 
-	// Direct-unit coverage for currentInvoiceReversed LatestInvoiceID fallback and buildProPlanApplication proof fallbacks.
+	// Direct-unit coverage for currentInvoiceReversed LatestInvoiceID fallback and buildProPlanApplication proof requirements.
 	if !currentInvoiceReversed(models4datatug.ProSubscription{LatestInvoiceID: "in_latest", ReversedPayments: map[string]string{"pi_1": "in_latest"}}) {
 		t.Fatal("currentInvoiceReversed missed LatestInvoiceID fallback")
 	}
@@ -664,10 +664,10 @@ func TestReviewMinorFixesAndCostTips(t *testing.T) {
 		Outcome: "write",
 		Record:  &models4datatug.PlanRecord{Plan: "pro", Limits: &models4datatug.PlanLimits{ProtectedProjects: &five, ProtectedProjectUsers: &five}},
 	}
-	if app := buildProPlanApplication(models4datatug.ProSubscription{SubscriptionID: "sub_fb", LatestInvoiceID: "in_fb"}, proRes); app.LastProPaidServiceProofID != "in_fb" {
-		t.Fatalf("buildProPlanApplication LatestInvoiceID fallback = %q", app.LastProPaidServiceProofID)
+	if app := buildProPlanApplication(models4datatug.ProSubscription{SubscriptionID: "sub_fb", LatestInvoiceID: "in_fb"}, proRes); app.LastProPaidServiceProofID != "" {
+		t.Fatalf("unverified latest invoice used as proof = %q", app.LastProPaidServiceProofID)
 	}
-	if app := buildProPlanApplication(models4datatug.ProSubscription{SubscriptionID: "sub_fb"}, proRes); app.LastProPaidServiceProofID != "sub_fb" {
-		t.Fatalf("buildProPlanApplication SubscriptionID fallback = %q", app.LastProPaidServiceProofID)
+	if app := buildProPlanApplication(models4datatug.ProSubscription{SubscriptionID: "sub_fb"}, proRes); app.LastProPaidServiceProofID != "" {
+		t.Fatalf("subscription ID used as proof = %q", app.LastProPaidServiceProofID)
 	}
 }

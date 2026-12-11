@@ -17,6 +17,7 @@ import (
 	"github.com/sneat-co/paymentus/backend/capabilities"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
+	"github.com/sneat-co/paymentus/backend/paymentreversal"
 	"github.com/sneat-co/paymentus/backend/stripeevents"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/sneat-co/paymentus/backend/stripesubs"
@@ -505,6 +506,15 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 	if err != nil {
 		return proFactState{}, err
 	}
+	// A later subscription update may commit while a paid invoice is being
+	// fetched. G7 normally acknowledges a stale event, but that newer status
+	// does not contain the paid proof. Retry the fetch without applying the
+	// stale snapshot or relaxing the shared ordering guard.
+	if f.Kind == stripesubs.KindPaid && sub.SubscriptionID == f.Subscription.ID &&
+		sub.LatestInvoiceID == f.Subscription.LatestInvoice && advancesPaidService(sub, f) &&
+		paymentreversal.Guard(sub.ObservedAt(), f.ObservedAt) == paymentreversal.Stale {
+		return proFactState{}, fmt.Errorf("checkout4datatug: refresh concurrent paid invoice %q", f.Invoice.ID)
+	}
 	existingPlan, planExists, err := readProPlanRecord(ctx, tx, f.Start.Space, f.Start.Live)
 	if err != nil {
 		return proFactState{}, err
@@ -563,10 +573,6 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		sub.LatestInvoiceID = f.Subscription.LatestInvoice
 	}
 
-	if periodEnd := factPeriodEnd(f); !periodEnd.IsZero() {
-		sub.PaidUntil = &periodEnd
-	}
-	sub.EndsAt = factEndsAt(f, sub.PaidUntil)
 	if st.limits != nil {
 		cloned := clonePlanLimits(*st.limits)
 		sub.Limits = &cloned
@@ -575,12 +581,13 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 
 	switch f.Kind {
 	case stripesubs.KindPaid:
-		sub.LastInvoiceID = f.Invoice.ID
-		if f.Invoice.ID != "" {
-			sub.LatestInvoiceID = f.Invoice.ID
+		if advancesPaidService(sub, f) {
+			paidUntil := f.Invoice.PeriodEnd.UTC()
+			sub.LastInvoiceID = f.Invoice.ID
+			sub.PaidUntil = &paidUntil
+			sub.LastPaymentFailed = false
+			sub.ActionRequiredInvoiceID = ""
 		}
-		sub.LastPaymentFailed = false
-		sub.ActionRequiredInvoiceID = ""
 	case stripesubs.KindPaymentFailed:
 		sub.LastPaymentFailed = true
 	case stripesubs.KindActionRequired:
@@ -592,6 +599,7 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		}
 	}
 
+	sub.EndsAt = factEndsAt(f, sub.PaidUntil)
 	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
 		return err
 	}
@@ -602,14 +610,17 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	return nil
 }
 
-func factPeriodEnd(f stripesubs.Fact) time.Time {
-	if !f.Subscription.CurrentPeriodEnd.IsZero() {
-		return f.Subscription.CurrentPeriodEnd.UTC()
-	}
-	if f.Invoice != nil && !f.Invoice.PeriodEnd.IsZero() {
-		return f.Invoice.PeriodEnd.UTC()
-	}
-	return time.Time{}
+// A fresh G7 subscription snapshot can accompany a delayed invoice. Provider
+// latest and last paid are independent: neither a new billing period nor an
+// invoice for an older or equal period can move the paid proof past a refund.
+func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) bool {
+	inv := f.Invoice
+	return inv != nil && inv.ID != "" && inv.ID == f.Subscription.LatestInvoice &&
+		inv.Subscription == f.Subscription.ID && inv.Status == "paid" &&
+		(inv.BillingReason == "subscription_create" || inv.BillingReason == "subscription_cycle") &&
+		!inv.PeriodStart.IsZero() && inv.PeriodEnd.After(inv.PeriodStart) &&
+		(sub.PaidUntil == nil || inv.PeriodEnd.After(*sub.PaidUntil)) &&
+		sub.LastInvoiceID != inv.ID
 }
 
 func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
@@ -642,6 +653,10 @@ func currentInvoiceReversed(sub models4datatug.ProSubscription) bool {
 
 func projectProPlanRecord(sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) (facade4datatug.PlanStateResult, error) {
 	reversed := currentInvoiceReversed(sub)
+	if !reversed && needsProLimits(sub.StripeStatus) && (sub.LastInvoiceID == "" || sub.PaidUntil == nil) {
+		// Provider status can arrive before invoice.paid. It is not proof of purchase.
+		return facade4datatug.PlanStateResult{Outcome: "leave"}, nil
+	}
 	var grants *models4datatug.PlanLimits
 	if sub.Limits != nil {
 		cloned := clonePlanLimits(*sub.Limits)
@@ -696,17 +711,10 @@ func buildProPlanApplication(sub models4datatug.ProSubscription, res facade4data
 		EffectDigest:         fmt.Sprintf("g7:%s:%d:%d", sub.SubscriptionID, sub.Generation, sub.Revision),
 		LimitsVersion:        sub.LimitsVersion,
 	}
-	if res.Outcome == "write" && res.Record != nil && res.Record.Plan == "pro" &&
+	if sub.LastInvoiceID != "" && res.Outcome == "write" && res.Record != nil && res.Record.Plan == "pro" &&
 		res.Record.Limits != nil &&
 		res.Record.Limits.ProtectedProjects != nil && *res.Record.Limits.ProtectedProjects > 0 &&
 		res.Record.Limits.ProtectedProjectUsers != nil && *res.Record.Limits.ProtectedProjectUsers > 0 {
-		proofID := sub.LastInvoiceID
-		if proofID == "" {
-			proofID = sub.LatestInvoiceID
-		}
-		if proofID == "" {
-			proofID = sub.SubscriptionID
-		}
 		app.LastFullEffectSubscriptionID = sub.SubscriptionID
 		app.LastFullEffectOwnerGeneration = sub.Generation
 		app.LastFullEffectRevision = sub.Revision
@@ -715,7 +723,7 @@ func buildProPlanApplication(sub models4datatug.ProSubscription, res facade4data
 		app.LastProOwnerGeneration = sub.Generation
 		app.LastProQuoteKey = sub.Ref
 		app.LastProPlanID = sub.PlanID
-		app.LastProPaidServiceProofID = proofID
+		app.LastProPaidServiceProofID = sub.LastInvoiceID
 		app.LastProProtectedProjects = *res.Record.Limits.ProtectedProjects
 		app.LastProProtectedProjectUsers = *res.Record.Limits.ProtectedProjectUsers
 	}
