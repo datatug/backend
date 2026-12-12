@@ -17,6 +17,7 @@ import (
 	"github.com/sneat-co/paymentus/backend/capabilities"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
+	"github.com/sneat-co/paymentus/backend/paymentreversal"
 	"github.com/sneat-co/paymentus/backend/stripeevents"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/sneat-co/paymentus/backend/stripesubs"
@@ -33,6 +34,8 @@ const (
 )
 
 var (
+	errProCutover = errors.New("checkout4datatug: live Pro awaits verified invoice lines and reconciliation of accepted starts")
+
 	// ErrDatabaseMismatch is returned at startup when DataTug's plan database
 	// and Paymentus's dispatcher/runner database are not the same dal.DB.
 	ErrDatabaseMismatch = errors.New("checkout4datatug: DataTug plan store and Paymentus dispatcher must share one dal.DB")
@@ -41,6 +44,8 @@ var (
 	ErrProStartNotFound = errors.New("checkout4datatug: Pro subscription record not found")
 	// ErrProStartInvalid is returned for malformed or conflicting Pro starts.
 	ErrProStartInvalid = errors.New("checkout4datatug: invalid Pro subscription start")
+	// ErrProAlreadySubscribed means an accepted setup or a nonterminal subscription owns this space and mode.
+	ErrProAlreadySubscribed = errors.New("checkout4datatug: Pro subscription already pending or current")
 	// ErrProPaymentOwnerUnknown is returned when a refund or dispute payment
 	// has no resolvable DataTug Pro space owner (5xx retry).
 	ErrProPaymentOwnerUnknown = errors.New("checkout4datatug: unknown owner for DataTug Pro payment")
@@ -128,6 +133,7 @@ type proPaymentOwner struct {
 // ProProduct owns DataTug Pro's G7 subscription module, G2 refund/dispute
 // money module, and validated capabilities.Product registration.
 type ProProduct struct {
+	liveReady     bool
 	db            dal.DB
 	scope         string
 	now           func() time.Time
@@ -159,6 +165,7 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 		resolveLimits = defaultResolveProLimits
 	}
 	p := &ProProduct{
+		liveReady:     DataTugProCheckoutReadiness() == ProCheckoutReadinessReady,
 		db:            cfg.PlanDB,
 		scope:         cfg.Scope,
 		now:           now,
@@ -184,7 +191,7 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 	var wrappedMoneyStripe moneymodule.Stripe
 	if moneyStripe != nil {
 		wrappedMoneyStripe = proMoneyStripe{
-			inner:           moneyStripe,
+			Stripe:          moneyStripe,
 			parents:         parents,
 			recordPayment:   p.rememberPayment,
 			recordRefundOut: p.recordRefundOut,
@@ -204,6 +211,10 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 	}
 	events := append(append([]capabilities.Route(nil), subs.Events...), money.Route())
 	tasks := append(append([]capabilities.Task(nil), subs.Tasks...), money.Tasks()...)
+	// DataTug starts exclusively in Ready. Paymentus v0.111.0 registers
+	// deferred subscription_start first, followed by management commands.
+	// Omit the separate start key, which bypasses setup admission.
+	subs.Actions = subs.Actions[1:]
 	prod, err := newCapabilityProduct(capabilities.Spec{
 		ID:        ProProductID,
 		MaxWrites: ProMaxWrites,
@@ -259,9 +270,14 @@ func (p *ProProduct) Module() *stripesubs.Module { return p.subs }
 // Money returns the underlying G2 moneymodule.
 func (p *ProProduct) Money() *moneymodule.Module[proPolicyState] { return p.money }
 
+func (p *ProProduct) held(live bool) bool { return live && !p.liveReady }
+
 // SaveCard persists the Pro start's commercial terms in DataTug's database and
 // opens a G7 setup-mode Checkout session to save the buyer's card.
 func (p *ProProduct) SaveCard(ctx context.Context, req ProCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
+	if p.held(req.Live) {
+		return stripeplumbing.SetupCheckout{}, errProCutover
+	}
 	period, ok := proPlanPeriod(req.PlanID)
 	if !ok || req.SpaceID == "" || req.BuyerID == "" || req.Ref == "" || req.SuccessURL == "" || req.RequestID == "" {
 		return stripeplumbing.SetupCheckout{}, ErrProStartInvalid
@@ -294,9 +310,18 @@ func (p *ProProduct) SaveCard(ctx context.Context, req ProCheckoutRequest) (stri
 		if err != nil && !record.IsNotFound(err) {
 			return err
 		}
-		if err == nil && rec.Exists() {
-			if !sameProStartTerms(existing, start) {
-				return fmt.Errorf("%w: start ref %q already exists with different terms", ErrProStartInvalid, req.Ref)
+		found := err == nil && rec.Exists()
+		if found && !sameProStartTerms(existing, start) {
+			return fmt.Errorf("%w: start ref %q already exists with different terms", ErrProStartInvalid, req.Ref)
+		}
+		if _, busy, err := proStartOwner(txCtx, tx, start); err != nil {
+			return err
+		} else if busy {
+			return ErrProAlreadySubscribed
+		}
+		if found {
+			if existing.SessionID != "" || existing.RefusalCode != "" {
+				return ErrProStartInvalid // a finished attempt needs a fresh reference
 			}
 			return nil
 		}
@@ -361,33 +386,91 @@ func sameProStartTerms(a, b models4datatug.ProStart) bool {
 		a.IntervalCount == b.IntervalCount && a.Coupon == b.Coupon && a.Founding == b.Founding
 }
 
-type proReadyState struct {
-	start models4datatug.ProStart
-	card  stripesubs.SavedCard
+// proStartOwner checks the existing per-mode subscription, not the public
+// plan. A refund or past-due period can remove access while billing continues.
+// An accepted card owns the slot until a subscription arrives or G7 records a
+// definitive refusal. Never time out an ambiguous provider result.
+func proStartOwner(ctx context.Context, tx dal.ReadTransaction, start models4datatug.ProStart) (generation int64, busy bool, err error) {
+	sub, exists, err := readProSubscription(ctx, tx, start.SpaceID, start.Live)
+	if err != nil || !exists {
+		return 0, false, err
+	}
+	if sub.SubscriptionID != "" {
+		return sub.Generation, sub.StripeStatus != "canceled" && sub.StripeStatus != "incomplete_expired", nil
+	}
+	pending, err := readProStart(ctx, tx, start.SpaceID, sub.Ref, start.Live)
+	return sub.Generation, pending.RefusalCode == "", err
 }
 
-// Now reports true: DataTug Pro creates its subscription immediately once the
-// card is saved, with no trial and no quorum wait.
-func (proReadyState) Now() bool { return true }
+type proReadyState struct {
+	start      models4datatug.ProStart
+	card       stripesubs.SavedCard
+	generation int64
+	busy       bool
+}
+
+func (st proReadyState) Now() bool {
+	return !st.busy && st.start.SessionID == "" && st.start.RefusalCode == ""
+}
 
 func (p *ProProduct) loadReady(ctx context.Context, tx dal.ReadTransaction, card stripesubs.SavedCard) (proReadyState, error) {
+	if p.held(card.Live) {
+		return proReadyState{}, errProCutover
+	}
 	start, err := readProStart(ctx, tx, card.Space, card.Ref, card.Live)
 	if err != nil {
 		return proReadyState{}, err
 	}
-	return proReadyState{start: start, card: card}, nil
+	generation, busy, err := proStartOwner(ctx, tx, start)
+	return proReadyState{start: start, card: card, generation: generation, busy: busy}, err
+}
+
+// A replacement inherits the generation counter, never its predecessor's
+// invoice, reversal, or entitlement state.
+func subscriptionForStart(start models4datatug.ProStart, generation int64) models4datatug.ProSubscription {
+	return models4datatug.ProSubscription{
+		V: 1, SpaceID: start.SpaceID, Live: start.Live, Ref: start.Ref,
+		StartCreatedAt: start.CreatedAt.UTC().Truncate(time.Microsecond), BuyerID: start.BuyerID,
+		PlanID: start.PlanID, Period: start.Period, Founding: start.Founding, Generation: generation,
+	}
 }
 
 func (p *ProProduct) applyReady(ctx context.Context, tx dal.ReadwriteTransaction, st proReadyState, _ *capabilities.Draft, _ capabilities.Effects) error {
+	if st.start.SessionID != "" || st.start.RefusalCode != "" {
+		return nil // another delivery cannot change the accepted card or queue another create
+	}
 	st.start.SessionID = st.card.Session
 	st.start.CustomerID = st.card.Customer
+	if st.busy {
+		st.start.RefusalCode = "already_subscribed"
+	} else {
+		// Commit the owner in the same transaction that queues G7's create.
+		// Merely opening (or abandoning) a setup page never claims this slot.
+		pending := subscriptionForStart(st.start, st.generation)
+		if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(pending.SpaceID, pending.Live), &pending)); err != nil {
+			return err
+		}
+	}
 	return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProStartKey(st.start.SpaceID, st.start.Ref), &st.start))
 }
 
 func (p *ProProduct) readTerms(ctx context.Context, tx dal.ReadTransaction, s stripesubs.Start) (stripesubs.Terms, error) {
+	// A pre-cutover create may have reached Stripe already. Return a
+	// retryable error, never a definitive bad_terms refusal.
+	if p.held(s.Live) {
+		return stripesubs.Terms{}, errProCutover
+	}
 	start, err := readProStart(ctx, tx, s.Space, s.Ref, s.Live)
 	if err != nil {
 		return stripesubs.Terms{}, err
+	}
+	// G7 reads terms once on setup completion and again before provider
+	// creation. A queued task cannot act for a displaced or refused start.
+	if start.SessionID != "" {
+		owner, exists, err := readProSubscription(ctx, tx, s.Space, s.Live)
+		if err != nil || !exists || owner.Ref != s.Ref || start.SessionID != s.Session || start.RefusalCode != "" {
+			return stripesubs.Terms{}, err // empty terms are a definitive G7 refusal
+		}
 	}
 	price := stripeplumbing.SubscriptionPrice{Price: start.PriceID}
 	if price.Price == "" {
@@ -425,7 +508,7 @@ type proFactState struct {
 	fact          stripesubs.Fact
 	start         models4datatug.ProStart
 	sub           models4datatug.ProSubscription
-	subExists     bool
+	advancePaid   bool
 	existingPlan  models4datatug.PlanRecord
 	planExists    bool
 	limits        *models4datatug.PlanLimits
@@ -436,13 +519,27 @@ type proFactState struct {
 func (s proFactState) ObservedAt() time.Time { return s.sub.ObservedAt() }
 
 func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f stripesubs.Fact) (proFactState, error) {
+	if f.Kind == stripesubs.KindPaid && p.held(f.Start.Live) {
+		return proFactState{}, errProCutover
+	}
 	start, err := readProStart(ctx, tx, f.Start.Space, f.Start.Ref, f.Start.Live)
 	if err != nil {
 		return proFactState{}, err
 	}
-	sub, subExists, err := readProSubscription(ctx, tx, f.Start.Space, f.Start.Live)
+	sub, _, err := readProSubscription(ctx, tx, f.Start.Space, f.Start.Live)
 	if err != nil {
 		return proFactState{}, err
+	}
+	advance, err := advancesPaidService(sub, f)
+	if err != nil {
+		return proFactState{}, err
+	}
+	// A later subscription update may commit while a paid invoice is being
+	// fetched. G7 normally acknowledges a stale event, but that newer status
+	// does not contain the paid proof. Retry the fetch without applying the
+	// stale snapshot or relaxing the shared ordering guard.
+	if advance && paymentreversal.Guard(sub.ObservedAt(), f.ObservedAt) == paymentreversal.Stale {
+		return proFactState{}, fmt.Errorf("%w: checkout4datatug: refresh concurrent paid invoice %q", exactlyonce.ErrRefetch, f.Invoice.ID)
 	}
 	existingPlan, planExists, err := readProPlanRecord(ctx, tx, f.Start.Space, f.Start.Live)
 	if err != nil {
@@ -450,7 +547,7 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 	}
 	var limits *models4datatug.PlanLimits
 	var limitsVersion string
-	if needsProLimits(f.Subscription.Status) {
+	if needsProLimits(f.Subscription.Status) && !p.held(f.Start.Live) {
 		resolved, version, err := p.resolveLimits(start.PlanID)
 		if err != nil || version == "" {
 			if err != nil {
@@ -465,7 +562,7 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 		fact:          f,
 		start:         start,
 		sub:           sub,
-		subExists:     subExists,
+		advancePaid:   advance,
 		existingPlan:  existingPlan,
 		planExists:    planExists,
 		limits:        limits,
@@ -477,61 +574,32 @@ func needsProLimits(status string) bool {
 	return status == "active" || status == "trialing" || status == "past_due"
 }
 
-func isActiveProStatus(status string) bool {
-	return status == "active" || status == "trialing"
-}
-
 func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction, st proFactState, d *capabilities.Draft, _ capabilities.Effects) error {
 	f := st.fact
 	sub := st.sub
 	observed := f.ObservedAt.UTC().Truncate(time.Microsecond)
 
-	if sub.SubscriptionID != "" && sub.SubscriptionID != f.Subscription.ID {
-		// Never let a delayed webhook from an older superseded start overwrite
-		// a newer subscription, and never let a non-active/terminal status from
-		// another subscription wipe out an active subscription.
-		if (!sub.StartCreatedAt.IsZero() && st.start.CreatedAt.Before(sub.StartCreatedAt)) ||
-			(isActiveProStatus(sub.StripeStatus) && !isActiveProStatus(f.Subscription.Status)) {
-			d.Outcome = "superseded"
-			return nil
-		}
+	// Only the setup that won the transaction may advance its generation.
+	// An older subscription can still send facts while its replacement is
+	// waiting for the first provider event, even at the same timestamp.
+	if supersededProFact(sub, f) {
+		d.Outcome = "superseded"
+		return nil
 	}
 
 	if sub.SubscriptionID != f.Subscription.ID {
-		sub.Generation++
-		sub.Revision = 0
-		sub.ReversedPayments = nil
-		sub.LastInvoiceID = ""
-		sub.LatestInvoiceID = ""
-		sub.LastPaymentFailed = false
-		sub.ActionRequiredInvoiceID = ""
-		sub.PaidUntil = nil
-		sub.EndsAt = nil
-		sub.Limits = nil
-		sub.LimitsVersion = ""
+		sub = subscriptionForStart(st.start, sub.Generation+1)
+		sub.SubscriptionID = f.Subscription.ID
 	}
-	sub.V = 1
-	sub.SpaceID = f.Start.Space
-	sub.Live = f.Start.Live
-	sub.Ref = f.Start.Ref
-	sub.StartCreatedAt = st.start.CreatedAt.UTC().Truncate(time.Microsecond)
-	sub.BuyerID = st.start.BuyerID
-	sub.PlanID = st.start.PlanID
-	sub.Period = st.start.Period
-	sub.Founding = st.start.Founding
-	sub.SubscriptionID = f.Subscription.ID
-	sub.Revision++
 	sub.StripeStatus = f.Subscription.Status
 	sub.StripeObservedAt = observed
-	sub.UpdatedAt = observed
-	if f.Subscription.LatestInvoice != "" {
+	// G2 uses this ID to match reversals to the paid term. Keep it until
+	// a verified invoice advances service, even if Stripe already reports
+	// the next term. This also preserves legacy equal-end conflicts.
+	if sub.PaidUntil == nil && f.Subscription.LatestInvoice != "" {
 		sub.LatestInvoiceID = f.Subscription.LatestInvoice
 	}
 
-	if periodEnd := factPeriodEnd(f); !periodEnd.IsZero() {
-		sub.PaidUntil = &periodEnd
-	}
-	sub.EndsAt = factEndsAt(f, sub.PaidUntil)
 	if st.limits != nil {
 		cloned := clonePlanLimits(*st.limits)
 		sub.Limits = &cloned
@@ -540,16 +608,21 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 
 	switch f.Kind {
 	case stripesubs.KindPaid:
-		sub.LastInvoiceID = f.Invoice.ID
-		if f.Invoice.ID != "" {
-			sub.LatestInvoiceID = f.Invoice.ID
+		if st.advancePaid {
+			paidUntil := f.Invoice.PeriodEnd.UTC()
+			sub.LastInvoiceID, sub.LatestInvoiceID = f.Invoice.ID, f.Invoice.ID
+			sub.PaidUntil = &paidUntil
+			sub.LastPaymentFailed = false
+			sub.ActionRequiredInvoiceID = ""
 		}
-		sub.LastPaymentFailed = false
-		sub.ActionRequiredInvoiceID = ""
-	case stripesubs.KindPaymentFailed:
-		sub.LastPaymentFailed = true
-	case stripesubs.KindActionRequired:
-		sub.ActionRequiredInvoiceID = f.Invoice.ID
+	case stripesubs.KindPaymentFailed, stripesubs.KindActionRequired:
+		if currentProInvoice(f) && f.Invoice.Status == "open" {
+			if f.Kind == stripesubs.KindPaymentFailed {
+				sub.LastPaymentFailed = true
+			} else {
+				sub.ActionRequiredInvoiceID = f.Invoice.ID
+			}
+		}
 	default:
 		if f.Subscription.Status == "active" {
 			sub.LastPaymentFailed = false
@@ -557,24 +630,65 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		}
 	}
 
-	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
-		return err
-	}
-	if err := writeProjectedPlanAndApplication(ctx, tx, sub, st.existingPlan, observed); err != nil {
+	sub.EndsAt = factEndsAt(f, sub.PaidUntil)
+	if err := p.writeSubscriptionAndPlan(ctx, tx, sub, st.existingPlan, observed); err != nil {
 		return err
 	}
 	d.Outcome = "applied"
 	return nil
 }
 
-func factPeriodEnd(f stripesubs.Fact) time.Time {
-	if !f.Subscription.CurrentPeriodEnd.IsZero() {
-		return f.Subscription.CurrentPeriodEnd.UTC()
+func supersededProFact(sub models4datatug.ProSubscription, f stripesubs.Fact) bool {
+	return (sub.Ref != "" && sub.Ref != f.Start.Ref) ||
+		(sub.SubscriptionID != "" && sub.SubscriptionID != f.Subscription.ID)
+}
+
+func currentProInvoice(f stripesubs.Fact) bool {
+	inv := f.Invoice
+	return inv != nil && inv.ID != "" && inv.ID == f.Subscription.LatestInvoice &&
+		inv.Subscription == f.Subscription.ID
+}
+
+// A delayed invoice can arrive with a fresh G7 subscription snapshot.
+// For the current invoice, missing or contradictory evidence must abort
+// before G7 records a receipt so a corrected delivery can still apply.
+func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) (bool, error) {
+	if f.Kind != stripesubs.KindPaid || supersededProFact(sub, f) {
+		return false, nil
 	}
-	if f.Invoice != nil && !f.Invoice.PeriodEnd.IsZero() {
-		return f.Invoice.PeriodEnd.UTC()
+	inv := f.Invoice
+	if inv == nil || inv.ID == "" || inv.Subscription != f.Subscription.ID || inv.Deleted || inv.Status != "paid" || inv.BillingReason == "" {
+		return false, fmt.Errorf("%w: checkout4datatug: unproved payment for subscription %q", exactlyonce.ErrRefetch, f.Subscription.ID)
 	}
-	return time.Time{}
+	if inv.BillingReason != "subscription_create" && inv.BillingReason != "subscription_cycle" {
+		return false, nil // a separate adjustment may be Stripe's latest invoice
+	}
+	// A later adjustment does not make the current renewal historical.
+	validPeriod := !inv.PeriodStart.IsZero() && inv.PeriodEnd.After(inv.PeriodStart)
+	if validPeriod && inv.ID != f.Subscription.LatestInvoice && !inv.PeriodEnd.After(f.Subscription.CurrentPeriodStart) {
+		return false, nil
+	}
+	if !validPeriod || !inv.PeriodStart.Equal(f.Subscription.CurrentPeriodStart) || !inv.PeriodEnd.Equal(f.Subscription.CurrentPeriodEnd) {
+		return false, fmt.Errorf("%w: checkout4datatug: unproved service period for subscription %q", exactlyonce.ErrRefetch, f.Subscription.ID)
+	}
+	if sub.LastInvoiceID == inv.ID {
+		// A verified replay repairs a legacy adjustment pointer or a date
+		// copied from another term. A complete matching proof is unchanged.
+		return !boundProPeriod(sub) || !sub.PaidUntil.Equal(inv.PeriodEnd), nil
+	}
+	// A verified renewal already named on a conflicting legacy row can
+	// bind at the same end. Its own reversal then ends that term. Never
+	// replace a reversed prior proof on equal dates.
+	if sub.PaidUntil != nil && inv.PeriodEnd.Equal(*sub.PaidUntil) && sub.LastInvoiceID != "" {
+		if sub.LatestInvoiceID == inv.ID && !currentInvoiceReversed(sub) {
+			return true, nil
+		}
+		if inv.ID != f.Subscription.LatestInvoice && sub.LatestInvoiceID == sub.LastInvoiceID {
+			return false, nil // another invoice cannot replace a proved term
+		}
+		return false, fmt.Errorf("%w: checkout4datatug: reconcile invoice periods %q and %q", exactlyonce.ErrRefetch, sub.LastInvoiceID, inv.ID)
+	}
+	return sub.PaidUntil == nil || !inv.PeriodEnd.Before(*sub.PaidUntil), nil
 }
 
 func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
@@ -590,23 +704,32 @@ func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
 }
 
 func currentInvoiceReversed(sub models4datatug.ProSubscription) bool {
-	if len(sub.ReversedPayments) == 0 {
-		return false
-	}
-	activeInvoice := sub.LastInvoiceID
-	if activeInvoice == "" {
-		activeInvoice = sub.LatestInvoiceID
+	// Legacy LatestInvoiceID may be an adjustment. Keep its G2 reversal
+	// recorded, but apply it only if G7 confirms it paid for service.
+	invoice := sub.LastInvoiceID
+	if invoice == "" {
+		invoice = sub.LatestInvoiceID
 	}
 	for _, inv := range sub.ReversedPayments {
-		if activeInvoice == "" || inv == "" || inv == activeInvoice {
+		if inv == "" || invoice == "" || inv == invoice {
 			return true
 		}
 	}
 	return false
 }
 
+// A legacy status update could write B's dates with A as the last paid
+// invoice. A mixed pair must never become a paid plan or purchase proof.
+func boundProPeriod(sub models4datatug.ProSubscription) bool {
+	return sub.PaidUntil != nil && sub.LastInvoiceID != "" && sub.LastInvoiceID == sub.LatestInvoiceID
+}
+
 func projectProPlanRecord(sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) (facade4datatug.PlanStateResult, error) {
 	reversed := currentInvoiceReversed(sub)
+	if !reversed && needsProLimits(sub.StripeStatus) && !boundProPeriod(sub) {
+		// Provider status can arrive before invoice.paid. It is not proof of purchase.
+		return facade4datatug.PlanStateResult{Outcome: "leave"}, nil
+	}
 	var grants *models4datatug.PlanLimits
 	if sub.Limits != nil {
 		cloned := clonePlanLimits(*sub.Limits)
@@ -661,17 +784,10 @@ func buildProPlanApplication(sub models4datatug.ProSubscription, res facade4data
 		EffectDigest:         fmt.Sprintf("g7:%s:%d:%d", sub.SubscriptionID, sub.Generation, sub.Revision),
 		LimitsVersion:        sub.LimitsVersion,
 	}
-	if res.Outcome == "write" && res.Record != nil && res.Record.Plan == "pro" &&
+	if boundProPeriod(sub) && res.Outcome == "write" && res.Record != nil && res.Record.Plan == "pro" &&
 		res.Record.Limits != nil &&
 		res.Record.Limits.ProtectedProjects != nil && *res.Record.Limits.ProtectedProjects > 0 &&
 		res.Record.Limits.ProtectedProjectUsers != nil && *res.Record.Limits.ProtectedProjectUsers > 0 {
-		proofID := sub.LastInvoiceID
-		if proofID == "" {
-			proofID = sub.LatestInvoiceID
-		}
-		if proofID == "" {
-			proofID = sub.SubscriptionID
-		}
 		app.LastFullEffectSubscriptionID = sub.SubscriptionID
 		app.LastFullEffectOwnerGeneration = sub.Generation
 		app.LastFullEffectRevision = sub.Revision
@@ -680,17 +796,36 @@ func buildProPlanApplication(sub models4datatug.ProSubscription, res facade4data
 		app.LastProOwnerGeneration = sub.Generation
 		app.LastProQuoteKey = sub.Ref
 		app.LastProPlanID = sub.PlanID
-		app.LastProPaidServiceProofID = proofID
+		app.LastProPaidServiceProofID = sub.LastInvoiceID
 		app.LastProProtectedProjects = *res.Record.Limits.ProtectedProjects
 		app.LastProProtectedProjectUsers = *res.Record.Limits.ProtectedProjectUsers
 	}
 	return app
 }
 
-func writeProjectedPlanAndApplication(ctx context.Context, tx dal.ReadwriteTransaction, sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) error {
+func (p *ProProduct) writeSubscriptionAndPlan(ctx context.Context, tx dal.ReadwriteTransaction, sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) error {
 	res, err := projectProPlanRecord(sub, existing, now)
 	if err != nil {
 		return err
+	}
+	// Old writers could pair both IDs from A with the end of B. Only
+	// endings may change live service during the hold. The revision is
+	// shared with PlanApplication, so observations and reversal metadata
+	// alone must not advance it and invalidate the existing paid grant.
+	held := p.held(sub.Live)
+	writeApplication := !held || (res.Outcome == "write" && res.Record.Plan == "free")
+	if writeApplication {
+		sub.Revision++
+	}
+	sub.UpdatedAt = now.UTC()
+	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
+		return err
+	}
+	if !writeApplication {
+		return nil
+	}
+	if held {
+		res.Record.PaidUntil = existing.PaidUntil
 	}
 	if res.Outcome == "write" {
 		if err := tx.Set(ctx, record.NewRecordWithData(planKeyForMode(sub.SpaceID, sub.Live), res.Record)); err != nil {

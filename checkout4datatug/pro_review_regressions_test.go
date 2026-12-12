@@ -75,13 +75,16 @@ func TestSupersededSubscriptionCannotOverwriteReplacement(t *testing.T) {
 
 	// Also prove a non-active subscription from a newer start cannot wipe out active sub_2.
 	r.clock.advance(time.Minute)
-	req3 := ProCheckoutRequest{
-		SpaceID: proTestSpace, BuyerID: proTestBuyer, Ref: "start_3", PlanID: ProMonthlyPlanID, Live: true,
-		Price:      stripeplumbing.SubscriptionPrice{Price: "price_pro_monthly"},
-		SuccessURL: "https://datatug.app/ok", RequestID: "req_start_3",
+	if _, err := r.pro.SaveCard(t.Context(), proCardRequest("start_3", true)); !errors.Is(err, ErrProAlreadySubscribed) {
+		t.Fatalf("SaveCard while active: %v", err)
 	}
-	if _, err := r.pro.SaveCard(context.Background(), req3); err != nil {
-		t.Fatalf("SaveCard start_3: %v", err)
+	// Model a conflicting start saved by the previous checkout implementation.
+	legacy := models4datatug.ProStart{V: 1, SpaceID: proTestSpace, Ref: "start_3", Live: true,
+		BuyerID: proTestBuyer, PlanID: ProMonthlyPlanID, Period: "month", CreatedAt: r.clock.now()}
+	if err := r.db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProStartKey(proTestSpace, legacy.Ref), &legacy))
+	}); err != nil {
+		t.Fatal(err)
 	}
 	r.fake.setSub(stripeplumbing.Subscription{
 		ID: "sub_3_incomplete", Status: "incomplete", Live: true, Metadata: proOwnerMeta(proTestSpace, "start_3"),
@@ -225,51 +228,60 @@ func TestPerInvoiceReversalIsolationAndMonth2Renewal(t *testing.T) {
 		}
 	})
 
-	// Out-of-order: full refund of Month 2 arrives BEFORE Month 2 invoice.paid.
-	t.Run("out-of-order-month2-refund-before-paid", func(t *testing.T) {
-		r := newProRig(t, true)
-		subID, _, _ := startAndActivatePro(t, r, "start_ooo", ProMonthlyPlanID, 1900)
+	// A subscription update can name Month 2 on either side of its refund.
+	// Month 1 still has a paid day left. Only invoice.paid can move its proof.
+	for _, before := range []bool{false, true} {
+		order := "refund-first"
+		if before {
+			order = "update-first"
+		}
+		t.Run("out-of-order-month2-refund-before-paid/"+order, func(t *testing.T) {
+			r := newProRig(t, true)
+			subID, first, _ := startAndActivatePro(t, r, "start_ooo", ProMonthlyPlanID, 1900)
+			r.clock.advance(29 * 24 * time.Hour)
+			b := proRenewal(r.fake.invoices[first], "in_ooo2")
+			r.fake.invoices[b.ID] = b
+			r.currentCycle(b)
+			assertMonthOne := func() {
+				t.Helper()
+				plan, _ := r.readPlan(t, proTestSpace)
+				app, _ := r.readPlanApp(t, proTestSpace)
+				if plan.Plan != "pro" || plan.Status != "active" || plan.PaidUntil == nil ||
+					!plan.PaidUntil.Equal(b.PeriodStart) || app.LastProPaidServiceProofID != first {
+					t.Fatalf("month 2 refund affected month 1: %+v proof=%q", plan, app.LastProPaidServiceProofID)
+				}
+			}
+			update := func() {
+				t.Helper()
+				if res, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
+					"id": subID, "metadata": b.OwnerMetadata,
+				}); err != nil || res.RecordOutcome != "applied" {
+					t.Fatalf("month 2 update: %+v %v", res, err)
+				}
+				assertMonthOne()
+			}
+			if before {
+				update()
+			}
+			r.refundRenewal(t, b.ID)
+			assertMonthOne()
+			update()
 
-		r.clock.advance(29 * 24 * time.Hour)
-		periodEnd2 := r.clock.now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
-		r.fake.invoices["in_ooo2"] = stripeplumbing.SubscriptionInvoice{
-			ID: "in_ooo2", Subscription: subID, Status: "paid", BillingReason: "subscription_cycle",
-			Currency: "EUR", AmountDue: 1900, AmountPaid: 1900,
-			PeriodStart: r.clock.now().UTC().Truncate(time.Second), PeriodEnd: periodEnd2,
-			OwnerMetadata: proOwnerMeta(proTestSpace, "start_ooo"),
-		}
-		r.fake.payments["pi_ooo2"] = moneymodule.Payment{ID: "pi_ooo2", Captured: 1900, Currency: "EUR", Live: true, LatestCharge: "ch_ooo2"}
-		r.fake.piInvoices["pi_ooo2"] = []string{"in_ooo2"}
-		r.fake.setRefund("pi_ooo2", moneymodule.Refund{ID: "re_ooo2", Status: moneymodule.RefundSucceeded, Amount: 1900})
-
-		// Refund for Month 2 arrives first -> Month 1 stays active.
-		if res, err := r.dispatchObj(t, "", "refund.created", map[string]any{
-			"id": "re_ooo2", "object": "refund", "payment_intent": "pi_ooo2", "status": "succeeded",
-		}); err != nil || res.Outcome != exactlyonce.OutcomeProcessed {
-			t.Fatalf("ooo month2 refund: %+v %v", res, err)
-		}
-		if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "pro" || plan.Status != "active" {
-			t.Fatalf("ooo month2 refund wrongly ended month1: %+v", plan)
-		}
-
-		// Month 2 invoice.paid arrives next -> immediately ends because in_ooo2 is already reversed.
-		r.clock.advance(time.Minute)
-		sub := r.fake.subs[subID]
-		sub.CurrentPeriodEnd = periodEnd2
-		sub.LatestInvoice = "in_ooo2"
-		r.fake.setSub(sub)
-		if res, err := r.dispatchObj(t, "", "invoice.paid", map[string]any{
-			"id": "in_ooo2",
-			"parent": map[string]any{
-				"subscription_details": map[string]any{"subscription": subID, "metadata": proOwnerMeta(proTestSpace, "start_ooo")},
-			},
-		}); err != nil || res.RecordOutcome != "applied" {
-			t.Fatalf("ooo month2 paid: %+v %v", res, err)
-		}
-		if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "free" || plan.Status != "ended" || plan.EndedReason != "refunded" {
-			t.Fatalf("ooo month2 paid should see pre-reversed in_ooo2 and end plan, got %+v", plan)
-		}
-	})
+			// Month 2 invoice.paid must now see the existing reversal.
+			r.clock.advance(time.Minute)
+			if res, err := r.dispatchObj(t, "", "invoice.paid", map[string]any{
+				"id": b.ID,
+				"parent": map[string]any{
+					"subscription_details": map[string]any{"subscription": subID, "metadata": b.OwnerMetadata},
+				},
+			}); err != nil || res.RecordOutcome != "applied" {
+				t.Fatalf("month 2 paid: %+v %v", res, err)
+			}
+			if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "free" || plan.Status != "ended" || plan.EndedReason != "refunded" {
+				t.Fatalf("paid month 2 ignored earlier reversal: %+v", plan)
+			}
+		})
+	}
 }
 
 // TestOpenDisputeDoesNotUndoFullRefund proves Review Blocker 3:
@@ -496,7 +508,7 @@ func TestProBuyerAccessesProtectedProjectAndPurchaseReadiness(t *testing.T) {
 	}
 
 	// 2. Activate Pro via ProProduct (G7 SaveCard -> Ready -> subscription_create -> invoice.paid).
-	subID, _, piID := startAndActivatePro(t, r, "start_e2e", ProMonthlyPlanID, 1900)
+	subID, invID, piID := startAndActivatePro(t, r, "start_e2e", ProMonthlyPlanID, 1900)
 	readyReq := facade4datatug.PurchaseReadinessRequest{
 		BuyerID: proTestBuyer, Mode: "live", SiteID: "datatug", Family: ProProductID,
 		AccountID: proTestSpace, SubscriptionID: subID, QuoteKey: "start_e2e",
@@ -538,6 +550,39 @@ func TestProBuyerAccessesProtectedProjectAndPurchaseReadiness(t *testing.T) {
 	if err := createProtected("op-restored", "Protected Project 2"); err != nil {
 		t.Fatalf("protected project creation after G2 restore failed: %v", err)
 	}
+
+	// 5. A live hold still records status and adjustment reversals. Neither
+	// can disconnect the existing paid project grant from its owner.
+	r.pro.liveReady = false
+	unchanged := r.unchangedService(t)
+	checkAccess := func(step string) {
+		t.Helper()
+		unchanged()
+		if ready, err := readiness.ReadyForPurchase(t.Context(), readyReq); err != nil || !ready {
+			t.Errorf("%s lost purchase readiness: %v, %v", step, ready, err)
+		}
+		if err := createProtected("op-held-"+step, "Protected after "+step); err != nil {
+			t.Errorf("%s blocked protected project creation: %v", step, err)
+		}
+	}
+	adjustment := r.fake.invoices[invID]
+	adjustment.ID, adjustment.BillingReason = "in_adjustment", "subscription_update"
+	r.fake.invoices[adjustment.ID] = adjustment
+	r.currentCycle(adjustment)
+	previous, _ := r.readSub(t, proTestSpace)
+	r.clock.advance(time.Minute)
+	if _, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{"id": subID, "metadata": adjustment.OwnerMetadata}); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := r.readSub(t, proTestSpace); !current.StripeObservedAt.After(previous.StripeObservedAt) {
+		t.Fatal("held status did not advance observation time")
+	}
+	checkAccess("status")
+	r.refundRenewal(t, adjustment.ID)
+	if current, _ := r.readSub(t, proTestSpace); current.ReversedPayments["pi_renewal"] != adjustment.ID {
+		t.Fatal("held adjustment reversal was not recorded")
+	}
+	checkAccess("adjustment")
 }
 
 type typedNilDB struct{ dal.DB }
@@ -547,7 +592,7 @@ type typedNilDB struct{ dal.DB }
 //   - nil MoneyStripe with custom Disputes is not wrapped into non-nil interface
 //   - SaveCard currency fallback to req.Price.Currency, consistency check, IntervalCount preserved
 //   - bounded ProProduct.owners cache evicts oldest entries cleanly
-//   - currentInvoiceReversed with LatestInvoiceID fallback & buildProPlanApplication fallbacks
+//   - currentInvoiceReversed with LatestInvoiceID fallback & buildProPlanApplication proof requirements
 func TestReviewMinorFixesAndCostTips(t *testing.T) {
 	// Typed-nil dal.DB in AssertSameDB -> ErrDatabaseMismatch (no panic).
 	var nilPtr *typedNilDB
@@ -652,7 +697,7 @@ func TestReviewMinorFixesAndCostTips(t *testing.T) {
 		t.Fatal("newest owner cache entry pi_c3 missing")
 	}
 
-	// Direct-unit coverage for currentInvoiceReversed LatestInvoiceID fallback and buildProPlanApplication proof fallbacks.
+	// Direct-unit coverage for currentInvoiceReversed LatestInvoiceID fallback and buildProPlanApplication proof requirements.
 	if !currentInvoiceReversed(models4datatug.ProSubscription{LatestInvoiceID: "in_latest", ReversedPayments: map[string]string{"pi_1": "in_latest"}}) {
 		t.Fatal("currentInvoiceReversed missed LatestInvoiceID fallback")
 	}
@@ -661,10 +706,10 @@ func TestReviewMinorFixesAndCostTips(t *testing.T) {
 		Outcome: "write",
 		Record:  &models4datatug.PlanRecord{Plan: "pro", Limits: &models4datatug.PlanLimits{ProtectedProjects: &five, ProtectedProjectUsers: &five}},
 	}
-	if app := buildProPlanApplication(models4datatug.ProSubscription{SubscriptionID: "sub_fb", LatestInvoiceID: "in_fb"}, proRes); app.LastProPaidServiceProofID != "in_fb" {
-		t.Fatalf("buildProPlanApplication LatestInvoiceID fallback = %q", app.LastProPaidServiceProofID)
+	if app := buildProPlanApplication(models4datatug.ProSubscription{SubscriptionID: "sub_fb", LatestInvoiceID: "in_fb"}, proRes); app.LastProPaidServiceProofID != "" {
+		t.Fatalf("unverified latest invoice used as proof = %q", app.LastProPaidServiceProofID)
 	}
-	if app := buildProPlanApplication(models4datatug.ProSubscription{SubscriptionID: "sub_fb"}, proRes); app.LastProPaidServiceProofID != "sub_fb" {
-		t.Fatalf("buildProPlanApplication SubscriptionID fallback = %q", app.LastProPaidServiceProofID)
+	if app := buildProPlanApplication(models4datatug.ProSubscription{SubscriptionID: "sub_fb"}, proRes); app.LastProPaidServiceProofID != "" {
+		t.Fatalf("subscription ID used as proof = %q", app.LastProPaidServiceProofID)
 	}
 }

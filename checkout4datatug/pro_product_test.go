@@ -283,6 +283,7 @@ func TestDataTugProFullLifecycleAndG2Policy(t *testing.T) {
 	r.clock.advance(time.Minute)
 	sub := r.fake.subs[subID]
 	sub.Status = "past_due"
+	sub.LatestInvoice = "in_fail"
 	r.fake.setSub(sub)
 	r.fake.invoices["in_fail"] = stripeplumbing.SubscriptionInvoice{
 		ID: "in_fail", Subscription: subID, Status: "open", Currency: "EUR", AmountDue: 1900,
@@ -301,6 +302,8 @@ func TestDataTugProFullLifecycleAndG2Policy(t *testing.T) {
 	}
 
 	r.clock.advance(time.Minute)
+	sub.LatestInvoice = "in_sca"
+	r.fake.setSub(sub)
 	r.fake.invoices["in_sca"] = stripeplumbing.SubscriptionInvoice{
 		ID: "in_sca", Subscription: subID, Status: "open", Currency: "EUR", AmountDue: 1900,
 		OwnerMetadata: proOwnerMeta(proTestSpace, "start_1"),
@@ -649,13 +652,17 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 		t.Fatalf("weird status = %v", err)
 	}
 
-	// Invoice PeriodEnd fallback when CurrentPeriodEnd is zero; zero when neither set.
+	// Neither date source alone is enough. An already-proved term cannot
+	// acquire a different proof just because Stripe's latest ID changed.
 	end := proBaseNow.Add(24 * time.Hour)
-	if got := factPeriodEnd(stripesubs.Fact{Invoice: &stripeplumbing.SubscriptionInvoice{PeriodEnd: end}}); !got.Equal(end) {
-		t.Fatalf("factPeriodEnd invoice fallback = %v", got)
+	inv := stripeplumbing.SubscriptionInvoice{ID: "in_paid", Subscription: "sub_paid", Status: "paid", BillingReason: "subscription_create", PeriodStart: proBaseNow, PeriodEnd: end}
+	f := stripesubs.Fact{Kind: stripesubs.KindPaid, Invoice: &inv, Subscription: stripeplumbing.Subscription{ID: inv.Subscription, LatestInvoice: inv.ID}}
+	if ok, err := advancesPaidService(models4datatug.ProSubscription{}, f); ok || !errors.Is(err, exactlyonce.ErrRefetch) {
+		t.Fatalf("invoice accepted without subscription period: %v, %v", ok, err)
 	}
-	if got := factPeriodEnd(stripesubs.Fact{}); !got.IsZero() {
-		t.Fatalf("factPeriodEnd empty = %v", got)
+	f.Subscription.CurrentPeriodStart, f.Subscription.CurrentPeriodEnd = inv.PeriodStart, end
+	if ok, err := advancesPaidService(models4datatug.ProSubscription{LastInvoiceID: "in_another", PaidUntil: &end}, f); ok || !errors.Is(err, exactlyonce.ErrRefetch) {
+		t.Fatalf("same-period proof replaced: %v, %v", ok, err)
 	}
 
 	// G2 policy errors: unknown payment owner, missing ProSubscription, ReadPayment error, Parent error, ReadRefund/CreateRefund pass-through.
@@ -681,7 +688,7 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 	// proMoneyStripe error, ReadSubscriptionMetadata fallback, ListRefunds error & pass-through methods
 	r.fake.readPayErr = errors.New("stripe down")
 	ms := proMoneyStripe{
-		inner:           r.fake,
+		Stripe:          r.fake,
 		parents:         func(string, bool) stripeevents.Parents { return r.fake },
 		recordPayment:   r.pro.rememberPayment,
 		recordRefundOut: r.pro.recordRefundOut,
@@ -735,6 +742,37 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 	}
 }
 
+func TestProRefundObservationUsesUncappedPaymentusRefunds(t *testing.T) {
+	r := newProRig(t, true)
+	const pi = "pi_pro_observed"
+	r.pro.rememberPayment(pi, proPaymentOwner{SpaceID: proTestSpace, Live: true})
+	ms := proMoneyStripe{Stripe: r.fake, recordRefundOut: r.pro.recordRefundOut}
+	r.fake.refunds[pi] = []moneymodule.Refund{
+		{Status: moneymodule.RefundSucceeded, Amount: 1000},
+		{Status: moneymodule.RefundPending, Amount: 600, Request: "rr_same"},
+		{Status: moneymodule.RefundRequiresAction, Amount: 350, Request: "rr_same"},
+		{Status: moneymodule.RefundFailed, Amount: 2000},
+		{Status: moneymodule.RefundCanceled, Amount: 2000},
+		{Status: "unknown", Amount: 2000},
+		{Status: moneymodule.RefundSucceeded, Amount: -100},
+	}
+	// Re-reading the same snapshot replaces the total. A failed refund
+	// restores access even when a pending dispute fills the capped target.
+	for _, want := range []int64{1950, 1950, 1600} {
+		if want == 1600 {
+			r.fake.refunds[pi][2].Status = moneymodule.RefundFailed
+		}
+		if got, err := ms.ListRefunds(t.Context(), "", pi, true); err != nil || len(got) != len(r.fake.refunds[pi]) {
+			t.Fatalf("refund snapshot changed: %v %v", got, err)
+		}
+		owner, _ := r.pro.lookupOwner(pi)
+		state := moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, DisputeOpen: true}
+		if owner.RefundOut != want || proPlanRights(state, owner.RefundOut).Ended != (want >= state.Captured) {
+			t.Fatalf("expected refund total %d during inquiry, got %+v", want, owner)
+		}
+	}
+}
+
 func TestProPlanRightsMutationChecks(t *testing.T) {
 	// Mutation checks proving the exact G2 policy truth table for DataTug Pro:
 	cases := []struct {
@@ -751,6 +789,7 @@ func TestProPlanRightsMutationChecks(t *testing.T) {
 		{"open dispute with funds withdrawn stays active", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeOpen: true}, 0, false},
 		{"lost dispute ends plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeLost: true}, 0, true},
 		{"won dispute restores plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 0}, 0, false},
+		{"full out-of-band refund ends plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutOfBand: map[string]int64{"oob_one": 1900}}, 0, true},
 	}
 	for _, tc := range cases {
 		got := proPlanRights(tc.state, tc.refundOut)
@@ -803,14 +842,13 @@ func TestProProductStorageFaultBranches(t *testing.T) {
 
 	// SaveCard DB read error
 	origDB := r.pro.db
-	r.pro.db = wrapFaultDB{DB: origDB, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-		return &failGetTx{ReadwriteTransaction: tx, failAt: 1, err: boom}
-	}}
-	if _, err := r.pro.SaveCard(context.Background(), ProCheckoutRequest{
-		SpaceID: proTestSpace, BuyerID: proTestBuyer, Ref: "start_fault_2", PlanID: ProMonthlyPlanID, Live: true,
-		Price: stripeplumbing.SubscriptionPrice{Price: "price_1"}, SuccessURL: "https://datatug.app/ok", RequestID: "req_f2",
-	}); !errors.Is(err, boom) {
-		t.Fatalf("SaveCard tx err = %v", err)
+	for _, failAt := range []int{1, 2} {
+		r.pro.db = wrapFaultDB{DB: origDB, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &failGetTx{ReadwriteTransaction: tx, failAt: failAt, err: boom}
+		}}
+		if _, err := r.pro.SaveCard(t.Context(), proCardRequest("start_fault_2", true)); !errors.Is(err, boom) {
+			t.Fatalf("SaveCard read %d: %v", failAt, err)
+		}
 	}
 	r.pro.db = origDB
 
@@ -1032,10 +1070,10 @@ func TestConfigReadinessAndTestProfile(t *testing.T) {
 		t.Fatalf("mismatched grants = %q", got)
 	}
 
-	// Valid settings -> Ready + defaultResolveProLimits succeeds
+	// Valid plan settings cannot open the live cutover.
 	t.Setenv(host4datatug.PlanSettingsEnv, validPlanSettingsJSON(t))
-	if got := DataTugProCheckoutReadiness(); got != ProCheckoutReadinessReady {
-		t.Fatalf("ready = %q", got)
+	if got := DataTugProCheckoutReadiness(); got != "live_cutover_pending" {
+		t.Fatalf("live cutover = %q", got)
 	}
 	if !ReviewedCheckoutSettings(map[string]bool{ProMonthlyPlanID: true}) {
 		t.Fatal("ReviewedCheckoutSettings false for valid settings")

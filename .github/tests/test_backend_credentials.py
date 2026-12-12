@@ -360,20 +360,35 @@ fi
         logging = producer[producer.index("      - name: Require zero uncovered statements in Google Cloud Logging storage adapters\n"):]
         self.assertGreater(producer.index(logging), producer.index("      - name: Remove module credentials before running repository tests\n"))
         self.assertIn('"go test -tags=integration -race -count=1 ./googlecloudlogs4datatug -coverprofile=$RUNNER_TEMP/googlecloudlogs.cover"', logging)
-        self.assertIn("stmts[b]>0 && hits[b]==0", logging)
-        self.assertIn('Google Cloud Logging adapters require zero uncovered statements"; exit 1', logging)
-        ratchet = next(line.strip() for line in logging.splitlines() if line.strip().startswith("awk "))
-        with tempfile.TemporaryDirectory() as directory:
-            profile = Path(directory) / "googlecloudlogs.cover"
-            for body, passes in (("file:1.1,2.1 1 1\n", True), ("file:1.1,2.1 1 0\n", False),
-                                 ("file:1.1,2.1 1 0\nfile:1.1,2.1 1 1\n", True),
-                                 ("file:1.1,2.1 0 0\n", True)):
-                profile.write_text("mode: atomic\n" + body)
-                process = subprocess.run(["bash", "-c", ratchet], env=dict(os.environ, RUNNER_TEMP=directory),
-                                         capture_output=True, text=True, check=False)
-                self.assertEqual(process.returncode == 0, passes, process.stdout + process.stderr)
+        check = "awk -f .github/check-go-coverage.awk"
+        self.assertIn(f'{check} "$RUNNER_TEMP/googlecloudlogs.cover"', logging)
+        self.assertIn(f'{check} profile.cov', workflow.split("  quicksearch_typesense_golden:", 1)[0])
+        self.assertIn(f'{check} cover.out', workflow.split("  new_packages_zero_uncovered:", 1)[1])
         self.assertIn('"bash scripts/check-watch-cloud-native.sh"', paid)
         self.assertIn('TestHostedProjectLifecycleFirestoreRoundtrip', paid)
+
+    def test_exact_coverage_combines_only_identical_source_ranges(self):
+        guard = WORKFLOW.parents[1] / "check-go-coverage.awk"
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "googlecloudlogs.cover"
+            header = "mode: atomic\n"
+            covered = header + "file.go:1.1,1.8 1 1\n"
+            for content, passes in (
+                (None, False), ("", False), (header, False),
+                ("mode: bad\nfile.go:1.1,1.8 1 1\n", False),
+                (covered + "malformed 1 1\n", False),
+                (covered + "file.go:2.1,2.9 1 bad\n", False),
+                (covered, True), (header + "file.go:1.1,1.8 1 0\n", False),
+                (covered + "file.go:1.1,1.8 1 0\n", True),
+                (covered + "file.go:1.1,1.8 0 0\n", False),
+                (header + "file.go:1.1,1.8 0 0\n", True),
+                (covered + "file.go:2.1,9.3 50000 1\nfile.go:1.9,1.12 1 0\n", False),
+            ):
+                with self.subTest(profile=content):
+                    if content is not None:
+                        profile.write_text(content)
+                    process = subprocess.run(["awk", "-f", guard, profile], capture_output=True, text=True)
+                    self.assertEqual(process.returncode == 0, passes, process.stdout + process.stderr)
 
     def test_native_cli_transfer_is_same_run_and_producer_digests_are_mandatory(self):
         workflow = WORKFLOW.read_text()

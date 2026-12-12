@@ -23,6 +23,10 @@ const (
 // outcome. It never includes environment-variable or provider values.
 type ProCheckoutReadinessReason string
 
+// Closed in this release. Neither environment settings nor provider keys
+// establish the Paymentus invoice-line contract or drain legacy starts.
+const proLiveCutover ProCheckoutReadinessReason = "live_cutover_pending"
+
 const (
 	ProCheckoutReadinessDisabled                ProCheckoutReadinessReason = "disabled"
 	ProCheckoutReadinessReady                   ProCheckoutReadinessReason = "ready"
@@ -38,26 +42,21 @@ const (
 // DataTugProCheckoutReadiness reports the startup configuration decision used
 // to arm DataTug Pro checkout, without exposing underlying config values.
 func DataTugProCheckoutReadiness() ProCheckoutReadinessReason {
-	_, reason := evaluateDataTugProCheckoutReadiness()
-	return reason
-}
-
-func evaluateDataTugProCheckoutReadiness() (map[string]bool, ProCheckoutReadinessReason) {
 	if os.Getenv(AccountCheckoutArmEnv) != "1" {
-		return nil, ProCheckoutReadinessDisabled
+		return ProCheckoutReadinessDisabled
 	}
 	value := os.Getenv(AccountPlansEnv)
 	if value == "" {
-		return nil, ProCheckoutReadinessPlanAllowlistMissing
+		return ProCheckoutReadinessPlanAllowlistMissing
 	}
 	plans, ok := parseEnabledProPlans(value)
 	if !ok {
-		return nil, ProCheckoutReadinessPlanAllowlistInvalid
+		return ProCheckoutReadinessPlanAllowlistInvalid
 	}
 	if reason := reviewedCheckoutSettingsReason(plans); reason != ProCheckoutReadinessReady {
-		return nil, reason
+		return reason
 	}
-	return plans, ProCheckoutReadinessReady
+	return proLiveCutover
 }
 
 // ReviewedCheckoutSettings reports whether the given enabled Pro plans match

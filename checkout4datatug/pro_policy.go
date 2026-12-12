@@ -7,7 +7,6 @@ import (
 	"maps"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/capabilities"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
@@ -33,8 +32,6 @@ func proPlanRights(s moneymodule.PaymentState, refundOut int64) moneymodule.Righ
 		r.Ended = true
 	case s.DisputeOpen:
 		r.Ended = false
-	default:
-		r.Ended = s.Full()
 	}
 	r.Frozen = false
 	return r
@@ -46,14 +43,14 @@ func proPlanRights(s moneymodule.PaymentState, refundOut int64) moneymodule.Righ
 // from ListRefunds so Policy.Load can distinguish full refunds from open
 // disputes.
 type proMoneyStripe struct {
-	inner           moneymodule.Stripe
+	moneymodule.Stripe
 	parents         func(account string, live bool) stripeevents.Parents
 	recordPayment   func(pi string, owner proPaymentOwner)
 	recordRefundOut func(pi string, refundOut int64)
 }
 
 func (s proMoneyStripe) ReadPayment(ctx context.Context, account, pi string, live bool) (moneymodule.Payment, error) {
-	p, err := s.inner.ReadPayment(ctx, account, pi, live)
+	p, err := s.Stripe.ReadPayment(ctx, account, pi, live)
 	if err != nil {
 		return moneymodule.Payment{}, err
 	}
@@ -120,26 +117,15 @@ func ownerFromInvoices(ctx context.Context, parents stripeevents.Parents, invoic
 }
 
 func (s proMoneyStripe) ListRefunds(ctx context.Context, account, pi string, live bool) ([]moneymodule.Refund, error) {
-	refunds, err := s.inner.ListRefunds(ctx, account, pi, live)
+	refunds, err := s.Stripe.ListRefunds(ctx, account, pi, live)
 	if err != nil {
 		return nil, err
 	}
-	var refundOut int64
-	for _, r := range refunds {
-		if (r.Status == moneymodule.RefundPending || r.Status == moneymodule.RefundRequiresAction || r.Status == moneymodule.RefundSucceeded) && r.Amount > 0 {
-			refundOut += r.Amount
-		}
-	}
-	s.recordRefundOut(pi, refundOut)
+	// Only the uncapped provider refund total distinguishes a full refund
+	// from an open dispute that fills the remainder of the payment.
+	target := moneymodule.ComputeTarget(moneymodule.Snapshot{Refunds: refunds}, nil)
+	s.recordRefundOut(pi, target.RefundOut)
 	return refunds, nil
-}
-
-func (s proMoneyStripe) ReadRefund(ctx context.Context, account, re string, live bool) (moneymodule.Refund, error) {
-	return s.inner.ReadRefund(ctx, account, re, live)
-}
-
-func (s proMoneyStripe) CreateRefund(ctx context.Context, account string, live bool, r moneymodule.NewRefund, key string) (moneymodule.Refund, error) {
-	return s.inner.CreateRefund(ctx, account, live, r, key)
 }
 
 func (p *ProProduct) evictOwnerIfFullLocked() {
@@ -281,10 +267,5 @@ func (p *ProProduct) applyPolicy(ctx context.Context, tx dal.ReadwriteTransactio
 		}
 	}
 	sub.ReversedPayments = reversed
-	sub.Revision++
-	sub.UpdatedAt = st.rights.State.ObservedAt.UTC()
-	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
-		return err
-	}
-	return writeProjectedPlanAndApplication(ctx, tx, sub, st.existingPlan, st.rights.State.ObservedAt)
+	return p.writeSubscriptionAndPlan(ctx, tx, sub, st.existingPlan, st.rights.State.ObservedAt)
 }
