@@ -14,6 +14,7 @@ import (
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
+	"github.com/sneat-co/paymentus/backend/stripesubs"
 )
 
 func (r *proRig) sendProInvoice(t *testing.T, inv stripeplumbing.SubscriptionInvoice) {
@@ -238,7 +239,7 @@ func proRenewal(prev stripeplumbing.SubscriptionInvoice, id string) stripeplumbi
 func (r *proRig) refundRenewal(t *testing.T, invoice string) {
 	t.Helper()
 	const pi, refund = "pi_renewal", "re_renewal"
-	r.fake.payments[pi] = moneymodule.Payment{ID: pi, Captured: 1900, Currency: "EUR", Live: true, LatestCharge: "ch_renewal"}
+	r.fake.payments[pi] = moneymodule.Payment{ID: pi, Captured: 1900, Currency: "EUR", Live: r.live, LatestCharge: "ch_renewal"}
 	r.fake.piInvoices[pi] = []string{invoice}
 	r.fake.setRefund(pi, moneymodule.Refund{ID: refund, Status: moneymodule.RefundSucceeded, Amount: 1900})
 	if res, err := r.dispatchObj(t, "", "refund.created", map[string]any{
@@ -261,6 +262,8 @@ func TestProPaidInvoiceNeedsConfirmedPeriod(t *testing.T) {
 	b := proRenewal(r.fake.invoices[first], "in_b")
 	r.currentCycle(b)
 	for name, change := range map[string]func(*stripeplumbing.SubscriptionInvoice){
+		"missing billing reason":      func(i *stripeplumbing.SubscriptionInvoice) { i.BillingReason = "" },
+		"deleted":                     func(i *stripeplumbing.SubscriptionInvoice) { i.Deleted = true },
 		"no proved subscription line": func(i *stripeplumbing.SubscriptionInvoice) { i.PeriodStart, i.PeriodEnd = time.Time{}, time.Time{} },
 		"wrong start":                 func(i *stripeplumbing.SubscriptionInvoice) { i.PeriodStart = i.PeriodStart.Add(-time.Hour) },
 		"wrong end":                   func(i *stripeplumbing.SubscriptionInvoice) { i.PeriodEnd = i.PeriodEnd.Add(24 * time.Hour) },
@@ -285,10 +288,12 @@ func TestProPaidInvoiceNeedsConfirmedPeriod(t *testing.T) {
 	}
 }
 
-func TestProLegacyPeriodAheadOfPaidProof(t *testing.T) {
+func legacyProRenewal(t *testing.T) (*proRig, string, stripeplumbing.SubscriptionInvoice) {
+	t.Helper()
 	r := newProRig(t, true)
 	_, first, _ := startAndActivatePro(t, r, "first", ProMonthlyPlanID, 1900)
 	b := proRenewal(r.fake.invoices[first], "in_b")
+	r.fake.invoices[b.ID] = b
 	r.currentCycle(b)
 	r.clock.advance(30*24*time.Hour + time.Minute)
 	// The old subscription.updated wrote B's dates and kept A as paid proof.
@@ -302,8 +307,44 @@ func TestProLegacyPeriodAheadOfPaidProof(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.deliverPaid(t, "evt_legacy_b", b); !errors.Is(err, exactlyonce.ErrRefetch) {
-		t.Errorf("ambiguous equal-end invoice consumed: %v", err)
+	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != "" {
+		t.Errorf("prior invoice projected as payment for later service: %+v", app)
+	}
+	if plan, _ := r.readPlan(t, proTestSpace); plan.Plan == "pro" && plan.PaidUntil.Equal(b.PeriodEnd) {
+		t.Error("legacy status alone extended Pro")
+	}
+	return r, first, b
+}
+
+func TestProLegacyReversedTermStaysClosed(t *testing.T) {
+	for _, reversed := range []string{"prior", "renewal"} {
+		t.Run(reversed, func(t *testing.T) {
+			r, first, b := legacyProRenewal(t)
+			rev := b.ID
+			if reversed == "prior" {
+				rev = first
+			}
+			r.refundRenewal(t, rev)
+			if err := r.deliverPaid(t, "evt_legacy_b", b); !errors.Is(err, exactlyonce.ErrRefetch) {
+				t.Fatalf("ambiguous reversed term consumed: %v", err)
+			}
+			r.sendProInvoice(t, r.fake.invoices[first])
+			plan, _ := r.readPlan(t, proTestSpace)
+			app, _ := r.readPlanApp(t, proTestSpace)
+			if plan.Plan != "free" || plan.EndedReason != "refunded" || app.LastProPaidServiceProofID != "" {
+				t.Fatalf("reversed term regranted: %+v proof=%q", plan, app.LastProPaidServiceProofID)
+			}
+		})
+	}
+}
+
+func TestProLegacyPeriodAheadOfPaidProof(t *testing.T) {
+	r, first, b := legacyProRenewal(t)
+	if err := r.deliverPaid(t, "evt_legacy_b", b); err != nil {
+		t.Errorf("verified renewal failed to repair legacy projection: %v", err)
+	}
+	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != b.ID {
+		t.Errorf("legacy paid term still lacks its proof: %+v", app)
 	}
 	r.refundRenewal(t, b.ID)
 	assertRevoked := func() {
@@ -315,9 +356,8 @@ func TestProLegacyPeriodAheadOfPaidProof(t *testing.T) {
 		}
 	}
 	assertRevoked()
-	if err := r.deliverPaid(t, "evt_legacy_b", b); !errors.Is(err, exactlyonce.ErrRefetch) {
-		t.Fatalf("ambiguous retry after reversal: %v", err)
-	}
+	r.sendProInvoice(t, b)
+	assertRevoked()
 	r.sendProInvoice(t, r.fake.invoices[first])
 	assertRevoked()
 	c := proRenewal(b, "in_c")
@@ -329,5 +369,75 @@ func TestProLegacyPeriodAheadOfPaidProof(t *testing.T) {
 	r.sendProInvoice(t, c)
 	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != c.ID {
 		t.Fatalf("new period did not restore service: %+v", app)
+	}
+}
+
+func TestProPaidRenewalBehindAdjustment(t *testing.T) {
+	r := newProRig(t, true)
+	id, first, _ := startAndActivatePro(t, r, "first", ProMonthlyPlanID, 1900)
+	b := proRenewal(r.fake.invoices[first], "in_b")
+	r.currentCycle(b)
+	sub := r.fake.subs[id]
+	sub.LatestInvoice = "in_adjustment"
+	r.fake.setSub(sub)
+	adjustment := b
+	adjustment.ID, adjustment.BillingReason = sub.LatestInvoice, "subscription_update"
+	if err := r.deliverPaid(t, "", adjustment); err != nil {
+		t.Errorf("adjustment: %v", err)
+	}
+	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != first {
+		t.Fatal("an adjustment replaced paid service")
+	}
+	bad := b
+	bad.PeriodStart = time.Time{}
+	if err := r.deliverPaid(t, "evt_renewal", bad); !errors.Is(err, exactlyonce.ErrRefetch) {
+		t.Errorf("incomplete renewal consumed: %v", err)
+	}
+	if err := r.deliverPaid(t, "evt_renewal", b); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := r.readSub(t, proTestSpace)
+	if st.LastInvoiceID != b.ID || st.LatestInvoiceID != b.ID || !st.PaidUntil.Equal(b.PeriodEnd) {
+		t.Fatalf("renewal behind adjustment: %+v", st)
+	}
+	r.refundRenewal(t, b.ID)
+	if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "free" || plan.EndedReason != "refunded" {
+		t.Fatalf("renewal refund missed: %+v", plan)
+	}
+}
+
+func TestProLiveCutoverHoldsUnprovedPaidInvoice(t *testing.T) {
+	r := newProRig(t, true)
+	_, first, _ := startAndActivatePro(t, r, "first", ProMonthlyPlanID, 1900)
+	b := proRenewal(r.fake.invoices[first], "in_b")
+	r.currentCycle(b)
+	// First-line periods from v0.111.0 can match the subscription exactly.
+	r.pro.liveReady = false
+	if err := r.deliverPaid(t, "evt_unproved", b); !errors.Is(err, errProCutover) {
+		t.Error("live paid invoice accepted without line proof")
+	}
+	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != first {
+		t.Errorf("unproved term granted: %+v", app)
+	}
+	r.refundRenewal(t, first)
+	if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "free" || plan.EndedReason != "refunded" {
+		t.Fatal("cutover blocked a live refund")
+	}
+	cmd := stripesubs.Command{Space: proTestSpace, Ref: "first", Live: true, Subscription: b.Subscription}
+	if _, err := r.pro.Cancel(t.Context(), r.runner, "cmd_datatugcutover123", cmd, true); err != nil {
+		t.Fatal(err)
+	}
+	r.runTasks(t)
+	if !r.fake.subs[b.Subscription].CancelAtPeriodEnd {
+		t.Fatal("cutover blocked cancellation")
+	}
+	// The gate must not consume the event ID. A later deployment with
+	// trusted invoice lines can accept the same renewal.
+	r.pro.liveReady = true
+	if err := r.deliverPaid(t, "evt_unproved", b); err != nil {
+		t.Fatal(err)
+	}
+	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != b.ID {
+		t.Fatal("held invoice could not be redelivered")
 	}
 }

@@ -449,7 +449,15 @@ func testProLimits() models4datatug.PlanLimits {
 	}
 }
 
+// Exercise the post-cutover lifecycle only with a simulated provider.
 func newProRig(t *testing.T, live bool) *proRig {
+	t.Helper()
+	r := newProRigAtCutover(t, live)
+	r.pro.liveReady = true
+	return r
+}
+
+func newProRigAtCutover(t *testing.T, live bool) *proRig {
 	t.Helper()
 	db := newProTestDB(t)
 	clk := &proClock{}

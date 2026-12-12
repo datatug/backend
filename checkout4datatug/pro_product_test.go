@@ -1070,10 +1070,10 @@ func TestConfigReadinessAndTestProfile(t *testing.T) {
 		t.Fatalf("mismatched grants = %q", got)
 	}
 
-	// Valid settings -> Ready + defaultResolveProLimits succeeds
+	// Valid plan settings cannot open the live cutover.
 	t.Setenv(host4datatug.PlanSettingsEnv, validPlanSettingsJSON(t))
-	if got := DataTugProCheckoutReadiness(); got != ProCheckoutReadinessReady {
-		t.Fatalf("ready = %q", got)
+	if got := DataTugProCheckoutReadiness(); got != "live_cutover_pending" {
+		t.Fatalf("live cutover = %q", got)
 	}
 	if !ReviewedCheckoutSettings(map[string]bool{ProMonthlyPlanID: true}) {
 		t.Fatal("ReviewedCheckoutSettings false for valid settings")

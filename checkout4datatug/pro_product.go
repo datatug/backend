@@ -34,6 +34,8 @@ const (
 )
 
 var (
+	errProCutover = errors.New("checkout4datatug: live Pro awaits verified invoice lines and reconciliation of accepted starts")
+
 	// ErrDatabaseMismatch is returned at startup when DataTug's plan database
 	// and Paymentus's dispatcher/runner database are not the same dal.DB.
 	ErrDatabaseMismatch = errors.New("checkout4datatug: DataTug plan store and Paymentus dispatcher must share one dal.DB")
@@ -131,6 +133,7 @@ type proPaymentOwner struct {
 // ProProduct owns DataTug Pro's G7 subscription module, G2 refund/dispute
 // money module, and validated capabilities.Product registration.
 type ProProduct struct {
+	liveReady     bool
 	db            dal.DB
 	scope         string
 	now           func() time.Time
@@ -162,6 +165,7 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 		resolveLimits = defaultResolveProLimits
 	}
 	p := &ProProduct{
+		liveReady:     DataTugProCheckoutReadiness() == ProCheckoutReadinessReady,
 		db:            cfg.PlanDB,
 		scope:         cfg.Scope,
 		now:           now,
@@ -269,6 +273,9 @@ func (p *ProProduct) Money() *moneymodule.Module[proPolicyState] { return p.mone
 // SaveCard persists the Pro start's commercial terms in DataTug's database and
 // opens a G7 setup-mode Checkout session to save the buyer's card.
 func (p *ProProduct) SaveCard(ctx context.Context, req ProCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
+	if req.Live && !p.liveReady {
+		return stripeplumbing.SetupCheckout{}, errProCutover
+	}
 	period, ok := proPlanPeriod(req.PlanID)
 	if !ok || req.SpaceID == "" || req.BuyerID == "" || req.Ref == "" || req.SuccessURL == "" || req.RequestID == "" {
 		return stripeplumbing.SetupCheckout{}, ErrProStartInvalid
@@ -405,6 +412,9 @@ func (st proReadyState) Now() bool {
 }
 
 func (p *ProProduct) loadReady(ctx context.Context, tx dal.ReadTransaction, card stripesubs.SavedCard) (proReadyState, error) {
+	if card.Live && !p.liveReady {
+		return proReadyState{}, errProCutover
+	}
 	start, err := readProStart(ctx, tx, card.Space, card.Ref, card.Live)
 	if err != nil {
 		return proReadyState{}, err
@@ -443,6 +453,11 @@ func (p *ProProduct) applyReady(ctx context.Context, tx dal.ReadwriteTransaction
 }
 
 func (p *ProProduct) readTerms(ctx context.Context, tx dal.ReadTransaction, s stripesubs.Start) (stripesubs.Terms, error) {
+	// A pre-cutover create may have reached Stripe already. Return a
+	// retryable error, never a definitive bad_terms refusal.
+	if s.Live && !p.liveReady {
+		return stripesubs.Terms{}, errProCutover
+	}
 	start, err := readProStart(ctx, tx, s.Space, s.Ref, s.Live)
 	if err != nil {
 		return stripesubs.Terms{}, err
@@ -502,6 +517,9 @@ type proFactState struct {
 func (s proFactState) ObservedAt() time.Time { return s.sub.ObservedAt() }
 
 func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f stripesubs.Fact) (proFactState, error) {
+	if f.Kind == stripesubs.KindPaid && f.Start.Live && !p.liveReady {
+		return proFactState{}, errProCutover
+	}
 	start, err := readProStart(ctx, tx, f.Start.Space, f.Start.Ref, f.Start.Live)
 	if err != nil {
 		return proFactState{}, err
@@ -578,7 +596,7 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	// G2 uses this ID to match reversals to the paid term. Keep it until
 	// a verified invoice advances service, even if Stripe already reports
 	// the next term. This also preserves legacy equal-end conflicts.
-	if f.Subscription.LatestInvoice != "" && (sub.PaidUntil == nil || st.advancePaid) {
+	if sub.PaidUntil == nil && f.Subscription.LatestInvoice != "" {
 		sub.LatestInvoiceID = f.Subscription.LatestInvoice
 	}
 
@@ -592,7 +610,7 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	case stripesubs.KindPaid:
 		if st.advancePaid {
 			paidUntil := f.Invoice.PeriodEnd.UTC()
-			sub.LastInvoiceID = f.Invoice.ID
+			sub.LastInvoiceID, sub.LatestInvoiceID = f.Invoice.ID, f.Invoice.ID
 			sub.PaidUntil = &paidUntil
 			sub.LastPaymentFailed = false
 			sub.ActionRequiredInvoiceID = ""
@@ -642,22 +660,32 @@ func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) 
 		return false, nil
 	}
 	inv := f.Invoice
-	if inv != nil && inv.ID != "" && inv.Subscription == f.Subscription.ID &&
-		f.Subscription.LatestInvoice != "" && inv.ID != f.Subscription.LatestInvoice {
-		return false, nil // historical, even if its dates match the current term
+	if inv == nil || inv.ID == "" || inv.Subscription != f.Subscription.ID || inv.Deleted || inv.Status != "paid" || inv.BillingReason == "" {
+		return false, fmt.Errorf("%w: checkout4datatug: unproved payment for subscription %q", exactlyonce.ErrRefetch, f.Subscription.ID)
 	}
-	if !currentProInvoice(f) || inv.Status != "paid" ||
-		(inv.BillingReason != "subscription_create" && inv.BillingReason != "subscription_cycle") ||
-		inv.PeriodStart.IsZero() || !inv.PeriodEnd.After(inv.PeriodStart) ||
-		!inv.PeriodStart.Equal(f.Subscription.CurrentPeriodStart) || !inv.PeriodEnd.Equal(f.Subscription.CurrentPeriodEnd) {
+	if inv.BillingReason != "subscription_create" && inv.BillingReason != "subscription_cycle" {
+		return false, nil // a separate adjustment may be Stripe's latest invoice
+	}
+	// A later adjustment does not make the current renewal historical.
+	validPeriod := !inv.PeriodStart.IsZero() && inv.PeriodEnd.After(inv.PeriodStart)
+	if validPeriod && inv.ID != f.Subscription.LatestInvoice && !inv.PeriodEnd.After(f.Subscription.CurrentPeriodStart) {
+		return false, nil
+	}
+	if !validPeriod || !inv.PeriodStart.Equal(f.Subscription.CurrentPeriodStart) || !inv.PeriodEnd.Equal(f.Subscription.CurrentPeriodEnd) {
 		return false, fmt.Errorf("%w: checkout4datatug: unproved service period for subscription %q", exactlyonce.ErrRefetch, f.Subscription.ID)
 	}
 	if sub.LastInvoiceID == inv.ID {
 		return false, nil
 	}
-	// Legacy subscription.updated wrote PaidUntil before invoice.paid.
-	// Bind a first proof, but never guess between two IDs for that date.
+	// Only a conflicting legacy row already naming B may adopt B at the
+	// same end date. A reversal of either candidate requires reconciliation.
 	if sub.PaidUntil != nil && inv.PeriodEnd.Equal(*sub.PaidUntil) && sub.LastInvoiceID != "" {
+		if sub.LatestInvoiceID == inv.ID && !currentInvoiceReversed(sub) {
+			return true, nil
+		}
+		if inv.ID != f.Subscription.LatestInvoice && sub.LatestInvoiceID == sub.LastInvoiceID {
+			return false, nil // another invoice cannot replace a proved term
+		}
 		return false, fmt.Errorf("%w: checkout4datatug: reconcile invoice periods %q and %q", exactlyonce.ErrRefetch, sub.LastInvoiceID, inv.ID)
 	}
 	return sub.PaidUntil == nil || !inv.PeriodEnd.Before(*sub.PaidUntil), nil
@@ -685,9 +713,15 @@ func currentInvoiceReversed(sub models4datatug.ProSubscription) bool {
 	return false
 }
 
+// A legacy status update could write B's dates with A as the last paid
+// invoice. A mixed pair must never become a paid plan or purchase proof.
+func boundProPeriod(sub models4datatug.ProSubscription) bool {
+	return sub.PaidUntil != nil && sub.LastInvoiceID != "" && sub.LastInvoiceID == sub.LatestInvoiceID
+}
+
 func projectProPlanRecord(sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) (facade4datatug.PlanStateResult, error) {
 	reversed := currentInvoiceReversed(sub)
-	if !reversed && needsProLimits(sub.StripeStatus) && (sub.LastInvoiceID == "" || sub.PaidUntil == nil) {
+	if !reversed && needsProLimits(sub.StripeStatus) && !boundProPeriod(sub) {
 		// Provider status can arrive before invoice.paid. It is not proof of purchase.
 		return facade4datatug.PlanStateResult{Outcome: "leave"}, nil
 	}
@@ -745,7 +779,7 @@ func buildProPlanApplication(sub models4datatug.ProSubscription, res facade4data
 		EffectDigest:         fmt.Sprintf("g7:%s:%d:%d", sub.SubscriptionID, sub.Generation, sub.Revision),
 		LimitsVersion:        sub.LimitsVersion,
 	}
-	if sub.LastInvoiceID != "" && res.Outcome == "write" && res.Record != nil && res.Record.Plan == "pro" &&
+	if boundProPeriod(sub) && res.Outcome == "write" && res.Record != nil && res.Record.Plan == "pro" &&
 		res.Record.Limits != nil &&
 		res.Record.Limits.ProtectedProjects != nil && *res.Record.Limits.ProtectedProjects > 0 &&
 		res.Record.Limits.ProtectedProjectUsers != nil && *res.Record.Limits.ProtectedProjectUsers > 0 {

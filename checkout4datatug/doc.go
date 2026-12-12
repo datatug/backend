@@ -12,10 +12,14 @@
 //   - DataTug Pro startup readiness checks (DataTugProCheckoutReadiness).
 //   - DataTug Business checkout returning "coming soon" until Phase R (R-DB).
 //
-// Pro activation requires a Paymentus backend newer than v0.111.0 whose
-// GetInvoice proves a single matching, non-prorated subscription line from
-// the complete line set. Comparing dates cannot identify an unrelated first
-// line with identical dates. For legacy equal-end conflicts, reconcile both
-// invoice periods and reversals through Paymentus before redelivery. A
-// subscription update alone cannot establish which invoice paid the term.
+// Live starts, queued creates and paid invoice grants remain on hold.
+// Opening live Pro requires a released Paymentus backend that verifies a
+// single matching, non-prorated line in a complete invoice. v0.111.0 reads
+// the first line only. Use the named G7 action fence at the same upgrade.
+//
+// Before opening admission, drain old writers and reconcile accepted starts,
+// pending creates and provider subscriptions in each mode. A missing owner
+// does not prove that Stripe never charged. Reconcile already-written plan
+// dates, service proofs and reversals as well. A status update cannot repair
+// mixed legacy rows. G2 and subscription cancellation stay available.
 package checkout4datatug
