@@ -804,22 +804,27 @@ func buildProPlanApplication(sub models4datatug.ProSubscription, res facade4data
 }
 
 func (p *ProProduct) writeSubscriptionAndPlan(ctx context.Context, tx dal.ReadwriteTransaction, sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) error {
-	sub.Revision++
-	sub.UpdatedAt = now.UTC()
-	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
-		return err
-	}
 	res, err := projectProPlanRecord(sub, existing, now)
 	if err != nil {
 		return err
 	}
-	// Old writers could pair both IDs from A with the end of B. No
-	// positive G7 status or G2 correction can prove that legacy pairing.
-	// Keep both public records intact during the hold except for endings.
-	if p.held(sub.Live) {
-		if res.Outcome != "write" || res.Record.Plan != "free" {
-			return nil
-		}
+	// Old writers could pair both IDs from A with the end of B. Only
+	// endings may change live service during the hold. The revision is
+	// shared with PlanApplication, so observations and reversal metadata
+	// alone must not advance it and invalidate the existing paid grant.
+	held := p.held(sub.Live)
+	writeApplication := !held || (res.Outcome == "write" && res.Record.Plan == "free")
+	if writeApplication {
+		sub.Revision++
+	}
+	sub.UpdatedAt = now.UTC()
+	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
+		return err
+	}
+	if !writeApplication {
+		return nil
+	}
+	if held {
 		res.Record.PaidUntil = existing.PaidUntil
 	}
 	if res.Outcome == "write" {

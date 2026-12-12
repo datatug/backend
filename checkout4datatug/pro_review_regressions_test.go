@@ -508,7 +508,7 @@ func TestProBuyerAccessesProtectedProjectAndPurchaseReadiness(t *testing.T) {
 	}
 
 	// 2. Activate Pro via ProProduct (G7 SaveCard -> Ready -> subscription_create -> invoice.paid).
-	subID, _, piID := startAndActivatePro(t, r, "start_e2e", ProMonthlyPlanID, 1900)
+	subID, invID, piID := startAndActivatePro(t, r, "start_e2e", ProMonthlyPlanID, 1900)
 	readyReq := facade4datatug.PurchaseReadinessRequest{
 		BuyerID: proTestBuyer, Mode: "live", SiteID: "datatug", Family: ProProductID,
 		AccountID: proTestSpace, SubscriptionID: subID, QuoteKey: "start_e2e",
@@ -550,6 +550,39 @@ func TestProBuyerAccessesProtectedProjectAndPurchaseReadiness(t *testing.T) {
 	if err := createProtected("op-restored", "Protected Project 2"); err != nil {
 		t.Fatalf("protected project creation after G2 restore failed: %v", err)
 	}
+
+	// 5. A live hold still records status and adjustment reversals. Neither
+	// can disconnect the existing paid project grant from its owner.
+	r.pro.liveReady = false
+	unchanged := r.unchangedService(t)
+	checkAccess := func(step string) {
+		t.Helper()
+		unchanged()
+		if ready, err := readiness.ReadyForPurchase(t.Context(), readyReq); err != nil || !ready {
+			t.Errorf("%s lost purchase readiness: %v, %v", step, ready, err)
+		}
+		if err := createProtected("op-held-"+step, "Protected after "+step); err != nil {
+			t.Errorf("%s blocked protected project creation: %v", step, err)
+		}
+	}
+	adjustment := r.fake.invoices[invID]
+	adjustment.ID, adjustment.BillingReason = "in_adjustment", "subscription_update"
+	r.fake.invoices[adjustment.ID] = adjustment
+	r.currentCycle(adjustment)
+	previous, _ := r.readSub(t, proTestSpace)
+	r.clock.advance(time.Minute)
+	if _, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{"id": subID, "metadata": adjustment.OwnerMetadata}); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := r.readSub(t, proTestSpace); !current.StripeObservedAt.After(previous.StripeObservedAt) {
+		t.Fatal("held status did not advance observation time")
+	}
+	checkAccess("status")
+	r.refundRenewal(t, adjustment.ID)
+	if current, _ := r.readSub(t, proTestSpace); current.ReversedPayments["pi_renewal"] != adjustment.ID {
+		t.Fatal("held adjustment reversal was not recorded")
+	}
+	checkAccess("adjustment")
 }
 
 type typedNilDB struct{ dal.DB }

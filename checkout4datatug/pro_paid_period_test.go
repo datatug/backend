@@ -463,6 +463,11 @@ func (r *proRig) unchangedService(t *testing.T) func() {
 		t.Helper()
 		after, _ := r.readPlan(t, proTestSpace)
 		app, _ := r.readPlanApp(t, proTestSpace)
+		owner, _ := r.readSub(t, proTestSpace)
+		if owner.SubscriptionID != app.OwnerSubscriptionID || owner.Generation != app.OwnerGeneration || owner.Revision != app.SubscriptionRevision {
+			t.Errorf("held service lost its owner: subscription=%s/%d/%d application=%s/%d/%d",
+				owner.SubscriptionID, owner.Generation, owner.Revision, app.OwnerSubscriptionID, app.OwnerGeneration, app.SubscriptionRevision)
+		}
 		if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(proof, app) {
 			t.Errorf("held projection changed: %s through %v (%s) -> %s through %v (%s)", before.Plan, before.PaidUntil, proof.LastProPaidServiceProofID, after.Plan, after.PaidUntil, app.LastProPaidServiceProofID)
 		}
