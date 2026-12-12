@@ -17,3 +17,9 @@
 6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:217
 6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:232
 6291994ca038d38bef9b605cdbbab129f965bb4f:spec/features/training-copy-github/contract-v1-refs.example.json:generic-api-key:233
+
+# Historical constructor tests used ten sequential digits for both Stripe
+# client modes. These were placeholders, never issued credentials. Only the
+# two original lines are excluded. Other revisions remain in scope.
+d089dc33a3293668ffe70926448b89e2b898220b:checkout4datatug/pro_product_test.go:stripe-access-token:528
+d089dc33a3293668ffe70926448b89e2b898220b:checkout4datatug/pro_product_test.go:stripe-access-token:529
