@@ -21,5 +21,10 @@
 // pending creates and provider subscriptions in each mode. A missing owner
 // does not prove that Stripe never charged. Reconcile already-written plan
 // dates, service proofs and reversals as well. A status update cannot repair
-// mixed legacy rows. G2 and subscription cancellation stay available.
+// mixed legacy rows, even when both invoice IDs match. Preserve ambiguous
+// adjustment reversals for reconciliation against verified paid invoices.
+//
+// Do not adopt this release in a host with billing subscriptions that need
+// grants or restorations. During the hold G2 and G7 can end live service,
+// but neither can grant or extend it. Cancellation remains available.
 package checkout4datatug

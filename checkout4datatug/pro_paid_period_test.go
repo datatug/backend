@@ -4,6 +4,7 @@ package checkout4datatug
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -297,14 +298,8 @@ func legacyProRenewal(t *testing.T) (*proRig, string, stripeplumbing.Subscriptio
 	r.currentCycle(b)
 	r.clock.advance(30*24*time.Hour + time.Minute)
 	// The old subscription.updated wrote B's dates and kept A as paid proof.
-	state, _ := r.readSub(t, proTestSpace)
-	state.LatestInvoiceID, state.PaidUntil = b.ID, &b.PeriodEnd
-	if err := r.db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(proTestSpace, true), &state)); err != nil {
-			return err
-		}
-		return writeProjectedPlanAndApplication(ctx, tx, state, models4datatug.PlanRecord{}, r.clock.now())
-	}); err != nil {
+	r.legacyInvoiceState(t, b.ID, b.PeriodEnd)
+	if _, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{"id": b.Subscription, "metadata": b.OwnerMetadata}); err != nil {
 		t.Fatal(err)
 	}
 	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != "" {
@@ -325,8 +320,13 @@ func TestProLegacyReversedTermStaysClosed(t *testing.T) {
 				rev = first
 			}
 			r.refundRenewal(t, rev)
-			if err := r.deliverPaid(t, "evt_legacy_b", b); !errors.Is(err, exactlyonce.ErrRefetch) {
-				t.Fatalf("ambiguous reversed term consumed: %v", err)
+			err := r.deliverPaid(t, "evt_legacy_b", b)
+			if reversed == "prior" {
+				if !errors.Is(err, exactlyonce.ErrRefetch) {
+					t.Fatalf("ambiguous reversed term consumed: %v", err)
+				}
+			} else if st, _ := r.readSub(t, proTestSpace); err != nil || st.LastInvoiceID != b.ID {
+				t.Fatalf("verified reversed renewal was not bound: %q, %v", st.LastInvoiceID, err)
 			}
 			r.sendProInvoice(t, r.fake.invoices[first])
 			plan, _ := r.readPlan(t, proTestSpace)
@@ -439,5 +439,96 @@ func TestProLiveCutoverHoldsUnprovedPaidInvoice(t *testing.T) {
 	}
 	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != b.ID {
 		t.Fatal("held invoice could not be redelivered")
+	}
+}
+
+// Seed the two combinations the old writer could commit without changing
+// the independently projected plan or its application receipt.
+func (r *proRig) legacyInvoiceState(t *testing.T, latest string, end time.Time) {
+	t.Helper()
+	sub, _ := r.readSub(t, proTestSpace)
+	sub.LatestInvoiceID, sub.PaidUntil = latest, &end
+	if err := r.db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(proTestSpace, r.live), &sub))
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *proRig) unchangedService(t *testing.T) func() {
+	t.Helper()
+	before, _ := r.readPlan(t, proTestSpace)
+	proof, _ := r.readPlanApp(t, proTestSpace)
+	return func() {
+		t.Helper()
+		after, _ := r.readPlan(t, proTestSpace)
+		app, _ := r.readPlanApp(t, proTestSpace)
+		if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(proof, app) {
+			t.Errorf("held projection changed: %s through %v (%s) -> %s through %v (%s)", before.Plan, before.PaidUntil, proof.LastProPaidServiceProofID, after.Plan, after.PaidUntil, app.LastProPaidServiceProofID)
+		}
+	}
+}
+
+func TestProHoldCannotExtendLegacyMatchingIDs(t *testing.T) {
+	r := newProRig(t, true)
+	id, first, _ := startAndActivatePro(t, r, "first", ProMonthlyPlanID, 1900)
+	b := proRenewal(r.fake.invoices[first], "in_unpaid")
+	r.currentCycle(b)
+	// Base chose B's current end on subscription.updated, then reset both
+	// invoice IDs to A on a delayed paid event while keeping B's end.
+	r.legacyInvoiceState(t, first, b.PeriodEnd)
+	r.pro.liveReady = false
+	assertCurrent := r.unchangedService(t)
+	if _, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{"id": id, "metadata": b.OwnerMetadata}); err != nil {
+		t.Fatal(err)
+	}
+	assertCurrent()
+
+	// G2 may end paid A. A failed refund must not restore an unpaid B.
+	r.refundRenewal(t, first)
+	if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "free" || plan.EndedReason != "refunded" || !plan.PaidUntil.Equal(b.PeriodStart) {
+		t.Fatalf("current service refund changed the paid period: %+v", plan)
+	}
+	assertEnded := r.unchangedService(t)
+	r.fake.setRefund("pi_renewal", moneymodule.Refund{ID: "re_renewal", Status: moneymodule.RefundFailed, Amount: 1900})
+	if res, err := r.dispatchObj(t, "", "refund.failed", map[string]any{
+		"id": "re_renewal", "object": "refund", "payment_intent": "pi_renewal", "status": "failed",
+	}); err != nil || res.Outcome != exactlyonce.OutcomeProcessed {
+		t.Fatalf("refund correction: %+v %v", res, err)
+	}
+	if sub, _ := r.readSub(t, proTestSpace); len(sub.ReversedPayments) != 0 {
+		t.Fatal("failed refund stayed reversed")
+	}
+	assertEnded()
+}
+
+func TestProLegacyAdjustmentRefundKeepsPaidService(t *testing.T) {
+	r := newProRig(t, true)
+	id, first, _ := startAndActivatePro(t, r, "first", ProMonthlyPlanID, 1900)
+	a := r.fake.invoices[first]
+	c := a
+	c.ID, c.BillingReason = "in_adjustment", "subscription_update"
+	r.fake.invoices[c.ID] = c
+	r.currentCycle(c)
+	r.legacyInvoiceState(t, c.ID, a.PeriodEnd)
+	r.pro.liveReady = false
+	assertCurrent := r.unchangedService(t)
+	r.refundRenewal(t, c.ID)
+	assertCurrent()
+	state, _ := r.readSub(t, proTestSpace)
+	if state.ReversedPayments["pi_renewal"] != c.ID || state.LastInvoiceID != first || state.LatestInvoiceID != c.ID {
+		t.Fatalf("lost legacy reconciliation evidence: %+v", state)
+	}
+
+	// After the cutover a verified replay of paid A can repair the owner
+	// even while the provider still names the refunded adjustment as latest.
+	r.pro.liveReady = true
+	r.sendProInvoice(t, a)
+	state, _ = r.readSub(t, proTestSpace)
+	app, _ := r.readPlanApp(t, proTestSpace)
+	plan, _ := r.readPlan(t, proTestSpace)
+	if state.SubscriptionID != id || state.LatestInvoiceID != first || state.LastInvoiceID != first ||
+		app.LastProPaidServiceProofID != first || plan.Plan != "pro" || !plan.PaidUntil.Equal(a.PeriodEnd) {
+		t.Fatalf("paid replay failed to bind service: latest=%q proof=%q plan=%+v", state.LatestInvoiceID, app.LastProPaidServiceProofID, plan)
 	}
 }

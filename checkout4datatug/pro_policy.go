@@ -7,7 +7,6 @@ import (
 	"maps"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/capabilities"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
@@ -268,10 +267,5 @@ func (p *ProProduct) applyPolicy(ctx context.Context, tx dal.ReadwriteTransactio
 		}
 	}
 	sub.ReversedPayments = reversed
-	sub.Revision++
-	sub.UpdatedAt = st.rights.State.ObservedAt.UTC()
-	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
-		return err
-	}
-	return writeProjectedPlanAndApplication(ctx, tx, sub, st.existingPlan, st.rights.State.ObservedAt)
+	return p.writeSubscriptionAndPlan(ctx, tx, sub, st.existingPlan, st.rights.State.ObservedAt)
 }

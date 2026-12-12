@@ -270,10 +270,12 @@ func (p *ProProduct) Module() *stripesubs.Module { return p.subs }
 // Money returns the underlying G2 moneymodule.
 func (p *ProProduct) Money() *moneymodule.Module[proPolicyState] { return p.money }
 
+func (p *ProProduct) held(live bool) bool { return live && !p.liveReady }
+
 // SaveCard persists the Pro start's commercial terms in DataTug's database and
 // opens a G7 setup-mode Checkout session to save the buyer's card.
 func (p *ProProduct) SaveCard(ctx context.Context, req ProCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
-	if req.Live && !p.liveReady {
+	if p.held(req.Live) {
 		return stripeplumbing.SetupCheckout{}, errProCutover
 	}
 	period, ok := proPlanPeriod(req.PlanID)
@@ -412,7 +414,7 @@ func (st proReadyState) Now() bool {
 }
 
 func (p *ProProduct) loadReady(ctx context.Context, tx dal.ReadTransaction, card stripesubs.SavedCard) (proReadyState, error) {
-	if card.Live && !p.liveReady {
+	if p.held(card.Live) {
 		return proReadyState{}, errProCutover
 	}
 	start, err := readProStart(ctx, tx, card.Space, card.Ref, card.Live)
@@ -455,7 +457,7 @@ func (p *ProProduct) applyReady(ctx context.Context, tx dal.ReadwriteTransaction
 func (p *ProProduct) readTerms(ctx context.Context, tx dal.ReadTransaction, s stripesubs.Start) (stripesubs.Terms, error) {
 	// A pre-cutover create may have reached Stripe already. Return a
 	// retryable error, never a definitive bad_terms refusal.
-	if s.Live && !p.liveReady {
+	if p.held(s.Live) {
 		return stripesubs.Terms{}, errProCutover
 	}
 	start, err := readProStart(ctx, tx, s.Space, s.Ref, s.Live)
@@ -517,7 +519,7 @@ type proFactState struct {
 func (s proFactState) ObservedAt() time.Time { return s.sub.ObservedAt() }
 
 func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f stripesubs.Fact) (proFactState, error) {
-	if f.Kind == stripesubs.KindPaid && f.Start.Live && !p.liveReady {
+	if f.Kind == stripesubs.KindPaid && p.held(f.Start.Live) {
 		return proFactState{}, errProCutover
 	}
 	start, err := readProStart(ctx, tx, f.Start.Space, f.Start.Ref, f.Start.Live)
@@ -545,7 +547,7 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 	}
 	var limits *models4datatug.PlanLimits
 	var limitsVersion string
-	if needsProLimits(f.Subscription.Status) {
+	if needsProLimits(f.Subscription.Status) && !p.held(f.Start.Live) {
 		resolved, version, err := p.resolveLimits(start.PlanID)
 		if err != nil || version == "" {
 			if err != nil {
@@ -589,10 +591,8 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		sub = subscriptionForStart(st.start, sub.Generation+1)
 		sub.SubscriptionID = f.Subscription.ID
 	}
-	sub.Revision++
 	sub.StripeStatus = f.Subscription.Status
 	sub.StripeObservedAt = observed
-	sub.UpdatedAt = observed
 	// G2 uses this ID to match reversals to the paid term. Keep it until
 	// a verified invoice advances service, even if Stripe already reports
 	// the next term. This also preserves legacy equal-end conflicts.
@@ -631,10 +631,7 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	}
 
 	sub.EndsAt = factEndsAt(f, sub.PaidUntil)
-	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
-		return err
-	}
-	if err := writeProjectedPlanAndApplication(ctx, tx, sub, st.existingPlan, observed); err != nil {
+	if err := p.writeSubscriptionAndPlan(ctx, tx, sub, st.existingPlan, observed); err != nil {
 		return err
 	}
 	d.Outcome = "applied"
@@ -675,10 +672,13 @@ func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) 
 		return false, fmt.Errorf("%w: checkout4datatug: unproved service period for subscription %q", exactlyonce.ErrRefetch, f.Subscription.ID)
 	}
 	if sub.LastInvoiceID == inv.ID {
-		return false, nil
+		// A verified replay repairs a legacy adjustment pointer or a date
+		// copied from another term. A complete matching proof is unchanged.
+		return !boundProPeriod(sub) || !sub.PaidUntil.Equal(inv.PeriodEnd), nil
 	}
-	// Only a conflicting legacy row already naming B may adopt B at the
-	// same end date. A reversal of either candidate requires reconciliation.
+	// A verified renewal already named on a conflicting legacy row can
+	// bind at the same end. Its own reversal then ends that term. Never
+	// replace a reversed prior proof on equal dates.
 	if sub.PaidUntil != nil && inv.PeriodEnd.Equal(*sub.PaidUntil) && sub.LastInvoiceID != "" {
 		if sub.LatestInvoiceID == inv.ID && !currentInvoiceReversed(sub) {
 			return true, nil
@@ -704,9 +704,14 @@ func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
 }
 
 func currentInvoiceReversed(sub models4datatug.ProSubscription) bool {
+	// Legacy LatestInvoiceID may be an adjustment. Keep its G2 reversal
+	// recorded, but apply it only if G7 confirms it paid for service.
+	invoice := sub.LastInvoiceID
+	if invoice == "" {
+		invoice = sub.LatestInvoiceID
+	}
 	for _, inv := range sub.ReversedPayments {
-		if inv == "" || (sub.LastInvoiceID == "" && sub.LatestInvoiceID == "") ||
-			inv == sub.LastInvoiceID || inv == sub.LatestInvoiceID {
+		if inv == "" || invoice == "" || inv == invoice {
 			return true
 		}
 	}
@@ -798,10 +803,24 @@ func buildProPlanApplication(sub models4datatug.ProSubscription, res facade4data
 	return app
 }
 
-func writeProjectedPlanAndApplication(ctx context.Context, tx dal.ReadwriteTransaction, sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) error {
+func (p *ProProduct) writeSubscriptionAndPlan(ctx context.Context, tx dal.ReadwriteTransaction, sub models4datatug.ProSubscription, existing models4datatug.PlanRecord, now time.Time) error {
+	sub.Revision++
+	sub.UpdatedAt = now.UTC()
+	if err := tx.Set(ctx, record.NewRecordWithData(models4datatug.NewProSubscriptionKey(sub.SpaceID, sub.Live), &sub)); err != nil {
+		return err
+	}
 	res, err := projectProPlanRecord(sub, existing, now)
 	if err != nil {
 		return err
+	}
+	// Old writers could pair both IDs from A with the end of B. No
+	// positive G7 status or G2 correction can prove that legacy pairing.
+	// Keep both public records intact during the hold except for endings.
+	if p.held(sub.Live) {
+		if res.Outcome != "write" || res.Record.Plan != "free" {
+			return nil
+		}
+		res.Record.PaidUntil = existing.PaidUntil
 	}
 	if res.Outcome == "write" {
 		if err := tx.Set(ctx, record.NewRecordWithData(planKeyForMode(sub.SpaceID, sub.Live), res.Record)); err != nil {
