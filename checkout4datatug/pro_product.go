@@ -575,10 +575,10 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	sub.StripeStatus = f.Subscription.Status
 	sub.StripeObservedAt = observed
 	sub.UpdatedAt = observed
-	// An older writer could extend A's paid date to B's end. Keep B's
-	// reversal attached until a proved later term supersedes it.
-	if f.Subscription.LatestInvoice != "" &&
-		(st.advancePaid || sub.LastInvoiceID == sub.LatestInvoiceID || !currentInvoiceReversed(sub)) {
+	// G2 uses this ID to match reversals to the paid term. Keep it until
+	// a verified invoice advances service, even if Stripe already reports
+	// the next term. This also preserves legacy equal-end conflicts.
+	if f.Subscription.LatestInvoice != "" && (sub.PaidUntil == nil || st.advancePaid) {
 		sub.LatestInvoiceID = f.Subscription.LatestInvoice
 	}
 

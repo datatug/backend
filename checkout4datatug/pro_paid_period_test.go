@@ -66,10 +66,7 @@ func TestProDelayedRenewalCannotUndoCurrentRefund(t *testing.T) {
 	if _, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{"id": subID, "metadata": next.OwnerMetadata}); err != nil {
 		t.Fatal(err)
 	}
-	state, _ := r.readSub(t, proTestSpace)
-	if state.LatestInvoiceID != next.ID || state.LastInvoiceID != current.ID || !state.PaidUntil.Equal(current.PeriodEnd) {
-		t.Fatalf("subscription update advanced paid service: %+v", state)
-	}
+	assertRefunded()
 	r.sendProInvoice(t, next)
 	plan, _ := r.readPlan(t, proTestSpace)
 	if plan.Plan != "pro" || !plan.PaidUntil.Equal(next.PeriodEnd) {
@@ -244,8 +241,10 @@ func (r *proRig) refundRenewal(t *testing.T, invoice string) {
 	r.fake.payments[pi] = moneymodule.Payment{ID: pi, Captured: 1900, Currency: "EUR", Live: true, LatestCharge: "ch_renewal"}
 	r.fake.piInvoices[pi] = []string{invoice}
 	r.fake.setRefund(pi, moneymodule.Refund{ID: refund, Status: moneymodule.RefundSucceeded, Amount: 1900})
-	if _, err := r.dispatchObj(t, "", "refund.created", map[string]any{"id": refund, "object": "refund", "payment_intent": pi, "status": "succeeded"}); err != nil {
-		t.Fatal(err)
+	if res, err := r.dispatchObj(t, "", "refund.created", map[string]any{
+		"id": refund, "object": "refund", "payment_intent": pi, "status": "succeeded",
+	}); err != nil || res.Outcome != exactlyonce.OutcomeProcessed {
+		t.Fatalf("renewal refund: %+v %v", res, err)
 	}
 }
 

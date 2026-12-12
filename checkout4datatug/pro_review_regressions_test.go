@@ -228,52 +228,60 @@ func TestPerInvoiceReversalIsolationAndMonth2Renewal(t *testing.T) {
 		}
 	})
 
-	// Out-of-order: full refund of Month 2 arrives BEFORE Month 2 invoice.paid.
-	t.Run("out-of-order-month2-refund-before-paid", func(t *testing.T) {
-		r := newProRig(t, true)
-		subID, _, _ := startAndActivatePro(t, r, "start_ooo", ProMonthlyPlanID, 1900)
+	// A subscription update can name Month 2 on either side of its refund.
+	// Month 1 still has a paid day left. Only invoice.paid can move its proof.
+	for _, before := range []bool{false, true} {
+		order := "refund-first"
+		if before {
+			order = "update-first"
+		}
+		t.Run("out-of-order-month2-refund-before-paid/"+order, func(t *testing.T) {
+			r := newProRig(t, true)
+			subID, first, _ := startAndActivatePro(t, r, "start_ooo", ProMonthlyPlanID, 1900)
+			r.clock.advance(29 * 24 * time.Hour)
+			b := proRenewal(r.fake.invoices[first], "in_ooo2")
+			r.fake.invoices[b.ID] = b
+			r.currentCycle(b)
+			assertMonthOne := func() {
+				t.Helper()
+				plan, _ := r.readPlan(t, proTestSpace)
+				app, _ := r.readPlanApp(t, proTestSpace)
+				if plan.Plan != "pro" || plan.Status != "active" || plan.PaidUntil == nil ||
+					!plan.PaidUntil.Equal(b.PeriodStart) || app.LastProPaidServiceProofID != first {
+					t.Fatalf("month 2 refund affected month 1: %+v proof=%q", plan, app.LastProPaidServiceProofID)
+				}
+			}
+			update := func() {
+				t.Helper()
+				if res, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
+					"id": subID, "metadata": b.OwnerMetadata,
+				}); err != nil || res.RecordOutcome != "applied" {
+					t.Fatalf("month 2 update: %+v %v", res, err)
+				}
+				assertMonthOne()
+			}
+			if before {
+				update()
+			}
+			r.refundRenewal(t, b.ID)
+			assertMonthOne()
+			update()
 
-		r.clock.advance(29 * 24 * time.Hour)
-		periodEnd2 := r.clock.now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
-		r.fake.invoices["in_ooo2"] = stripeplumbing.SubscriptionInvoice{
-			ID: "in_ooo2", Subscription: subID, Status: "paid", BillingReason: "subscription_cycle",
-			Currency: "EUR", AmountDue: 1900, AmountPaid: 1900,
-			PeriodStart: r.clock.now().UTC().Truncate(time.Second), PeriodEnd: periodEnd2,
-			OwnerMetadata: proOwnerMeta(proTestSpace, "start_ooo"),
-		}
-		r.fake.payments["pi_ooo2"] = moneymodule.Payment{ID: "pi_ooo2", Captured: 1900, Currency: "EUR", Live: true, LatestCharge: "ch_ooo2"}
-		r.fake.piInvoices["pi_ooo2"] = []string{"in_ooo2"}
-		r.fake.setRefund("pi_ooo2", moneymodule.Refund{ID: "re_ooo2", Status: moneymodule.RefundSucceeded, Amount: 1900})
-
-		// Refund for Month 2 arrives first -> Month 1 stays active.
-		if res, err := r.dispatchObj(t, "", "refund.created", map[string]any{
-			"id": "re_ooo2", "object": "refund", "payment_intent": "pi_ooo2", "status": "succeeded",
-		}); err != nil || res.Outcome != exactlyonce.OutcomeProcessed {
-			t.Fatalf("ooo month2 refund: %+v %v", res, err)
-		}
-		if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "pro" || plan.Status != "active" {
-			t.Fatalf("ooo month2 refund wrongly ended month1: %+v", plan)
-		}
-
-		// Month 2 invoice.paid arrives next -> immediately ends because in_ooo2 is already reversed.
-		r.clock.advance(time.Minute)
-		sub := r.fake.subs[subID]
-		sub.CurrentPeriodStart = r.fake.invoices["in_ooo2"].PeriodStart
-		sub.CurrentPeriodEnd = periodEnd2
-		sub.LatestInvoice = "in_ooo2"
-		r.fake.setSub(sub)
-		if res, err := r.dispatchObj(t, "", "invoice.paid", map[string]any{
-			"id": "in_ooo2",
-			"parent": map[string]any{
-				"subscription_details": map[string]any{"subscription": subID, "metadata": proOwnerMeta(proTestSpace, "start_ooo")},
-			},
-		}); err != nil || res.RecordOutcome != "applied" {
-			t.Fatalf("ooo month2 paid: %+v %v", res, err)
-		}
-		if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "free" || plan.Status != "ended" || plan.EndedReason != "refunded" {
-			t.Fatalf("ooo month2 paid should see pre-reversed in_ooo2 and end plan, got %+v", plan)
-		}
-	})
+			// Month 2 invoice.paid must now see the existing reversal.
+			r.clock.advance(time.Minute)
+			if res, err := r.dispatchObj(t, "", "invoice.paid", map[string]any{
+				"id": b.ID,
+				"parent": map[string]any{
+					"subscription_details": map[string]any{"subscription": subID, "metadata": b.OwnerMetadata},
+				},
+			}); err != nil || res.RecordOutcome != "applied" {
+				t.Fatalf("month 2 paid: %+v %v", res, err)
+			}
+			if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "free" || plan.Status != "ended" || plan.EndedReason != "refunded" {
+				t.Fatalf("paid month 2 ignored earlier reversal: %+v", plan)
+			}
+		})
+	}
 }
 
 // TestOpenDisputeDoesNotUndoFullRefund proves Review Blocker 3:
