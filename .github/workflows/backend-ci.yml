@@ -32,6 +32,16 @@ jobs:
       code_coverage: true
       # Attribute actual host/API conformance calls across owning Go packages.
       coverpkg: ./...
+      coverage_command: |
+        # A new module or build tag must bring a matching coverage command.
+        export LC_ALL=C
+        test "$(git ls-files -- go.mod '**/go.mod')" = go.mod
+        go list -f '{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}' ./... |
+          sed -e '/^$/d' -e "s|^$(pwd)/||" | sort > "$RUNNER_TEMP/backend-sources"
+        git ls-files -- '*.go' ':!*_test.go' | sort | diff -u - "$RUNNER_TEMP/backend-sources"
+        go test ./... -coverprofile=profile.cov -count=1 -coverpkg=./...
+        awk -f .github/check-go-coverage.awk profile.cov
+      # This value also enables strongo/cicd's independent zero-hit check.
       min_test_coverage_percent: 100
       go_version: '1.27.4'
       # Existing Sneat Releaser App; private-module tokens request read-only
@@ -259,8 +269,7 @@ jobs:
           firebase emulators:exec --only firestore --project demo-personal-cloud-logs \
             --config facade4datatug/testdata/firestore-emulator.json \
             "go test -tags=integration -race -count=1 ./googlecloudlogs4datatug -coverprofile=$RUNNER_TEMP/googlecloudlogs.cover"
-          go tool cover -func="$RUNNER_TEMP/googlecloudlogs.cover" | tail -n 1
-          awk 'NR>1 && NF>=3 { b=$1; if (!(b in order)) { order[b]=++n; blocks[n]=b }; stmts[b]=$(NF-1)+0; hits[b]+=($NF+0) } END { for (i=1; i<=n; i++) { b=blocks[i]; if (stmts[b]>0 && hits[b]==0) { print b, stmts[b], 0; bad=1 } } if (bad) { print "Google Cloud Logging adapters require zero uncovered statements"; exit 1 } }' "$RUNNER_TEMP/googlecloudlogs.cover"
+          awk -f .github/check-go-coverage.awk "$RUNNER_TEMP/googlecloudlogs.cover"
 
       - name: Remove ephemeral module credential configuration
         if: always()
@@ -587,7 +596,4 @@ jobs:
           # The API consumer exercises the genuine host account reader inside
           # native fences. Instrument only these four owned package scopes.
           go test ./checkout4datatug/... ./host4datatug/... ./testsupport4datatug/... ./personalcloudlogs4datatug/... ./api4datatug/... -count=1 -coverpkg=./checkout4datatug/...,./host4datatug/...,./testsupport4datatug/...,./personalcloudlogs4datatug/... -coverprofile=cover.out
-          go tool cover -func=cover.out | tail -n 1
-          # Same zero-hit check as strongo/cicd workflow.yml: a block with
-          # statements and no hits in any run fails the build.
-          awk 'NR>1 && NF>=3 { b=$1; if (!(b in order)) { order[b]=++n; blocks[n]=b }; stmts[b]=$(NF-1)+0; hits[b]+=($NF+0) } END { for (i=1; i<=n; i++) { b=blocks[i]; if (stmts[b]>0 && hits[b]==0) { print b, stmts[b], 0; bad=1 } } if (bad) { print "new packages require zero uncovered statements"; exit 1 } }' cover.out
+          awk -f .github/check-go-coverage.awk cover.out
