@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/sneat-co/paymentus/backend/stripesubs"
 )
@@ -47,6 +48,33 @@ func TestProActiveBlocksAnotherStart(t *testing.T) {
 	open := proCardRequest("preview", false)
 	if _, err := r.pro.SaveCard(t.Context(), open); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProCannotStartLaterThroughRegisteredRunner(t *testing.T) {
+	r := newProRig(t, true)
+	// B completed at the provider, but its event has not arrived yet.
+	b := openProSetup(t, r, "b")
+	a := openProSetup(t, r, "a")
+	if err := r.completeProSetup(t, a, "a"); err != nil {
+		t.Fatal(err)
+	}
+	r.runTasks(t)
+	_, err := r.pro.Module().Start(t.Context(), r.runner, "cmd_datatugprolater2", stripesubs.Start{
+		Space: proTestSpace, Ref: "b", Live: true, Session: b,
+	})
+	if !errors.Is(err, exactlyonce.ErrNoHandler) {
+		t.Errorf("registered later start bypassed setup admission: %v", err)
+	}
+	r.runTasks(t)
+	if len(r.fake.creates) != 1 || r.fake.creates[0].Owner.Ref != "a" {
+		t.Fatalf("provider created %d subscriptions, want only a", len(r.fake.creates))
+	}
+	if err := r.completeProSetup(t, b, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.readStart(t, proTestSpace, "b"); st.RefusalCode != "already_subscribed" {
+		t.Fatalf("losing delivery: %+v", st)
 	}
 }
 

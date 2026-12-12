@@ -11,4 +11,11 @@
 //     same-DB assertion between DataTug's plan store and Paymentus's dispatcher.
 //   - DataTug Pro startup readiness checks (DataTugProCheckoutReadiness).
 //   - DataTug Business checkout returning "coming soon" until Phase R (R-DB).
+//
+// Pro activation requires a Paymentus backend newer than v0.111.0 whose
+// GetInvoice proves a single matching, non-prorated subscription line from
+// the complete line set. Comparing dates cannot identify an unrelated first
+// line with identical dates. For legacy equal-end conflicts, reconcile both
+// invoice periods and reversals through Paymentus before redelivery. A
+// subscription update alone cannot establish which invoice paid the term.
 package checkout4datatug

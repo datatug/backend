@@ -258,6 +258,7 @@ func TestPerInvoiceReversalIsolationAndMonth2Renewal(t *testing.T) {
 		// Month 2 invoice.paid arrives next -> immediately ends because in_ooo2 is already reversed.
 		r.clock.advance(time.Minute)
 		sub := r.fake.subs[subID]
+		sub.CurrentPeriodStart = r.fake.invoices["in_ooo2"].PeriodStart
 		sub.CurrentPeriodEnd = periodEnd2
 		sub.LatestInvoice = "in_ooo2"
 		r.fake.setSub(sub)

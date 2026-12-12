@@ -207,6 +207,10 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 	}
 	events := append(append([]capabilities.Route(nil), subs.Events...), money.Route())
 	tasks := append(append([]capabilities.Task(nil), subs.Tasks...), money.Tasks()...)
+	// DataTug starts exclusively in Ready. Paymentus v0.111.0 registers
+	// deferred subscription_start first, followed by management commands.
+	// Omit the separate start key, which bypasses setup admission.
+	subs.Actions = subs.Actions[1:]
 	prod, err := newCapabilityProduct(capabilities.Spec{
 		ID:        ProProductID,
 		MaxWrites: ProMaxWrites,
@@ -487,7 +491,7 @@ type proFactState struct {
 	fact          stripesubs.Fact
 	start         models4datatug.ProStart
 	sub           models4datatug.ProSubscription
-	subExists     bool
+	advancePaid   bool
 	existingPlan  models4datatug.PlanRecord
 	planExists    bool
 	limits        *models4datatug.PlanLimits
@@ -502,7 +506,11 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 	if err != nil {
 		return proFactState{}, err
 	}
-	sub, subExists, err := readProSubscription(ctx, tx, f.Start.Space, f.Start.Live)
+	sub, _, err := readProSubscription(ctx, tx, f.Start.Space, f.Start.Live)
+	if err != nil {
+		return proFactState{}, err
+	}
+	advance, err := advancesPaidService(sub, f)
 	if err != nil {
 		return proFactState{}, err
 	}
@@ -510,9 +518,7 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 	// fetched. G7 normally acknowledges a stale event, but that newer status
 	// does not contain the paid proof. Retry the fetch without applying the
 	// stale snapshot or relaxing the shared ordering guard.
-	if f.Kind == stripesubs.KindPaid && sub.SubscriptionID == f.Subscription.ID &&
-		sub.LatestInvoiceID == f.Subscription.LatestInvoice && advancesPaidService(sub, f) &&
-		paymentreversal.Guard(sub.ObservedAt(), f.ObservedAt) == paymentreversal.Stale {
+	if advance && paymentreversal.Guard(sub.ObservedAt(), f.ObservedAt) == paymentreversal.Stale {
 		return proFactState{}, fmt.Errorf("%w: checkout4datatug: refresh concurrent paid invoice %q", exactlyonce.ErrRefetch, f.Invoice.ID)
 	}
 	existingPlan, planExists, err := readProPlanRecord(ctx, tx, f.Start.Space, f.Start.Live)
@@ -536,7 +542,7 @@ func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f str
 		fact:          f,
 		start:         start,
 		sub:           sub,
-		subExists:     subExists,
+		advancePaid:   advance,
 		existingPlan:  existingPlan,
 		planExists:    planExists,
 		limits:        limits,
@@ -556,7 +562,7 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	// Only the setup that won the transaction may advance its generation.
 	// An older subscription can still send facts while its replacement is
 	// waiting for the first provider event, even at the same timestamp.
-	if (sub.Ref != "" && sub.Ref != f.Start.Ref) || (sub.SubscriptionID != "" && sub.SubscriptionID != f.Subscription.ID) {
+	if supersededProFact(sub, f) {
 		d.Outcome = "superseded"
 		return nil
 	}
@@ -569,7 +575,10 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	sub.StripeStatus = f.Subscription.Status
 	sub.StripeObservedAt = observed
 	sub.UpdatedAt = observed
-	if f.Subscription.LatestInvoice != "" {
+	// An older writer could extend A's paid date to B's end. Keep B's
+	// reversal attached until a proved later term supersedes it.
+	if f.Subscription.LatestInvoice != "" &&
+		(st.advancePaid || sub.LastInvoiceID == sub.LatestInvoiceID || !currentInvoiceReversed(sub)) {
 		sub.LatestInvoiceID = f.Subscription.LatestInvoice
 	}
 
@@ -581,7 +590,7 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 
 	switch f.Kind {
 	case stripesubs.KindPaid:
-		if advancesPaidService(sub, f) {
+		if st.advancePaid {
 			paidUntil := f.Invoice.PeriodEnd.UTC()
 			sub.LastInvoiceID = f.Invoice.ID
 			sub.PaidUntil = &paidUntil
@@ -614,25 +623,44 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 	return nil
 }
 
+func supersededProFact(sub models4datatug.ProSubscription, f stripesubs.Fact) bool {
+	return (sub.Ref != "" && sub.Ref != f.Start.Ref) ||
+		(sub.SubscriptionID != "" && sub.SubscriptionID != f.Subscription.ID)
+}
+
 func currentProInvoice(f stripesubs.Fact) bool {
 	inv := f.Invoice
 	return inv != nil && inv.ID != "" && inv.ID == f.Subscription.LatestInvoice &&
 		inv.Subscription == f.Subscription.ID
 }
 
-// A fresh G7 subscription snapshot can accompany a delayed invoice. Provider
-// latest and last paid are independent: neither a new billing period nor an
-// invoice for an older or equal period can move the paid proof past a refund.
-func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) bool {
+// A delayed invoice can arrive with a fresh G7 subscription snapshot.
+// For the current invoice, missing or contradictory evidence must abort
+// before G7 records a receipt so a corrected delivery can still apply.
+func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) (bool, error) {
+	if f.Kind != stripesubs.KindPaid || supersededProFact(sub, f) {
+		return false, nil
+	}
 	inv := f.Invoice
-	// Older writers populated PaidUntil on subscription.updated. The first
-	// verified invoice may bind that same date, never replace existing proof.
-	return currentProInvoice(f) && inv.Status == "paid" &&
-		(inv.BillingReason == "subscription_create" || inv.BillingReason == "subscription_cycle") &&
-		!inv.PeriodStart.IsZero() && inv.PeriodEnd.After(inv.PeriodStart) &&
-		(sub.PaidUntil == nil || inv.PeriodEnd.After(*sub.PaidUntil) ||
-			(sub.LastInvoiceID == "" && inv.PeriodEnd.Equal(*sub.PaidUntil))) &&
-		sub.LastInvoiceID != inv.ID
+	if inv != nil && inv.ID != "" && inv.Subscription == f.Subscription.ID &&
+		f.Subscription.LatestInvoice != "" && inv.ID != f.Subscription.LatestInvoice {
+		return false, nil // historical, even if its dates match the current term
+	}
+	if !currentProInvoice(f) || inv.Status != "paid" ||
+		(inv.BillingReason != "subscription_create" && inv.BillingReason != "subscription_cycle") ||
+		inv.PeriodStart.IsZero() || !inv.PeriodEnd.After(inv.PeriodStart) ||
+		!inv.PeriodStart.Equal(f.Subscription.CurrentPeriodStart) || !inv.PeriodEnd.Equal(f.Subscription.CurrentPeriodEnd) {
+		return false, fmt.Errorf("%w: checkout4datatug: unproved service period for subscription %q", exactlyonce.ErrRefetch, f.Subscription.ID)
+	}
+	if sub.LastInvoiceID == inv.ID {
+		return false, nil
+	}
+	// Legacy subscription.updated wrote PaidUntil before invoice.paid.
+	// Bind a first proof, but never guess between two IDs for that date.
+	if sub.PaidUntil != nil && inv.PeriodEnd.Equal(*sub.PaidUntil) && sub.LastInvoiceID != "" {
+		return false, fmt.Errorf("%w: checkout4datatug: reconcile invoice periods %q and %q", exactlyonce.ErrRefetch, sub.LastInvoiceID, inv.ID)
+	}
+	return sub.PaidUntil == nil || !inv.PeriodEnd.Before(*sub.PaidUntil), nil
 }
 
 func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
@@ -648,15 +676,9 @@ func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
 }
 
 func currentInvoiceReversed(sub models4datatug.ProSubscription) bool {
-	if len(sub.ReversedPayments) == 0 {
-		return false
-	}
-	activeInvoice := sub.LastInvoiceID
-	if activeInvoice == "" {
-		activeInvoice = sub.LatestInvoiceID
-	}
 	for _, inv := range sub.ReversedPayments {
-		if activeInvoice == "" || inv == "" || inv == activeInvoice {
+		if inv == "" || (sub.LastInvoiceID == "" && sub.LatestInvoiceID == "") ||
+			inv == sub.LastInvoiceID || inv == sub.LatestInvoiceID {
 			return true
 		}
 	}
