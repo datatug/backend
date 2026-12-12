@@ -187,7 +187,7 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 	var wrappedMoneyStripe moneymodule.Stripe
 	if moneyStripe != nil {
 		wrappedMoneyStripe = proMoneyStripe{
-			inner:           moneyStripe,
+			Stripe:          moneyStripe,
 			parents:         parents,
 			recordPayment:   p.rememberPayment,
 			recordRefundOut: p.recordRefundOut,

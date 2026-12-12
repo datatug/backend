@@ -687,7 +687,7 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 	// proMoneyStripe error, ReadSubscriptionMetadata fallback, ListRefunds error & pass-through methods
 	r.fake.readPayErr = errors.New("stripe down")
 	ms := proMoneyStripe{
-		inner:           r.fake,
+		Stripe:          r.fake,
 		parents:         func(string, bool) stripeevents.Parents { return r.fake },
 		recordPayment:   r.pro.rememberPayment,
 		recordRefundOut: r.pro.recordRefundOut,
@@ -741,6 +741,37 @@ func TestOwnRecordMissingAndRefusalAndErrors(t *testing.T) {
 	}
 }
 
+func TestProRefundObservationUsesUncappedPaymentusRefunds(t *testing.T) {
+	r := newProRig(t, true)
+	const pi = "pi_pro_observed"
+	r.pro.rememberPayment(pi, proPaymentOwner{SpaceID: proTestSpace, Live: true})
+	ms := proMoneyStripe{Stripe: r.fake, recordRefundOut: r.pro.recordRefundOut}
+	r.fake.refunds[pi] = []moneymodule.Refund{
+		{Status: moneymodule.RefundSucceeded, Amount: 1000},
+		{Status: moneymodule.RefundPending, Amount: 600, Request: "rr_same"},
+		{Status: moneymodule.RefundRequiresAction, Amount: 350, Request: "rr_same"},
+		{Status: moneymodule.RefundFailed, Amount: 2000},
+		{Status: moneymodule.RefundCanceled, Amount: 2000},
+		{Status: "unknown", Amount: 2000},
+		{Status: moneymodule.RefundSucceeded, Amount: -100},
+	}
+	// Re-reading the same snapshot replaces the total. A failed refund
+	// restores access even when a pending dispute fills the capped target.
+	for _, want := range []int64{1950, 1950, 1600} {
+		if want == 1600 {
+			r.fake.refunds[pi][2].Status = moneymodule.RefundFailed
+		}
+		if got, err := ms.ListRefunds(t.Context(), "", pi, true); err != nil || len(got) != len(r.fake.refunds[pi]) {
+			t.Fatalf("refund snapshot changed: %v %v", got, err)
+		}
+		owner, _ := r.pro.lookupOwner(pi)
+		state := moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, DisputeOpen: true}
+		if owner.RefundOut != want || proPlanRights(state, owner.RefundOut).Ended != (want >= state.Captured) {
+			t.Fatalf("expected refund total %d during inquiry, got %+v", want, owner)
+		}
+	}
+}
+
 func TestProPlanRightsMutationChecks(t *testing.T) {
 	// Mutation checks proving the exact G2 policy truth table for DataTug Pro:
 	cases := []struct {
@@ -757,6 +788,7 @@ func TestProPlanRightsMutationChecks(t *testing.T) {
 		{"open dispute with funds withdrawn stays active", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeOpen: true}, 0, false},
 		{"lost dispute ends plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutsideOut: 1900, DisputeLost: true}, 0, true},
 		{"won dispute restores plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 0}, 0, false},
+		{"full out-of-band refund ends plan", moneymodule.PaymentState{Captured: 1900, TargetOut: 1900, OutOfBand: map[string]int64{"oob_one": 1900}}, 0, true},
 	}
 	for _, tc := range cases {
 		got := proPlanRights(tc.state, tc.refundOut)
