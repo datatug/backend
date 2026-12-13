@@ -62,6 +62,7 @@ func TestDataTugProFirestoreEmulator(t *testing.T) {
 		"per-invoice-reversal-and-month2":    TestPerInvoiceReversalIsolationAndMonth2Renewal,
 		"open-dispute-preserves-full-refund": TestOpenDisputeDoesNotUndoFullRefund,
 		"e2e-protected-project-readiness":    TestProBuyerAccessesProtectedProjectAndPurchaseReadiness,
+		"provider-evidence-and-redelivery":   TestProProviderEvidenceDefersUntilCorrectedRedelivery,
 	} {
 		t.Run(name, fn)
 	}

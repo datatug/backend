@@ -9,7 +9,7 @@ require (
 	firebase.google.com/go/v4 v4.23.0
 	github.com/bots-go-framework/bots-api-telegram v0.15.26
 	github.com/bots-go-framework/bots-fw-store v0.14.2
-	github.com/dal-go/dalgo v0.105.2
+	github.com/dal-go/dalgo v0.105.3
 	github.com/dal-go/dalgo2firestore v0.11.8
 	github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a
 	github.com/datatug/datatug-cli v0.139.0
@@ -19,15 +19,15 @@ require (
 	github.com/openvaultdb/openvaultdb-go v0.26.3
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.9.0
-	github.com/sneat-co/paymentus/backend v0.111.0
+	github.com/sneat-co/paymentus/backend v0.113.0
 	github.com/sneat-co/sneat-core-modules v0.137.2-0.20261205103032-a6c934e649f9
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6
-	github.com/sneat-co/sneat-go-core v0.90.3
+	github.com/sneat-co/sneat-go-core v0.91.2
 	github.com/sneat-co/sneat-go-host v0.20.0
 	github.com/sneat-dev/wb v0.171.0
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.10
-	github.com/strongo/strongoapp v0.31.76
+	github.com/strongo/strongoapp v0.31.77
 	github.com/strongo/validation v0.0.20
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0

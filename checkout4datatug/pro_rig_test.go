@@ -314,6 +314,19 @@ func (f *fakeProStripe) ReadPayment(_ context.Context, _, pi string, _ bool) (mo
 		return moneymodule.Payment{}, fmt.Errorf("missing payment %s", pi)
 	}
 	p.Metadata = maps.Clone(p.Metadata)
+	// Model the expanded latest_charge returned by the real provider. An
+	// explicit total remains independent so tests can model lagging evidence.
+	if p.ChargeRefunded == nil {
+		var refunded int64
+		for _, refund := range f.refunds[pi] {
+			switch refund.Status {
+			case moneymodule.RefundSucceeded, moneymodule.RefundPending, moneymodule.RefundRequiresAction:
+				refunded += max(refund.Amount, 0)
+			}
+		}
+		p.ChargeRefunded = &refunded
+	}
+	p.ChargeDisputed = p.ChargeDisputed || len(f.disputes[pi]) != 0
 	return p, nil
 }
 
@@ -412,6 +425,13 @@ func (f *fakeProStripe) setRefund(pi string, r moneymodule.Refund) {
 func (f *fakeProStripe) setDispute(pi string, d moneymodule.Dispute) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// Provider balance transactions include the settlement currency. Keep
+	// explicit currencies intact for foreign-currency rejection scenarios.
+	for i := range d.BalanceTransactions {
+		if d.BalanceTransactions[i].Currency == "" {
+			d.BalanceTransactions[i].Currency = d.Currency
+		}
+	}
 	list := f.disputes[pi]
 	for i, existing := range list {
 		if existing.ID == d.ID {
