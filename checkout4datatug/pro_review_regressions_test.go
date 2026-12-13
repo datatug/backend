@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -21,6 +22,64 @@ import (
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
+
+func TestProProviderEvidenceDefersUntilCorrectedRedelivery(t *testing.T) {
+	for _, scenario := range []string{"refund-total", "missing-dispute", "foreign-dispute-movement"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newProRig(t, true)
+			_, _, pi := startAndActivatePro(t, r, "evidence", ProMonthlyPlanID, 1900)
+			before, _ := r.readPlan(t, proTestSpace)
+			refund := moneymodule.Refund{ID: "re_evidence", Status: moneymodule.RefundSucceeded, Amount: 1900}
+			dispute := moneymodule.Dispute{ID: "dp_evidence", Status: "lost", Amount: 1900, Currency: "EUR",
+				BalanceTransactions: []moneymodule.DisputeBalanceTransaction{{ID: "txn_evidence", Amount: -1900, Currency: "EUR"}}}
+			typ := "charge.dispute.closed"
+			obj := map[string]any{"id": dispute.ID, "object": "dispute", "payment_intent": pi, "status": dispute.Status}
+			payment := r.fake.payments[pi]
+			switch scenario {
+			case "refund-total":
+				typ = "refund.created"
+				obj = map[string]any{"id": refund.ID, "object": "refund", "payment_intent": pi, "status": refund.Status}
+				r.fake.setRefund(pi, refund)
+				payment.ChargeRefunded = new(int64) // Charge expansion has not caught up with the refund list.
+			case "missing-dispute":
+				payment.ChargeDisputed = true // Independent charge evidence cannot be erased by an empty list.
+			case "foreign-dispute-movement":
+				foreign := dispute
+				foreign.BalanceTransactions = []moneymodule.DisputeBalanceTransaction{{ID: "txn_evidence", Amount: -1900, Currency: "USD"}}
+				r.fake.setDispute(pi, foreign)
+			}
+			r.fake.payments[pi] = payment
+			const eventID = "evt_pro_evidence"
+			if res, err := r.dispatchObj(t, eventID, typ, obj); !errors.Is(err, exactlyonce.ErrRefetch) {
+				t.Fatalf("incomplete evidence accepted: %+v %v", res, err)
+			}
+			if plan, _ := r.readPlan(t, proTestSpace); !reflect.DeepEqual(plan, before) {
+				t.Fatalf("incomplete evidence changed Pro: before=%+v after=%+v", before, plan)
+			}
+
+			// Retry the same delivery after independent provider evidence catches up.
+			if scenario == "refund-total" {
+				payment.ChargeRefunded = &refund.Amount
+				r.fake.payments[pi] = payment
+			} else {
+				r.fake.setDispute(pi, dispute)
+			}
+			if res, err := r.dispatchObj(t, eventID, typ, obj); err != nil || res.Outcome != exactlyonce.OutcomeProcessed {
+				t.Fatalf("corrected redelivery: %+v %v", res, err)
+			}
+			after, _ := r.readPlan(t, proTestSpace)
+			if after.Plan != "free" || after.Status != "ended" || after.EndedReason != "refunded" {
+				t.Fatalf("verified full reversal did not end Pro: %+v", after)
+			}
+			if res, err := r.dispatchObj(t, eventID, typ, obj); err != nil || res.Outcome != exactlyonce.OutcomeDuplicate {
+				t.Fatalf("repeated corrected delivery: %+v %v", res, err)
+			}
+			if plan, _ := r.readPlan(t, proTestSpace); !reflect.DeepEqual(plan, after) {
+				t.Fatalf("duplicate rewrote plan: before=%+v after=%+v", after, plan)
+			}
+		})
+	}
+}
 
 // TestSupersededSubscriptionCannotOverwriteReplacement proves Review Blocker 1:
 // a delayed/retried Stripe webhook for old canceled sub_1 arriving with a newer
