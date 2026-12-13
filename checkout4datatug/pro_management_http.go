@@ -163,7 +163,7 @@ func (m ProManagement) listHTTP(w http.ResponseWriter, r *http.Request, buyer st
 	items := []proManagedSubscription{}
 	// Personal Pro appears only on the first shared settings page.
 	if req.after == "" {
-		binding, err := m.current(r.Context(), buyer, req.mode)
+		binding, err := m.current(r.Context(), buyer, req.mode, "")
 		if err != nil {
 			writeProManagementError(w, 503, "not_available")
 			return
@@ -182,7 +182,7 @@ func (m ProManagement) subscriptionHTTP(w http.ResponseWriter, r *http.Request, 
 		writeProManagementError(w, 404, "not_found")
 		return
 	}
-	binding, err := m.current(r.Context(), buyer, req.mode)
+	binding, err := m.current(r.Context(), buyer, req.mode, req.accountID)
 	if err != nil {
 		writeProManagementError(w, 503, "not_available")
 		return
@@ -192,14 +192,21 @@ func (m ProManagement) subscriptionHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if r.Method == http.MethodGet || binding.summary.Status == "cancellation_scheduled" {
+		// G7 has no task receipt for work that was only queued.
+		if binding.cancelTask.Exists() {
+			binding.summary.CancellationCode = proCancellationResolving
+			if binding.cancelTask.Done() {
+				binding.summary.CancellationCode = proCancellationTaskCode(binding.cancelTask.Outcome())
+			}
+		}
 		writeProManagementJSON(w, 200, binding.summary)
 		return
 	}
-	if !canStopProRenewal(binding.sub.StripeStatus) {
+	if !binding.summary.CanCancel {
 		writeProManagementError(w, 409, "cannot_cancel")
 		return
 	}
-	code, err := m.cancel(r.Context(), binding)
+	code, err := m.cancel(r.Context(), &binding)
 	if err != nil {
 		writeProManagementError(w, 503, "not_available")
 		return

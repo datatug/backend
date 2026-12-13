@@ -39,33 +39,36 @@ var (
 // proManagedSubscription follows the shared subscription-settings wire
 // contract. Zero time is the client's established unknown-date sentinel.
 type proManagedSubscription struct {
-	AccountID       string    `json:"accountId"`
-	PlanID          string    `json:"planId"`
-	Kind            string    `json:"kind"`
-	SpaceID         string    `json:"spaceID"`
-	Status          string    `json:"status"`
-	PaidThroughUTC  time.Time `json:"paidThroughUTC"`
-	ScheduledEndUTC time.Time `json:"scheduledEndUTC"`
-	FirstPaidUTC    time.Time `json:"firstPaidUTC"`
-	RegularMinor    int64     `json:"regularMinor"`
-	RenewalMinor    int64     `json:"renewalMinor"`
-	DiscountPercent int       `json:"discountPercent"`
-	PriceConfirmed  bool      `json:"priceConfirmed"`
-	LaunchDiscount  bool      `json:"launchDiscount"`
-	BindingRevision int64     `json:"bindingRevision"`
-	CanCancel       bool      `json:"canCancel"`
-	CanTransfer     bool      `json:"canTransfer"`
+	AccountID        string    `json:"accountId"`
+	PlanID           string    `json:"planId"`
+	Kind             string    `json:"kind"`
+	SpaceID          string    `json:"spaceID"`
+	Status           string    `json:"status"`
+	PaidThroughUTC   time.Time `json:"paidThroughUTC"`
+	ScheduledEndUTC  time.Time `json:"scheduledEndUTC"`
+	FirstPaidUTC     time.Time `json:"firstPaidUTC"`
+	RegularMinor     int64     `json:"regularMinor"`
+	RenewalMinor     int64     `json:"renewalMinor"`
+	DiscountPercent  int       `json:"discountPercent"`
+	PriceConfirmed   bool      `json:"priceConfirmed"`
+	LaunchDiscount   bool      `json:"launchDiscount"`
+	BindingRevision  int64     `json:"bindingRevision"`
+	CanCancel        bool      `json:"canCancel"`
+	CanTransfer      bool      `json:"canTransfer"`
+	CancellationCode string    `json:"cancellationCode,omitempty"`
 }
 
 type proManagementBinding struct {
-	sub     models4datatug.ProSubscription
-	summary proManagedSubscription
+	sub        models4datatug.ProSubscription
+	summary    proManagedSubscription
+	cancelTask exactlyonce.TaskState
 }
 
 // current reads one mode-specific subscription and its exact start, plus the
 // plan and application when available to corroborate a paid-through date.
-// The client ID selects the result, never a storage key.
-func (m ProManagement) current(ctx context.Context, buyerID string, mode subscriptions.Mode) (binding proManagementBinding, err error) {
+// A selected, cancellable subscription also reads its G7 task. The client
+// account ID only selects the authorized binding.
+func (m ProManagement) current(ctx context.Context, buyerID string, mode subscriptions.Mode, accountID string) (binding proManagementBinding, err error) {
 	if m.Product == nil || m.PersonalSpace == nil {
 		return binding, errProManagementUnavailable
 	}
@@ -112,6 +115,11 @@ func (m ProManagement) current(ctx context.Context, buyerID string, mode subscri
 			}
 		}
 		binding = proManagementBinding{sub: sub, summary: managedProSubscription(sub, mode, paidThrough, now)}
+		if binding.summary.CanCancel && binding.summary.AccountID == accountID {
+			actionID, command := binding.cancelCommand()
+			binding.cancelTask, err = m.Product.subs.ReadCancelTask(ctx, tx, actionID, command, true)
+			return err
+		}
 		return nil
 	})
 	return binding, err
@@ -185,40 +193,34 @@ func canStopProRenewal(status string) bool {
 
 const proCancellationResolving = "cancellation_resolving"
 
-func (m ProManagement) cancel(ctx context.Context, binding proManagementBinding) (string, error) {
+func (m ProManagement) cancel(ctx context.Context, binding *proManagementBinding) (string, error) {
 	if m.Runner == nil || m.Runner.DatabaseID() != m.Product.db.ID() {
 		return "", errProManagementUnavailable
 	}
-	sub := binding.sub
-	// G7 uses this action ID to coalesce a retry into the same period-end
-	// request. Its task verifies product/scope/mode/space/ref against the
-	// exact subscription before a provider call; it never finds a substitute.
-	actionID := "cancel_" + binding.summary.AccountID
-	command := stripesubs.Command{
-		Space: sub.SpaceID, Ref: sub.Ref, Live: sub.Live, Subscription: sub.SubscriptionID,
+	if binding.cancelTask.Done() {
+		return proCancellationTaskCode(binding.cancelTask.Outcome()), nil
 	}
-	var task exactlyonce.TaskState
-	if err := m.Product.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		var err error
-		task, err = m.Product.subs.ReadCancelTask(ctx, tx, actionID, command, true)
-		return err
-	}); err != nil {
-		return "", err
-	}
-	if task.Done() {
-		return proCancellationTaskCode(task.Outcome()), nil
-	}
+	actionID, command := binding.cancelCommand()
 	_, err := m.Product.Cancel(ctx, m.Runner, actionID, command, true)
 	return proCancellationResolving, err
 }
 
+func (b *proManagementBinding) cancelCommand() (string, stripesubs.Command) {
+	// G7 uses this action ID to coalesce a retry into the same period-end
+	// request. Its task verifies product/scope/mode/space/ref against the
+	// exact subscription before a provider call.
+	sub := b.sub
+	return "cancel_" + b.summary.AccountID, stripesubs.Command{
+		Space: sub.SpaceID, Ref: sub.Ref, Live: sub.Live, Subscription: sub.SubscriptionID,
+	}
+}
+
 func proCancellationTaskCode(outcome string) string {
 	switch outcome {
-	case stripesubs.OutcomeUpdated, stripesubs.OutcomeBound:
-		// The receipt establishes that the task finished. The stored
-		// subscription must separately confirm a schedule before we report
-		// success. In the meantime, reconciliation must precede any new
-		// cancellation of this same subscription.
+	case stripesubs.OutcomeUpdated, stripesubs.OutcomeBound, exactlyonce.OutcomeDoneByOperator:
+		// A completed provider call or operator closure leaves the schedule
+		// to be verified against the stored subscription. Reconcile before
+		// issuing another cancellation for the same subscription.
 		return "cancellation_reconciliation_required"
 	case stripesubs.OutcomeOutdated:
 		return "cancellation_outdated"
