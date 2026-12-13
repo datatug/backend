@@ -17,7 +17,9 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/stripemeta"
+	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/sneat-co/paymentus/backend/stripesubs"
 	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/stretchr/testify/require"
@@ -129,10 +131,16 @@ func TestProManagementLifecycle(t *testing.T) {
 	require.Equal(t, stripesubs.EffectCancel, tasks[initialTasks].Ref.Effect)
 	require.Empty(t, r.fake.updates)
 	require.Equal(t, sub, r.readSubOrZero(t, proTestSpace))
+	// A queued task has no task receipt yet, so detail still omits the code.
+	require.Equal(t, item, managementResponse(t, managementRequest(h, "GET", detailURL, proTestBuyer, ""), 200))
 	r.runTasks(t)
 	require.Len(t, r.fake.updates, 1)
 	require.True(t, r.fake.updates[0].CancelAtPeriodEnd)
-	require.Equal(t, "check_status", listManagement(t, h, proTestBuyer, "live")[0].(map[string]any)["status"])
+	require.Equal(t, []any{item}, listManagement(t, h, proTestBuyer, "live"))
+	resolving := managementResponse(t, managementRequest(h, "GET", detailURL, proTestBuyer, ""), 200)
+	require.Equal(t, "cancellation_reconciliation_required", resolving["cancellationCode"])
+	delete(resolving, "cancellationCode")
+	require.Equal(t, item, resolving)
 	require.Equal(t, "cancellation_reconciliation_required", managementResponse(t, cancelManagement(h, proTestBuyer, "live", id), 409)["code"])
 
 	_, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
@@ -143,6 +151,7 @@ func TestProManagementLifecycle(t *testing.T) {
 	require.Equal(t, "cancellation_scheduled", scheduled["status"])
 	require.Equal(t, unknownManagementDate, scheduled["scheduledEndUTC"])
 	require.Equal(t, false, scheduled["canCancel"])
+	require.NotContains(t, scheduled, "cancellationCode")
 	require.Equal(t, scheduled, managementResponse(t, cancelManagement(h, proTestBuyer, "live", id), 200))
 	require.Len(t, r.queue.list(), initialTasks+1)
 
@@ -153,7 +162,9 @@ func TestProManagementLifecycle(t *testing.T) {
 		"id": subID, "metadata": proOwnerMeta(proTestSpace, sub.Ref),
 	})
 	require.NoError(t, err)
-	require.Equal(t, "ended", managementResponse(t, managementRequest(h, "GET", detailURL, proTestBuyer, ""), 200)["status"])
+	endedItem := managementResponse(t, managementRequest(h, "GET", detailURL, proTestBuyer, ""), 200)
+	require.Equal(t, "ended", endedItem["status"])
+	require.NotContains(t, endedItem, "cancellationCode")
 	require.Equal(t, "cannot_cancel", managementResponse(t, cancelManagement(h, proTestBuyer, "live", id), 409)["code"])
 }
 
@@ -381,12 +392,67 @@ func TestProManagementReadDefinitiveCancellationTaskOutcome(t *testing.T) {
 	provider.Metadata[stripemeta.KeyRef] = "different_owner"
 	r.fake.setSub(provider)
 	r.runTasks(t)
+	detailURL := "/subscription?mode=test&account_id=" + id
+	require.Equal(t, "cancellation_failed", managementResponse(t, managementRequest(h, "GET", detailURL, proTestBuyer, ""), 200)["cancellationCode"])
 	require.Equal(t, "cancellation_failed", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
 	require.Len(t, r.queue.list(), before+1)
 	require.Empty(t, r.fake.updates)
 
 	r.pro.db = proManagementReadFailureDB{DB: r.db, collection: tasks[before].Ref.ID()}
 	require.Equal(t, "not_available", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 503)["code"])
+	require.Equal(t, map[string]any{"code": "not_available"}, managementResponse(t, managementRequest(h, "GET", detailURL, proTestBuyer, ""), 503))
+	require.NotContains(t, listManagement(t, h, proTestBuyer, "test")[0].(map[string]any), "cancellationCode")
+	require.Equal(t, map[string]any{"code": "sign_in_required"}, managementResponse(t, managementRequest(h, "GET", detailURL, "", ""), 401))
+	require.Equal(t, map[string]any{"code": "not_found"}, managementResponse(t, managementRequest(h, "GET", detailURL, "other-buyer", ""), 404))
+	wrongID := "dtpro_" + strings.Repeat("a", 64)
+	wrongIDURL := "/subscription?mode=test&account_id=" + wrongID
+	require.Equal(t, map[string]any{"code": "not_found"}, managementResponse(t, managementRequest(h, "GET", wrongIDURL, proTestBuyer, ""), 404))
+	wrongModeURL := "/subscription?mode=live&account_id=" + id
+	require.Equal(t, map[string]any{"code": "not_found"}, managementResponse(t, managementRequest(h, "GET", wrongModeURL, proTestBuyer, ""), 404))
+
+	for _, status := range []string{"canceled", "unknown"} {
+		rewriteManagementSub(t, r, func(s *models4datatug.ProSubscription) { s.StripeStatus = status })
+		item := managementResponse(t, managementRequest(h, "GET", detailURL, proTestBuyer, ""), 200)
+		require.NotContains(t, item, "cancellationCode")
+		require.Equal(t, false, item["canCancel"])
+	}
+}
+
+func TestProManagementReadClaimedCancellationTask(t *testing.T) {
+	r := newProRig(t, false)
+	subID, _, _ := startAndActivatePro(t, r, "manage_cancel_claimed", ProMonthlyPlanID, 1900)
+	m := managementForRig(r)
+	h := m.Handler(managementAuth)
+	item := listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)
+	id := item["accountId"].(string)
+	sub := r.readSubOrZero(t, proTestSpace)
+	before := len(r.queue.list())
+	require.Equal(t, "cancellation_resolving", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
+	tasks := r.queue.list()
+	require.Len(t, tasks, before+1)
+
+	// Outside the idempotency window, the runner persists the claim before
+	// calling the provider. A provider error leaves that claim unresolved.
+	r.clock.advance(exactlyonce.IdempotencyWindow + time.Hour)
+	provider := r.fake.subs[subID]
+	delete(r.fake.subs, subID)
+	result, err := r.runner.Run(t.Context(), tasks[before].Ref)
+	require.NoError(t, err)
+	require.Equal(t, exactlyonce.OutcomeExecuting, result.Outcome)
+	r.fake.setSub(provider)
+	r.fake.onGetSub = func(string, stripeplumbing.Subscription) { t.Error("management read consulted the provider") }
+
+	m.Runner = nil
+	readOnly := m.Handler(managementAuth)
+	detailURL := "/subscription?mode=test&account_id=" + id
+	item["cancellationCode"] = "cancellation_resolving"
+	for range 2 {
+		require.Equal(t, item, managementResponse(t, managementRequest(readOnly, "GET", detailURL, proTestBuyer, ""), 200))
+	}
+	require.Equal(t, "cancellation_resolving", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
+	require.Equal(t, tasks, r.queue.list())
+	require.Empty(t, r.fake.updates)
+	require.Equal(t, sub, r.readSubOrZero(t, proTestSpace))
 }
 
 func TestProManagementCancellationTaskCodes(t *testing.T) {
