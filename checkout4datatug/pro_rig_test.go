@@ -479,15 +479,23 @@ func newProRig(t *testing.T, live bool) *proRig {
 
 func newProRigAtCutover(t *testing.T, live bool) *proRig {
 	t.Helper()
+	return newProRigWithStripe(t, live, nil)
+}
+
+func newProRigWithStripe(t *testing.T, live bool, stripe stripesubs.Stripe) *proRig {
+	t.Helper()
 	db := newProTestDB(t)
 	clk := &proClock{}
 	q := &proQueue{}
 	fake := newFakeProStripe(live)
+	if stripe == nil {
+		stripe = fake
+	}
 	pro, err := NewProProduct(ProProductConfig{
 		PlanDB:       db,
 		DispatcherDB: db,
 		Scope:        proTestScope,
-		Stripe:       func(bool) stripesubs.Stripe { return fake },
+		Stripe:       func(bool) stripesubs.Stripe { return stripe },
 		MoneyStripe:  fake,
 		Disputes:     moneymodule.StripeDisputes{Stripe: fake},
 		Parents:      func(string, bool) stripeevents.Parents { return fake },

@@ -23,8 +23,7 @@ const (
 // outcome. It never includes environment-variable or provider values.
 type ProCheckoutReadinessReason string
 
-// Closed in this release. Neither environment settings nor provider keys
-// establish the Paymentus invoice-line contract or drain legacy starts.
+// Closed until the live checkout inventory and legacy records are reconciled.
 const proLiveCutover ProCheckoutReadinessReason = "live_cutover_pending"
 
 const (
