@@ -13,9 +13,10 @@
 //   - DataTug Business checkout returning "coming soon" until Phase R (R-DB).
 //
 // Live starts, queued creates and paid invoice grants remain on hold.
-// Opening live Pro requires a released Paymentus backend that verifies a
-// single matching, non-prorated line in a complete invoice. v0.111.0 reads
-// the first line only. Use the named G7 action fence at the same upgrade.
+// The pinned Paymentus backend v0.113.0 proves the service period from one
+// matching non-prorated recurring line in a complete invoice. Paymentus
+// backend v0.116.1 and v0.117.1 use the same proof. DataTug registers G7
+// management commands while excluding its named deferred-start action.
 //
 // Before opening admission, drain old writers and reconcile accepted starts,
 // pending creates and provider subscriptions in each mode. A missing owner
@@ -23,6 +24,9 @@
 // dates, service proofs and reversals as well. A status update cannot repair
 // mixed legacy rows, even when both invoice IDs match. Preserve ambiguous
 // adjustment reversals for reconciliation against verified paid invoices.
+// CheckProPaidServiceEvidence compares a claimed Pro term with read-only
+// snapshots from both systems. Reconcile inventory and reversal history
+// separately before considering admission.
 //
 // Do not adopt this release in a host with billing subscriptions that need
 // grants or restorations. During the hold G2 and G7 can end live service,

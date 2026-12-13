@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +35,7 @@ const (
 )
 
 var (
-	errProCutover = errors.New("checkout4datatug: live Pro awaits verified invoice lines and reconciliation of accepted starts")
+	errProCutover = errors.New("checkout4datatug: live Pro awaits reconciliation of accepted starts and paid service evidence")
 
 	// ErrDatabaseMismatch is returned at startup when DataTug's plan database
 	// and Paymentus's dispatcher/runner database are not the same dal.DB.
@@ -211,10 +212,10 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 	}
 	events := append(append([]capabilities.Route(nil), subs.Events...), money.Route())
 	tasks := append(append([]capabilities.Task(nil), subs.Tasks...), money.Tasks()...)
-	// DataTug starts exclusively in Ready. Paymentus v0.111.0 registers
-	// deferred subscription_start first, followed by management commands.
-	// Omit the separate start key, which bypasses setup admission.
-	subs.Actions = subs.Actions[1:]
+	// DataTug starts exclusively through Ready, which enforces setup admission.
+	subs.Actions = slices.DeleteFunc(subs.Actions, func(route capabilities.ActionRoute) bool {
+		return route.Type() == stripesubs.ActionStart
+	})
 	prod, err := newCapabilityProduct(capabilities.Spec{
 		ID:        ProProductID,
 		MaxWrites: ProMaxWrites,
@@ -660,7 +661,7 @@ func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) 
 	if inv == nil || inv.ID == "" || inv.Subscription != f.Subscription.ID || inv.Deleted || inv.Status != "paid" || inv.BillingReason == "" {
 		return false, fmt.Errorf("%w: checkout4datatug: unproved payment for subscription %q", exactlyonce.ErrRefetch, f.Subscription.ID)
 	}
-	if inv.BillingReason != "subscription_create" && inv.BillingReason != "subscription_cycle" {
+	if !proSubscriptionBillingReason(inv.BillingReason) {
 		return false, nil // a separate adjustment may be Stripe's latest invoice
 	}
 	// A later adjustment does not make the current renewal historical.
@@ -689,6 +690,10 @@ func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) 
 		return false, fmt.Errorf("%w: checkout4datatug: reconcile invoice periods %q and %q", exactlyonce.ErrRefetch, sub.LastInvoiceID, inv.ID)
 	}
 	return sub.PaidUntil == nil || !inv.PeriodEnd.Before(*sub.PaidUntil), nil
+}
+
+func proSubscriptionBillingReason(reason string) bool {
+	return reason == "subscription_create" || reason == "subscription_cycle"
 }
 
 func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
