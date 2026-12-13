@@ -217,11 +217,10 @@ func (b *proManagementBinding) cancelCommand() (string, stripesubs.Command) {
 
 func proCancellationTaskCode(outcome string) string {
 	switch outcome {
-	case stripesubs.OutcomeUpdated, stripesubs.OutcomeBound:
-		// The receipt establishes that the task finished. The stored
-		// subscription must separately confirm a schedule before we report
-		// success. In the meantime, reconciliation must precede any new
-		// cancellation of this same subscription.
+	case stripesubs.OutcomeUpdated, stripesubs.OutcomeBound, exactlyonce.OutcomeDoneByOperator:
+		// A completed provider call or operator closure leaves the schedule
+		// to be verified against the stored subscription. Reconcile before
+		// issuing another cancellation for the same subscription.
 		return "cancellation_reconciliation_required"
 	case stripesubs.OutcomeOutdated:
 		return "cancellation_outdated"

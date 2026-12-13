@@ -418,7 +418,7 @@ func TestProManagementReadDefinitiveCancellationTaskOutcome(t *testing.T) {
 	}
 }
 
-func TestProManagementReadClaimedCancellationTask(t *testing.T) {
+func TestProManagementReadClaimedAndOperatorClosedCancellation(t *testing.T) {
 	r := newProRig(t, false)
 	subID, _, _ := startAndActivatePro(t, r, "manage_cancel_claimed", ProMonthlyPlanID, 1900)
 	m := managementForRig(r)
@@ -450,9 +450,31 @@ func TestProManagementReadClaimedCancellationTask(t *testing.T) {
 		require.Equal(t, item, managementResponse(t, managementRequest(readOnly, "GET", detailURL, proTestBuyer, ""), 200))
 	}
 	require.Equal(t, "cancellation_resolving", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
+
+	// Closing the task is an operator decision. The buyer's status and dates
+	// still come from the stored subscription, even if the reason claims success.
+	require.NoError(t, r.runner.MarkDone(t.Context(), tasks[before].Ref.ID(), "operator", "cancellation confirmed"))
+	item["cancellationCode"] = "cancellation_reconciliation_required"
+	require.Equal(t, item, managementResponse(t, managementRequest(readOnly, "GET", detailURL, proTestBuyer, ""), 200))
+	require.Equal(t, "cancellation_reconciliation_required", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
 	require.Equal(t, tasks, r.queue.list())
 	require.Empty(t, r.fake.updates)
 	require.Equal(t, sub, r.readSubOrZero(t, proTestSpace))
+
+	r.fake.onGetSub = nil
+	provider.CancelAtPeriodEnd = true
+	r.fake.setSub(provider)
+	_, err = r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
+		"id": subID, "metadata": proOwnerMeta(proTestSpace, sub.Ref),
+	})
+	require.NoError(t, err)
+	scheduled := managementResponse(t, managementRequest(readOnly, "GET", detailURL, proTestBuyer, ""), 200)
+	require.Equal(t, "cancellation_scheduled", scheduled["status"])
+	require.Equal(t, provider.CurrentPeriodEnd.UTC().Format(time.RFC3339), scheduled["scheduledEndUTC"])
+	require.NotContains(t, scheduled, "cancellationCode")
+	require.Equal(t, scheduled, managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 200))
+	require.Equal(t, tasks, r.queue.list())
+	require.Empty(t, r.fake.updates)
 }
 
 func TestProManagementCancellationTaskCodes(t *testing.T) {
