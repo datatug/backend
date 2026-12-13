@@ -669,7 +669,7 @@ func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) 
 	if validPeriod && inv.ID != f.Subscription.LatestInvoice && !inv.PeriodEnd.After(f.Subscription.CurrentPeriodStart) {
 		return false, nil
 	}
-	if !validPeriod || !inv.PeriodStart.Equal(f.Subscription.CurrentPeriodStart) || !inv.PeriodEnd.Equal(f.Subscription.CurrentPeriodEnd) {
+	if !validPeriod || !proInvoiceMatchesCurrentPeriod(*inv, f.Subscription) {
 		return false, fmt.Errorf("%w: checkout4datatug: unproved service period for subscription %q", exactlyonce.ErrRefetch, f.Subscription.ID)
 	}
 	if sub.LastInvoiceID == inv.ID {
@@ -694,6 +694,10 @@ func advancesPaidService(sub models4datatug.ProSubscription, f stripesubs.Fact) 
 
 func proSubscriptionBillingReason(reason string) bool {
 	return reason == "subscription_create" || reason == "subscription_cycle"
+}
+
+func proInvoiceMatchesCurrentPeriod(inv stripeplumbing.SubscriptionInvoice, sub stripeplumbing.Subscription) bool {
+	return inv.PeriodStart.Equal(sub.CurrentPeriodStart) && inv.PeriodEnd.Equal(sub.CurrentPeriodEnd)
 }
 
 func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
+	"github.com/sneat-co/paymentus/backend/stripemeta"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 )
 
@@ -73,9 +75,9 @@ func TestProInvoiceLineProofThroughPaymentusAdapter(t *testing.T) {
 				return fmt.Sprintf(`{
 					"id":%q,"status":"paid","billing_reason":"subscription_cycle",
 					"customer":"cus_fixture","currency":"eur","amount_due":1900,"amount_paid":1900,
-					"parent":{"subscription_details":{"subscription":%q}},
+					"parent":{"subscription_details":{"subscription":%q,"metadata":%s}},
 					"lines":{%s"data":[%s]}
-				}`, invoiceID, subID, pagination, lines)
+				}`, invoiceID, subID, ownerJSON, pagination, lines)
 			}
 			invoice := invoiceBody(tc.pagination, tc.lines)
 			client := stripeplumbing.NewClient("sk_test_fixture").
@@ -149,22 +151,34 @@ func TestProInvoiceLineProofThroughPaymentusAdapter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !maps.Equal(providerInvoice.OwnerMetadata, owner) {
+				t.Fatalf("Paymentus dropped captured invoice owner metadata: %+v", providerInvoice.OwnerMetadata)
+			}
 			evidence := ProPaidServiceEvidence{
-				Scope: proTestScope, Subscription: sub, Plan: plan, Application: app,
+				Scope:           proTestScope,
+				SubscriptionKey: models4datatug.NewProSubscriptionKey(proTestSpace, false), Subscription: sub,
+				PlanKey: models4datatug.NewTestPlanKey(proTestSpace), Plan: plan,
+				ApplicationKey: models4datatug.NewPlanApplicationKey("test", ProProductID, proTestSpace), Application: app,
 				StripeSubscription: providerSub, StripeInvoice: providerInvoice,
 			}
 			if err := CheckProPaidServiceEvidence(evidence); err != nil {
 				t.Fatalf("fixture paid term did not reconcile: %v", err)
 			}
 			if tc.checkPreflight {
-				checkProPaidServiceMismatches(t, evidence)
+				checkProPaidServiceScenarios(t, evidence)
 			}
 		})
 	}
 }
 
-func checkProPaidServiceMismatches(t *testing.T, evidence ProPaidServiceEvidence) {
+func checkProPaidServiceScenarios(t *testing.T, evidence ProPaidServiceEvidence) {
 	t.Helper()
+	unpaidRenewal := func(e *ProPaidServiceEvidence) {
+		e.StripeSubscription.LatestInvoice = "in_unpaid_renewal"
+		e.StripeSubscription.Status = "past_due"
+		e.StripeSubscription.CurrentPeriodStart = e.StripeInvoice.PeriodEnd
+		e.StripeSubscription.CurrentPeriodEnd = e.StripeInvoice.PeriodEnd.AddDate(0, 1, 0)
+	}
 	cases := []struct {
 		name string
 		edit func(*ProPaidServiceEvidence)
@@ -173,6 +187,18 @@ func checkProPaidServiceMismatches(t *testing.T, evidence ProPaidServiceEvidence
 		{"missing subscription", func(e *ProPaidServiceEvidence) {
 			e.Subscription = models4datatug.ProSubscription{}
 		}, "invalid stored Pro subscription"},
+		{"missing snapshot key", func(e *ProPaidServiceEvidence) {
+			e.SubscriptionKey = nil
+		}, "snapshot keys disagree"},
+		{"plan has another space's key", func(e *ProPaidServiceEvidence) {
+			e.PlanKey = models4datatug.NewTestPlanKey("other_space")
+		}, "snapshot keys disagree"},
+		{"plan has another mode's key", func(e *ProPaidServiceEvidence) {
+			e.PlanKey = models4datatug.NewCurrentPlanKey(e.Subscription.SpaceID)
+		}, "snapshot keys disagree"},
+		{"application has another mode's key", func(e *ProPaidServiceEvidence) {
+			e.ApplicationKey = models4datatug.NewPlanApplicationKey("live", ProProductID, e.Subscription.SpaceID)
+		}, "snapshot keys disagree"},
 		{"adjustment ID copied into latest", func(e *ProPaidServiceEvidence) {
 			e.Subscription.LatestInvoiceID = "in_adjustment"
 		}, "lacks a bound invoice"},
@@ -195,6 +221,44 @@ func checkProPaidServiceMismatches(t *testing.T, evidence ProPaidServiceEvidence
 		{"different invoice customer", func(e *ProPaidServiceEvidence) {
 			e.StripeInvoice.Customer = "cus_other"
 		}, "Stripe invoice does not prove"},
+		{"latest invoice without owner metadata", func(e *ProPaidServiceEvidence) {
+			e.StripeInvoice.OwnerMetadata = nil
+		}, "manual corroboration required"},
+		{"latest invoice with an explicitly blank owner", func(e *ProPaidServiceEvidence) {
+			e.StripeInvoice.OwnerMetadata = map[string]string{stripemeta.KeyRef: ""}
+		}, "Stripe invoice metadata disagrees"},
+		{"newer adjustment in same term", func(e *ProPaidServiceEvidence) {
+			e.StripeSubscription.LatestInvoice = "in_adjustment"
+		}, ""},
+		{"paid term before an unpaid renewal", unpaidRenewal, ""},
+		{"historical invoice missing owner metadata", func(e *ProPaidServiceEvidence) {
+			unpaidRenewal(e)
+			e.StripeInvoice.OwnerMetadata = nil
+		}, "manual corroboration required"},
+		{"historical invoice has only partial owner metadata", func(e *ProPaidServiceEvidence) {
+			unpaidRenewal(e)
+			e.StripeInvoice.OwnerMetadata = map[string]string{stripemeta.KeyProduct: ProProductID}
+		}, "manual corroboration required"},
+		{"latest invoice has another start date", func(e *ProPaidServiceEvidence) {
+			e.StripeSubscription.CurrentPeriodStart = e.StripeSubscription.CurrentPeriodStart.AddDate(0, 0, 1)
+		}, "invoice period disagrees"},
+		{"latest invoice has another end date", func(e *ProPaidServiceEvidence) {
+			e.StripeSubscription.CurrentPeriodEnd = e.StripeSubscription.CurrentPeriodEnd.AddDate(0, 0, 1)
+		}, "invoice period disagrees"},
+		{"provider advanced period without a newer invoice", func(e *ProPaidServiceEvidence) {
+			unpaidRenewal(e)
+			e.StripeSubscription.LatestInvoice = e.StripeInvoice.ID
+		}, "invoice period disagrees"},
+		{"older invoice overlaps the current period", func(e *ProPaidServiceEvidence) {
+			unpaidRenewal(e)
+			e.StripeSubscription.CurrentPeriodStart = e.StripeInvoice.PeriodEnd.AddDate(0, 0, -1)
+		}, "invoice period disagrees"},
+		{"missing provider period", func(e *ProPaidServiceEvidence) {
+			e.StripeSubscription.CurrentPeriodStart = time.Time{}
+		}, "lacks a verified current period"},
+		{"missing latest invoice", func(e *ProPaidServiceEvidence) {
+			e.StripeSubscription.LatestInvoice = ""
+		}, "lacks a verified current period or latest invoice"},
 		{"invoice cannot prove its period", func(e *ProPaidServiceEvidence) {
 			e.StripeInvoice.PeriodStart = time.Time{}
 			e.StripeInvoice.PeriodEnd = time.Time{}
@@ -212,8 +276,26 @@ func checkProPaidServiceMismatches(t *testing.T, evidence ProPaidServiceEvidence
 		t.Run(tc.name, func(t *testing.T) {
 			bad := evidence
 			tc.edit(&bad)
-			if err := CheckProPaidServiceEvidence(bad); err == nil || !strings.Contains(err.Error(), tc.want) {
+			err := CheckProPaidServiceEvidence(bad)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+	for _, field := range []string{stripemeta.KeyProduct, stripemeta.KeyScope, stripemeta.KeySpace, stripemeta.KeyRef} {
+		t.Run("historical invoice conflicts on "+field, func(t *testing.T) {
+			bad := evidence
+			unpaidRenewal(&bad)
+			// The mutable subscription metadata now agrees with the local
+			// owner, but the invoice snapshot names the original owner.
+			bad.StripeInvoice.OwnerMetadata = maps.Clone(evidence.StripeInvoice.OwnerMetadata)
+			bad.StripeInvoice.OwnerMetadata[field] = "old_owner"
+			if err := CheckProPaidServiceEvidence(bad); err == nil || !strings.Contains(err.Error(), "Stripe invoice metadata disagrees") {
+				t.Fatalf("wanted owner conflict, got %v", err)
 			}
 		})
 	}
