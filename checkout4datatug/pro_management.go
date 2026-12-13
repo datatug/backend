@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/stripesubs"
@@ -61,7 +62,8 @@ type proManagementBinding struct {
 	summary proManagedSubscription
 }
 
-// current reads at most one mode-specific subscription and its exact start.
+// current reads one mode-specific subscription and its exact start, plus the
+// plan and application when available to corroborate a paid-through date.
 // The client ID selects the result, never a storage key.
 func (m ProManagement) current(ctx context.Context, buyerID string, mode subscriptions.Mode) (binding proManagementBinding, err error) {
 	if m.Product == nil || m.PersonalSpace == nil {
@@ -99,38 +101,68 @@ func (m ProManagement) current(ctx context.Context, buyerID string, mode subscri
 			start.SessionID == "" || start.CustomerID == "" || start.RefusalCode != "" {
 			return nil
 		}
-		binding = proManagementBinding{sub: sub, summary: managedProSubscription(sub, mode, m.Product.now())}
+		now := m.Product.now()
+		paidThrough, err := managementPaidThrough(ctx, tx, sub, mode, now)
+		if err != nil {
+			return err
+		}
+		binding = proManagementBinding{sub: sub, summary: managedProSubscription(sub, mode, paidThrough, now)}
 		return nil
 	})
 	return binding, err
 }
 
-func managedProSubscription(sub models4datatug.ProSubscription, mode subscriptions.Mode, now time.Time) proManagedSubscription {
+func managementPaidThrough(ctx context.Context, tx dal.ReadTransaction, sub models4datatug.ProSubscription, mode subscriptions.Mode, now time.Time) (time.Time, error) {
+	if sub.Revision <= 0 || currentInvoiceReversed(sub) || !boundProPeriod(sub) || sub.PaidUntil.IsZero() {
+		return time.Time{}, nil
+	}
+	plan, exists, err := readProPlanRecord(ctx, tx, sub.SpaceID, sub.Live)
+	if err != nil || !exists {
+		return time.Time{}, err
+	}
+	if !matchesProStoredPlanPeriod(sub, plan) || !needsProLimits(plan.Status) ||
+		(plan.EndsAt != nil && !plan.EndsAt.After(now)) {
+		return time.Time{}, nil
+	}
+
+	var app models4datatug.PlanApplication
+	rec := record.NewRecordWithData(models4datatug.NewPlanApplicationKey(string(mode), ProProductID, sub.SpaceID), &app)
+	if err := tx.Get(ctx, rec); err != nil {
+		if record.IsNotFound(err) {
+			return time.Time{}, nil
+		}
+		return time.Time{}, err
+	}
+	if !matchesProStoredApplication(sub, app, string(mode)) {
+		return time.Time{}, nil
+	}
+	return plan.PaidUntil.UTC(), nil
+}
+
+func managedProSubscription(sub models4datatug.ProSubscription, mode subscriptions.Mode, paidThrough, now time.Time) proManagedSubscription {
 	// Bind action/selection identity to a particular payer, rail, start and
 	// subscription generation. Renewals keep this identity. A replacement
 	// gets a new identity even when it occupies the same space and plan.
 	id := sha256.Sum256(fmt.Appendf(nil, "%s/%s/%s/%s/%d/%s", mode, sub.SpaceID, sub.Ref, sub.SubscriptionID, sub.Generation, sub.BuyerID))
 	summary := proManagedSubscription{
 		AccountID: fmt.Sprintf("dtpro_%x", id), PlanID: sub.PlanID, Kind: subscriptions.AccountKindPersonal,
-		SpaceID: sub.SpaceID, Status: "check_status", BindingRevision: sub.Generation,
+		SpaceID: sub.SpaceID, Status: "check_status", BindingRevision: sub.Generation, PaidThroughUTC: paidThrough,
 		// The accepted start does not verify today's provider renewal price.
 		// The UI displays an unconfirmed price while these fields are zero.
-	}
-	reversed := currentInvoiceReversed(sub)
-	if !reversed && boundProPeriod(sub) {
-		summary.PaidThroughUTC = sub.PaidUntil.UTC()
 	}
 	switch {
 	case sub.StripeStatus == "canceled" || sub.StripeStatus == "incomplete_expired":
 		summary.Status = "ended"
 	case sub.EndsAt != nil && !sub.EndsAt.IsZero():
 		summary.Status = "cancellation_scheduled"
-		summary.ScheduledEndUTC = sub.EndsAt.UTC()
-	case summary.PaidThroughUTC.After(now):
-		// The shared UI's confirmation states the date access is paid
-		// through. Keep the date-dependent affordance tied to proved access.
+		// The current settings client labels this date as the access end.
+		// A billing schedule alone does not establish remaining paid access.
+		if paidThrough.After(now) && !sub.EndsAt.After(paidThrough) {
+			summary.ScheduledEndUTC = sub.EndsAt.UTC()
+		}
+	default:
 		summary.CanCancel = canStopProRenewal(sub.StripeStatus)
-		if sub.StripeStatus == "active" && !sub.LastPaymentFailed && sub.ActionRequiredInvoiceID == "" {
+		if paidThrough.After(now) && sub.StripeStatus == "active" && !sub.LastPaymentFailed && sub.ActionRequiredInvoiceID == "" {
 			summary.Status = "active"
 		}
 	}

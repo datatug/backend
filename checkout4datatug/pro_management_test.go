@@ -324,7 +324,7 @@ func TestProManagementUnknownPaidAccessDoesNotChangeBillingAuthority(t *testing.
 	item := listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)
 	require.Equal(t, "0001-01-01T00:00:00Z", item["paidThroughUTC"])
 	require.Equal(t, "check_status", item["status"])
-	require.Equal(t, false, item["canCancel"])
+	require.Equal(t, true, item["canCancel"])
 	require.Equal(t, "cancellation_resolving", managementResponse(t, cancelManagement(h, proTestBuyer, "test", item["accountId"].(string)), 409)["code"])
 }
 
@@ -354,7 +354,7 @@ func (tx proManagementReadFailureTx) Get(ctx context.Context, rec record.Record)
 func TestProManagementDataErrorsFailClosed(t *testing.T) {
 	r := newProRig(t, false)
 	startAndActivatePro(t, r, "manage_data_errors", ProMonthlyPlanID, 1900)
-	for _, col := range []string{models4datatug.ProSubscriptionCollection, models4datatug.ProStartsCollection} {
+	for _, col := range []string{models4datatug.ProSubscriptionCollection, models4datatug.ProStartsCollection, models4datatug.PlanCollection, models4datatug.PlanApplicationCollection} {
 		r.pro.db = proManagementReadFailureDB{DB: r.db, collection: col}
 		m := managementForRig(r)
 		response := managementRequest(m.Handler(managementAuth), "GET", "/subscriptions?mode=test", proTestBuyer, "")

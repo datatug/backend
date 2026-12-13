@@ -76,14 +76,10 @@ func CheckProPaidServiceEvidence(e ProPaidServiceEvidence) error {
 	if !boundProPeriod(sub) || sub.PaidUntil.IsZero() {
 		return errors.New("checkout4datatug: stored Pro service period lacks a bound invoice")
 	}
-	if plan.V != 1 || plan.Plan != "pro" || plan.Period != period || plan.PaidUntil == nil || !plan.PaidUntil.Equal(*sub.PaidUntil) {
+	if !matchesProStoredPlanPeriod(sub, plan) {
 		return errors.New("checkout4datatug: plan disagrees with stored Pro service period")
 	}
-	if app.V != 1 || app.Mode != mode || app.Family != ProProductID || app.AccountID != sub.SpaceID ||
-		app.OwnerSubscriptionID != sub.SubscriptionID || app.OwnerGeneration != sub.Generation ||
-		app.SubscriptionRevision != sub.Revision || app.LastProSubscriptionID != sub.SubscriptionID ||
-		app.LastProOwnerGeneration != sub.Generation || app.LastProQuoteKey != sub.Ref ||
-		app.LastProPlanID != sub.PlanID || app.LastProPaidServiceProofID != sub.LastInvoiceID {
+	if !matchesProStoredApplication(sub, app, mode) {
 		return errors.New("checkout4datatug: plan application disagrees with stored Pro service proof")
 	}
 	provider, invoice := e.StripeSubscription, e.StripeInvoice
@@ -136,4 +132,18 @@ func CheckProPaidServiceEvidence(e ProPaidServiceEvidence) error {
 		return errors.New("checkout4datatug: stored Pro reversals require reconciliation")
 	}
 	return nil
+}
+
+// The plan independently projects the paid-through date, while the
+// application supplies the exact provenance of the applied term.
+func matchesProStoredPlanPeriod(sub models4datatug.ProSubscription, plan models4datatug.PlanRecord) bool {
+	return plan.V == 1 && plan.Plan == "pro" && plan.Period == sub.Period && plan.PaidUntil != nil && sub.PaidUntil != nil && plan.PaidUntil.Equal(*sub.PaidUntil)
+}
+
+func matchesProStoredApplication(sub models4datatug.ProSubscription, app models4datatug.PlanApplication, mode string) bool {
+	return app.V == 1 && app.Mode == mode && app.Family == ProProductID && app.AccountID == sub.SpaceID &&
+		app.OwnerSubscriptionID == sub.SubscriptionID && app.OwnerGeneration == sub.Generation &&
+		app.SubscriptionRevision == sub.Revision && app.LastProSubscriptionID == sub.SubscriptionID &&
+		app.LastProOwnerGeneration == sub.Generation && app.LastProQuoteKey == sub.Ref &&
+		app.LastProPlanID == sub.PlanID && app.LastProPaidServiceProofID == sub.LastInvoiceID
 }
