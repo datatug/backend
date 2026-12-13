@@ -13,10 +13,12 @@
 //   - DataTug Business checkout returning "coming soon" until Phase R (R-DB).
 //
 // Live starts, queued creates and paid invoice grants remain on hold.
-// The pinned Paymentus backend v0.113.0 proves the service period from one
-// matching non-prorated recurring line in a complete invoice. Paymentus
-// backend v0.116.1 and v0.117.1 use the same proof. DataTug registers G7
+// Paymentus backend v0.119.0 proves the service period from one matching
+// non-prorated recurring line in a complete invoice. DataTug registers G7
 // management commands while excluding its named deferred-start action.
+// During the LIVE hold, payer settings report cancellation state and omit
+// paid-through and access-end dates. An older writer could project the same
+// unpaid period on both records with a consistent older invoice receipt.
 //
 // Before opening admission, drain old writers and reconcile accepted starts,
 // pending creates and provider subscriptions in each mode. A missing owner

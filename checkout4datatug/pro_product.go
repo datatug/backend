@@ -631,7 +631,7 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		}
 	}
 
-	sub.EndsAt = factEndsAt(f, sub.PaidUntil)
+	sub.EndsAt = factEndsAt(f)
 	if err := p.writeSubscriptionAndPlan(ctx, tx, sub, st.existingPlan, observed); err != nil {
 		return err
 	}
@@ -700,13 +700,16 @@ func proInvoiceMatchesCurrentPeriod(inv stripeplumbing.SubscriptionInvoice, sub 
 	return inv.PeriodStart.Equal(sub.CurrentPeriodStart) && inv.PeriodEnd.Equal(sub.CurrentPeriodEnd)
 }
 
-func factEndsAt(f stripesubs.Fact, paidUntil *time.Time) *time.Time {
+func factEndsAt(f stripesubs.Fact) *time.Time {
 	if !f.Subscription.CancelAt.IsZero() {
 		t := f.Subscription.CancelAt.UTC()
 		return &t
 	}
-	if f.Subscription.CancelAtPeriodEnd && paidUntil != nil {
-		t := paidUntil.UTC()
+	if f.Subscription.CancelAtPeriodEnd && !f.Subscription.CurrentPeriodStart.IsZero() &&
+		f.Subscription.CurrentPeriodEnd.After(f.Subscription.CurrentPeriodStart) {
+		// The provider reports a billing period end independently of
+		// whether its invoice actually grants paid access.
+		t := f.Subscription.CurrentPeriodEnd.UTC()
 		return &t
 	}
 	return nil
