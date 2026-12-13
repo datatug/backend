@@ -102,9 +102,14 @@ func (m ProManagement) current(ctx context.Context, buyerID string, mode subscri
 			return nil
 		}
 		now := m.Product.now()
-		paidThrough, err := managementPaidThrough(ctx, tx, sub, mode, now)
-		if err != nil {
-			return err
+		var paidThrough time.Time
+		// During the LIVE hold all three stored records can agree on a
+		// legacy unpaid period end. Wait for independent reconciliation.
+		if !m.Product.held(live) {
+			paidThrough, err = managementPaidThrough(ctx, tx, sub, mode, now)
+			if err != nil {
+				return err
+			}
 		}
 		binding = proManagementBinding{sub: sub, summary: managedProSubscription(sub, mode, paidThrough, now)}
 		return nil
