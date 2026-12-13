@@ -25,9 +25,11 @@
 // mixed legacy rows, even when both invoice IDs match. Preserve ambiguous
 // adjustment reversals for reconciliation against verified paid invoices.
 // CheckProPaidServiceEvidence compares a claimed Pro term with keyed
-// snapshots from both systems. An invoice without complete captured
-// ownership metadata requires manual corroboration. A match proves the
-// invoice period only. Reconcile current entitlement, inventory and
+// snapshots from both systems. ReadProInvoiceSubscriptionEvidence checks
+// the invoice ID and mode through Paymentus and reads its parent ownership.
+// An invoice without complete captured ownership metadata requires manual
+// corroboration. A match proves the invoice period only.
+// Reconcile current entitlement, inventory and
 // reversals separately before admission.
 //
 // Do not adopt this release in a host with billing subscriptions that need

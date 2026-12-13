@@ -2,6 +2,7 @@
 package checkout4datatug
 
 import (
+	"context"
 	"errors"
 
 	"github.com/dal-go/record"
@@ -14,8 +15,9 @@ import (
 // reconciliation. Each key and record must come from the same datastore
 // read, with all three records taken from a consistent snapshot after
 // draining the old writers. The Stripe records must come from the matching
-// mode's trusted Paymentus G7 reads, using the recorded subscription ID
-// and the last paid invoice ID.
+// mode's trusted Paymentus reads, using the recorded subscription ID
+// and the last paid invoice ID. ReadProInvoiceSubscriptionEvidence
+// supplies the invoice's captured subscription ownership separately.
 type ProPaidServiceEvidence struct {
 	Scope              string
 	SubscriptionKey    *record.Key
@@ -26,6 +28,32 @@ type ProPaidServiceEvidence struct {
 	Application        models4datatug.PlanApplication
 	StripeSubscription stripeplumbing.Subscription
 	StripeInvoice      stripeplumbing.SubscriptionInvoice
+	StripeInvoiceOwner ProInvoiceSubscriptionEvidence
+}
+
+// ProInvoiceSubscriptionEvidence binds an invoice's captured ownership
+// to the requested invoice ID, mode and parent subscription.
+type ProInvoiceSubscriptionEvidence struct {
+	invoiceID      string
+	live           bool
+	subscriptionID string
+	ownerMetadata  map[string]string
+}
+
+// ReadProInvoiceSubscriptionEvidence collects one read-only input for offline
+// reconciliation. Paymentus verifies the Stripe invoice's ID and mode and
+// reads its parent subscription and captured parent metadata.
+func ReadProInvoiceSubscriptionEvidence(ctx context.Context, client *stripeplumbing.Client, invoiceID string, live bool) (ProInvoiceSubscriptionEvidence, error) {
+	if client == nil {
+		return ProInvoiceSubscriptionEvidence{}, errors.New("checkout4datatug: Stripe client required for invoice subscription evidence")
+	}
+	subscriptionID, ownerMetadata, err := client.ReadInvoiceSubscription(ctx, invoiceID, live)
+	if err != nil {
+		return ProInvoiceSubscriptionEvidence{}, err
+	}
+	return ProInvoiceSubscriptionEvidence{
+		invoiceID: invoiceID, live: live, subscriptionID: subscriptionID, ownerMetadata: ownerMetadata,
+	}, nil
 }
 
 // CheckProPaidServiceEvidence verifies the invoice period in one stored
@@ -71,6 +99,10 @@ func CheckProPaidServiceEvidence(e ProPaidServiceEvidence) error {
 		invoice.PeriodStart.IsZero() || !invoice.PeriodEnd.After(invoice.PeriodStart) || !invoice.PeriodEnd.Equal(*sub.PaidUntil) {
 		return errors.New("checkout4datatug: Stripe invoice does not prove stored Pro service period")
 	}
+	captured := e.StripeInvoiceOwner
+	if captured.invoiceID != sub.LastInvoiceID || captured.live != sub.Live || captured.subscriptionID != sub.SubscriptionID {
+		return errors.New("checkout4datatug: captured Stripe invoice evidence disagrees with stored invoice, mode or subscription")
+	}
 	completeInvoiceOwner := true
 	for _, owner := range [...]struct{ key, want string }{
 		{stripemeta.KeyProduct, ProProductID},
@@ -81,8 +113,9 @@ func CheckProPaidServiceEvidence(e ProPaidServiceEvidence) error {
 		if provider.Metadata[owner.key] != owner.want {
 			return errors.New("checkout4datatug: Stripe subscription disagrees with stored Pro owner")
 		}
-		value, present := invoice.OwnerMetadata[owner.key]
-		if present && value != owner.want {
+		value, present := captured.ownerMetadata[owner.key]
+		g7Value, g7Present := invoice.OwnerMetadata[owner.key]
+		if (present && value != owner.want) || (g7Present && g7Value != owner.want) {
 			return errors.New("checkout4datatug: Stripe invoice metadata disagrees with stored Pro owner")
 		}
 		completeInvoiceOwner = completeInvoiceOwner && present

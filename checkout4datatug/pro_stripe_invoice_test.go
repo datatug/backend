@@ -73,7 +73,7 @@ func TestProInvoiceLineProofThroughPaymentusAdapter(t *testing.T) {
 			}`, subID, invoiceID, ownerJSON)
 			invoiceBody := func(pagination, lines string) string {
 				return fmt.Sprintf(`{
-					"id":%q,"status":"paid","billing_reason":"subscription_cycle",
+					"id":%q,"object":"invoice","livemode":false,"status":"paid","billing_reason":"subscription_cycle",
 					"customer":"cus_fixture","currency":"eur","amount_due":1900,"amount_paid":1900,
 					"parent":{"subscription_details":{"subscription":%q,"metadata":%s}},
 					"lines":{%s"data":[%s]}
@@ -83,7 +83,11 @@ func TestProInvoiceLineProofThroughPaymentusAdapter(t *testing.T) {
 			client := stripeplumbing.NewClient("sk_test_fixture").
 				WithAPIBase("https://stripe.invalid").
 				WithHTTPClient(&http.Client{Transport: invoiceFixtureTransport(func(req *http.Request) (*http.Response, error) {
-					if req.Method != http.MethodGet || req.Header.Get("Stripe-Version") != stripeplumbing.SubscriptionsAPIVersion {
+					version := stripeplumbing.SubscriptionsAPIVersion
+					if req.URL.Path == "/v1/invoices/"+invoiceID && req.URL.RawQuery == "" {
+						version = "2025-06-30.basil" // Paymentus account evidence read
+					}
+					if req.Method != http.MethodGet || req.Header.Get("Stripe-Version") != version {
 						t.Fatalf("unexpected Stripe request: %s %s (API version %s)", req.Method, req.URL, req.Header.Get("Stripe-Version"))
 					}
 					var body string
@@ -154,18 +158,97 @@ func TestProInvoiceLineProofThroughPaymentusAdapter(t *testing.T) {
 			if !maps.Equal(providerInvoice.OwnerMetadata, owner) {
 				t.Fatalf("Paymentus dropped captured invoice owner metadata: %+v", providerInvoice.OwnerMetadata)
 			}
+			invoiceOwner, err := ReadProInvoiceSubscriptionEvidence(t.Context(), client, invoiceID, false)
+			if err != nil {
+				t.Fatal(err)
+			}
 			evidence := ProPaidServiceEvidence{
 				Scope:           proTestScope,
 				SubscriptionKey: models4datatug.NewProSubscriptionKey(proTestSpace, false), Subscription: sub,
 				PlanKey: models4datatug.NewTestPlanKey(proTestSpace), Plan: plan,
 				ApplicationKey: models4datatug.NewPlanApplicationKey("test", ProProductID, proTestSpace), Application: app,
-				StripeSubscription: providerSub, StripeInvoice: providerInvoice,
+				StripeSubscription: providerSub, StripeInvoice: providerInvoice, StripeInvoiceOwner: invoiceOwner,
 			}
 			if err := CheckProPaidServiceEvidence(evidence); err != nil {
 				t.Fatalf("fixture paid term did not reconcile: %v", err)
 			}
 			if tc.checkPreflight {
 				checkProPaidServiceScenarios(t, evidence)
+				checkProInvoiceOwnerWire(t, evidence, client, &invoice)
+			}
+		})
+	}
+}
+
+func checkProInvoiceOwnerWire(t *testing.T, evidence ProPaidServiceEvidence, client *stripeplumbing.Client, invoiceWire *string) {
+	t.Helper()
+	if _, err := ReadProInvoiceSubscriptionEvidence(t.Context(), nil, evidence.StripeInvoice.ID, false); err == nil {
+		t.Fatal("accepted a missing Stripe client")
+	}
+	wrongOwner := maps.Clone(evidence.StripeInvoice.OwnerMetadata)
+	wrongOwner[stripemeta.KeyRef] = "prior_owner"
+	cases := []struct {
+		name        string
+		edit        func(invoice, parent map[string]any)
+		want        string
+		readErr     error
+		topFallback bool
+	}{
+		{name: "matching top-level metadata without captured parent owner", edit: func(_, parent map[string]any) {
+			delete(parent, "metadata")
+		}, want: "manual corroboration required", topFallback: true},
+		{name: "standalone invoice with matching top-level metadata", edit: func(invoice, _ map[string]any) {
+			delete(invoice, "parent")
+		}, want: "captured Stripe invoice evidence disagrees"},
+		{name: "different parent subscription", edit: func(_, parent map[string]any) {
+			parent["subscription"] = "sub_other"
+		}, want: "captured Stripe invoice evidence disagrees"},
+		{name: "different captured invoice owner", edit: func(_, parent map[string]any) {
+			parent["metadata"] = wrongOwner
+		}, want: "Stripe invoice metadata disagrees"},
+		{name: "different Stripe invoice ID", edit: func(invoice, _ map[string]any) {
+			invoice["id"] = "in_other"
+		}, readErr: stripeplumbing.ErrIncompleteAccountEvidence},
+		{name: "different Stripe invoice mode", edit: func(invoice, _ map[string]any) {
+			invoice["livemode"] = true
+		}, readErr: stripeplumbing.ErrPaymentMetadataDenied},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			original := *invoiceWire
+			t.Cleanup(func() { *invoiceWire = original })
+			var body map[string]any
+			if err := json.Unmarshal([]byte(original), &body); err != nil {
+				t.Fatal(err)
+			}
+			body["metadata"] = evidence.StripeInvoice.OwnerMetadata
+			parent := body["parent"].(map[string]any)["subscription_details"].(map[string]any)
+			tc.edit(body, parent)
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*invoiceWire = string(raw)
+			bad := evidence
+			if tc.topFallback {
+				bad.StripeInvoice, err = client.GetInvoice(t.Context(), evidence.StripeInvoice.ID)
+				if err != nil || !maps.Equal(bad.StripeInvoice.OwnerMetadata, evidence.StripeInvoice.OwnerMetadata) ||
+					!bad.StripeInvoice.PeriodEnd.Equal(evidence.StripeInvoice.PeriodEnd) {
+					t.Fatalf("fixture did not reproduce G7 top-level fallback with valid period: %+v, %v", bad.StripeInvoice, err)
+				}
+			}
+			bad.StripeInvoiceOwner, err = ReadProInvoiceSubscriptionEvidence(t.Context(), client, evidence.StripeInvoice.ID, false)
+			if tc.readErr != nil {
+				if !errors.Is(err, tc.readErr) {
+					t.Fatalf("wanted Paymentus refusal %v, got %v", tc.readErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckProPaidServiceEvidence(bad); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
 			}
 		})
 	}
@@ -221,8 +304,14 @@ func checkProPaidServiceScenarios(t *testing.T, evidence ProPaidServiceEvidence)
 		{"different invoice customer", func(e *ProPaidServiceEvidence) {
 			e.StripeInvoice.Customer = "cus_other"
 		}, "Stripe invoice does not prove"},
+		{"missing separate invoice proof", func(e *ProPaidServiceEvidence) {
+			e.StripeInvoiceOwner = ProInvoiceSubscriptionEvidence{}
+		}, "captured Stripe invoice evidence disagrees"},
+		{"separate invoice proof from another mode", func(e *ProPaidServiceEvidence) {
+			e.StripeInvoiceOwner.live = true
+		}, "captured Stripe invoice evidence disagrees"},
 		{"latest invoice without owner metadata", func(e *ProPaidServiceEvidence) {
-			e.StripeInvoice.OwnerMetadata = nil
+			e.StripeInvoiceOwner.ownerMetadata = nil
 		}, "manual corroboration required"},
 		{"latest invoice with an explicitly blank owner", func(e *ProPaidServiceEvidence) {
 			e.StripeInvoice.OwnerMetadata = map[string]string{stripemeta.KeyRef: ""}
@@ -233,11 +322,11 @@ func checkProPaidServiceScenarios(t *testing.T, evidence ProPaidServiceEvidence)
 		{"paid term before an unpaid renewal", unpaidRenewal, ""},
 		{"historical invoice missing owner metadata", func(e *ProPaidServiceEvidence) {
 			unpaidRenewal(e)
-			e.StripeInvoice.OwnerMetadata = nil
+			e.StripeInvoiceOwner.ownerMetadata = nil
 		}, "manual corroboration required"},
 		{"historical invoice has only partial owner metadata", func(e *ProPaidServiceEvidence) {
 			unpaidRenewal(e)
-			e.StripeInvoice.OwnerMetadata = map[string]string{stripemeta.KeyProduct: ProProductID}
+			e.StripeInvoiceOwner.ownerMetadata = map[string]string{stripemeta.KeyProduct: ProProductID}
 		}, "manual corroboration required"},
 		{"latest invoice has another start date", func(e *ProPaidServiceEvidence) {
 			e.StripeSubscription.CurrentPeriodStart = e.StripeSubscription.CurrentPeriodStart.AddDate(0, 0, 1)
@@ -292,8 +381,8 @@ func checkProPaidServiceScenarios(t *testing.T, evidence ProPaidServiceEvidence)
 			unpaidRenewal(&bad)
 			// The mutable subscription metadata now agrees with the local
 			// owner, but the invoice snapshot names the original owner.
-			bad.StripeInvoice.OwnerMetadata = maps.Clone(evidence.StripeInvoice.OwnerMetadata)
-			bad.StripeInvoice.OwnerMetadata[field] = "old_owner"
+			bad.StripeInvoiceOwner.ownerMetadata = maps.Clone(evidence.StripeInvoiceOwner.ownerMetadata)
+			bad.StripeInvoiceOwner.ownerMetadata[field] = "old_owner"
 			if err := CheckProPaidServiceEvidence(bad); err == nil || !strings.Contains(err.Error(), "Stripe invoice metadata disagrees") {
 				t.Fatalf("wanted owner conflict, got %v", err)
 			}
