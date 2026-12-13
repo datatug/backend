@@ -199,14 +199,15 @@ func (m ProManagement) subscriptionHTTP(w http.ResponseWriter, r *http.Request, 
 		writeProManagementError(w, 409, "cannot_cancel")
 		return
 	}
-	if err := m.cancel(r.Context(), binding); err != nil {
+	code, err := m.cancel(r.Context(), binding)
+	if err != nil {
 		writeProManagementError(w, 503, "not_available")
 		return
 	}
-	// Only a provider fact can confirm cancellation. The existing settings
-	// client offers a retry; each retry reads the current projection and
-	// submits the same action ID.
-	writeProManagementError(w, 409, "cancellation_resolving")
+	// A retry reads the current projection first. Once the G7 task
+	// finishes, its receipt explains the conflict until the subscription
+	// confirms a schedule. The retry never starts a new cancellation.
+	writeProManagementError(w, 409, code)
 }
 
 func writeProManagementError(w http.ResponseWriter, status int, code string) {

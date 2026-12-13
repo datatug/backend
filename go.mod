@@ -19,7 +19,7 @@ require (
 	github.com/openvaultdb/openvaultdb-go v0.26.3
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/sneat-co/contactus/backend v0.9.0
-	github.com/sneat-co/paymentus/backend v0.113.0
+	github.com/sneat-co/paymentus/backend v0.119.0
 	github.com/sneat-co/sneat-core-modules v0.137.2-0.20261205103032-a6c934e649f9
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6
 	github.com/sneat-co/sneat-go-core v0.91.2

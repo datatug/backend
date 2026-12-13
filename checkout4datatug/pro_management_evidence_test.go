@@ -82,3 +82,59 @@ func TestProManagementRequiresCurrentApplicationProof(t *testing.T) {
 	require.Equal(t, unknownManagementDate, item["paidThroughUTC"])
 	require.Equal(t, true, item["canCancel"])
 }
+
+func TestProManagementCompletedCancellationNeedsVerifiedSchedule(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		scheduled bool
+	}{
+		{name: "verified renewal is still active"},
+		{name: "scheduled without a confirmed billing date", scheduled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newProRig(t, false)
+			subID, first, _ := startAndActivatePro(t, r, "manage_reconcile", ProMonthlyPlanID, 1900)
+			if tc.scheduled {
+				r.refundRenewal(t, first)
+			}
+			h := managementForRig(r).Handler(managementAuth)
+			item := listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)
+			id := item["accountId"].(string)
+			tasks := len(r.queue.list())
+			require.Equal(t, "cancellation_resolving", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
+			r.runTasks(t)
+			require.Len(t, r.fake.updates, 1)
+			require.True(t, r.fake.updates[0].CancelAtPeriodEnd)
+			completed := r.clock.now()
+
+			// A later provider fact may report renewal still active after
+			// an out-of-band reopening, or have no trustworthy billing
+			// date for the schedule. Neither case proves cancellation.
+			provider := r.fake.subs[subID]
+			provider.CancelAtPeriodEnd = tc.scheduled
+			provider.CancelAt = time.Time{}
+			if tc.scheduled {
+				provider.CurrentPeriodStart, provider.CurrentPeriodEnd = time.Time{}, time.Time{}
+			}
+			r.fake.setSub(provider)
+			_, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
+				"id": subID, "metadata": proOwnerMeta(proTestSpace, "manage_reconcile"),
+			})
+			require.NoError(t, err)
+			projected := r.readSubOrZero(t, proTestSpace)
+			require.True(t, projected.StripeObservedAt.After(completed))
+			require.Nil(t, projected.EndsAt)
+
+			item = listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)
+			require.Equal(t, unknownManagementDate, item["scheduledEndUTC"])
+			if tc.scheduled {
+				require.Equal(t, unknownManagementDate, item["paidThroughUTC"])
+			}
+			for range 2 {
+				require.Equal(t, "cancellation_reconciliation_required", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
+			}
+			require.Len(t, r.queue.list(), tasks+1)
+			require.Len(t, r.fake.updates, 1)
+		})
+	}
+}

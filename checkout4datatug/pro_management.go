@@ -178,16 +178,47 @@ func canStopProRenewal(status string) bool {
 	}
 }
 
-func (m ProManagement) cancel(ctx context.Context, binding proManagementBinding) error {
+const proCancellationResolving = "cancellation_resolving"
+
+func (m ProManagement) cancel(ctx context.Context, binding proManagementBinding) (string, error) {
 	if m.Runner == nil || m.Runner.DatabaseID() != m.Product.db.ID() {
-		return errProManagementUnavailable
+		return "", errProManagementUnavailable
 	}
 	sub := binding.sub
 	// G7 uses this action ID to coalesce a retry into the same period-end
 	// request. Its task verifies product/scope/mode/space/ref against the
 	// exact subscription before a provider call; it never finds a substitute.
-	_, err := m.Product.Cancel(ctx, m.Runner, "cancel_"+binding.summary.AccountID, stripesubs.Command{
+	actionID := "cancel_" + binding.summary.AccountID
+	command := stripesubs.Command{
 		Space: sub.SpaceID, Ref: sub.Ref, Live: sub.Live, Subscription: sub.SubscriptionID,
-	}, true)
-	return err
+	}
+	var task exactlyonce.TaskState
+	if err := m.Product.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
+		var err error
+		task, err = m.Product.subs.ReadCancelTask(ctx, tx, actionID, command, true)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	if task.Done() {
+		return proCancellationTaskCode(task.Outcome()), nil
+	}
+	_, err := m.Product.Cancel(ctx, m.Runner, actionID, command, true)
+	return proCancellationResolving, err
+}
+
+func proCancellationTaskCode(outcome string) string {
+	switch outcome {
+	case stripesubs.OutcomeUpdated, stripesubs.OutcomeBound:
+		// The receipt establishes that the task finished. The stored
+		// subscription must separately confirm a schedule before we report
+		// success. In the meantime, reconciliation must precede any new
+		// cancellation of this same subscription.
+		return "cancellation_reconciliation_required"
+	case stripesubs.OutcomeOutdated:
+		return "cancellation_outdated"
+	default:
+		// Refusals and other terminal closures do not prove cancellation.
+		return "cancellation_failed"
+	}
 }

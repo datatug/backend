@@ -17,6 +17,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/paymentus/backend/stripemeta"
 	"github.com/sneat-co/paymentus/backend/stripesubs"
 	"github.com/sneat-co/paymentus/backend/subscriptions"
 	"github.com/stretchr/testify/require"
@@ -132,6 +133,7 @@ func TestProManagementLifecycle(t *testing.T) {
 	require.Len(t, r.fake.updates, 1)
 	require.True(t, r.fake.updates[0].CancelAtPeriodEnd)
 	require.Equal(t, "active", listManagement(t, h, proTestBuyer, "live")[0].(map[string]any)["status"])
+	require.Equal(t, "cancellation_reconciliation_required", managementResponse(t, cancelManagement(h, proTestBuyer, "live", id), 409)["code"])
 
 	_, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
 		"id": subID, "metadata": proOwnerMeta(proTestSpace, sub.Ref),
@@ -345,7 +347,7 @@ type proManagementReadFailureTx struct {
 }
 
 func (tx proManagementReadFailureTx) Get(ctx context.Context, rec record.Record) error {
-	if rec.Key().Collection() == tx.collection {
+	if rec.Key().Collection() == tx.collection || rec.Key().ID == tx.collection {
 		return errors.New("internal read failure")
 	}
 	return tx.ReadTransaction.Get(ctx, rec)
@@ -360,4 +362,36 @@ func TestProManagementDataErrorsFailClosed(t *testing.T) {
 		response := managementRequest(m.Handler(managementAuth), "GET", "/subscriptions?mode=test", proTestBuyer, "")
 		require.Equal(t, "not_available", managementResponse(t, response, 503)["code"])
 	}
+}
+
+func TestProManagementReadDefinitiveCancellationTaskOutcome(t *testing.T) {
+	r := newProRig(t, false)
+	subID, _, _ := startAndActivatePro(t, r, "manage_cancel_refusal", ProMonthlyPlanID, 1900)
+	m := managementForRig(r)
+	h := m.Handler(managementAuth)
+	id := listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)["accountId"].(string)
+	before := len(r.queue.list())
+	require.Equal(t, "cancellation_resolving", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
+	tasks := r.queue.list()
+	require.Len(t, tasks, before+1)
+
+	// A definitive provider-ownership refusal is persisted by the genuine
+	// G7 runner. A POST retry must expose it rather than enqueue again.
+	provider := r.fake.subs[subID]
+	provider.Metadata[stripemeta.KeyRef] = "different_owner"
+	r.fake.setSub(provider)
+	r.runTasks(t)
+	require.Equal(t, "cancellation_failed", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 409)["code"])
+	require.Len(t, r.queue.list(), before+1)
+	require.Empty(t, r.fake.updates)
+
+	r.pro.db = proManagementReadFailureDB{DB: r.db, collection: tasks[before].Ref.ID()}
+	require.Equal(t, "not_available", managementResponse(t, cancelManagement(h, proTestBuyer, "test", id), 503)["code"])
+}
+
+func TestProManagementCancellationTaskCodes(t *testing.T) {
+	require.Equal(t, "cancellation_outdated", proCancellationTaskCode(stripesubs.OutcomeOutdated))
+	require.Equal(t, "cancellation_reconciliation_required", proCancellationTaskCode(stripesubs.OutcomeBound))
+	require.Equal(t, "cancellation_reconciliation_required", proCancellationTaskCode(stripesubs.OutcomeUpdated))
+	require.Equal(t, "cancellation_failed", proCancellationTaskCode(stripesubs.OutcomeRefused))
 }
