@@ -288,7 +288,15 @@ func TestPersonalPlanPaidAccessBoundaries(t *testing.T) {
 	assertPlan("pro")
 	clock.now = end
 	assertPlan("free") // scheduled cancellation is effective at endsAt
+	p.record.EndsAt = &paid
+	clock.now = paid.Add(-time.Nanosecond)
+	assertPlan("pro")
+	clock.now = paid
+	assertPlan("free")
+	clock.now = paid.Add(time.Nanosecond)
+	assertPlan("free")
 	p.record.EndsAt = nil
+	assertPlan("pro") // the same paid term without a scheduled stop has grace
 	p.record.PaidUntil = nil
 	assertPlan("free")
 	p.record.PaidUntil = &paid

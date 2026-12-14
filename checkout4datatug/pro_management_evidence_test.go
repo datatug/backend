@@ -105,7 +105,11 @@ func TestProManagementVerifiedCancellationWithoutPaidAccess(t *testing.T) {
 		"id": id, "metadata": provider.Metadata,
 	})
 	require.NoError(t, err)
-	require.Equal(t, item, listManagement(t, h, proTestBuyer, "test")[0])
+	require.Nil(t, r.readSubOrZero(t, proTestSpace).EndsAt)
+	item = listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)
+	require.Equal(t, "check_status", item["status"])
+	require.Equal(t, unknownManagementDate, item["paidThroughUTC"])
+	require.Equal(t, unknownManagementDate, item["scheduledEndUTC"])
 }
 
 func TestProManagementRequiresCurrentApplicationProof(t *testing.T) {
@@ -321,6 +325,38 @@ func TestProManagementRefetchesContradictoryCancellationBounds(t *testing.T) {
 	}
 }
 
+func TestProManagementPreservesVerifiedStopAfterPaidTerm(t *testing.T) {
+	r := newProRig(t, false)
+	subID, _, _ := startAndActivatePro(t, r, "manage_stop_boundary", ProMonthlyPlanID, 1900)
+	provider := r.fake.subs[subID]
+	end := provider.CurrentPeriodEnd
+	provider.CancelAtPeriodEnd = true
+	r.fake.setSub(provider)
+	object := map[string]any{"id": subID, "metadata": provider.Metadata}
+	_, err := r.dispatchObj(t, "", "customer.subscription.updated", object)
+	require.NoError(t, err)
+
+	provider.CurrentPeriodStart, provider.CurrentPeriodEnd = time.Time{}, time.Time{}
+	r.fake.setSub(provider)
+	r.clock.advance(end.Sub(r.clock.now()))
+	_, err = r.dispatchObj(t, "", "customer.subscription.updated", object)
+	require.NoError(t, err)
+	after := r.readSubOrZero(t, proTestSpace)
+	require.NotNil(t, after.EndsAt)
+	require.True(t, end.Equal(*after.EndsAt))
+	plan, exists := r.readPlan(t, proTestSpace)
+	require.True(t, exists)
+	require.Equal(t, after.EndsAt, plan.EndsAt)
+	require.Equal(t, after.PaidUntil, plan.PaidUntil)
+
+	// A fresh start at the stored cutoff contradicts the inferred end.
+	provider.CurrentPeriodStart = end
+	r.fake.setSub(provider)
+	_, err = r.dispatchObj(t, "", "customer.subscription.updated", object)
+	require.ErrorIs(t, err, exactlyonce.ErrRefetch)
+	require.Equal(t, after, r.readSubOrZero(t, proTestSpace))
+}
+
 func TestProManagementHonorsEndedAccessDespiteScheduleConflict(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string
@@ -423,6 +459,82 @@ func TestProManagementProjectsIncompleteStatusDespiteScheduleConflict(t *testing
 			require.Nil(t, sub.PaidUntil)
 			_, exists := r.readPlan(t, proTestSpace)
 			require.False(t, exists, "an incomplete subscription must leave plan access unchanged")
+		})
+	}
+}
+
+func TestProManagementDropsUnprovedStopBeforeRefundRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		explicit       bool
+		changedInvoice bool
+	}{
+		{name: "bound paid period end"},
+		{name: "superseded explicit early stop", explicit: true},
+		{name: "different provider invoice", changedInvoice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newProRig(t, false)
+			subID, _, paymentID := startAndActivatePro(t, r, "manage_stop_refund", ProMonthlyPlanID, 1900)
+			provider := r.fake.subs[subID]
+			paidThrough := provider.CurrentPeriodEnd
+			earlyStop := paidThrough.Add(-7 * 24 * time.Hour)
+			provider.CancelAtPeriodEnd = !tc.explicit
+			if tc.explicit {
+				provider.CancelAt = earlyStop
+			}
+			update := func() {
+				t.Helper()
+				r.clock.advance(time.Minute)
+				r.fake.setSub(provider)
+				_, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
+					"id": subID, "metadata": provider.Metadata,
+				})
+				require.NoError(t, err)
+			}
+			update()
+			require.NotNil(t, r.readSubOrZero(t, proTestSpace).EndsAt)
+
+			refund := func(event, status string) {
+				t.Helper()
+				const refundID = "re_manage_stop_refund"
+				r.clock.advance(time.Minute)
+				r.fake.setRefund(paymentID, moneymodule.Refund{ID: refundID, Status: status, Amount: 1900})
+				_, err := r.dispatchObj(t, "", event, map[string]any{
+					"id": refundID, "object": "refund", "payment_intent": paymentID, "status": status,
+				})
+				require.NoError(t, err)
+			}
+			refund("refund.created", moneymodule.RefundPending)
+			plan, exists := r.readPlan(t, proTestSpace)
+			require.True(t, exists)
+			require.Equal(t, "free", plan.Plan)
+			require.NotEmpty(t, r.readSubOrZero(t, proTestSpace).ReversedPayments)
+
+			provider.CancelAt = time.Time{}
+			provider.CancelAtPeriodEnd = true
+			provider.CurrentPeriodStart, provider.CurrentPeriodEnd = time.Time{}, time.Time{}
+			if tc.changedInvoice {
+				provider.LatestInvoice = "in_unproved_renewal"
+			}
+			update()
+			r.clock.advance(earlyStop.Add(time.Hour).Sub(r.clock.now()))
+			refund("refund.failed", moneymodule.RefundFailed)
+			require.Empty(t, r.readSubOrZero(t, proTestSpace).ReversedPayments)
+
+			plan, exists = r.readPlan(t, proTestSpace)
+			require.True(t, exists)
+			require.Equal(t, "pro", plan.Plan)
+			require.NotNil(t, plan.PaidUntil)
+			require.True(t, paidThrough.Equal(*plan.PaidUntil))
+			if tc.explicit || tc.changedInvoice {
+				require.Nil(t, plan.EndsAt)
+			} else {
+				require.NotNil(t, plan.EndsAt)
+				require.True(t, paidThrough.Equal(*plan.EndsAt))
+			}
+			item := listManagement(t, managementForRig(r).Handler(managementAuth), proTestBuyer, "test")[0].(map[string]any)
+			require.Equal(t, paidThrough.Format(time.RFC3339), item["paidThroughUTC"])
 		})
 	}
 }

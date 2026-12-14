@@ -631,7 +631,17 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		}
 	}
 
-	endsAt, err := factEndsAt(f.Subscription, sub.EndsAt)
+	// A period-end stop can reuse only a cutoff corroborated by
+	// the same paid invoice and plan. An earlier explicit stop no longer
+	// applies after Stripe changes to an undated period-end stop.
+	var verifiedPeriodEnd *time.Time
+	if sub.EndsAt != nil && !p.held(sub.Live) &&
+		boundProPeriod(sub) && f.Subscription.LatestInvoice == sub.LastInvoiceID &&
+		sub.EndsAt.Equal(*sub.PaidUntil) && st.existingPlan.PaidUntil != nil &&
+		sub.EndsAt.Equal(*st.existingPlan.PaidUntil) {
+		verifiedPeriodEnd = sub.EndsAt
+	}
+	endsAt, err := factEndsAt(f.Subscription, verifiedPeriodEnd)
 	if err != nil {
 		return err
 	}
@@ -704,7 +714,7 @@ func proInvoiceMatchesCurrentPeriod(inv stripeplumbing.SubscriptionInvoice, sub 
 	return inv.PeriodStart.Equal(sub.CurrentPeriodStart) && inv.PeriodEnd.Equal(sub.CurrentPeriodEnd)
 }
 
-func factEndsAt(sub stripeplumbing.Subscription, previousEnd *time.Time) (*time.Time, error) {
+func factEndsAt(sub stripeplumbing.Subscription, verifiedPeriodEnd *time.Time) (*time.Time, error) {
 	if !sub.CancelAt.IsZero() {
 		t := sub.CancelAt.UTC()
 		return &t, nil
@@ -713,15 +723,14 @@ func factEndsAt(sub stripeplumbing.Subscription, previousEnd *time.Time) (*time.
 		return nil, nil
 	}
 
-	// Stripe reports the billing period end independently of whether
-	// its invoice grants paid access. Reuse an earlier verified stop
-	// only when the current snapshot omits the end.
+	// The billing period end comes from Stripe independently of any
+	// paid access. A corroborated prior period end can fill an omission.
 	end := sub.CurrentPeriodEnd
 	if end.IsZero() {
-		if previousEnd == nil || previousEnd.IsZero() {
+		if verifiedPeriodEnd == nil {
 			return nil, nil
 		}
-		end = *previousEnd
+		end = *verifiedPeriodEnd
 	}
 	if !sub.CurrentPeriodStart.IsZero() && !end.After(sub.CurrentPeriodStart) {
 		// Refetch before projecting paid access with a contradictory stop.
