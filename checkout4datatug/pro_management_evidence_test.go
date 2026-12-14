@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
+	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/stretchr/testify/require"
 )
@@ -313,6 +314,70 @@ func TestProManagementRefetchesContradictoryCancellationBounds(t *testing.T) {
 			require.NotNil(t, after.EndsAt)
 			require.True(t, provider.CurrentPeriodEnd.Equal(*after.EndsAt))
 			require.Equal(t, before.PaidUntil, after.PaidUntil)
+		})
+	}
+}
+
+func TestProManagementHonorsCanceledSubscriptionDespiteScheduleConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		endKnown bool
+		delta    time.Duration
+	}{
+		{name: "start only"},
+		{name: "inverted bounds", endKnown: true, delta: -time.Hour},
+		{name: "equal bounds", endKnown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newProRig(t, false)
+			subID, _, paymentID := startAndActivatePro(t, r, "manage_terminal_stop", ProMonthlyPlanID, 1900)
+			provider := r.fake.subs[subID]
+			firstEnd := provider.CurrentPeriodEnd
+			provider.CancelAtPeriodEnd = true
+			r.fake.setSub(provider)
+			object := map[string]any{"id": subID, "metadata": provider.Metadata}
+			_, err := r.dispatchObj(t, "", "customer.subscription.updated", object)
+			require.NoError(t, err)
+
+			const refundID = "re_manage_terminal"
+			refund := func(event, status string) {
+				t.Helper()
+				r.clock.advance(time.Minute)
+				r.fake.setRefund(paymentID, moneymodule.Refund{ID: refundID, Status: status, Amount: 1900})
+				_, err := r.dispatchObj(t, "", event, map[string]any{
+					"id": refundID, "object": "refund", "payment_intent": paymentID, "status": status,
+				})
+				require.NoError(t, err)
+			}
+			refund("refund.created", moneymodule.RefundPending)
+			require.NotEmpty(t, r.readSubOrZero(t, proTestSpace).ReversedPayments)
+
+			provider.Status = "canceled"
+			provider.CurrentPeriodStart = firstEnd
+			provider.CurrentPeriodEnd = time.Time{}
+			if tc.endKnown {
+				provider.CurrentPeriodEnd = firstEnd.Add(tc.delta)
+			}
+			r.clock.advance(time.Minute)
+			r.fake.setSub(provider)
+			_, err = r.dispatchObj(t, "", "customer.subscription.deleted", object)
+			require.NoError(t, err)
+			terminal := r.readSubOrZero(t, proTestSpace)
+			require.Equal(t, "canceled", terminal.StripeStatus)
+			require.Nil(t, terminal.EndsAt)
+
+			refund("refund.failed", moneymodule.RefundFailed)
+			require.Empty(t, r.readSubOrZero(t, proTestSpace).ReversedPayments)
+			plan, exists := r.readPlan(t, proTestSpace)
+			require.True(t, exists)
+			require.Equal(t, "free", plan.Plan)
+			require.Equal(t, "ended", plan.Status)
+			require.Equal(t, "canceled", plan.EndedReason)
+
+			startAndActivatePro(t, r, "manage_after_terminal", ProAnnualPlanID, 19000)
+			replacement := r.readSubOrZero(t, proTestSpace)
+			require.Equal(t, "manage_after_terminal", replacement.Ref)
+			require.Nil(t, replacement.EndsAt)
 		})
 	}
 }
