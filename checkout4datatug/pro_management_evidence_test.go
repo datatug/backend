@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,6 +94,15 @@ func TestProManagementVerifiedCancellationWithoutPaidAccess(t *testing.T) {
 	require.Equal(t, unknownManagementDate, item["paidThroughUTC"])
 	require.Equal(t, unknownManagementDate, item["scheduledEndUTC"])
 	require.Equal(t, false, item["canCancel"])
+
+	provider.CurrentPeriodStart, provider.CurrentPeriodEnd = time.Time{}, time.Time{}
+	r.clock.advance(time.Minute)
+	r.fake.setSub(provider)
+	_, err = r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
+		"id": id, "metadata": provider.Metadata,
+	})
+	require.NoError(t, err)
+	require.Equal(t, item, listManagement(t, h, proTestBuyer, "test")[0])
 }
 
 func TestProManagementRequiresCurrentApplicationProof(t *testing.T) {
@@ -191,4 +201,60 @@ func TestProManagementQualifiedScheduledAccessEnd(t *testing.T) {
 	want := provider.CurrentPeriodEnd.UTC().Format(time.RFC3339)
 	require.Equal(t, want, item["paidThroughUTC"])
 	require.Equal(t, want, item["scheduledEndUTC"])
+}
+
+func TestProManagementPreservesVerifiedCancellationWithIncompleteDates(t *testing.T) {
+	r := newProRig(t, false)
+	subID, invoiceID, _ := startAndActivatePro(t, r, "manage_incomplete_stop", ProMonthlyPlanID, 1900)
+	h := managementForRig(r).Handler(managementAuth)
+	dispatchUpdate := func(provider stripeplumbing.Subscription) {
+		t.Helper()
+		r.clock.advance(time.Minute)
+		r.fake.setSub(provider)
+		_, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
+			"id": subID, "metadata": provider.Metadata,
+		})
+		require.NoError(t, err)
+	}
+	assertSchedule := func(end, paidThrough time.Time) {
+		t.Helper()
+		item := listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)
+		require.Equal(t, "cancellation_scheduled", item["status"])
+		require.Equal(t, false, item["canCancel"])
+		require.Equal(t, end.Format(time.RFC3339), item["scheduledEndUTC"])
+		require.Equal(t, paidThrough.Format(time.RFC3339), item["paidThroughUTC"])
+	}
+
+	provider := r.fake.subs[subID]
+	firstEnd := provider.CurrentPeriodEnd
+	provider.CancelAtPeriodEnd = true
+	dispatchUpdate(provider)
+	assertSchedule(firstEnd, firstEnd)
+
+	provider.CurrentPeriodStart, provider.CurrentPeriodEnd = time.Time{}, time.Time{}
+	dispatchUpdate(provider)
+	assertSchedule(firstEnd, firstEnd)
+
+	// An explicit provider date can change even without period boundaries.
+	provider.CancelAt = firstEnd.Add(-time.Hour)
+	dispatchUpdate(provider)
+	assertSchedule(provider.CancelAt, firstEnd)
+
+	// A later proved paid term uses its own cancellation date.
+	provider.CancelAt = time.Time{}
+	r.fake.setSub(provider)
+	next := proRenewal(r.fake.invoices[invoiceID], "in_manage_renewed")
+	r.clock.advance(30 * 24 * time.Hour)
+	r.currentCycle(next)
+	r.sendProInvoice(t, next)
+	assertSchedule(next.PeriodEnd, next.PeriodEnd)
+
+	provider = r.fake.subs[subID]
+	provider.CancelAtPeriodEnd = false
+	dispatchUpdate(provider)
+	item := listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)
+	require.Equal(t, "active", item["status"])
+	require.Equal(t, true, item["canCancel"])
+	require.Equal(t, unknownManagementDate, item["scheduledEndUTC"])
+	require.Equal(t, next.PeriodEnd.Format(time.RFC3339), item["paidThroughUTC"])
 }

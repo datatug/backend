@@ -631,7 +631,11 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		}
 	}
 
-	sub.EndsAt = factEndsAt(f)
+	// Keep the verified stop when Stripe reaffirms cancellation but omits
+	// the dates needed to derive its end.
+	if endsAt := factEndsAt(f); endsAt != nil || !f.Subscription.CancelAtPeriodEnd {
+		sub.EndsAt = endsAt
+	}
 	if err := p.writeSubscriptionAndPlan(ctx, tx, sub, st.existingPlan, observed); err != nil {
 		return err
 	}
