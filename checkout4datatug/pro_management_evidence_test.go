@@ -273,11 +273,13 @@ func TestProManagementPreservesVerifiedCancellationWithIncompleteDates(t *testin
 
 func TestProManagementRefetchesContradictoryCancellationBounds(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		endKnown bool
+		name, status string
+		endKnown     bool
 	}{
-		{name: "start at the previous stop"},
-		{name: "inverted provider period", endKnown: true},
+		{name: "start at the previous stop", status: "active"},
+		{name: "inverted provider period", status: "active", endKnown: true},
+		{name: "trialing with an inverted period", status: "trialing", endKnown: true},
+		{name: "past due with an inverted period", status: "past_due", endKnown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newProRig(t, false)
@@ -292,6 +294,7 @@ func TestProManagementRefetchesContradictoryCancellationBounds(t *testing.T) {
 			before := r.readSubOrZero(t, proTestSpace)
 
 			// A past stop cannot supply the end for a period starting at it.
+			provider.Status = tc.status
 			provider.CurrentPeriodStart = firstEnd
 			provider.CurrentPeriodEnd = time.Time{}
 			if tc.endKnown {
@@ -318,15 +321,17 @@ func TestProManagementRefetchesContradictoryCancellationBounds(t *testing.T) {
 	}
 }
 
-func TestProManagementHonorsCanceledSubscriptionDespiteScheduleConflict(t *testing.T) {
+func TestProManagementHonorsEndedAccessDespiteScheduleConflict(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		endKnown bool
-		delta    time.Duration
+		name, status string
+		endKnown     bool
+		delta        time.Duration
 	}{
-		{name: "start only"},
-		{name: "inverted bounds", endKnown: true, delta: -time.Hour},
-		{name: "equal bounds", endKnown: true},
+		{name: "canceled with start only", status: "canceled"},
+		{name: "canceled with inverted bounds", status: "canceled", endKnown: true, delta: -time.Hour},
+		{name: "canceled with equal bounds", status: "canceled", endKnown: true},
+		{name: "unpaid with equal bounds", status: "unpaid", endKnown: true},
+		{name: "paused with equal bounds", status: "paused", endKnown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newProRig(t, false)
@@ -352,7 +357,7 @@ func TestProManagementHonorsCanceledSubscriptionDespiteScheduleConflict(t *testi
 			refund("refund.created", moneymodule.RefundPending)
 			require.NotEmpty(t, r.readSubOrZero(t, proTestSpace).ReversedPayments)
 
-			provider.Status = "canceled"
+			provider.Status = tc.status
 			provider.CurrentPeriodStart = firstEnd
 			provider.CurrentPeriodEnd = time.Time{}
 			if tc.endKnown {
@@ -360,11 +365,15 @@ func TestProManagementHonorsCanceledSubscriptionDespiteScheduleConflict(t *testi
 			}
 			r.clock.advance(time.Minute)
 			r.fake.setSub(provider)
-			_, err = r.dispatchObj(t, "", "customer.subscription.deleted", object)
+			event := "customer.subscription.updated"
+			if tc.status == "canceled" {
+				event = "customer.subscription.deleted"
+			}
+			_, err = r.dispatchObj(t, "", event, object)
 			require.NoError(t, err)
-			terminal := r.readSubOrZero(t, proTestSpace)
-			require.Equal(t, "canceled", terminal.StripeStatus)
-			require.Nil(t, terminal.EndsAt)
+			stopped := r.readSubOrZero(t, proTestSpace)
+			require.Equal(t, tc.status, stopped.StripeStatus)
+			require.Nil(t, stopped.EndsAt)
 
 			refund("refund.failed", moneymodule.RefundFailed)
 			require.Empty(t, r.readSubOrZero(t, proTestSpace).ReversedPayments)
@@ -372,12 +381,48 @@ func TestProManagementHonorsCanceledSubscriptionDespiteScheduleConflict(t *testi
 			require.True(t, exists)
 			require.Equal(t, "free", plan.Plan)
 			require.Equal(t, "ended", plan.Status)
-			require.Equal(t, "canceled", plan.EndedReason)
+			require.Equal(t, tc.status, plan.EndedReason)
 
+			if tc.status != "canceled" {
+				require.NoError(t, r.db.RunReadonlyTransaction(t.Context(), func(ctx context.Context, tx dal.ReadTransaction) error {
+					_, busy, err := proStartOwner(ctx, tx, models4datatug.ProStart{SpaceID: proTestSpace})
+					require.True(t, busy, "a resumable provider subscription must still block replacement")
+					return err
+				}))
+				return
+			}
 			startAndActivatePro(t, r, "manage_after_terminal", ProAnnualPlanID, 19000)
 			replacement := r.readSubOrZero(t, proTestSpace)
 			require.Equal(t, "manage_after_terminal", replacement.Ref)
 			require.Nil(t, replacement.EndsAt)
+		})
+	}
+}
+
+func TestProManagementProjectsIncompleteStatusDespiteScheduleConflict(t *testing.T) {
+	for _, status := range []string{"incomplete", "incomplete_expired"} {
+		t.Run(status, func(t *testing.T) {
+			r := newProRig(t, false)
+			sessionID := openProSetup(t, r, "manage_incomplete_conflict")
+			require.NoError(t, r.completeProSetup(t, sessionID, "manage_incomplete_conflict"))
+			r.runTasks(t)
+			require.Len(t, r.fake.subs, 1)
+			for id, provider := range r.fake.subs {
+				provider.Status = status
+				provider.CancelAtPeriodEnd = true
+				provider.CurrentPeriodStart, provider.CurrentPeriodEnd = proBaseNow, proBaseNow
+				r.fake.setSub(provider)
+				_, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
+					"id": id, "metadata": provider.Metadata,
+				})
+				require.NoError(t, err)
+			}
+			sub := r.readSubOrZero(t, proTestSpace)
+			require.Equal(t, status, sub.StripeStatus)
+			require.Nil(t, sub.EndsAt)
+			require.Nil(t, sub.PaidUntil)
+			_, exists := r.readPlan(t, proTestSpace)
+			require.False(t, exists, "an incomplete subscription must leave plan access unchanged")
 		})
 	}
 }

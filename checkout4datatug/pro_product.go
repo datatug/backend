@@ -724,12 +724,12 @@ func factEndsAt(sub stripeplumbing.Subscription, previousEnd *time.Time) (*time.
 		end = *previousEnd
 	}
 	if !sub.CurrentPeriodStart.IsZero() && !end.After(sub.CurrentPeriodStart) {
-		// An inconsistent schedule cannot block a verified terminal status.
-		switch sub.Status {
-		case "canceled", "incomplete_expired":
-			return nil, nil
+		// Refetch before projecting paid access with a contradictory stop.
+		// Other statuses still use their normal plan mapping.
+		if needsProLimits(sub.Status) {
+			return nil, fmt.Errorf("%w: checkout4datatug: contradictory cancellation period for subscription %q", exactlyonce.ErrRefetch, sub.ID)
 		}
-		return nil, fmt.Errorf("%w: checkout4datatug: contradictory cancellation period for subscription %q", exactlyonce.ErrRefetch, sub.ID)
+		return nil, nil
 	}
 	end = end.UTC()
 	return &end, nil
