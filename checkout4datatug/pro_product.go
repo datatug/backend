@@ -631,7 +631,21 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		}
 	}
 
-	sub.EndsAt = factEndsAt(f)
+	// A period-end stop can reuse only a cutoff corroborated by
+	// the same paid invoice and plan. An earlier explicit stop no longer
+	// applies after Stripe changes to an undated period-end stop.
+	var verifiedPeriodEnd *time.Time
+	if sub.EndsAt != nil && !p.held(sub.Live) &&
+		boundProPeriod(sub) && f.Subscription.LatestInvoice == sub.LastInvoiceID &&
+		sub.EndsAt.Equal(*sub.PaidUntil) && st.existingPlan.PaidUntil != nil &&
+		sub.EndsAt.Equal(*st.existingPlan.PaidUntil) {
+		verifiedPeriodEnd = sub.EndsAt
+	}
+	endsAt, err := factEndsAt(f.Subscription, verifiedPeriodEnd)
+	if err != nil {
+		return err
+	}
+	sub.EndsAt = endsAt
 	if err := p.writeSubscriptionAndPlan(ctx, tx, sub, st.existingPlan, observed); err != nil {
 		return err
 	}
@@ -700,19 +714,34 @@ func proInvoiceMatchesCurrentPeriod(inv stripeplumbing.SubscriptionInvoice, sub 
 	return inv.PeriodStart.Equal(sub.CurrentPeriodStart) && inv.PeriodEnd.Equal(sub.CurrentPeriodEnd)
 }
 
-func factEndsAt(f stripesubs.Fact) *time.Time {
-	if !f.Subscription.CancelAt.IsZero() {
-		t := f.Subscription.CancelAt.UTC()
-		return &t
+func factEndsAt(sub stripeplumbing.Subscription, verifiedPeriodEnd *time.Time) (*time.Time, error) {
+	if !sub.CancelAt.IsZero() {
+		t := sub.CancelAt.UTC()
+		return &t, nil
 	}
-	if f.Subscription.CancelAtPeriodEnd && !f.Subscription.CurrentPeriodStart.IsZero() &&
-		f.Subscription.CurrentPeriodEnd.After(f.Subscription.CurrentPeriodStart) {
-		// The provider reports a billing period end independently of
-		// whether its invoice actually grants paid access.
-		t := f.Subscription.CurrentPeriodEnd.UTC()
-		return &t
+	if !sub.CancelAtPeriodEnd {
+		return nil, nil
 	}
-	return nil
+
+	// The billing period end comes from Stripe independently of any
+	// paid access. A corroborated prior period end can fill an omission.
+	end := sub.CurrentPeriodEnd
+	if end.IsZero() {
+		if verifiedPeriodEnd == nil {
+			return nil, nil
+		}
+		end = *verifiedPeriodEnd
+	}
+	if !sub.CurrentPeriodStart.IsZero() && !end.After(sub.CurrentPeriodStart) {
+		// Refetch before projecting paid access with a contradictory stop.
+		// Other statuses still use their normal plan mapping.
+		if needsProLimits(sub.Status) {
+			return nil, fmt.Errorf("%w: checkout4datatug: contradictory cancellation period for subscription %q", exactlyonce.ErrRefetch, sub.ID)
+		}
+		return nil, nil
+	}
+	end = end.UTC()
+	return &end, nil
 }
 
 func currentInvoiceReversed(sub models4datatug.ProSubscription) bool {

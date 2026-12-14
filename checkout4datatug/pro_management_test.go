@@ -175,12 +175,15 @@ func TestProManagementRejectsReplacement(t *testing.T) {
 	old := listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)["accountId"].(string)
 	oldSub := r.fake.subs[firstID]
 	oldSub.Status = "canceled"
+	oldSub.CancelAtPeriodEnd = true
 	r.fake.setSub(oldSub)
 	_, err := r.dispatchObj(t, "", "customer.subscription.deleted", map[string]any{
 		"id": firstID, "metadata": proOwnerMeta(proTestSpace, "manage_old"),
 	})
 	require.NoError(t, err)
+	require.NotNil(t, r.readSubOrZero(t, proTestSpace).EndsAt)
 	startAndActivatePro(t, r, "manage_new", ProAnnualPlanID, 19000)
+	require.Nil(t, r.readSubOrZero(t, proTestSpace).EndsAt)
 	replacement := listManagement(t, h, proTestBuyer, "test")[0].(map[string]any)
 	require.NotEqual(t, old, replacement["accountId"])
 	require.Equal(t, ProAnnualPlanID, replacement["planId"])
