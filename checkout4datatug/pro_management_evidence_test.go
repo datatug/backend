@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/stretchr/testify/require"
 )
@@ -81,6 +82,7 @@ func TestProManagementVerifiedCancellationWithoutPaidAccess(t *testing.T) {
 	provider := r.fake.subs[id]
 	provider.CancelAtPeriodEnd = true
 	provider.CancelAt = time.Time{}
+	provider.CurrentPeriodStart = time.Time{}
 	r.fake.setSub(provider)
 	_, err := r.dispatchObj(t, "", "customer.subscription.updated", map[string]any{
 		"id": id, "metadata": proOwnerMeta(proTestSpace, "manage_no_paid_end"),
@@ -231,7 +233,11 @@ func TestProManagementPreservesVerifiedCancellationWithIncompleteDates(t *testin
 	dispatchUpdate(provider)
 	assertSchedule(firstEnd, firstEnd)
 
-	provider.CurrentPeriodStart, provider.CurrentPeriodEnd = time.Time{}, time.Time{}
+	provider.CurrentPeriodEnd = time.Time{}
+	dispatchUpdate(provider)
+	assertSchedule(firstEnd, firstEnd)
+
+	provider.CurrentPeriodStart = time.Time{}
 	dispatchUpdate(provider)
 	assertSchedule(firstEnd, firstEnd)
 
@@ -240,9 +246,14 @@ func TestProManagementPreservesVerifiedCancellationWithIncompleteDates(t *testin
 	dispatchUpdate(provider)
 	assertSchedule(provider.CancelAt, firstEnd)
 
-	// A later proved paid term uses its own cancellation date.
+	// Stripe can replace the explicit stop with the period end when the
+	// subscription snapshot omits the period start.
 	provider.CancelAt = time.Time{}
-	r.fake.setSub(provider)
+	provider.CurrentPeriodEnd = firstEnd
+	dispatchUpdate(provider)
+	assertSchedule(firstEnd, firstEnd)
+
+	// A later proved paid term uses its own cancellation date.
 	next := proRenewal(r.fake.invoices[invoiceID], "in_manage_renewed")
 	r.clock.advance(30 * 24 * time.Hour)
 	r.currentCycle(next)
@@ -257,4 +268,51 @@ func TestProManagementPreservesVerifiedCancellationWithIncompleteDates(t *testin
 	require.Equal(t, true, item["canCancel"])
 	require.Equal(t, unknownManagementDate, item["scheduledEndUTC"])
 	require.Equal(t, next.PeriodEnd.Format(time.RFC3339), item["paidThroughUTC"])
+}
+
+func TestProManagementRefetchesContradictoryCancellationBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		endKnown bool
+	}{
+		{name: "start at the previous stop"},
+		{name: "inverted provider period", endKnown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newProRig(t, false)
+			subID, _, _ := startAndActivatePro(t, r, "manage_conflicting_stop", ProMonthlyPlanID, 1900)
+			provider := r.fake.subs[subID]
+			firstEnd := provider.CurrentPeriodEnd
+			provider.CancelAtPeriodEnd = true
+			r.fake.setSub(provider)
+			object := map[string]any{"id": subID, "metadata": provider.Metadata}
+			_, err := r.dispatchObj(t, "", "customer.subscription.updated", object)
+			require.NoError(t, err)
+			before := r.readSubOrZero(t, proTestSpace)
+
+			// A past stop cannot supply the end for a period starting at it.
+			provider.CurrentPeriodStart = firstEnd
+			provider.CurrentPeriodEnd = time.Time{}
+			if tc.endKnown {
+				provider.CurrentPeriodEnd = firstEnd.Add(-time.Hour)
+			}
+			r.clock.advance(time.Minute)
+			r.fake.setSub(provider)
+			const eventID = "evt_manage_conflicting_stop"
+			_, err = r.dispatchObj(t, eventID, "customer.subscription.updated", object)
+			require.ErrorIs(t, err, exactlyonce.ErrRefetch)
+			require.Equal(t, before, r.readSubOrZero(t, proTestSpace))
+
+			// Corrected evidence for the same delivery advances the schedule
+			// without extending the independently verified paid term.
+			provider.CurrentPeriodEnd = firstEnd.Add(30 * 24 * time.Hour)
+			r.fake.setSub(provider)
+			_, err = r.dispatchObj(t, eventID, "customer.subscription.updated", object)
+			require.NoError(t, err)
+			after := r.readSubOrZero(t, proTestSpace)
+			require.NotNil(t, after.EndsAt)
+			require.True(t, provider.CurrentPeriodEnd.Equal(*after.EndsAt))
+			require.Equal(t, before.PaidUntil, after.PaidUntil)
+		})
+	}
 }

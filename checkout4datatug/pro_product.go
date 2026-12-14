@@ -631,11 +631,11 @@ func (p *ProProduct) applyFact(ctx context.Context, tx dal.ReadwriteTransaction,
 		}
 	}
 
-	// Keep the verified stop when Stripe reaffirms cancellation but omits
-	// the dates needed to derive its end.
-	if endsAt := factEndsAt(f); endsAt != nil || !f.Subscription.CancelAtPeriodEnd {
-		sub.EndsAt = endsAt
+	endsAt, err := factEndsAt(f.Subscription, sub.EndsAt)
+	if err != nil {
+		return err
 	}
+	sub.EndsAt = endsAt
 	if err := p.writeSubscriptionAndPlan(ctx, tx, sub, st.existingPlan, observed); err != nil {
 		return err
 	}
@@ -704,19 +704,30 @@ func proInvoiceMatchesCurrentPeriod(inv stripeplumbing.SubscriptionInvoice, sub 
 	return inv.PeriodStart.Equal(sub.CurrentPeriodStart) && inv.PeriodEnd.Equal(sub.CurrentPeriodEnd)
 }
 
-func factEndsAt(f stripesubs.Fact) *time.Time {
-	if !f.Subscription.CancelAt.IsZero() {
-		t := f.Subscription.CancelAt.UTC()
-		return &t
+func factEndsAt(sub stripeplumbing.Subscription, previousEnd *time.Time) (*time.Time, error) {
+	if !sub.CancelAt.IsZero() {
+		t := sub.CancelAt.UTC()
+		return &t, nil
 	}
-	if f.Subscription.CancelAtPeriodEnd && !f.Subscription.CurrentPeriodStart.IsZero() &&
-		f.Subscription.CurrentPeriodEnd.After(f.Subscription.CurrentPeriodStart) {
-		// The provider reports a billing period end independently of
-		// whether its invoice actually grants paid access.
-		t := f.Subscription.CurrentPeriodEnd.UTC()
-		return &t
+	if !sub.CancelAtPeriodEnd {
+		return nil, nil
 	}
-	return nil
+
+	// Stripe reports the billing period end independently of whether
+	// its invoice grants paid access. Reuse an earlier verified stop
+	// only when the current snapshot omits the end.
+	end := sub.CurrentPeriodEnd
+	if end.IsZero() {
+		if previousEnd == nil || previousEnd.IsZero() {
+			return nil, nil
+		}
+		end = *previousEnd
+	}
+	if !sub.CurrentPeriodStart.IsZero() && !end.After(sub.CurrentPeriodStart) {
+		return nil, fmt.Errorf("%w: checkout4datatug: contradictory cancellation period for subscription %q", exactlyonce.ErrRefetch, sub.ID)
+	}
+	end = end.UTC()
+	return &end, nil
 }
 
 func currentInvoiceReversed(sub models4datatug.ProSubscription) bool {
