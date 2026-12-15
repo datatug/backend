@@ -9,7 +9,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -94,9 +95,11 @@ func Open(files fs.FS, source Source) (*DB, error) {
 
 func parseStatus(entry []byte, timestampField string) string {
 	var fields map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(entry))
-	decoder.UseNumber()
-	if decoder.Decode(&fields) != nil || fields == nil || decoder.Decode(new(any)) != io.EOF {
+	decoder := jsontext.NewDecoder(bytes.NewReader(entry))
+	if json.UnmarshalDecode(decoder, &fields) != nil || fields == nil {
+		return "malformed"
+	}
+	if _, err := decoder.ReadToken(); err != io.EOF {
 		return "malformed"
 	}
 	value, ok := fields[timestampField]

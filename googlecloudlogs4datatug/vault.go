@@ -3,7 +3,7 @@ package googlecloudlogs4datatug
 import (
 	"context"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/json/v2"
 	"hash/crc32"
 	"regexp"
 	"strconv"

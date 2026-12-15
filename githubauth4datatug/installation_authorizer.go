@@ -4,7 +4,7 @@ package githubauth4datatug
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -110,7 +110,7 @@ func (a *GitHubAppInstallationAuthorizer) appRequest(ctx context.Context, path, 
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: DataTug App request status %d", ErrGitHubRepositoryDenied, response.StatusCode)
 	}
-	if err = json.NewDecoder(io.LimitReader(response.Body, maxGitHubResponseBytes)).Decode(target); err != nil {
+	if err = json.UnmarshalRead(io.LimitReader(response.Body, maxGitHubResponseBytes), target); err != nil {
 		return errors.New("DataTug App authorization response is invalid")
 	}
 	return nil

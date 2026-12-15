@@ -3,7 +3,7 @@ package host4datatug
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"time"
@@ -106,13 +106,20 @@ type PlanSettings struct {
 	Config             facade4datatug.PlanConfig `json:"config"`
 }
 
+var durationUnmarshalers = json.WithUnmarshalers(json.UnmarshalFunc(func(b []byte, d *time.Duration) error {
+	var n int64
+	err := json.Unmarshal(b, &n)
+	*d = time.Duration(n)
+	return err
+}))
+
 func ReadPlanSettings() (PlanSettings, error) {
 	var settings PlanSettings
 	value := os.Getenv(PlanSettingsEnv)
 	if value == "" {
 		return settings, errors.New("DataTug personal plan settings are unavailable")
 	}
-	if err := json.Unmarshal([]byte(value), &settings); err != nil {
+	if err := json.Unmarshal([]byte(value), &settings, durationUnmarshalers); err != nil {
 		return PlanSettings{}, errors.New("DataTug personal plan settings are invalid")
 	}
 	if settings.Version == "" || !settings.ProjectGuestsKnown {

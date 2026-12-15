@@ -3,7 +3,8 @@ package githubauth4datatug
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/url"
@@ -168,11 +169,11 @@ func (r *AuthorizedGitHubRepository) githubJSON(ctx context.Context, method, pat
 		}
 		return nil
 	}
-	decoder := json.NewDecoder(io.LimitReader(resp.Body, maxGitHubResponseBytes+1))
-	if err = decoder.Decode(target); err != nil {
+	dec := jsontext.NewDecoder(io.LimitReader(resp.Body, maxGitHubResponseBytes+1))
+	if err = json.UnmarshalDecode(dec, target); err != nil {
 		return requestFailure("github_decode", ErrGitHubRepositoryDenied, err, 0)
 	}
-	if err = decoder.Decode(new(any)); err != io.EOF {
+	if _, err = dec.ReadToken(); err != io.EOF {
 		return requestFailure("github_trailing_data", ErrGitHubRepositoryDenied, err, 0)
 	}
 	return nil

@@ -6,7 +6,8 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"path"
 	"reflect"
@@ -53,7 +54,7 @@ func TestCloneDemoProjectPreservesAllOtherTemplateBytes(t *testing.T) {
 			t.Fatalf("changed legacy template file %s", relative)
 		}
 	}
-	var source, result map[string]json.RawMessage
+	var source, result map[string]jsontext.Value
 	if err := json.Unmarshal(original["demo-project-1/datatug-project.json"], &source); err != nil {
 		t.Fatal(err)
 	}

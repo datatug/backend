@@ -2,7 +2,7 @@ package githubauth4datatug
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
@@ -159,7 +159,7 @@ func TestCopyProviderRequestsKeepTypedCausesAndSafeStatus(t *testing.T) {
 					t.Fatalf("HTTPstatus lost: %+v", detail)
 				}
 				if tc.name == "decode" {
-					var syntax *json.SyntaxError
+					var syntax *jsontext.SyntacticError
 					if !errors.As(err, &syntax) {
 						t.Fatalf("JSONcause lost: %v", err)
 					}

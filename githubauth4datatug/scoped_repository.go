@@ -5,7 +5,8 @@ package githubauth4datatug
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -216,7 +217,7 @@ func (r *AuthorizedGitHubRepository) updateRefs(ctx context.Context, updates []G
 	variables := map[string]any{"input": map[string]any{"repositoryId": r.repository.NodeID, "refUpdates": refUpdates}}
 	var response struct {
 		Data struct {
-			UpdateRefs json.RawMessage `json:"updateRefs"`
+			UpdateRefs jsontext.Value `json:"updateRefs"`
 		} `json:"data"`
 		Errors []struct {
 			Message string `json:"message"`
@@ -249,7 +250,7 @@ func (r *AuthorizedGitHubRepository) getJSON(ctx context.Context, path string, t
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return requestFailure("github_status", ErrGitHubRepositoryDenied, nil, resp.StatusCode)
 	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, maxGitHubResponseBytes)).Decode(target); err != nil {
+	if err = json.UnmarshalRead(io.LimitReader(resp.Body, maxGitHubResponseBytes), target); err != nil {
 		return requestFailure("github_decode", ErrGitHubRepositoryDenied, err, 0)
 	}
 	return nil
@@ -278,7 +279,7 @@ func (r *AuthorizedGitHubRepository) graphQL(ctx context.Context, operationName,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return requestFailure("github_status", ErrGitHubRepositoryDenied, nil, resp.StatusCode)
 	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, maxGitHubResponseBytes)).Decode(target); err != nil {
+	if err = json.UnmarshalRead(io.LimitReader(resp.Body, maxGitHubResponseBytes), target); err != nil {
 		return requestFailure("github_decode", ErrGitHubRepositoryDenied, err, 0)
 	}
 	return nil

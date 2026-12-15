@@ -3,7 +3,8 @@ package githubauth4datatug
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -335,9 +336,9 @@ func (c *githubUserClient) RepositoryByName(ctx context.Context, owner, name str
 
 func (c *githubUserClient) DataTugRepositories(ctx context.Context) ([]GitHubRepository, error) {
 	type installation struct {
-		ID          int64           `json:"id"`
-		AppID       int64           `json:"app_id"`
-		SuspendedAt json.RawMessage `json:"suspended_at"`
+		ID          int64          `json:"id"`
+		AppID       int64          `json:"app_id"`
+		SuspendedAt jsontext.Value `json:"suspended_at"`
 		Permissions struct {
 			Contents string `json:"contents"`
 		} `json:"permissions"`
@@ -504,9 +505,9 @@ func listGitHubPages[T any](ctx context.Context, client *githubUserClient, path,
 	for page := 1; page <= maxGitHubInventoryPages; page++ {
 		pagePath := fmt.Sprintf("%s?per_page=%d&page=%d", path, githubInventoryPageSize, page)
 		var envelope struct {
-			TotalCount    int             `json:"total_count"`
-			Installations json.RawMessage `json:"installations"`
-			Repositories  json.RawMessage `json:"repositories"`
+			TotalCount    int            `json:"total_count"`
+			Installations jsontext.Value `json:"installations"`
+			Repositories  jsontext.Value `json:"repositories"`
 		}
 		if err := client.get(ctx, pagePath, &envelope); err != nil || envelope.TotalCount < 0 || envelope.TotalCount > maxGitHubInventoryItems {
 			return nil, ErrGitHubRepositoryDenied
@@ -560,11 +561,11 @@ func (c *githubUserClient) get(ctx context.Context, path string, target any) err
 	if err != nil || len(body) > maxGitHubResponseBytes {
 		return requestFailure("github_decode", errors.New("GitHub authorization response was invalid"), err, 0)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	if err = decoder.Decode(target); err != nil {
+	decoder := jsontext.NewDecoder(bytes.NewReader(body))
+	if err = json.UnmarshalDecode(decoder, target); err != nil {
 		return requestFailure("github_decode", errors.New("GitHub authorization response was invalid"), err, 0)
 	}
-	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+	if _, err = decoder.ReadToken(); !errors.Is(err, io.EOF) {
 		return requestFailure("github_decode", errors.New("GitHub authorization response was invalid"), err, 0)
 	}
 	return nil
