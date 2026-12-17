@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/capabilities"
+	"github.com/sneat-co/paymentus/backend/checkoutswitch"
+	"github.com/sneat-co/paymentus/backend/checkoutswitch/checkoutswitchtest"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/stripeevents"
@@ -82,10 +85,14 @@ func (q *proQueue) list() []exactlyonce.Task {
 	return out
 }
 
+// fakeProStripe is the Stripe account of one mode. Its IDs name the mode and
+// its mode-aware calls refuse the other one, so a call routed to the wrong
+// mode's client fails instead of finding a lookalike object.
 type fakeProStripe struct {
+	calls          atomic.Int64 // every Stripe method called, reads included
 	mu             sync.Mutex
 	live           bool
-	customers      map[string]string
+	customers      map[string]string // customer by payer_space
 	sessions       map[string]stripeplumbing.SetupSession
 	subs           map[string]stripeplumbing.Subscription
 	invoices       map[string]stripeplumbing.SubscriptionInvoice
@@ -96,6 +103,7 @@ type fakeProStripe struct {
 	disputes       map[string][]moneymodule.Dispute
 	creates        []stripeplumbing.NewSubscription
 	updates        []stripeplumbing.SubscriptionUpdate
+	subCalls       []string // "read", "update" or "cancel", and the subscription
 	n              int
 
 	onGetSub             func(id string, sub stripeplumbing.Subscription)
@@ -123,9 +131,21 @@ func newFakeProStripe(live bool) *fakeProStripe {
 	}
 }
 
-func (f *fakeProStripe) id(prefix string) string { f.n++; return fmt.Sprintf("%s_%d", prefix, f.n) }
+func (f *fakeProStripe) id(prefix string) string {
+	f.n++
+	return fmt.Sprintf("%s_%s_%d", prefix, proMode(f.live), f.n)
+}
+
+// requireMode refuses a call for the other mode's objects.
+func (f *fakeProStripe) requireMode(live bool) error {
+	if live != f.live {
+		return fmt.Errorf("a %s call reached the %s Stripe client", proMode(live), proMode(f.live))
+	}
+	return nil
+}
 
 func (f *fakeProStripe) EnsurePayerCustomer(_ context.Context, scope, space string) (string, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := scope + ":" + space
@@ -136,26 +156,34 @@ func (f *fakeProStripe) EnsurePayerCustomer(_ context.Context, scope, space stri
 	return f.customers[k], nil
 }
 
-func (f *fakeProStripe) EnsureProductPayerCustomer(_ context.Context, _, product, space string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	k := product + ":" + space
-	if c, ok := f.customers[k]; ok {
-		return c, nil
-	}
-	f.customers[k] = f.id("cus")
-	return f.customers[k], nil
+func (f *fakeProStripe) EnsureProductPayerCustomer(ctx context.Context, scope, product, space string) (string, error) {
+	return f.EnsurePayerCustomer(ctx, scope+":"+product, space)
 }
 
 func (f *fakeProStripe) GetCustomerTaxStatus(context.Context, string) (string, error) {
+	f.calls.Add(1)
 	return "supported", nil
 }
 
-func (f *fakeProStripe) RemoveInvoiceCredit(context.Context, string, string) error { return nil }
+func (f *fakeProStripe) RemoveInvoiceCredit(context.Context, string, string) error {
+	f.calls.Add(1)
+	return nil
+}
 
+// CreateSetupCheckout refuses the reserved card-update metadata, as
+// *stripeplumbing.Client does.
 func (f *fakeProStripe) CreateSetupCheckout(_ context.Context, req stripeplumbing.SetupCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
+	f.calls.Add(1)
+	if _, reserved := req.Metadata[stripesubs.MetadataUpdateCard]; reserved {
+		return stripeplumbing.SetupCheckout{}, fmt.Errorf("%w: metadata[%s] is reserved", stripeplumbing.ErrSubscriptionShape, stripesubs.MetadataUpdateCard)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.createSetupCheckout(req)
+}
+
+// createSetupCheckout stores a completed setup session. The caller holds f.mu.
+func (f *fakeProStripe) createSetupCheckout(req stripeplumbing.SetupCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
 	id := f.id("cs")
 	md := map[string]string{
 		stripemeta.KeyProduct: req.Owner.Product,
@@ -171,7 +199,55 @@ func (f *fakeProStripe) CreateSetupCheckout(_ context.Context, req stripeplumbin
 	return stripeplumbing.SetupCheckout{ID: id, URL: "https://checkout.stripe.com/" + id}, nil
 }
 
+// CreateCardUpdateCheckout verifies the subscription as *stripeplumbing.Client
+// does, then stamps it on the session, which is what tells its completion
+// apart from the setup of a new start.
+func (f *fakeProStripe) CreateCardUpdateCheckout(_ context.Context, req stripeplumbing.SetupCheckoutRequest, subscription string) (stripeplumbing.SetupCheckout, error) {
+	f.calls.Add(1)
+	if len(subscription) <= len("sub_") || !strings.HasPrefix(subscription, "sub_") || req.Customer == "" {
+		return stripeplumbing.SetupCheckout{}, fmt.Errorf("%w: a card update needs a subscription and its customer", stripeplumbing.ErrSubscriptionShape)
+	}
+	if req.Owner.Product == "" || req.Owner.Scope == "" || req.Owner.Space == "" || req.Owner.Ref == "" {
+		return stripeplumbing.SetupCheckout{}, fmt.Errorf("%w: a card update needs the subscription's owner", stripeplumbing.ErrSubscriptionShape)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sub, ok := f.subs[subscription]
+	if !ok {
+		return stripeplumbing.SetupCheckout{}, fmt.Errorf("missing subscription %s", subscription)
+	}
+	if md := sub.Metadata; sub.Customer != req.Customer || sub.Live != f.live ||
+		md[stripemeta.KeyProduct] != req.Owner.Product || md[stripemeta.KeyScope] != req.Owner.Scope ||
+		md[stripemeta.KeySpace] != req.Owner.Space || md[stripemeta.KeyRef] != req.Owner.Ref ||
+		sub.Status == "canceled" || sub.Status == "incomplete_expired" {
+		return stripeplumbing.SetupCheckout{}, fmt.Errorf("%w: subscription %s is not a live one of the customer and owner", stripeplumbing.ErrSubscriptionShape, subscription)
+	}
+	metadata := maps.Clone(req.Metadata)
+	if metadata == nil {
+		metadata = map[string]string{}
+	}
+	metadata[stripesubs.MetadataUpdateCard] = subscription
+	req.Metadata = metadata
+	return f.createSetupCheckout(req)
+}
+
+// CustomerPayerSpace is the customer's payer_space: "{scope}:{space}", or
+// "{scope}:{product}:{space}" for a product-scoped payer. Stripe answers 404
+// for a customer this mode does not have.
+func (f *fakeProStripe) CustomerPayerSpace(_ context.Context, customer string) (string, error) {
+	f.calls.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for payerSpace, id := range f.customers {
+		if id == customer {
+			return payerSpace, nil
+		}
+	}
+	return "", &stripeplumbing.APIError{Method: "GET", Path: "/v1/customers/" + customer, StatusCode: 404, Status: "404 Not Found"}
+}
+
 func (f *fakeProStripe) GetSetupSession(_ context.Context, id string) (stripeplumbing.SetupSession, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, ok := f.sessions[id]
@@ -182,6 +258,7 @@ func (f *fakeProStripe) GetSetupSession(_ context.Context, id string) (stripeplu
 }
 
 func (f *fakeProStripe) FindSubscription(_ context.Context, customer, product, scope, ref string) (stripeplumbing.Subscription, bool, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, s := range f.subs {
@@ -194,6 +271,7 @@ func (f *fakeProStripe) FindSubscription(_ context.Context, customer, product, s
 }
 
 func (f *fakeProStripe) CreateSubscription(_ context.Context, req stripeplumbing.NewSubscription, _ string) (stripeplumbing.Subscription, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, req)
@@ -218,7 +296,9 @@ func (f *fakeProStripe) CreateSubscription(_ context.Context, req stripeplumbing
 }
 
 func (f *fakeProStripe) GetSubscription(_ context.Context, id string) (stripeplumbing.Subscription, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
+	f.subCalls = append(f.subCalls, "read "+id)
 	sub, ok := f.subs[id]
 	hook := f.onGetSub
 	f.mu.Unlock()
@@ -232,6 +312,7 @@ func (f *fakeProStripe) GetSubscription(_ context.Context, id string) (stripeplu
 }
 
 func (f *fakeProStripe) GetInvoice(_ context.Context, id string) (stripeplumbing.SubscriptionInvoice, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	inv, ok := f.invoices[id]
@@ -242,16 +323,20 @@ func (f *fakeProStripe) GetInvoice(_ context.Context, id string) (stripeplumbing
 }
 
 func (f *fakeProStripe) InvoiceWalletCredits(context.Context, string) ([]stripeplumbing.InvoiceWalletCredit, error) {
+	f.calls.Add(1)
 	return nil, nil
 }
 
 func (f *fakeProStripe) AddInvoiceCredit(context.Context, stripeplumbing.NewInvoiceCredit, string) (stripeplumbing.InvoiceCreditResult, error) {
+	f.calls.Add(1)
 	return stripeplumbing.InvoiceCreditResult{}, nil
 }
 
 func (f *fakeProStripe) UpdateSubscription(_ context.Context, id string, u stripeplumbing.SubscriptionUpdate, _ string) (stripeplumbing.Subscription, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.subCalls = append(f.subCalls, "update "+id)
 	sub, ok := f.subs[id]
 	if !ok {
 		return stripeplumbing.Subscription{}, fmt.Errorf("missing subscription %s", id)
@@ -272,24 +357,41 @@ func (f *fakeProStripe) UpdateSubscription(_ context.Context, id string, u strip
 }
 
 func (f *fakeProStripe) CancelSubscriptionNow(_ context.Context, id string) (stripeplumbing.Subscription, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	sub := f.subs[id]
+	f.subCalls = append(f.subCalls, "cancel "+id)
+	sub, ok := f.subs[id]
+	if !ok {
+		return stripeplumbing.Subscription{}, fmt.Errorf("missing subscription %s", id)
+	}
 	sub.Status = "canceled"
 	f.subs[id] = sub
 	return sub, nil
 }
 
 func (f *fakeProStripe) ListSubscriptionInvoices(context.Context, string) ([]stripeplumbing.InvoiceRef, error) {
+	f.calls.Add(1)
 	return nil, nil
 }
-func (f *fakeProStripe) DeleteDraftInvoice(context.Context, string) error { return nil }
+func (f *fakeProStripe) DeleteDraftInvoice(context.Context, string) error {
+	f.calls.Add(1)
+	return nil
+}
 func (f *fakeProStripe) InvoiceHasWalletCredit(context.Context, string) (bool, error) {
+	f.calls.Add(1)
 	return false, nil
 }
-func (f *fakeProStripe) VoidInvoice(context.Context, string, string) error { return nil }
-func (f *fakeProStripe) PayInvoice(context.Context, string, string) error  { return nil }
+func (f *fakeProStripe) VoidInvoice(context.Context, string, string) error {
+	f.calls.Add(1)
+	return nil
+}
+func (f *fakeProStripe) PayInvoice(context.Context, string, string) error {
+	f.calls.Add(1)
+	return nil
+}
 func (f *fakeProStripe) GetHostedInvoice(_ context.Context, id string) (stripeplumbing.HostedInvoice, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	h, ok := f.hostedInvoices[id]
@@ -299,11 +401,16 @@ func (f *fakeProStripe) GetHostedInvoice(_ context.Context, id string) (stripepl
 	return h, nil
 }
 func (f *fakeProStripe) GetPriceDetails(context.Context, string) (stripeplumbing.PriceDetails, error) {
+	f.calls.Add(1)
 	return stripeplumbing.PriceDetails{}, nil
 }
 
 // moneymodule.Stripe implementation
-func (f *fakeProStripe) ReadPayment(_ context.Context, _, pi string, _ bool) (moneymodule.Payment, error) {
+func (f *fakeProStripe) ReadPayment(_ context.Context, _, pi string, live bool) (moneymodule.Payment, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return moneymodule.Payment{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.readPayErr != nil {
@@ -330,7 +437,11 @@ func (f *fakeProStripe) ReadPayment(_ context.Context, _, pi string, _ bool) (mo
 	return p, nil
 }
 
-func (f *fakeProStripe) ListRefunds(_ context.Context, _, pi string, _ bool) ([]moneymodule.Refund, error) {
+func (f *fakeProStripe) ListRefunds(_ context.Context, _, pi string, live bool) ([]moneymodule.Refund, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.listRefundsErr != nil {
@@ -339,7 +450,11 @@ func (f *fakeProStripe) ListRefunds(_ context.Context, _, pi string, _ bool) ([]
 	return slices.Clone(f.refunds[pi]), nil
 }
 
-func (f *fakeProStripe) ReadRefund(_ context.Context, _, re string, _ bool) (moneymodule.Refund, error) {
+func (f *fakeProStripe) ReadRefund(_ context.Context, _, re string, live bool) (moneymodule.Refund, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return moneymodule.Refund{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, list := range f.refunds {
@@ -352,19 +467,31 @@ func (f *fakeProStripe) ReadRefund(_ context.Context, _, re string, _ bool) (mon
 	return moneymodule.Refund{}, fmt.Errorf("missing refund %s", re)
 }
 
-func (f *fakeProStripe) CreateRefund(_ context.Context, _ string, _ bool, r moneymodule.NewRefund, _ string) (moneymodule.Refund, error) {
+func (f *fakeProStripe) CreateRefund(_ context.Context, _ string, live bool, r moneymodule.NewRefund, _ string) (moneymodule.Refund, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return moneymodule.Refund{}, err
+	}
 	return moneymodule.Refund{ID: f.id("re"), Status: moneymodule.RefundSucceeded, Amount: r.Amount}, nil
 }
 
 // moneymodule.DisputeLister implementation
-func (f *fakeProStripe) ListDisputes(_ context.Context, _, pi string, _ bool) ([]moneymodule.Dispute, error) {
+func (f *fakeProStripe) ListDisputes(_ context.Context, _, pi string, live bool) ([]moneymodule.Dispute, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.disputes[pi]), nil
 }
 
 // stripeevents.Parents implementation
-func (f *fakeProStripe) ReadPaymentMetadata(_ context.Context, id string, _ bool) (map[string]string, error) {
+func (f *fakeProStripe) ReadPaymentMetadata(_ context.Context, id string, live bool) (map[string]string, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.readPaymentMetaCalls++
@@ -374,7 +501,11 @@ func (f *fakeProStripe) ReadPaymentMetadata(_ context.Context, id string, _ bool
 	return maps.Clone(f.payments[id].Metadata), nil
 }
 
-func (f *fakeProStripe) ReadSubscriptionMetadata(_ context.Context, id string, _ bool) (map[string]string, error) {
+func (f *fakeProStripe) ReadSubscriptionMetadata(_ context.Context, id string, live bool) (map[string]string, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.readSubMetaErr != nil {
@@ -383,7 +514,11 @@ func (f *fakeProStripe) ReadSubscriptionMetadata(_ context.Context, id string, _
 	return maps.Clone(f.subs[id].Metadata), nil
 }
 
-func (f *fakeProStripe) ListInvoicePayments(_ context.Context, pi string, _ bool) ([]string, bool, error) {
+func (f *fakeProStripe) ListInvoicePayments(_ context.Context, pi string, live bool) ([]string, bool, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return nil, false, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.parentErr != nil {
@@ -392,7 +527,11 @@ func (f *fakeProStripe) ListInvoicePayments(_ context.Context, pi string, _ bool
 	return slices.Clone(f.piInvoices[pi]), false, nil
 }
 
-func (f *fakeProStripe) ReadInvoiceSubscription(_ context.Context, inv string, _ bool) (string, map[string]string, error) {
+func (f *fakeProStripe) ReadInvoiceSubscription(_ context.Context, inv string, live bool) (string, map[string]string, error) {
+	f.calls.Add(1)
+	if err := f.requireMode(live); err != nil {
+		return "", nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.readInvSubErr != nil {
@@ -400,6 +539,62 @@ func (f *fakeProStripe) ReadInvoiceSubscription(_ context.Context, inv string, _
 	}
 	in := f.invoices[inv]
 	return in.Subscription, maps.Clone(in.OwnerMetadata), nil
+}
+
+// proStripes is the TEST and LIVE accounts behind one host. Each call goes to
+// the account of the mode it names, as moneymodule.StripeClients routes it.
+type proStripes struct{ test, live *fakeProStripe }
+
+func newProStripes() proStripes {
+	return proStripes{test: newFakeProStripe(false), live: newFakeProStripe(true)}
+}
+
+func (s proStripes) of(live bool) *fakeProStripe {
+	if live {
+		return s.live
+	}
+	return s.test
+}
+
+// calls is how many Stripe calls each account has received.
+func (s proStripes) calls() map[string]int64 {
+	return map[string]int64{"test": s.test.calls.Load(), "live": s.live.calls.Load()}
+}
+
+func (s proStripes) ReadPayment(ctx context.Context, account, pi string, live bool) (moneymodule.Payment, error) {
+	return s.of(live).ReadPayment(ctx, account, pi, live)
+}
+
+func (s proStripes) ListRefunds(ctx context.Context, account, pi string, live bool) ([]moneymodule.Refund, error) {
+	return s.of(live).ListRefunds(ctx, account, pi, live)
+}
+
+func (s proStripes) ReadRefund(ctx context.Context, account, re string, live bool) (moneymodule.Refund, error) {
+	return s.of(live).ReadRefund(ctx, account, re, live)
+}
+
+func (s proStripes) CreateRefund(ctx context.Context, account string, live bool, r moneymodule.NewRefund, key string) (moneymodule.Refund, error) {
+	return s.of(live).CreateRefund(ctx, account, live, r, key)
+}
+
+func (s proStripes) ListDisputes(ctx context.Context, account, pi string, live bool) ([]moneymodule.Dispute, error) {
+	return s.of(live).ListDisputes(ctx, account, pi, live)
+}
+
+func (s proStripes) ReadPaymentMetadata(ctx context.Context, id string, live bool) (map[string]string, error) {
+	return s.of(live).ReadPaymentMetadata(ctx, id, live)
+}
+
+func (s proStripes) ReadSubscriptionMetadata(ctx context.Context, id string, live bool) (map[string]string, error) {
+	return s.of(live).ReadSubscriptionMetadata(ctx, id, live)
+}
+
+func (s proStripes) ListInvoicePayments(ctx context.Context, pi string, live bool) ([]string, bool, error) {
+	return s.of(live).ListInvoicePayments(ctx, pi, live)
+}
+
+func (s proStripes) ReadInvoiceSubscription(ctx context.Context, inv string, live bool) (string, map[string]string, error) {
+	return s.of(live).ReadInvoiceSubscription(ctx, inv, live)
 }
 
 func (f *fakeProStripe) setSub(sub stripeplumbing.Subscription) {
@@ -443,16 +638,76 @@ func (f *fakeProStripe) setDispute(pi string, d moneymodule.Dispute) {
 	f.disputes[pi] = append(list, d)
 }
 
+// proGate is the production switch over the rig's database. A test can fail
+// its reads, or act right after one to change the switch mid-purchase.
+type proGate struct {
+	checkoutswitch.Gate
+	reads     atomic.Int64
+	err       error
+	afterRead func()
+}
+
+func (g *proGate) EffectiveMode(ctx context.Context, product, walletProduct string) (checkoutswitch.Mode, error) {
+	g.reads.Add(1)
+	if g.err != nil {
+		return checkoutswitch.NewGate(failingProGetter{err: g.err}).EffectiveMode(ctx, product, walletProduct)
+	}
+	mode, err := g.Gate.EffectiveMode(ctx, product, walletProduct)
+	if f := g.afterRead; f != nil {
+		g.afterRead = nil
+		f()
+	}
+	return mode, err
+}
+
+type failingProGetter struct {
+	dal.Getter
+	err error
+}
+
+func (g failingProGetter) Get(context.Context, record.Record) error { return g.err }
+
+// otherProMode is never the mode of the switch's datatug override, so a read
+// for any other product answers the wrong mode.
+func otherProMode(mode checkoutswitch.Mode) checkoutswitch.Mode {
+	return checkoutswitch.ModeOf(!mode.IsLive())
+}
+
 type proRig struct {
+	gate   *proGate
 	db     dal.DB
 	clock  *proClock
 	queue  *proQueue
-	fake   *fakeProStripe
+	fakes  proStripes
+	fake   *fakeProStripe // the account of the rig's mode (live)
 	pro    *ProProduct
 	disp   *stripeevents.Dispatcher
 	runner *exactlyonce.Runner
 	live   bool
 	evSeq  atomic.Int64
+
+	// onAdmitted runs in startAndActivatePro between the last SaveCard and
+	// the completed setup.
+	onAdmitted func()
+}
+
+// setSwitch stores the DataTug Pro mode in ext/paymentus.
+func (r *proRig) setSwitch(t *testing.T, mode checkoutswitch.Mode) {
+	t.Helper()
+	if err := checkoutswitchtest.Seed(context.Background(), r.db, checkoutswitch.Settings{
+		CheckoutMode:          otherProMode(mode),
+		CheckoutModeOverrides: map[string]checkoutswitch.Mode{ProProductID: mode},
+	}); err != nil {
+		t.Fatalf("set the checkout switch: %v", err)
+	}
+}
+
+// useMode points the rig's events, r.fake and the switch at one mode. The
+// other mode's account keeps its objects.
+func (r *proRig) useMode(t *testing.T, live bool) {
+	t.Helper()
+	r.live, r.fake = live, r.fakes.of(live)
+	r.setSwitch(t, checkoutswitch.ModeOf(live))
 }
 
 func testProLimits() models4datatug.PlanLimits {
@@ -469,36 +724,41 @@ func testProLimits() models4datatug.PlanLimits {
 	}
 }
 
-// Exercise the post-cutover lifecycle only with a simulated provider.
+// newProRig sells both plans in either mode, whatever the environment holds.
 func newProRig(t *testing.T, live bool) *proRig {
 	t.Helper()
-	r := newProRigAtCutover(t, live)
+	r := newProRigFromEnv(t, live)
 	r.pro.liveReady = true
+	r.pro.enabledLivePlans = map[string]bool{ProMonthlyPlanID: true, ProAnnualPlanID: true}
 	return r
 }
 
-func newProRigAtCutover(t *testing.T, live bool) *proRig {
+// newProRigFromEnv keeps the LIVE readiness and allowlist that NewProProduct
+// takes from the environment.
+func newProRigFromEnv(t *testing.T, live bool) *proRig {
 	t.Helper()
 	return newProRigWithStripe(t, live, nil)
 }
 
-func newProRigWithStripe(t *testing.T, live bool, stripe stripesubs.Stripe) *proRig {
+func newProRigWithStripe(t *testing.T, live bool, stripe func(live bool) stripesubs.Stripe) *proRig {
 	t.Helper()
 	db := newProTestDB(t)
 	clk := &proClock{}
 	q := &proQueue{}
-	fake := newFakeProStripe(live)
+	fakes := newProStripes()
 	if stripe == nil {
-		stripe = fake
+		stripe = func(live bool) stripesubs.Stripe { return fakes.of(live) }
 	}
+	gate := &proGate{Gate: checkoutswitch.NewGate(db)}
 	pro, err := NewProProduct(ProProductConfig{
 		PlanDB:       db,
 		DispatcherDB: db,
 		Scope:        proTestScope,
-		Stripe:       func(bool) stripesubs.Stripe { return stripe },
-		MoneyStripe:  fake,
-		Disputes:     moneymodule.StripeDisputes{Stripe: fake},
-		Parents:      func(string, bool) stripeevents.Parents { return fake },
+		Stripe:       stripe,
+		Switch:       gate,
+		MoneyStripe:  fakes,
+		Disputes:     moneymodule.StripeDisputes{Stripe: fakes},
+		Parents:      func(_ string, live bool) stripeevents.Parents { return fakes.of(live) },
 		ResolveLimits: func(planID string) (models4datatug.PlanLimits, string, error) {
 			if _, ok := proPlanPeriod(planID); !ok {
 				return models4datatug.PlanLimits{}, "", errors.New("unknown plan")
@@ -524,12 +784,14 @@ func newProRigWithStripe(t *testing.T, live bool, stripe stripesubs.Stripe) *pro
 		Scope:    proTestScope,
 		Tasks:    q,
 		Now:      clk.now,
-		Parents:  func(string) stripeevents.Parents { return fake },
+		Parents:  func(string) stripeevents.Parents { return fakes },
 	})
 	if err != nil {
 		t.Fatalf("stripeevents.New: %v", err)
 	}
-	return &proRig{db: db, clock: clk, queue: q, fake: fake, pro: pro, disp: disp, runner: runner, live: live}
+	r := &proRig{gate: gate, db: db, clock: clk, queue: q, fakes: fakes, fake: fakes.of(live), pro: pro, disp: disp, runner: runner, live: live}
+	r.setSwitch(t, checkoutswitch.ModeOf(live))
+	return r
 }
 
 func (r *proRig) dispatchObj(t *testing.T, id, typ string, obj map[string]any) (stripeevents.Result, error) {

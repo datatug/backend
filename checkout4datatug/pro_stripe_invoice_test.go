@@ -19,6 +19,7 @@ import (
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/stripemeta"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
+	"github.com/sneat-co/paymentus/backend/stripesubs"
 )
 
 type invoiceFixtureTransport func(*http.Request) (*http.Response, error)
@@ -83,11 +84,7 @@ func TestProInvoiceLineProofThroughPaymentusAdapter(t *testing.T) {
 			client := stripeplumbing.NewClient("sk_test_fixture").
 				WithAPIBase("https://stripe.invalid").
 				WithHTTPClient(&http.Client{Transport: invoiceFixtureTransport(func(req *http.Request) (*http.Response, error) {
-					version := stripeplumbing.SubscriptionsAPIVersion
-					if req.URL.Path == "/v1/invoices/"+invoiceID && req.URL.RawQuery == "" {
-						version = "2025-06-30.basil" // Paymentus account evidence read
-					}
-					if req.Method != http.MethodGet || req.Header.Get("Stripe-Version") != version {
+					if req.Method != http.MethodGet || req.Header.Get("Stripe-Version") != stripeplumbing.APIVersion {
 						t.Fatalf("unexpected Stripe request: %s %s (API version %s)", req.Method, req.URL, req.Header.Get("Stripe-Version"))
 					}
 					var body string
@@ -101,7 +98,7 @@ func TestProInvoiceLineProofThroughPaymentusAdapter(t *testing.T) {
 					}
 					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 				})})
-			r := newProRigWithStripe(t, false, client)
+			r := newProRigWithStripe(t, false, func(bool) stripesubs.Stripe { return client })
 			start := models4datatug.ProStart{
 				V: 1, SpaceID: proTestSpace, Ref: ref, BuyerID: proTestBuyer,
 				PlanID: ProMonthlyPlanID, Period: "month", Currency: "EUR", CreatedAt: r.clock.now(),

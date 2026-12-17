@@ -31,7 +31,8 @@ type ProManagement struct {
 
 var (
 	proSpaceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-	// These are the reference and provider ID shapes accepted by G7 commands.
+	// This is the shape G7 accepts for space IDs, start references, request
+	// IDs and provider IDs.
 	proG7RefPattern             = regexp.MustCompile(`^[A-Za-z0-9_.:]{1,128}$`)
 	errProManagementUnavailable = errors.New("DataTug Pro management unavailable")
 )
@@ -67,7 +68,9 @@ type proManagementBinding struct {
 // current reads one mode-specific subscription and its exact start, plus the
 // plan and application when available to corroborate a paid-through date.
 // A selected, cancellable subscription also reads its G7 task. The client
-// account ID only selects the authorized binding.
+// account ID only selects the authorized binding. The mode selects the stored
+// record and its Stripe client. The checkout switch is never read here, so a
+// buyer can manage a subscription after its mode stops selling.
 func (m ProManagement) current(ctx context.Context, buyerID string, mode subscriptions.Mode, accountID string) (binding proManagementBinding, err error) {
 	if m.Product == nil || m.PersonalSpace == nil {
 		return binding, errProManagementUnavailable
@@ -106,8 +109,8 @@ func (m ProManagement) current(ctx context.Context, buyerID string, mode subscri
 		}
 		now := m.Product.now()
 		var paidThrough time.Time
-		// During the LIVE hold all three stored records can agree on a
-		// legacy unpaid period end. Wait for independent reconciliation.
+		// While the LIVE configuration is held, all three stored records
+		// can agree on a legacy unpaid period end that nothing verified.
 		if !m.Product.held(live) {
 			paidThrough, err = managementPaidThrough(ctx, tx, sub, mode, now)
 			if err != nil {
