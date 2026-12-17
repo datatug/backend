@@ -14,6 +14,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/host4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/paymentus/backend/checkoutswitch/checkoutswitchtest"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
@@ -663,11 +664,11 @@ func TestReviewMinorFixesAndCostTips(t *testing.T) {
 	db := sneatcoretesting.NewInMemoryTestDB()
 	fake := newFakeProStripe(false)
 	if _, err := NewProProduct(ProProductConfig{
-		PlanDB: db, DispatcherDB: db, Scope: "prod",
+		PlanDB: db, DispatcherDB: db, Scope: "prod", Switch: checkoutswitchtest.Test,
 		Stripe:   func(bool) stripesubs.Stripe { return fake },
 		Disputes: moneymodule.StripeDisputes{Stripe: fake},
-	}); err == nil {
-		t.Fatal("nil MoneyStripe with custom Disputes was accepted")
+	}); err == nil || errors.Is(err, stripesubs.ErrConfig) {
+		t.Fatalf("nil MoneyStripe with custom Disputes = %v, want moneymodule's refusal", err)
 	}
 
 	// SaveCard inline currency fallback, mismatch rejection, interval check, and IntervalCount preservation.
