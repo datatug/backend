@@ -16,6 +16,7 @@ import (
 	"github.com/datatug/backend/facade4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/capabilities"
+	"github.com/sneat-co/paymentus/backend/checkoutswitch"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/paymentreversal"
@@ -35,7 +36,12 @@ const (
 )
 
 var (
-	errProCutover = errors.New("checkout4datatug: live Pro awaits reconciliation of accepted starts and paid service evidence")
+	// ErrProLiveNotReady means this host's LIVE Pro configuration is missing
+	// or invalid (DataTugProCheckoutReadiness). SaveCard returns it only when
+	// the checkout switch sells Pro in LIVE. A LIVE setup completion, queued
+	// create or paid invoice returns it whatever the switch says, so that the
+	// delivery is retried.
+	ErrProLiveNotReady = errors.New("checkout4datatug: live Pro configuration is not ready")
 
 	// ErrDatabaseMismatch is returned at startup when DataTug's plan database
 	// and Paymentus's dispatcher/runner database are not the same dal.DB.
@@ -45,6 +51,9 @@ var (
 	ErrProStartNotFound = errors.New("checkout4datatug: Pro subscription record not found")
 	// ErrProStartInvalid is returned for malformed or conflicting Pro starts.
 	ErrProStartInvalid = errors.New("checkout4datatug: invalid Pro subscription start")
+	// ErrProPlanNotEnabled is an ErrProStartInvalid: a LIVE start of a plan
+	// that is not on this host's allowlist (AccountPlansEnv).
+	ErrProPlanNotEnabled = fmt.Errorf("%w: plan is not enabled for live checkout", ErrProStartInvalid)
 	// ErrProAlreadySubscribed means an accepted setup or a nonterminal subscription owns this space and mode.
 	ErrProAlreadySubscribed = errors.New("checkout4datatug: Pro subscription already pending or current")
 	// ErrProPaymentOwnerUnknown is returned when a refund or dispute payment
@@ -91,6 +100,10 @@ type ProProductConfig struct {
 	Scope string
 	// Stripe returns the G7 Stripe client for the mode (test or live).
 	Stripe func(live bool) stripesubs.Stripe
+	// Switch is the Paymentus checkout switch (checkoutswitch.NewGate over
+	// the host's database). It decides whether, and in which mode, a new Pro
+	// subscription may start. It never gates an existing one. Required.
+	Switch checkoutswitch.Gate
 	// MoneyStripe reads payments and refunds for G2. If nil and Stripe returns
 	// *stripeplumbing.Client, StripeClients is built automatically.
 	MoneyStripe moneymodule.Stripe
@@ -134,7 +147,12 @@ type proPaymentOwner struct {
 // ProProduct owns DataTug Pro's G7 subscription module, G2 refund/dispute
 // money module, and validated capabilities.Product registration.
 type ProProduct struct {
-	liveReady     bool
+	// liveReady and enabledLivePlans are fixed at startup from the host's
+	// validated LIVE configuration (liveProPlans).
+	liveReady        bool
+	enabledLivePlans map[string]bool
+	switchGate       checkoutswitch.Gate
+
 	db            dal.DB
 	scope         string
 	now           func() time.Time
@@ -165,19 +183,23 @@ func NewProProduct(cfg ProProductConfig) (*ProProduct, error) {
 	if resolveLimits == nil {
 		resolveLimits = defaultResolveProLimits
 	}
+	enabledLivePlans, readiness := liveProPlans()
 	p := &ProProduct{
-		liveReady:     DataTugProCheckoutReadiness() == ProCheckoutReadinessReady,
-		db:            cfg.PlanDB,
-		scope:         cfg.Scope,
-		now:           now,
-		resolveLimits: resolveLimits,
-		owners:        map[string]proPaymentOwner{},
-		maxOwners:     maxProOwnerCache,
+		liveReady:        readiness == ProCheckoutReadinessReady,
+		enabledLivePlans: enabledLivePlans,
+		switchGate:       cfg.Switch,
+		db:               cfg.PlanDB,
+		scope:            cfg.Scope,
+		now:              now,
+		resolveLimits:    resolveLimits,
+		owners:           map[string]proPaymentOwner{},
+		maxOwners:        maxProOwnerCache,
 	}
 	subs, err := stripesubs.New(stripesubs.Config[proReadyState, proFactState]{
 		Product:       ProProductID,
 		Scope:         cfg.Scope,
 		Stripe:        cfg.Stripe,
+		Switch:        cfg.Switch,
 		Now:           now,
 		WalletFunding: false, // DataTug Pro has no trial; charged at once.
 		Ready:         capabilities.HookFuncs(p.loadReady, p.applyReady),
@@ -271,21 +293,45 @@ func (p *ProProduct) Module() *stripesubs.Module { return p.subs }
 // Money returns the underlying G2 moneymodule.
 func (p *ProProduct) Money() *moneymodule.Module[proPolicyState] { return p.money }
 
+// held reports whether LIVE grants are withheld because this host's LIVE
+// configuration is not valid. It is not the checkout switch: turning Pro's
+// sales off never holds an existing subscription.
 func (p *ProProduct) held(live bool) bool { return live && !p.liveReady }
 
 // SaveCard persists the Pro start's commercial terms in DataTug's database and
 // opens a G7 setup-mode Checkout session to save the buyer's card.
+//
+// Malformed input, including an identifier Paymentus would not accept, is
+// ErrProStartInvalid before the switch is read.
+//
+// A start the checkout switch refuses is checkoutswitch.ErrCheckoutDisabled,
+// joined with ErrModeChanged or ErrSettingsUnavailable when that is the
+// cause. The switch is checked next, so a LIVE start is ErrProLiveNotReady or
+// ErrProPlanNotEnabled only while Pro sells in LIVE. Every one of these
+// refusals comes before anything is written. Paymentus reads the switch
+// again before Stripe opens the page, so a change in between can refuse a
+// start that is already stored. That record stays. It holds no subscription
+// slot, so a start with a fresh Ref is admitted in the new mode, and the
+// same request succeeds once the switch is back in its mode. Its Ref stays
+// bound to the mode it was stored in: the other mode gets ErrProStartInvalid.
 func (p *ProProduct) SaveCard(ctx context.Context, req ProCheckoutRequest) (stripeplumbing.SetupCheckout, error) {
-	if p.held(req.Live) {
-		return stripeplumbing.SetupCheckout{}, errProCutover
-	}
 	period, ok := proPlanPeriod(req.PlanID)
-	if !ok || req.SpaceID == "" || req.BuyerID == "" || req.Ref == "" || req.SuccessURL == "" || req.RequestID == "" {
+	if !ok || req.BuyerID == "" || req.SuccessURL == "" ||
+		!proG7RefPattern.MatchString(req.SpaceID) || !proG7RefPattern.MatchString(req.Ref) || !proG7RefPattern.MatchString(req.RequestID) {
 		return stripeplumbing.SetupCheckout{}, ErrProStartInvalid
 	}
 	currency, intervalCount, ok := resolveProPrice(req.Currency, period, req.Price)
 	if !ok {
 		return stripeplumbing.SetupCheckout{}, ErrProStartInvalid
+	}
+	if err := checkoutswitch.RequireMode(ctx, p.switchGate, ProProductID, "", checkoutswitch.ModeOf(req.Live)); err != nil {
+		return stripeplumbing.SetupCheckout{}, err
+	}
+	if p.held(req.Live) {
+		return stripeplumbing.SetupCheckout{}, ErrProLiveNotReady
+	}
+	if req.Live && !p.enabledLivePlans[req.PlanID] {
+		return stripeplumbing.SetupCheckout{}, ErrProPlanNotEnabled
 	}
 	start := models4datatug.ProStart{
 		V:             1,
@@ -416,7 +462,7 @@ func (st proReadyState) Now() bool {
 
 func (p *ProProduct) loadReady(ctx context.Context, tx dal.ReadTransaction, card stripesubs.SavedCard) (proReadyState, error) {
 	if p.held(card.Live) {
-		return proReadyState{}, errProCutover
+		return proReadyState{}, ErrProLiveNotReady
 	}
 	start, err := readProStart(ctx, tx, card.Space, card.Ref, card.Live)
 	if err != nil {
@@ -456,10 +502,10 @@ func (p *ProProduct) applyReady(ctx context.Context, tx dal.ReadwriteTransaction
 }
 
 func (p *ProProduct) readTerms(ctx context.Context, tx dal.ReadTransaction, s stripesubs.Start) (stripesubs.Terms, error) {
-	// A pre-cutover create may have reached Stripe already. Return a
-	// retryable error, never a definitive bad_terms refusal.
+	// An earlier delivery of this create may have reached Stripe already.
+	// Return a retryable error, never a definitive bad_terms refusal.
 	if p.held(s.Live) {
-		return stripesubs.Terms{}, errProCutover
+		return stripesubs.Terms{}, ErrProLiveNotReady
 	}
 	start, err := readProStart(ctx, tx, s.Space, s.Ref, s.Live)
 	if err != nil {
@@ -521,7 +567,7 @@ func (s proFactState) ObservedAt() time.Time { return s.sub.ObservedAt() }
 
 func (p *ProProduct) loadFact(ctx context.Context, tx dal.ReadTransaction, f stripesubs.Fact) (proFactState, error) {
 	if f.Kind == stripesubs.KindPaid && p.held(f.Start.Live) {
-		return proFactState{}, errProCutover
+		return proFactState{}, ErrProLiveNotReady
 	}
 	start, err := readProStart(ctx, tx, f.Start.Space, f.Start.Ref, f.Start.Live)
 	if err != nil {
@@ -850,7 +896,7 @@ func (p *ProProduct) writeSubscriptionAndPlan(ctx context.Context, tx dal.Readwr
 		return err
 	}
 	// Old writers could pair both IDs from A with the end of B. Only
-	// endings may change live service during the hold. The revision is
+	// endings may change live service while the LIVE configuration is held. The revision is
 	// shared with PlanApplication, so observations and reversal metadata
 	// alone must not advance it and invalidate the existing paid grant.
 	held := p.held(sub.Live)

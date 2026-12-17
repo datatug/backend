@@ -18,6 +18,7 @@ import (
 	"github.com/datatug/backend/host4datatug"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/capabilities"
+	"github.com/sneat-co/paymentus/backend/checkoutswitch/checkoutswitchtest"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/paymentreversal"
@@ -52,6 +53,10 @@ func startAndActivatePro(t *testing.T, r *proRig, ref, planID string, amountMino
 	conflict.UnitAmountOrNil(amountMinor + 100)
 	if _, err := r.pro.SaveCard(context.Background(), conflict); !errors.Is(err, ErrProStartInvalid) {
 		t.Fatalf("conflicting SaveCard = %v, want ErrProStartInvalid", err)
+	}
+
+	if r.onAdmitted != nil {
+		r.onAdmitted()
 	}
 
 	// Setup-mode Checkout completes -> Ready records session & enqueues subscription_create.
@@ -504,10 +509,10 @@ func TestAssertSameDBAndNewProProductValidation(t *testing.T) {
 	}
 
 	// NewProProduct enforces same-DB assertion, scope, Stripe, and derives adapters from *stripeplumbing.Client.
-	if _, err := NewProProduct(ProProductConfig{PlanDB: db1, DispatcherDB: db2, Scope: "prod", Stripe: func(bool) stripesubs.Stripe { return newFakeProStripe(false) }}); !errors.Is(err, ErrDatabaseMismatch) {
+	if _, err := NewProProduct(ProProductConfig{PlanDB: db1, DispatcherDB: db2, Scope: "prod", Switch: checkoutswitchtest.Test, Stripe: func(bool) stripesubs.Stripe { return newFakeProStripe(false) }}); !errors.Is(err, ErrDatabaseMismatch) {
 		t.Fatalf("mismatched DBs = %v", err)
 	}
-	if _, err := NewProProduct(ProProductConfig{PlanDB: db1, DispatcherDB: db1}); !errors.Is(err, stripesubs.ErrConfig) {
+	if _, err := NewProProduct(ProProductConfig{PlanDB: db1, DispatcherDB: db1, Switch: checkoutswitchtest.Test}); !errors.Is(err, stripesubs.ErrConfig) {
 		t.Fatalf("missing scope/stripe = %v", err)
 	}
 	origNewProd := newCapabilityProduct
@@ -515,7 +520,7 @@ func TestAssertSameDBAndNewProProductValidation(t *testing.T) {
 	newCapabilityProduct = func(capabilities.Spec) (*capabilities.Product, error) { return nil, boom }
 	fake := newFakeProStripe(false)
 	if _, err := NewProProduct(ProProductConfig{
-		PlanDB: db1, DispatcherDB: db1, Scope: "prod",
+		PlanDB: db1, DispatcherDB: db1, Scope: "prod", Switch: checkoutswitchtest.Test,
 		Stripe: func(bool) stripesubs.Stripe { return fake }, MoneyStripe: fake,
 		Disputes: moneymodule.StripeDisputes{Stripe: fake},
 	}); !errors.Is(err, boom) {
@@ -524,14 +529,14 @@ func TestAssertSameDBAndNewProProductValidation(t *testing.T) {
 	}
 	newCapabilityProduct = origNewProd
 	// Missing disputes when using fake non-Client Stripe fails closed in moneymodule.New.
-	if _, err := NewProProduct(ProProductConfig{PlanDB: db1, DispatcherDB: db1, Scope: "prod", Stripe: func(bool) stripesubs.Stripe { return newFakeProStripe(false) }}); err == nil {
-		t.Fatal("missing Disputes was accepted")
+	if _, err := NewProProduct(ProProductConfig{PlanDB: db1, DispatcherDB: db1, Scope: "prod", Switch: checkoutswitchtest.Test, Stripe: func(bool) stripesubs.Stripe { return newFakeProStripe(false) }}); err == nil || errors.Is(err, stripesubs.ErrConfig) {
+		t.Fatalf("missing Disputes = %v, want moneymodule's refusal", err)
 	}
 	// Invalid stripesubs config (scope bad/invalid? no, Stripe returns *stripeplumbing.Client derives MoneyStripe/Disputes/Parents automatically).
 	testClient := stripeplumbing.NewClient("sk_test_1234567890")
 	liveClient := stripeplumbing.NewClient("sk_live_1234567890")
 	pro, err := NewProProduct(ProProductConfig{
-		PlanDB: db1, DispatcherDB: db1, Scope: "prod",
+		PlanDB: db1, DispatcherDB: db1, Scope: "prod", Switch: checkoutswitchtest.Test,
 		Stripe: func(live bool) stripesubs.Stripe {
 			if live {
 				return liveClient
@@ -1000,11 +1005,7 @@ func validPlanSettingsJSON(t *testing.T) string {
 }
 
 func TestConfigReadinessAndTestProfile(t *testing.T) {
-	t.Setenv(AccountCheckoutArmEnv, "")
-	if got := DataTugProCheckoutReadiness(); got != ProCheckoutReadinessDisabled {
-		t.Fatalf("disabled = %q", got)
-	}
-	t.Setenv(AccountCheckoutArmEnv, "1")
+	t.Setenv(AccountCheckoutArmEnv, "") // the retired arm has no say
 	t.Setenv(AccountPlansEnv, "")
 	if got := DataTugProCheckoutReadiness(); got != ProCheckoutReadinessPlanAllowlistMissing {
 		t.Fatalf("missing allowlist = %q", got)
@@ -1070,10 +1071,10 @@ func TestConfigReadinessAndTestProfile(t *testing.T) {
 		t.Fatalf("mismatched grants = %q", got)
 	}
 
-	// Valid plan settings cannot open the live cutover.
+	// A valid allowlist and plan settings are all that LIVE readiness needs.
 	t.Setenv(host4datatug.PlanSettingsEnv, validPlanSettingsJSON(t))
-	if got := DataTugProCheckoutReadiness(); got != "live_cutover_pending" {
-		t.Fatalf("live cutover = %q", got)
+	if got := DataTugProCheckoutReadiness(); got != ProCheckoutReadinessReady {
+		t.Fatalf("valid configuration = %q", got)
 	}
 	if !ReviewedCheckoutSettings(map[string]bool{ProMonthlyPlanID: true}) {
 		t.Fatal("ReviewedCheckoutSettings false for valid settings")

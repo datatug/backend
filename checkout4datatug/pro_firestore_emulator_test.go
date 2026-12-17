@@ -63,6 +63,10 @@ func TestDataTugProFirestoreEmulator(t *testing.T) {
 		"open-dispute-preserves-full-refund": TestOpenDisputeDoesNotUndoFullRefund,
 		"e2e-protected-project-readiness":    TestProBuyerAccessesProtectedProjectAndPurchaseReadiness,
 		"provider-evidence-and-redelivery":   TestProProviderEvidenceDefersUntilCorrectedRedelivery,
+		"switch-refuses-before-any-write":    TestProSwitchRefusesBeforeAnyWrite,
+		"switch-change-after-start-stored":   TestProSwitchChangeAfterStartIsStored,
+		"servicing-ignores-switch":           TestProServicingIgnoresSwitch,
+		"management-ignores-switch":          TestProManagementIgnoresSwitch,
 	} {
 		t.Run(name, fn)
 	}
