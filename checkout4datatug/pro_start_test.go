@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/datatug/backend/host4datatug"
 	"github.com/datatug/backend/models4datatug"
+	"github.com/sneat-co/paymentus/backend/checkoutswitch"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/stripeplumbing"
 	"github.com/sneat-co/paymentus/backend/stripesubs"
@@ -47,6 +48,7 @@ func TestProActiveBlocksAnotherStart(t *testing.T) {
 		t.Fatalf("annual setup while monthly plan active: err=%v sessions=%d, want refusal before provider", err, len(r.fake.sessions))
 	}
 	// The other rail remains independent.
+	r.setSwitch(t, checkoutswitch.Test)
 	open := proCardRequest("preview", false)
 	if _, err := r.pro.SaveCard(t.Context(), open); err != nil {
 		t.Fatal(err)
@@ -176,19 +178,18 @@ func TestProStartOwnershipFaults(t *testing.T) {
 	}
 }
 
-func TestProPublicProductKeepsLiveClosed(t *testing.T) {
+// The retired purchase arm cannot stand in for a valid LIVE configuration,
+// and neither can a switch that sells in LIVE.
+func TestProInvalidLiveConfigKeepsLiveClosed(t *testing.T) {
 	t.Setenv(AccountCheckoutArmEnv, "1")
 	t.Setenv(AccountPlansEnv, ProMonthlyPlanID+","+ProAnnualPlanID)
-	t.Setenv(host4datatug.PlanSettingsEnv, validPlanSettingsJSON(t))
-	if got := DataTugProCheckoutReadiness(); got != "live_cutover_pending" {
-		t.Fatalf("expected valid configuration held at the release gate, got %q", got)
+	t.Setenv(host4datatug.PlanSettingsEnv, "")
+	live := newProRigFromEnv(t, true)
+	if _, err := live.pro.SaveCard(t.Context(), proCardRequest("fresh", true)); !errors.Is(err, errProLiveNotReady) || len(live.fake.sessions) != 0 {
+		t.Fatalf("live setup admitted without a valid configuration: %v", err)
 	}
-	live := newProRigAtCutover(t, true)
-	if _, err := live.pro.SaveCard(t.Context(), proCardRequest("fresh", true)); !errors.Is(err, errProCutover) || len(live.fake.sessions) != 0 {
-		t.Fatalf("live setup admitted before cutover: %v", err)
-	}
-	// The separate test rail remains functional under the same release.
-	preview := newProRigAtCutover(t, false)
+	// The test rail does not need the LIVE configuration.
+	preview := newProRigFromEnv(t, false)
 	startAndActivatePro(t, preview, "preview", ProMonthlyPlanID, 1900)
 	if plan, found := preview.readPlan(t, proTestSpace); !found || plan.Plan != "pro" {
 		t.Fatalf("test mode lost its paid period: %+v", plan)
@@ -198,7 +199,7 @@ func TestProPublicProductKeepsLiveClosed(t *testing.T) {
 // The old Ready wrote the accepted session and queued G7's effect without a
 // per-mode owner. Neither an unobserved provider result nor a queued create
 // can be treated as evidence that another live subscription is safe.
-func TestProLiveCutoverHoldsUnownedStarts(t *testing.T) {
+func TestProInvalidLiveConfigHoldsUnownedStarts(t *testing.T) {
 	r := newProRig(t, true)
 	a := openProSetup(t, r, "old")
 	b := openProSetup(t, r, "other")
@@ -212,10 +213,10 @@ func TestProLiveCutoverHoldsUnownedStarts(t *testing.T) {
 	}
 	r.pro.liveReady = false
 	before := len(r.fake.sessions)
-	if _, err := r.pro.SaveCard(t.Context(), proCardRequest("fresh", true)); !errors.Is(err, errProCutover) || len(r.fake.sessions) != before {
-		t.Errorf("live setup admitted before cutover: %v", err)
+	if _, err := r.pro.SaveCard(t.Context(), proCardRequest("fresh", true)); !errors.Is(err, errProLiveNotReady) || len(r.fake.sessions) != before {
+		t.Errorf("live setup admitted without a valid configuration: %v", err)
 	}
-	if err := r.completeProSetup(t, b, "other"); !errors.Is(err, errProCutover) {
+	if err := r.completeProSetup(t, b, "other"); !errors.Is(err, errProLiveNotReady) {
 		t.Error("second live setup took the empty slot")
 	}
 	if _, found := r.readSub(t, proTestSpace); found {
@@ -225,7 +226,7 @@ func TestProLiveCutoverHoldsUnownedStarts(t *testing.T) {
 	if len(tasks) != 1 || tasks[0].Ref.Effect != stripesubs.EffectCreate {
 		t.Fatalf("expected just the legacy subscription create, got %+v", tasks)
 	}
-	if _, err := r.runner.Run(t.Context(), tasks[0].Ref); !errors.Is(err, errProCutover) {
+	if _, err := r.runner.Run(t.Context(), tasks[0].Ref); !errors.Is(err, errProLiveNotReady) {
 		t.Errorf("unswept legacy task consumed: %v", err)
 	}
 	if old := r.readStart(t, proTestSpace, "old"); old.SessionID != a || old.RefusalCode != "" || len(r.fake.creates) != 0 {

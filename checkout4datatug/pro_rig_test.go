@@ -17,6 +17,8 @@ import (
 	"github.com/dal-go/record"
 	"github.com/datatug/backend/models4datatug"
 	"github.com/sneat-co/paymentus/backend/capabilities"
+	"github.com/sneat-co/paymentus/backend/checkoutswitch"
+	"github.com/sneat-co/paymentus/backend/checkoutswitch/checkoutswitchtest"
 	"github.com/sneat-co/paymentus/backend/exactlyonce"
 	"github.com/sneat-co/paymentus/backend/moneymodule"
 	"github.com/sneat-co/paymentus/backend/stripeevents"
@@ -169,6 +171,28 @@ func (f *fakeProStripe) CreateSetupCheckout(_ context.Context, req stripeplumbin
 		Customer: req.Customer, PaymentMethod: f.id("pm"), Metadata: md,
 	}
 	return stripeplumbing.SetupCheckout{ID: id, URL: "https://checkout.stripe.com/" + id}, nil
+}
+
+// CreateCardUpdateCheckout stamps the subscription on the session, which is
+// what tells its completion apart from the setup of a new start.
+func (f *fakeProStripe) CreateCardUpdateCheckout(ctx context.Context, req stripeplumbing.SetupCheckoutRequest, subscription string) (stripeplumbing.SetupCheckout, error) {
+	req.Metadata = maps.Clone(req.Metadata)
+	if req.Metadata == nil {
+		req.Metadata = map[string]string{}
+	}
+	req.Metadata[stripesubs.MetadataUpdateCard] = subscription
+	return f.CreateSetupCheckout(ctx, req)
+}
+
+func (f *fakeProStripe) CustomerPayerSpace(_ context.Context, customer string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for payerSpace, id := range f.customers {
+		if id == customer {
+			return payerSpace, nil
+		}
+	}
+	return "", nil
 }
 
 func (f *fakeProStripe) GetSetupSession(_ context.Context, id string) (stripeplumbing.SetupSession, error) {
@@ -443,7 +467,43 @@ func (f *fakeProStripe) setDispute(pi string, d moneymodule.Dispute) {
 	f.disputes[pi] = append(list, d)
 }
 
+// proGate is the production switch over the rig's database. A test can fail
+// its reads, or act right after one to change the switch mid-purchase.
+type proGate struct {
+	checkoutswitch.Gate
+	reads     atomic.Int64
+	err       error
+	afterRead func()
+}
+
+func (g *proGate) EffectiveMode(ctx context.Context, product, walletProduct string) (checkoutswitch.Mode, error) {
+	g.reads.Add(1)
+	if g.err != nil {
+		return checkoutswitch.NewGate(failingProGetter{err: g.err}).EffectiveMode(ctx, product, walletProduct)
+	}
+	mode, err := g.Gate.EffectiveMode(ctx, product, walletProduct)
+	if f := g.afterRead; f != nil {
+		g.afterRead = nil
+		f()
+	}
+	return mode, err
+}
+
+type failingProGetter struct {
+	dal.Getter
+	err error
+}
+
+func (g failingProGetter) Get(context.Context, record.Record) error { return g.err }
+
+// otherProMode is never the mode of the switch's datatug override, so a read
+// for any other product answers the wrong mode.
+func otherProMode(mode checkoutswitch.Mode) checkoutswitch.Mode {
+	return checkoutswitch.ModeOf(!mode.IsLive())
+}
+
 type proRig struct {
+	gate   *proGate
 	db     dal.DB
 	clock  *proClock
 	queue  *proQueue
@@ -453,6 +513,28 @@ type proRig struct {
 	runner *exactlyonce.Runner
 	live   bool
 	evSeq  atomic.Int64
+
+	// onAdmitted runs in startAndActivatePro between the last SaveCard and
+	// the completed setup.
+	onAdmitted func()
+}
+
+// setSwitch stores the DataTug Pro mode in ext/paymentus.
+func (r *proRig) setSwitch(t *testing.T, mode checkoutswitch.Mode) {
+	t.Helper()
+	if err := checkoutswitchtest.Seed(context.Background(), r.db, checkoutswitch.Settings{
+		CheckoutMode:          otherProMode(mode),
+		CheckoutModeOverrides: map[string]checkoutswitch.Mode{ProProductID: mode},
+	}); err != nil {
+		t.Fatalf("set the checkout switch: %v", err)
+	}
+}
+
+// useMode points the rig's events, provider and switch at one mode.
+func (r *proRig) useMode(t *testing.T, live bool) {
+	t.Helper()
+	r.live, r.fake.live = live, live
+	r.setSwitch(t, checkoutswitch.ModeOf(live))
 }
 
 func testProLimits() models4datatug.PlanLimits {
@@ -469,33 +551,38 @@ func testProLimits() models4datatug.PlanLimits {
 	}
 }
 
-// Exercise the post-cutover lifecycle only with a simulated provider.
+// newProRig sells both plans in either mode, whatever the environment holds.
 func newProRig(t *testing.T, live bool) *proRig {
 	t.Helper()
-	r := newProRigAtCutover(t, live)
+	r := newProRigFromEnv(t, live)
 	r.pro.liveReady = true
+	r.pro.enabledLivePlans = map[string]bool{ProMonthlyPlanID: true, ProAnnualPlanID: true}
 	return r
 }
 
-func newProRigAtCutover(t *testing.T, live bool) *proRig {
+// newProRigFromEnv keeps the LIVE readiness and allowlist that NewProProduct
+// takes from the environment.
+func newProRigFromEnv(t *testing.T, live bool) *proRig {
 	t.Helper()
 	return newProRigWithStripe(t, live, nil)
 }
 
-func newProRigWithStripe(t *testing.T, live bool, stripe stripesubs.Stripe) *proRig {
+func newProRigWithStripe(t *testing.T, live bool, stripe func(live bool) stripesubs.Stripe) *proRig {
 	t.Helper()
 	db := newProTestDB(t)
 	clk := &proClock{}
 	q := &proQueue{}
 	fake := newFakeProStripe(live)
 	if stripe == nil {
-		stripe = fake
+		stripe = func(bool) stripesubs.Stripe { return fake }
 	}
+	gate := &proGate{Gate: checkoutswitch.NewGate(db)}
 	pro, err := NewProProduct(ProProductConfig{
 		PlanDB:       db,
 		DispatcherDB: db,
 		Scope:        proTestScope,
-		Stripe:       func(bool) stripesubs.Stripe { return stripe },
+		Stripe:       stripe,
+		Switch:       gate,
 		MoneyStripe:  fake,
 		Disputes:     moneymodule.StripeDisputes{Stripe: fake},
 		Parents:      func(string, bool) stripeevents.Parents { return fake },
@@ -529,7 +616,9 @@ func newProRigWithStripe(t *testing.T, live bool, stripe stripesubs.Stripe) *pro
 	if err != nil {
 		t.Fatalf("stripeevents.New: %v", err)
 	}
-	return &proRig{db: db, clock: clk, queue: q, fake: fake, pro: pro, disp: disp, runner: runner, live: live}
+	r := &proRig{gate: gate, db: db, clock: clk, queue: q, fake: fake, pro: pro, disp: disp, runner: runner, live: live}
+	r.setSwitch(t, checkoutswitch.ModeOf(live))
+	return r
 }
 
 func (r *proRig) dispatchObj(t *testing.T, id, typ string, obj map[string]any) (stripeevents.Result, error) {

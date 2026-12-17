@@ -406,14 +406,14 @@ func TestProPaidRenewalBehindAdjustment(t *testing.T) {
 	}
 }
 
-func TestProLiveCutoverHoldsUnprovedPaidInvoice(t *testing.T) {
+func TestProInvalidLiveConfigHoldsUnprovedPaidInvoice(t *testing.T) {
 	r := newProRig(t, true)
 	_, first, _ := startAndActivatePro(t, r, "first", ProMonthlyPlanID, 1900)
 	b := proRenewal(r.fake.invoices[first], "in_b")
 	r.currentCycle(b)
 	// First-line periods from v0.111.0 can match the subscription exactly.
 	r.pro.liveReady = false
-	if err := r.deliverPaid(t, "evt_unproved", b); !errors.Is(err, errProCutover) {
+	if err := r.deliverPaid(t, "evt_unproved", b); !errors.Is(err, errProLiveNotReady) {
 		t.Error("live paid invoice accepted without line proof")
 	}
 	if app, _ := r.readPlanApp(t, proTestSpace); app.LastProPaidServiceProofID != first {
@@ -421,7 +421,7 @@ func TestProLiveCutoverHoldsUnprovedPaidInvoice(t *testing.T) {
 	}
 	r.refundRenewal(t, first)
 	if plan, _ := r.readPlan(t, proTestSpace); plan.Plan != "free" || plan.EndedReason != "refunded" {
-		t.Fatal("cutover blocked a live refund")
+		t.Fatal("the hold blocked a live refund")
 	}
 	cmd := stripesubs.Command{Space: proTestSpace, Ref: "first", Live: true, Subscription: b.Subscription}
 	if _, err := r.pro.Cancel(t.Context(), r.runner, "cmd_datatugcutover123", cmd, true); err != nil {
@@ -429,7 +429,7 @@ func TestProLiveCutoverHoldsUnprovedPaidInvoice(t *testing.T) {
 	}
 	r.runTasks(t)
 	if !r.fake.subs[b.Subscription].CancelAtPeriodEnd {
-		t.Fatal("cutover blocked cancellation")
+		t.Fatal("the hold blocked cancellation")
 	}
 	// The gate must not consume the event ID. A later deployment with
 	// trusted invoice lines can accept the same renewal.
@@ -525,7 +525,7 @@ func TestProLegacyAdjustmentRefundKeepsPaidService(t *testing.T) {
 		t.Fatalf("lost legacy reconciliation evidence: %+v", state)
 	}
 
-	// After the cutover a verified replay of paid A can repair the owner
+	// Once the hold ends, a verified replay of paid A can repair the owner
 	// even while the provider still names the refunded adjustment as latest.
 	r.pro.liveReady = true
 	r.sendProInvoice(t, a)

@@ -12,8 +12,14 @@ import (
 )
 
 const (
+	// AccountCheckoutArmEnv is the retired purchase arm. Nothing in this
+	// package reads it: the Paymentus checkout switch (ext/paymentus)
+	// decides whether and in which mode Pro is sold. The name stays only
+	// while the host's isolated TEST preview profile still checks it.
 	AccountCheckoutArmEnv = "DATATUG_PRO_CHECKOUT_ENABLED"
-	AccountPlansEnv       = "DATATUG_PRO_CHECKOUT_PLANS"
+	// AccountPlansEnv is the comma-separated allowlist of Pro plans that
+	// may start in LIVE.
+	AccountPlansEnv = "DATATUG_PRO_CHECKOUT_PLANS"
 
 	ProMonthlyPlanID = "datatug-pro-monthly"
 	ProAnnualPlanID  = "datatug-pro-annual"
@@ -23,10 +29,10 @@ const (
 // outcome. It never includes environment-variable or provider values.
 type ProCheckoutReadinessReason string
 
-// Closed until the live checkout inventory and legacy records are reconciled.
-const proLiveCutover ProCheckoutReadinessReason = "live_cutover_pending"
-
 const (
+	// ProCheckoutReadinessDisabled is no longer returned: "disabled" is an
+	// answer of the Paymentus checkout switch, not of the configuration. It
+	// stays while the host's readiness report still names it.
 	ProCheckoutReadinessDisabled                ProCheckoutReadinessReason = "disabled"
 	ProCheckoutReadinessReady                   ProCheckoutReadinessReason = "ready"
 	ProCheckoutReadinessPlanAllowlistMissing    ProCheckoutReadinessReason = "plan_allowlist_missing"
@@ -38,24 +44,30 @@ const (
 	ProCheckoutReadinessCataloguePolicyMismatch ProCheckoutReadinessReason = "catalogue_policy_mismatch"
 )
 
-// DataTugProCheckoutReadiness reports the startup configuration decision used
-// to arm DataTug Pro checkout, without exposing underlying config values.
+// DataTugProCheckoutReadiness reports whether this host's configuration can
+// serve DataTug Pro in LIVE, without exposing underlying config values. It
+// says nothing about whether Pro is on sale: the Paymentus checkout switch
+// decides that for every start.
 func DataTugProCheckoutReadiness() ProCheckoutReadinessReason {
-	if os.Getenv(AccountCheckoutArmEnv) != "1" {
-		return ProCheckoutReadinessDisabled
-	}
+	_, reason := liveProPlans()
+	return reason
+}
+
+// liveProPlans is the allowlist of plans that may start in LIVE, with
+// ProCheckoutReadinessReady. Otherwise it is no plans and the reason.
+func liveProPlans() (map[string]bool, ProCheckoutReadinessReason) {
 	value := os.Getenv(AccountPlansEnv)
 	if value == "" {
-		return ProCheckoutReadinessPlanAllowlistMissing
+		return nil, ProCheckoutReadinessPlanAllowlistMissing
 	}
 	plans, ok := parseEnabledProPlans(value)
 	if !ok {
-		return ProCheckoutReadinessPlanAllowlistInvalid
+		return nil, ProCheckoutReadinessPlanAllowlistInvalid
 	}
 	if reason := reviewedCheckoutSettingsReason(plans); reason != ProCheckoutReadinessReady {
-		return reason
+		return nil, reason
 	}
-	return proLiveCutover
+	return plans, ProCheckoutReadinessReady
 }
 
 // ReviewedCheckoutSettings reports whether the given enabled Pro plans match
