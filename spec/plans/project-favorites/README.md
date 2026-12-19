@@ -1,5 +1,5 @@
 ---
-format: https://specscore.md/plan-specification
+format: https://specscore.org/plan-specification
 status: Draft
 ---
 
@@ -51,4 +51,4 @@ Test owner versus shared-Space peer, unrelated user and anonymous reads, missing
 None at this time.
 
 ---
-*This document follows the https://specscore.md/plan-specification*
+*This document follows the https://specscore.org/plan-specification*

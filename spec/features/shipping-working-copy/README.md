@@ -1,5 +1,5 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Draft
 ---
 
@@ -62,4 +62,4 @@ The security scan additionally identified a variable-path output read (G304). Cl
 The reviewed design preserves exact fixture business-event provenance and permits an already-applied receipt without a new attempt/revision. Provider index exclusion for the byte field requires owning deployment configuration and evidence; a Go struct tag is not sufficient. Provider publication, SQL execution, retained evidence and full recording acceptance remain open in the owning cross-repository journey.
 
 ---
-*This document follows the https://specscore.md/feature-specification*
+*This document follows the https://specscore.org/feature-specification*

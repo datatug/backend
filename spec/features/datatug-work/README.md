@@ -1,5 +1,5 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Draft
 ---
 
@@ -109,3 +109,6 @@ The numbered scenario and requirements map to concrete automated and real browse
 ## Open Questions
 
 Independent architecture review must settle the native private-session to collaborative Work policy, atomic binding/inheritance boundary, and legacy metadata migration before implementation. The remote Watch revision must be available before combined integration can be claimed.
+
+---
+*This document follows the https://specscore.org/feature-specification*
