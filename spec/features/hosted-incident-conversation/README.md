@@ -1,5 +1,5 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Draft
 ---
 
@@ -60,4 +60,4 @@ Given client actor/time/via or deterministic-result claims and mixed Case/incide
 Core extension and backend resolver for check-run/physical-record refs, durable evidence retention, evidence-backed resolution, compatible asset transport and shipping workspace recovery remain separate required work toward the full journey.
 
 ---
-*This document follows the https://specscore.md/feature-specification*
+*This document follows the https://specscore.org/feature-specification*

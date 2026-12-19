@@ -1,5 +1,5 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Implementing
 ---
 
@@ -475,4 +475,4 @@ Given the full test run of these endpoints against the in-memory database, then 
 - **Lapsed Pro keeps direct read.** A member whose own Pro ended keeps Space-level direct read (REQ share-and-join, step 6), accepted for v1 (founder, 2026-10-29).
 
 ---
-*This document follows the https://specscore.md/feature-specification*
+*This document follows the https://specscore.org/feature-specification*

@@ -1,5 +1,5 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Implementing
 ---
 
@@ -287,3 +287,6 @@ canonical transition contract without losing the one-shot handoff entry point.
 ## Open Questions
 
 None at this time.
+
+---
+*This document follows the https://specscore.org/feature-specification*

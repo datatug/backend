@@ -1,10 +1,10 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 ---
 
 # Work direct-SDK security boundary — 2026-10-24
 
-> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work/evidence/firestore-rules-2026-10-24?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work/evidence/firestore-rules-2026-10-24?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work/evidence/firestore-rules-2026-10-24?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work/evidence/firestore-rules-2026-10-24?op=request-change) |
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work/evidence/firestore-rules-2026-10-24?op=explore) | [Edit](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work/evidence/firestore-rules-2026-10-24?op=edit) | [Ask question](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work/evidence/firestore-rules-2026-10-24?op=ask) | [Request change](https://specscore.studio/app/github.com/datatug/backend/spec/features/datatug-work/evidence/firestore-rules-2026-10-24?op=request-change) |
 Independent review ran the actual Firestore rules emulator suite against the unchanged canonical `sneat-co/sneat-firebase` source at `72eeac3c7139e6f413b36bce1adb9cdc98785fc5`. **266 tests passed; zero failures or skips.** The isolated emulator shut down successfully. The running Work browser emulator on port 8180 was not modified.
 
 **Source Ideas:** —
@@ -46,4 +46,4 @@ The executed command was wrapped by `wb run --` for resource admission. Node 24.
 No additional questions are recorded here; the evidence limitations above remain applicable.
 
 ---
-*This document follows the https://specscore.md/feature-specification*
+*This document follows the https://specscore.org/feature-specification*

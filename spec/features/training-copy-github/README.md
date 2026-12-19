@@ -1,5 +1,5 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Draft
 ---
 
@@ -715,4 +715,4 @@ None within this feature's design authority. External gates are recorded for the
 3. **Backstage companion stage.** The owner `datatug/backstage` companion crosslink/selected-transport amendment is a separate stage on its own base after this backend Draft is reviewed. This task makes no Backstage edit.
 
 ---
-*This document follows the https://specscore.md/feature-specification*
+*This document follows the https://specscore.org/feature-specification*

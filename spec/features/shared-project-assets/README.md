@@ -1,5 +1,5 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Draft
 ---
 
@@ -74,4 +74,4 @@ Production-verifier composition review accepted and fixed the POST body-options 
 This slice does not establish shared renderer/UI completion, physical MeaningGraph publication, shipping source hosting, correction/replay or Resolve. The complete75-second journey remains pending those owning capabilities and deployed acceptance.
 
 ---
-*This document follows the https://specscore.md/feature-specification*
+*This document follows the https://specscore.org/feature-specification*
