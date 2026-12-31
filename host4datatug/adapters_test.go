@@ -3,10 +3,11 @@ package host4datatug
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -70,7 +71,10 @@ func testPlanSettings(t *testing.T) {
 	settings.Config.Enforced = true
 	settings.Config.UpgradeURL = "https://datatug.app/pricing"
 	settings.Config.ManageURL = "https://datatug.app/account"
-	value, err := json.Marshal(settings)
+	durationMarshaler := json.WithMarshalers(json.MarshalFunc(func(d time.Duration) ([]byte, error) {
+		return strconv.AppendInt(nil, int64(d), 10), nil
+	}))
+	value, err := json.Marshal(settings, durationMarshaler)
 	if err != nil {
 		t.Fatal(err)
 	}

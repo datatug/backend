@@ -3,7 +3,8 @@ package host4datatug
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -54,9 +55,11 @@ func newInfrastructureRootMonitor(db dal.DB, observer bool, listRoots func(conte
 	}
 	var err error
 	var config InfrastructureRootMonitorConfig
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&config) != nil || dec.Decode(new(any)) != io.EOF {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	if json.UnmarshalDecode(dec, &config, json.RejectUnknownMembers(true)) != nil {
+		return nil, false, errInfrastructureConfig
+	}
+	if _, err := dec.ReadToken(); err != io.EOF {
 		return nil, false, errInfrastructureConfig
 	}
 	if db == nil || config.TelegramChatID <= 0 || config.TelegramBotID <= 0 || len(config.OperatorUserID) == 0 || len(config.OperatorUserID) > 128 || strings.ContainsAny(config.OperatorUserID, "/ \t\n\r") {

@@ -5,7 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -126,12 +127,11 @@ func newObserver(o Options, r firebase.RootRegistry, digest string, err error) (
 		return nil, errors.New("root check artifact too large")
 	}
 	var check detective.Check
-	dec := json.NewDecoder(bytes.NewReader(o.CatalogArtifact))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&check); err != nil {
+	dec := jsontext.NewDecoder(bytes.NewReader(o.CatalogArtifact))
+	if err := json.UnmarshalDecode(dec, &check, json.RejectUnknownMembers(true)); err != nil {
 		return nil, err
 	}
-	if dec.Decode(new(any)) != io.EOF {
+	if _, err := dec.ReadToken(); err != io.EOF {
 		return nil, errors.New("trailing root check artifact")
 	}
 	expected, _ := (catalogReader{}).defaultCheck()

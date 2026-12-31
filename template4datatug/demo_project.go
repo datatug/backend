@@ -10,7 +10,8 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -66,8 +67,10 @@ func ValidateFolder(folder string) error {
 var (
 	readFile          = assets.ReadFile
 	demoProjectFiles  = DemoProjectFiles
-	jsonMarshal       = json.Marshal
-	jsonMarshalIndent = json.MarshalIndent
+	jsonMarshal       = func(v any) ([]byte, error) { return json.Marshal(v, json.Deterministic(true)) }
+	jsonMarshalIndent = func(v any, prefix, indent string) ([]byte, error) {
+		return json.Marshal(v, json.Deterministic(true), jsontext.WithIndent(indent))
+	}
 )
 
 // DemoProjectFiles verifies the embedded archive against its independently
@@ -100,7 +103,7 @@ func CloneDemoProject(folder, projectID, title string, created time.Time) (map[s
 		return nil, err
 	}
 	manifestPath := path.Join(folder, "datatug-project.json")
-	var original map[string]json.RawMessage
+	var original map[string]jsontext.Value
 	if err := json.Unmarshal(files[manifestPath], &original); err != nil || original == nil {
 		return nil, ErrInvalidTemplate
 	}

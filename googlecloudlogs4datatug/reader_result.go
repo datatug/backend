@@ -2,7 +2,8 @@ package googlecloudlogs4datatug
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"time"
 
@@ -76,7 +77,7 @@ func readResult(ctx context.Context, rows dal.RecordsReader, limit int, classify
 		if err != nil {
 			return personal.Result{}, err
 		}
-		encoded, err := json.Marshal(entry)
+		encoded, err := json.Marshal(entry, jsontext.EscapeForHTML(true))
 		if err != nil {
 			return personal.Result{}, personal.ErrUnavailable
 		}

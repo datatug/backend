@@ -3,7 +3,7 @@ package infrastructureroots
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 
 	"github.com/datatug/datatug-core/pkg/apicontract"
@@ -18,7 +18,7 @@ type catalogReader struct{ check detective.Check }
 
 func DefaultCatalogArtifact() []byte {
 	c, _ := (catalogReader{}).defaultCheck()
-	b, _ := json.Marshal(c)
+	b, _ := json.Marshal(c, json.FormatNilSliceAsNull(true))
 	return b
 }
 func (r catalogReader) GetCheck(context.Context, string) (detective.Check, error) {

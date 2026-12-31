@@ -9,7 +9,7 @@ package testsupport4datatug
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"strconv"
 	"testing"
 	"time"
@@ -195,6 +195,10 @@ func NewProtectedProject(t testing.TB) *ProtectedProject {
 	return NewProtectedProjectWithDatabase(t, sneatcoretesting.NewMemoryDB())
 }
 
+var durationMarshaler = json.WithMarshalers(json.MarshalFunc(func(d time.Duration) ([]byte, error) {
+	return strconv.AppendInt(nil, int64(d), 10), nil
+}))
+
 // NewProtectedProjectWithDatabase reuses the same fixture in a caller-owned
 // emulator. It opens no client and never chooses a production database itself.
 func NewProtectedProjectWithDatabase(t testing.TB, db dal.DB) *ProtectedProject {
@@ -204,7 +208,7 @@ func NewProtectedProjectWithDatabase(t testing.TB, db dal.DB) *ProtectedProject 
 		return nil
 	}
 	settings := planSettings()
-	value, err := json.Marshal(settings)
+	value, err := json.Marshal(settings, durationMarshaler)
 	must(t, err)
 	t.Setenv(host4datatug.PlanSettingsEnv, string(value))
 

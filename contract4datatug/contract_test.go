@@ -11,7 +11,7 @@ package contract4datatug_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -80,7 +80,7 @@ func verifyFixtures(dir string) error {
 		if err != nil {
 			return fmt.Errorf("%s is listed in %s but cannot be read: %w", name, checksumsName, err)
 		}
-		if !json.Valid(data) {
+		if !jsontext.Value(data).IsValid() {
 			return fmt.Errorf("%s is not valid JSON", name)
 		}
 		sum := sha256.Sum256(data)
