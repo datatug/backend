@@ -25,8 +25,17 @@ func WithRemoteClient(next http.Handler) http.Handler {
 	})
 }
 
-// VerifiedPersonalBootstrap admits only a single Firebase Admin verified
-// provider account and the actual request-derived client information.
+// ErrSignInUnclear refuses a person whose verified sign-ins do not name one
+// account. Trying again does not help; signing in again with a linked provider
+// can.
+var ErrSignInUnclear = errors.New("verified auth account is ambiguous")
+
+// VerifiedPersonalBootstrap admits only one Firebase Admin verified provider
+// account and the actual request-derived client information. Of several linked
+// providers it is the one the actor is signed in with now, as the verified
+// token in ctx (sneatauth.NewContextWithAuthToken) says. It never guesses:
+// without that token, or when it does not name exactly one linked account, the
+// answer is ErrSignInUnclear.
 func VerifiedPersonalBootstrap(ctx context.Context, actor string) (facade4auth.VerifiedPersonalBootstrap, error) {
 	client, ok := ctx.Value(remoteClientKey{}).(dbmodels.RemoteClientInfo)
 	if !ok {
@@ -59,8 +68,25 @@ func VerifiedPersonalBootstrap(ctx context.Context, actor string) (facade4auth.V
 		}
 		collect(provider)
 	}
+	if len(candidates) > 1 {
+		candidates = signedInWith(sneatauth.AuthTokenFromContext(ctx), actor, candidates)
+	}
 	if len(candidates) != 1 {
-		return facade4auth.VerifiedPersonalBootstrap{}, errors.New("verified auth account is ambiguous")
+		return facade4auth.VerifiedPersonalBootstrap{}, ErrSignInUnclear
 	}
 	return facade4auth.VerifiedPersonalBootstrap{AuthAccount: candidates[0], RemoteClient: client}, nil
+}
+
+// signedInWith keeps the linked accounts of the provider that actor's own
+// verified token was issued for.
+func signedInWith(token *sneatauth.Token, actor string, linked []appuser.AccountKey) (current []appuser.AccountKey) {
+	if token == nil || token.UID != actor {
+		return nil
+	}
+	for _, account := range linked {
+		if account.Provider == token.SignInProvider {
+			current = append(current, account)
+		}
+	}
+	return current
 }
